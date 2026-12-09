@@ -1,5 +1,5 @@
 /* ---------- start page ---------- */
-.start{--cols:5;min-height:100%;padding:1.25rem 2.5rem 1.5rem;display:flex;flex-direction:column;align-items:center;gap:2.25rem;position:relative}
+.start{--cols:5;min-height:100%;padding:1.25rem 2.5rem 4.5rem;display:flex;flex-direction:column;align-items:center;gap:2.25rem;position:relative}
 .start[data-bg=brasa]{background:radial-gradient(60rem 28rem at 0% 0%,color-mix(in srgb,var(--servo) 13%,transparent),transparent 70%),var(--bg1)}
 .start[data-bg=mar]{background:radial-gradient(60rem 28rem at 100% 0%,color-mix(in srgb,var(--chromium) 14%,transparent),transparent 70%),var(--bg1)}
 .start[data-bg=grade]{background-color:var(--bg1);background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:2rem 2rem;background-position:-1px -1px}

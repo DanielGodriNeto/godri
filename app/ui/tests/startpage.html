@@ -60,6 +60,7 @@ T_TEST(async () => {
   const foot = Array.from(q('.st-foot').querySelectorAll('button')).map((b) => b.textContent.trim());
   assert(foot.join() === 'Atalho,Widget', 'footer buttons: ' + foot.join());
   const fr = q('.st-foot').getBoundingClientRect();
+  assert(!Array.from(d.querySelectorAll('.wg h3')).some((n) => /godri/i.test(n.textContent)), 'engine and memory stats stay behind technical details');
   assert(Math.abs((fr.left + fr.right) / 2 - (rr.left + rr.right) / 2) < 16, 'footer centered');
 });
 </script>

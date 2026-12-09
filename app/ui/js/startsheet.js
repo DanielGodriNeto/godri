@@ -5,10 +5,12 @@
   const WIDGETS = [["showClock", "Relógio"], ["showWeather", "Clima"], ["showBookmarks", "Favoritos"], ["showHistory", "Recentes"], ["showStats", "Estatísticas"]];
 
   const sp = () => S.settings().startPage;
+  /* The Godri stats widget shows engines and memory, so it belongs to the technical details. */
+  const widgets = () => WIDGETS.filter(([k]) => k !== "showStats" || S.settings().showTechDetails);
   const setPage = (key, value) => S.updateSettings((s) => { s.startPage[key] = value; });
 
   /* Everything the sheet shows; the start page repaints it when this changes. */
-  const stateKey = () => JSON.stringify([sp().background, sp().columns, sp().showSearch, WIDGETS.map(([k]) => sp()[k])]);
+  const stateKey = () => JSON.stringify([sp().background, sp().columns, sp().showSearch, widgets().map(([k]) => sp()[k])]);
 
   function toggleRow(label, key) {
     const b = h("button", { class: "toggle", role: "switch", "aria-label": label, "aria-checked": String(sp()[key] !== false) });
@@ -37,7 +39,7 @@
       h("div", { class: "qs-head" }, h("h2", null, "Ajustes rápidos"),
         h("button", { class: "ibtn qs-close", title: "Fechar", "aria-label": "Fechar", onClick: close }, T.icon("close", 16))),
       backgrounds(), columns(),
-      h("div", { class: "qs-sec" }, h("h3", null, "Mostrar"), toggleRow("Mostrar a busca", "showSearch"), WIDGETS.map(([k, n]) => toggleRow(n, k))));
+      h("div", { class: "qs-sec" }, h("h3", null, "Mostrar"), toggleRow("Mostrar a busca", "showSearch"), widgets().map(([k, n]) => toggleRow(n, k))));
   }
 
   T.startSheet = { build, stateKey, COLS };

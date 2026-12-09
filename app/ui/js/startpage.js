@@ -48,7 +48,7 @@
     patch("tabs", dialKey, groupTabs);
     patch("dial", dialKey, dial);
     patch("widgets", widgetsKey(), widgets);
-    patch("foot", [sp().showClock, sp().showWeather, sp().showStats, sp().showBookmarks, sp().showHistory].join(), foot);
+    patch("foot", [sp().showClock, sp().showWeather, sp().showStats, sp().showBookmarks, sp().showHistory, S.settings().showTechDetails].join(), foot);
   }
 
   /* ---------- speed dial ---------- */
@@ -232,7 +232,7 @@
     if (p.showHistory) out.push(listWidget("history", "Recentes", S.get().history, "O histórico aparece aqui.", "history"));
     if (p.showClock) out.push(clockWidget());
     if (p.showWeather) out.push(weatherWidget());
-    if (p.showStats) out.push(statsWidget());
+    if (p.showStats && S.settings().showTechDetails) out.push(statsWidget());
     if (!out.length) out.push(h("div", { class: "empty", style: { gridColumn: "1/-1" } }, T.icon("grid", 24), h("b", null, "Nenhum widget ativo"), h("p", null, "Use \"+ Widget\" para adicionar.")));
     return out;
   }
@@ -380,8 +380,8 @@
       { label: "Relógio", checked: p.showClock, onClick: toggle("showClock") },
       { label: "Clima", checked: p.showWeather, onClick: toggle("showWeather") },
       { label: "Favoritos", checked: p.showBookmarks, onClick: toggle("showBookmarks") },
-      { label: "Recentes", checked: p.showHistory, onClick: toggle("showHistory") },
-      { label: "Estatísticas do Godri", checked: p.showStats, onClick: toggle("showStats") }]);
+      { label: "Recentes", checked: p.showHistory, onClick: toggle("showHistory") }].concat(
+      S.settings().showTechDetails ? [{ label: "Estatísticas do Godri", checked: p.showStats, onClick: toggle("showStats") }] : []));
     return [
       h("button", { class: "btn", onClick: () => editTile(null) }, T.icon("plus", 14), "Atalho"),
       h("button", { class: "btn", onClick: widgetMenu }, T.icon("plus", 14), "Widget"),
