@@ -101,32 +101,48 @@ Depois: o restante de segurança (#6, #9 a #14), as telas de IA (#17 a #20), pri
 | #78 | Pesquisa: recursos de Arc, Zen, Brave, Opera, Edge e Floorp | `area:research`, `type:research`, `priority:low`, `wave:5` | - |
 | #79 | Pesquisa: personalização (temas, layouts, atalhos, páginas iniciais) | `area:research`, `type:research`, `priority:low`, `wave:5` | - |
 | #80 | Onda 4: decisões de arquitetura (perfis, sincronização, e-mail, calendário, VPN, cofre de senhas do Servo) | `area:research`, `type:research`, `priority:low`, `wave:4`, `needs-decision` | - |
+| #81 | Notas locais no painel | `area:ui`, `type:feature`, `priority:medium`, `wave:4` | - |
+| #82 | Boosts: ajustes de cor, fonte, elementos e CSS por site | `area:ui`, `type:feature`, `priority:high`, `wave:5` | - |
+| #83 | Arquivo de abas: arquivar abas paradas e reabrir por busca | `area:ui`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #84 | Boost por IA: descrever a mudança em texto e ver a prévia | `area:ai`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #85 | Glance: prévia de link em sobreposição com Esc para fechar | `area:ui`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #86 | Pastas ao vivo: favoritos que se enchem com feeds e GitHub | `area:ui`, `type:feature`, `priority:low`, `wave:5` | - |
+| #87 | Skills de IA: pedidos salvos chamados pela paleta ou por /nome | `area:ai`, `type:feature`, `priority:high`, `wave:5` | - |
+| #88 | Comandos de abas em linguagem natural com plano e confirmação | `area:ai`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #89 | Agente: verificador de alinhamento por segundo modelo | `area:ai`, `area:security`, `type:feature`, `priority:high`, `wave:5` | - |
+| #90 | Servidor MCP local (Godri.exe mcp) sobre o canal do agente | `area:ai`, `area:security`, `type:feature`, `priority:medium`, `wave:5`, `needs-decision` | - |
+| #91 | Bloqueio de páginas de golpe (scareware) por sinais locais | `area:security`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #92 | Mods de interface: CSS do usuário na UI do navegador | `area:ui`, `type:feature`, `priority:low`, `wave:5` | - |
+| #93 | Tema por descrição: IA gera tokens com contraste conferido | `area:ai`, `area:ui`, `type:feature`, `priority:low`, `wave:5` | - |
+| #94 | Perguntar à IA direto da barra de endereço (prefixo ?) | `area:ai`, `area:ui`, `type:feature`, `priority:high`, `wave:5` | - |
+| #95 | Roteamento de links por workspace (regras por domínio) | `area:ui`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #96 | Assistente por grupo de abas: resumir e perguntar ao grupo | `area:ai`, `area:ui`, `type:feature`, `priority:medium`, `wave:5` | - |
 
 ## Contagem por label
 
 | Label | Issues |
 |---|---|
-| `area:ai` | 14 |
+| `area:ai` | 22 |
 | `area:engine` | 10 |
 | `area:network` | 10 |
 | `area:perf` | 12 |
 | `area:research` | 6 |
-| `area:security` | 29 |
+| `area:security` | 32 |
 | `area:tooling` | 4 |
-| `area:ui` | 34 |
-| `needs-decision` | 4 |
-| `priority:high` | 10 |
-| `priority:low` | 42 |
-| `priority:medium` | 28 |
+| `area:ui` | 44 |
+| `needs-decision` | 1 |
+| `priority:high` | 14 |
+| `priority:low` | 45 |
+| `priority:medium` | 37 |
 | `type:bug` | 15 |
-| `type:feature` | 59 |
+| `type:feature` | 75 |
 | `type:research` | 6 |
 | `wave:2` | 10 |
 | `wave:3` | 16 |
-| `wave:4` | 1 |
-| `wave:5` | 2 |
+| `wave:4` | 2 |
+| `wave:5` | 17 |
 
-Total: 80 issues.
+Total: 96 issues.
 
 ## Specs
 
