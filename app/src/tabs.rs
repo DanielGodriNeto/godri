@@ -730,7 +730,7 @@ impl Tabs {
     /// Workspace, addresses and shares of the tiles on screen, for saving a layout.
     pub fn tile_snapshot(&self) -> Option<(String, Vec<String>, tile::Split)> {
         let view = self.tile_view()?;
-        let urls = view.ids.iter().filter_map(|id| self.position(*id)).map(|i| self.tabs[i].url.clone()).collect();
+        let urls = layout_urls(&self.tabs, &view.ids);
         let workspace = self.tabs[self.active].workspace.clone();
         Some((workspace, urls, tile::Split { cols: view.cols, row: view.row }))
     }
@@ -1071,7 +1071,7 @@ impl Tabs {
         if let Some(engine) = &tab.engine {
             engine.set_zoom(tab.zoom);
         }
-        (tab.agent.is_none()).then(|| (tab.url.clone(), tab.zoom))
+        may_remember_site(tab).then(|| (tab.url.clone(), tab.zoom))
     }
 
     /// Address of the active tab.
@@ -1383,9 +1383,20 @@ fn teaches_grouping(tab: &Tab) -> bool {
     tab.persists() && !is_internal(&tab.url)
 }
 
+/// True when a choice made in this tab (its page zoom) may be kept for its site: a user's tab
+/// that is not private.
+fn may_remember_site(tab: &Tab) -> bool {
+    tab.agent.is_none() && tab.persists()
+}
+
+/// The addresses of the tiled tabs `ids` that a saved layout may hold: never a private tab's.
+fn layout_urls(tabs: &[Tab], ids: &[u32]) -> Vec<String> {
+    ids.iter().filter_map(|id| tabs.iter().find(|t| t.id == *id)).filter(|t| t.persists()).map(|t| t.url.clone()).collect()
+}
+
 /// True when a thumbnail of this tab may be taken and kept: a user's tab that is not private.
 fn may_thumbnail(tab: &Tab) -> bool {
-    tab.agent.is_none() && tab.persists()
+    may_remember_site(tab)
 }
 
 /// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a

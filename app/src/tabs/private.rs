@@ -164,4 +164,11 @@ pub(super) mod tests {
         normal.engine = Some(Box::new(Fake { url: "https://a.test/", title: "A" }));
         assert!(candidate_of(&normal, false, false, 500).unloadable());
     }
+
+    #[test]
+    fn a_saved_layout_and_a_remembered_zoom_leave_private_tabs_out() {
+        let tabs = vec![blank(1, "https://a.test/", false), blank(2, "https://secret.test/", true), blank(3, "https://b.test/", false)];
+        assert_eq!(layout_urls(&tabs, &[3, 2, 1]), ["https://b.test/", "https://a.test/"]);
+        assert!(!may_remember_site(&tabs[1]) && may_remember_site(&tabs[0]));
+    }
 }
