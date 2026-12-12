@@ -71,6 +71,12 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     if first == 0x2002 {
         return public_v4(v4_from_segments(s[1], s[2])); // 6to4
     }
+    if s[..4] == [0, 0, 0, 0] && s[4] == 0xffff {
+        return false; // IPv4-translated ::ffff:0:a.b.c.d
+    }
+    if first == 0x0100 && s[1..4] == [0, 0, 0] {
+        return false; // discard-only 100::/64
+    }
     if s[..6] == [0, 0, 0, 0, 0, 0] {
         return false; // IPv4-compatible (deprecated) and the rest of ::/96
     }
@@ -170,7 +176,7 @@ mod tests {
             "192.0.2.1", "198.51.100.7", "203.0.113.9", "192.0.0.8", "198.18.0.1", "240.0.0.1",
             "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "fec0::1", "ff02::1", "2001:db8::1", "2001::1",
             "::ffff:10.0.0.1", "::ffff:127.0.0.1", "::10.0.0.1", "64:ff9b::7f00:1", "64:ff9b::a00:1",
-            "64:ff9b:1::1", "2002:7f00:1::", "2002:a00:1::", "2002:c0a8:101::",
+            "64:ff9b:1::1", "::ffff:0:a00:1", "100::1", "2002:7f00:1::", "2002:a00:1::", "2002:c0a8:101::",
         ] {
             assert!(!is_public_ip(ip(text)), "{text} must be refused");
         }
