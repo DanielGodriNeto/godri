@@ -234,3 +234,9 @@ Em série, por disputarem `tabs.rs`, `settings.js` ou `webview2_ext.rs`: M2, P4.
 - Revisão independente (contexto limpo, Sonnet, lente de segurança): nenhum achado médio. Risco residual apontado: um processo do mesmo usuário pode fazer bind com SO_REUSEADDR depois da checagem.
 - Testes escritos antes do código: parser da tabela, dono do próprio listener, porta ocupada pelo teste com filho `ping` (recusa e nenhuma conexão recebida), espera e fim se o filho morre, repetição de 3 tentativas. 788 passam no main, 0 falham, 3 ignorados; cada commit de código passou isolado. Varredura de segredos: nada. O app não foi aberto.
 - Riscos: se o Obscura real reexecutar um processo filho que escuta, o PID não bate e a pesquisa recusa (falso positivo); o binário real não foi exercido.
+
+### 2026-12-12: fix/issue-1-net-guard (issue 1)
+- Entrou: `app/src/net_guard.rs` com `is_public_ip` (loopback, privado, link-local, ULA, site-local, CGNAT, 0/8, multicast, broadcast, documentação, 192.0.0/24, benchmarking, reservado, `::ffff:v4`, v4-traduzido, NAT64, 6to4, Teredo, `::/96`, `100::/64`), trait `Resolver` com `SystemResolver` (`ToSocketAddrs`, porta 443) e `resolve_public` (lista vazia, erro ou qualquer IP não público = recusa). `agent::rules::is_blocked_ip` delega a ele: uma fonte só.
+- Revisão independente (contexto limpo, Sonnet, lente de segurança): nenhum achado médio. Dois baixos corrigidos (`::ffff:0:a.b.c.d` e `100::/64`), com teste.
+- Testes escritos antes do código: tabela de recusados e aceitos, nome com IP misto, resolvedor que erra ou devolve lista vazia. 799 passam no main, 0 falham, 3 ignorados; os testes antigos de `agent::rules` não mudaram.
+- Risco: o chamador impõe o tempo limite do resolvedor do sistema; a conferência sozinha não impede rebinding (issues 2 e 3).
