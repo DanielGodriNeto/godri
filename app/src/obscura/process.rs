@@ -54,6 +54,90 @@ pub fn free_loopback_port() -> io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+// ---- Port owner ----
+
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn GetExtendedTcpTable(table: *mut c_void, size: *mut u32, order: i32, family: u32, class: i32, reserved: u32) -> u32;
+}
+
+const AF_INET: u32 = 2;
+const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+/// 127.0.0.1 as the table stores it (network order read as a little-endian u32).
+const LOOPBACK_V4: u32 = 0x0100_007F;
+/// `MIB_TCPROW_OWNER_PID`: state, local addr, local port, remote addr, remote port, owning pid.
+const ROW_WORDS: usize = 6;
+
+/// The PIDs listening on loopback (or on every address) at `port`, read from a
+/// `MIB_TCPTABLE_OWNER_PID` held as u32 words: the row count, then the rows.
+fn owners_in_table(words: &[u32], port: u16) -> Vec<u32> {
+    let Some((&count, rows)) = words.split_first() else { return Vec::new() };
+    rows.chunks_exact(ROW_WORDS)
+        .take(count as usize)
+        .filter(|row| (row[1] == LOOPBACK_V4 || row[1] == 0) && u16::from_be(row[2] as u16) == port)
+        .map(|row| row[5])
+        .collect()
+}
+
+/// Every PID that listens on `port` right now. Empty if nobody does or the table cannot be read.
+pub fn listener_pids(port: u16) -> Vec<u32> {
+    let mut size = 0u32;
+    for _ in 0..4 {
+        let mut buf = vec![0u32; (size as usize).div_ceil(4).max(1)];
+        // SAFETY: `buf` is at least `size` bytes, 4-aligned, and outlives the call; `size` is a valid out pointer.
+        let status = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        match status {
+            0 => return owners_in_table(&buf, port),
+            ERROR_INSUFFICIENT_BUFFER => continue,
+            _ => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
+/// The one PID that listens on `port`, or `None` when nobody does.
+pub fn listener_pid(port: u16) -> Option<u32> {
+    listener_pids(port).first().copied()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum OwnerError {
+    /// A process other than the helper listens on the port.
+    PortTaken,
+    /// Nobody listened before the wait ended or the helper died.
+    NotReady,
+}
+
+/// Whether the helper `pid` is the only process listening on `port`: `Ok(true)` yes,
+/// `Ok(false)` nobody yet, `Err(PortTaken)` somebody else is there.
+fn check_owner(listeners: &[u32], pid: u32) -> Result<bool, OwnerError> {
+    match listeners {
+        [] => Ok(false),
+        all if all.iter().all(|p| *p == pid) => Ok(true),
+        _ => Err(OwnerError::PortTaken),
+    }
+}
+
+/// Waits until the helper `pid` owns `port` and nobody else does. Nothing is sent to the port:
+/// the token must never reach a process that is not the helper.
+pub fn verify_owner(port: u16, pid: u32, wait: Duration, mut alive: impl FnMut() -> bool) -> Result<(), OwnerError> {
+    verify_owner_with(|| listener_pids(port), pid, wait, &mut alive)
+}
+
+fn verify_owner_with(mut listeners: impl FnMut() -> Vec<u32>, pid: u32, wait: Duration, alive: &mut dyn FnMut() -> bool) -> Result<(), OwnerError> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if check_owner(&listeners(), pid)? {
+            return Ok(());
+        }
+        if !alive() || std::time::Instant::now() >= deadline {
+            return Err(OwnerError::NotReady);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// 32 random bytes as 64 hex characters.
 pub fn fresh_token() -> io::Result<String> {
     Ok(crate::agent::winsec::random_bytes(32)?.iter().map(|b| format!("{b:02x}")).collect())
@@ -182,6 +266,11 @@ pub struct Running {
 }
 
 impl Running {
+    /// The process id of the helper.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn is_alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -324,6 +413,68 @@ mod tests {
         drop(running);
         assert!(wait_until(|| !path.exists()), "profile folder must be gone");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn row(addr: u32, port: u16, pid: u32) -> [u32; ROW_WORDS] {
+        [2, addr, u32::from(port.to_be()), 0, 0, pid]
+    }
+
+    fn table(rows: &[[u32; ROW_WORDS]]) -> Vec<u32> {
+        let mut words = vec![rows.len() as u32];
+        words.extend(rows.iter().flatten());
+        words
+    }
+
+    #[test]
+    fn the_table_parser_keeps_loopback_and_wildcard_rows_of_the_port() {
+        let words = table(&[row(LOOPBACK_V4, 5000, 11), row(0, 5000, 12), row(LOOPBACK_V4, 5001, 13), row(0x0A00_A8C0, 5000, 14)]);
+        assert_eq!(owners_in_table(&words, 5000), [11, 12]);
+        assert!(owners_in_table(&table(&[]), 5000).is_empty());
+        assert!(owners_in_table(&[], 5000).is_empty());
+        assert!(owners_in_table(&[9, 1, 2], 5000).is_empty(), "a truncated table must not panic");
+    }
+
+    #[test]
+    fn this_process_is_the_owner_of_its_own_listener_and_nobody_else_is() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(listener_pid(port), Some(std::process::id()));
+        assert!(verify_owner(port, std::process::id(), Duration::from_secs(1), || true).is_ok());
+        assert_eq!(verify_owner(port, std::process::id().wrapping_add(4), Duration::from_secs(1), || true), Err(OwnerError::PortTaken));
+        drop(listener);
+        assert_eq!(listener_pid(port), None);
+    }
+
+    #[test]
+    fn a_port_held_by_this_test_is_refused_for_the_stand_in_child_and_nothing_is_sent() {
+        let base = base("owner");
+        let profile = Profile::create_in(&base).unwrap();
+        let launch = stand_in(profile.path());
+        let running = spawn(&launch, profile).expect("spawn the stand-in");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let outcome = verify_owner(port, running.id(), Duration::from_secs(1), || true);
+        assert_eq!(outcome, Err(OwnerError::PortTaken));
+        assert!(listener.accept().is_err(), "verification must not connect to the port");
+        drop(running);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nobody_listening_waits_then_gives_up_or_stops_when_the_helper_dies() {
+        let port = free_loopback_port().unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(verify_owner(port, 1, Duration::from_millis(200), || true), Err(OwnerError::NotReady));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert_eq!(verify_owner(port, 1, Duration::from_secs(30), || false), Err(OwnerError::NotReady));
+    }
+
+    #[test]
+    fn a_second_listener_from_another_process_spoils_the_owner_check() {
+        assert_eq!(check_owner(&[7], 7), Ok(true));
+        assert_eq!(check_owner(&[7, 8], 7), Err(OwnerError::PortTaken));
+        assert_eq!(check_owner(&[], 7), Ok(false));
     }
 
     #[test]
