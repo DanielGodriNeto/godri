@@ -68,3 +68,10 @@ Nothing was built or run; no live pipe ACL test (e.g. `icacls`/`pipelist` or a s
 - F6: corrigido. Autenticação antes da taxa, 3 falhas fecham a conexão, log de `denied` no máximo 1 por segundo, linha máxima de 64 KB com desconexão, timeout ocioso de 60 s.
 - F7: corrigido. "Parar IA" cancela jobs em andamento e na fila.
 - F8: tratado em parte. O diálogo de download da IA tira caracteres de controle e de direção (U+202E) do nome; o motor carrega a URL que `Url::parse` aceitou (`Cmd::with_parsed_url`). Abertos: verificar o processo dono do pipe no CLI (`GetNamedPipeServerProcessId`), recriar o arquivo do token se a DACL não for só do usuário, e as permissões do WebView2 já concedidas.
+
+## Adendo 2026-12-12: o que o ai-guard ainda deixa escapar (issue #10)
+Análise por leitura do código, **sem execução**; detalhes e matriz dos 7 casos em [research/ai-guard-restante.md](research/ai-guard-restante.md). A medição de cada caso é a issue #101.
+- O sim do `eval` basta para o próprio `eval`. Não basta para `click`: o clique final é nativo e o handler da página roda sem pergunta (`location=`, `fetch` POST, `requestSubmit`).
+- Abas do agente não têm filtro de requisição (`with_blocking` sai para `ViewRole::Agent`) e o filtro de navegação só barra rede privada. Sem handler de nova janela no código.
+- A guarda em runtime do `eval` não cobre `indexedDB` nem `caches` (comentário em #12).
+- Derivadas: #97 (navegação), #98 (janelas novas), #99 (verbos destrutivos), #100 (aviso no `eval`), #101 (medição); #11 e #12 recebem o desenho.
