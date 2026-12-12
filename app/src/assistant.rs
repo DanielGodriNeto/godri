@@ -327,6 +327,13 @@ pub fn error_json(req: u64, message: &str) -> String {
     serde_json::json!({ "req": req, "status": "error", "message": message }).to_string()
 }
 
+/// The error reply for a failed model call: the sentence and, when it helps, `action` (the UI
+/// shows a button for it). Built from fixed text only, never from the provider's answer.
+pub fn model_error_json(req: u64, error: &ModelError) -> String {
+    let message = error.user_message();
+    serde_json::json!({ "req": req, "status": "error", "message": message.text, "action": message.action.map(|a| a.id()) }).to_string()
+}
+
 /// Tabs (id, title) that need the user's yes before the model may read them.
 pub fn consent_json(req: u64, tabs: &[(u32, String)]) -> String {
     let list: Vec<_> = tabs.iter().map(|(id, title)| serde_json::json!({ "id": id, "title": tidy(title, MAX_LABEL_CHARS) })).collect();
@@ -450,8 +457,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ok.citations.len(), 1);
-        let failed = answer(Mode::Ask, "Qual?", &pages, "n1", |_, _| Err(ModelError::Failed("rede".into())));
-        assert_eq!(failed, Err(ModelError::Failed("rede".into())));
+        let failed = answer(Mode::Ask, "Qual?", &pages, "n1", |_, _| Err(ModelError::Provider(crate::ai_chat::AiError::Network)));
+        assert_eq!(failed, Err(ModelError::Provider(crate::ai_chat::AiError::Network)));
     }
 
     #[test]
@@ -493,6 +500,11 @@ mod tests {
         let done: serde_json::Value = serde_json::from_str(&done_json(5, &a, &[8])).unwrap();
         assert_eq!((done["req"].as_u64(), done["status"].as_str()), (Some(5), Some("done")));
         assert_eq!(done["citations"][0]["url"], "https://a.com/#:~:text=x");
+        let with_action: serde_json::Value = serde_json::from_str(&model_error_json(7, &ModelError::Provider(crate::ai_chat::AiError::Status(401)))).unwrap();
+        assert_eq!((with_action["status"].as_str(), with_action["action"].as_str()), (Some("error"), Some("open_settings")));
+        assert!(!with_action.to_string().contains("401"));
+        let plain: serde_json::Value = serde_json::from_str(&model_error_json(8, &ModelError::Provider(crate::ai_chat::AiError::Network))).unwrap();
+        assert!(plain["action"].is_null());
         let err: serde_json::Value = serde_json::from_str(&error_json(6, "x\"y")).unwrap();
         assert_eq!(err["message"], "x\"y");
         let consent: serde_json::Value = serde_json::from_str(&consent_json(7, &[(9, "Entrar\n".into())])).unwrap();

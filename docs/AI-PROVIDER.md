@@ -15,9 +15,30 @@ let answer: Result<String, AiError> = ai_chat::complete(&config, &ChatRequest {
 });
 ```
 - `ProviderConfig` é `Clone + Send`: clone na thread da UI e entregue à thread de trabalho.
-- `AiError`: `NoProvider`, `MissingKey`, `KeyNeedsHttps`, `NotLocal`, `EmptyRequest`, `Network`, `Status(u32)` (401 costuma ser chave errada), `BadResponse`. Nenhum guarda texto do prompt, da resposta ou da chave.
+- `AiError`: `NoProvider`, `MissingKey`, `KeyNeedsHttps`, `NotLocal`, `EmptyRequest`, `Network`, `Status(u32)` (401 costuma ser chave errada), `BadResponse`, `TooBig`. Nenhum guarda texto do prompt, da resposta ou da chave.
 - v1 não faz streaming (resposta inteira, até 1 MiB). Não há `complete` assíncrono: quem precisa avisar a UI usa um `UserEvent` novo, como as sugestões de busca.
 - Testes das outras frentes: `ai_chat::complete_with(config, &MemoryStore, &transport, &req)` aceita um transporte falso.
+
+## Mensagens de erro para o usuário
+`AiError::user_message() -> UserMessage { text, action }`. O texto é fixo (`&'static str`): nunca leva corpo da resposta do provedor, prompt nem chave. `action` é `OpenSettings` quando a correção está nas configurações; a UI mostra o botão "Abrir configurações de IA". O assistente e a tradução recebem `{status:"error", message, action}` (`assistant::model_error_json`).
+
+| Erro | Frase | Ação |
+|---|---|---|
+| sem provedor | Nenhum modelo de IA está configurado | configurações |
+| sem chave | Falta a chave de API deste provedor | configurações |
+| chave + HTTP | Há uma chave salva, mas o endereço usa HTTP | configurações |
+| HTTP fora do loopback | O endereço usa HTTP, que só vale para este computador | configurações |
+| pedido vazio | O pedido veio vazio | nenhuma |
+| 400 | O provedor recusou o pedido por ser inválido | nenhuma |
+| 401, 403 | O provedor recusou a chave | configurações |
+| 404 | O provedor não achou o modelo ou o endereço | configurações |
+| 408 | O provedor demorou demais para responder | nenhuma |
+| 429 | O limite de uso ou a cota do provedor acabou | nenhuma |
+| 5xx | O provedor está com problema agora | nenhuma |
+| outro status | O provedor devolveu um erro inesperado | nenhuma |
+| rede, TLS, tempo esgotado | Não consegui falar com o provedor, ou ele demorou demais | nenhuma |
+| resposta fora do formato | A resposta do provedor veio fora do formato esperado | configurações |
+| resposta grande demais | A resposta passou do tamanho permitido e foi descartada | nenhuma |
 
 ## IPC para a UI
 Comandos `ai_provider_set`, `ai_provider_clear`, `ai_key_set`, `ai_key_clear` (ver `docs/IPC.md`). Em `state.ai` a UI recebe `configured`, `ready` (provedor válido e, se for remoto, com chave), `kind`, `baseUrl`, `model`, `needsKey` e `keyHints` (`"••••1234"` por provedor). A UI nunca recebe uma chave.

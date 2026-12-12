@@ -19,7 +19,7 @@ use crate::ai_provider::{pick_loopback, Endpoint};
 const TIMEOUT_MS: i32 = 120_000;
 const CHUNK: usize = 64 * 1024;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpError {
     Network,
     TooBig,

@@ -51,7 +51,7 @@ pub struct ChatRequest {
 }
 
 /// Why a call failed. No variant holds text from the request or the response.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiError {
     /// No provider is chosen (the default).
     NoProvider,
@@ -67,8 +67,65 @@ pub enum AiError {
     Network,
     /// The provider answered with this HTTP status (401 usually means a wrong key).
     Status(u32),
-    /// The answer was not in the expected shape, or was too large.
+    /// The answer was not in the expected shape.
     BadResponse,
+    /// The answer passed the size cap and was dropped.
+    TooBig,
+}
+
+/// What the user can do about an error, beyond reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserAction {
+    /// Show the AI section of the settings page.
+    OpenSettings,
+}
+
+impl UserAction {
+    /// Name the UI switches on.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenSettings => "open_settings",
+        }
+    }
+}
+
+/// An error as the user reads it: a short sentence in Portuguese and, when it helps, an action.
+/// The text is a fixed string, so nothing from the provider's answer or the key can reach it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserMessage {
+    pub text: &'static str,
+    pub action: Option<UserAction>,
+}
+
+impl AiError {
+    /// The sentence the UI shows for this error (table in `docs/AI-PROVIDER.md`).
+    pub fn user_message(&self) -> UserMessage {
+        let (text, action) = match self {
+            Self::NoProvider => ("Nenhum modelo de IA está configurado. Escolha um nas configurações.", Some(UserAction::OpenSettings)),
+            Self::MissingKey => ("Falta a chave de API deste provedor. Cole a chave nas configurações.", Some(UserAction::OpenSettings)),
+            Self::KeyNeedsHttps => ("Há uma chave salva, mas o endereço usa HTTP e a chave iria sem proteção. Use HTTPS ou remova a chave nas configurações.", Some(UserAction::OpenSettings)),
+            Self::NotLocal => ("O endereço usa HTTP, que só vale para este computador. Use HTTPS nas configurações.", Some(UserAction::OpenSettings)),
+            Self::EmptyRequest => ("O pedido veio vazio. Escreva algo e tente de novo.", None),
+            Self::Network => ("Não consegui falar com o provedor, ou ele demorou demais. Confira a conexão e o endereço e tente de novo.", None),
+            Self::BadResponse => ("A resposta do provedor veio fora do formato esperado. Confira se o endereço e o modelo são desse provedor.", Some(UserAction::OpenSettings)),
+            Self::TooBig => ("A resposta passou do tamanho permitido e foi descartada. Peça algo mais curto.", None),
+            Self::Status(code) => return status_message(*code),
+        };
+        UserMessage { text, action }
+    }
+}
+
+fn status_message(code: u32) -> UserMessage {
+    let (text, action) = match code {
+        400 => ("O provedor recusou o pedido por ser inválido. Tente outro modelo ou um texto menor.", None),
+        401 | 403 => ("O provedor recusou a chave. Confira a chave nas configurações.", Some(UserAction::OpenSettings)),
+        404 => ("O provedor não achou o modelo ou o endereço. Confira os dois nas configurações.", Some(UserAction::OpenSettings)),
+        408 => ("O provedor demorou demais para responder. Tente de novo.", None),
+        429 => ("O limite de uso ou a cota do provedor acabou. Espere um pouco ou confira o seu plano.", None),
+        500..=599 => ("O provedor está com problema agora. Tente de novo mais tarde.", None),
+        _ => ("O provedor devolveu um erro inesperado. Tente de novo.", None),
+    };
+    UserMessage { text, action }
 }
 
 /// What the transport needs to send; the host comes from the provider.
@@ -183,7 +240,11 @@ pub fn complete_with(config: &ProviderConfig, store: &dyn SecretStore, transport
     // Local kinds never use a key, so none is read for them.
     let key = if config.kind.needs_key() { store.get(config.kind.id()) } else { None };
     let wire = build_request(config, key.as_ref(), req)?;
-    let response = transport.post(config, &wire).map_err(|e| if e == HttpError::NotLoopback { AiError::NotLocal } else { AiError::Network })?;
+    let response = transport.post(config, &wire).map_err(|e| match e {
+        HttpError::NotLoopback => AiError::NotLocal,
+        HttpError::TooBig => AiError::TooBig,
+        HttpError::Network => AiError::Network,
+    })?;
     parse_response(config.kind, &response)
 }
 
@@ -363,6 +424,71 @@ mod tests {
         let (port, _seen) = fake_server("401 Unauthorized", r#"{"error":"bad key sk-echoed"}"#);
         let result = complete_with(&local("lmstudio", port), &MemoryStore::default(), &WinHttp, &ask("hi"));
         assert_eq!(result, Err(AiError::Status(401)));
+    }
+
+    const ALL_ERRORS: [AiError; 8] = [AiError::NoProvider, AiError::MissingKey, AiError::KeyNeedsHttps, AiError::NotLocal, AiError::EmptyRequest, AiError::Network, AiError::BadResponse, AiError::TooBig];
+
+    #[test]
+    fn every_error_has_a_short_sentence_in_portuguese() {
+        let statuses = [400, 401, 403, 404, 408, 429, 500, 502, 503, 599, 302, 418].map(AiError::Status);
+        for error in ALL_ERRORS.iter().chain(statuses.iter()) {
+            let message = error.user_message();
+            assert!(message.text.ends_with('.') && message.text.len() > 20 && message.text.len() < 170, "{error:?}: {}", message.text);
+            assert!(!message.text.contains("Status(") && !message.text.contains("Error"), "{error:?}: {}", message.text);
+        }
+    }
+
+    #[test]
+    fn status_codes_map_to_the_table() {
+        let text = |code| AiError::Status(code).user_message();
+        assert!(text(400).text.contains("inválido") && text(400).action.is_none());
+        for code in [401, 403] {
+            assert!(text(code).text.contains("chave") && text(code).action == Some(UserAction::OpenSettings));
+        }
+        assert!(text(404).text.contains("modelo") && text(404).action == Some(UserAction::OpenSettings));
+        assert!(text(408).text.contains("demorou") && text(408).action.is_none());
+        assert!(text(429).text.contains("cota") && text(429).action.is_none());
+        for code in [500, 502, 503, 504] {
+            assert!(text(code).text.contains("problema"), "{code}");
+        }
+        assert!(text(418).text.contains("inesperado") && text(302).text.contains("inesperado"));
+    }
+
+    #[test]
+    fn settings_action_is_offered_where_the_fix_is_in_settings() {
+        for error in [AiError::NoProvider, AiError::MissingKey, AiError::KeyNeedsHttps, AiError::NotLocal] {
+            assert_eq!(error.user_message().action, Some(UserAction::OpenSettings), "{error:?}");
+        }
+        for error in [AiError::Network, AiError::TooBig, AiError::EmptyRequest] {
+            assert_eq!(error.user_message().action, None, "{error:?}");
+        }
+        assert_eq!(UserAction::OpenSettings.id(), "open_settings");
+    }
+
+    #[test]
+    fn the_message_never_holds_the_provider_body_or_the_key() {
+        let (port, _seen) = fake_server("401 Unauthorized", r#"{"error":"bad key sk-echoed-0123456789 for user"}"#);
+        let error = complete_with(&local("lmstudio", port), &MemoryStore::default(), &WinHttp, &ask("hi")).unwrap_err();
+        let message = error.user_message();
+        assert!(!message.text.contains("echoed") && !message.text.contains("sk-") && !message.text.contains("bad key"), "{}", message.text);
+        assert!(!message.text.contains(KEY));
+    }
+
+    struct Failing(HttpError);
+
+    impl Transport for Failing {
+        fn post(&self, _: &ProviderConfig, _: &WireRequest) -> Result<Response, HttpError> {
+            Err(self.0)
+        }
+    }
+
+    #[test]
+    fn transport_failures_keep_their_kind() {
+        let config = local("ollama", 9);
+        let store = MemoryStore::default();
+        assert_eq!(complete_with(&config, &store, &Failing(HttpError::TooBig), &ask("hi")), Err(AiError::TooBig));
+        assert_eq!(complete_with(&config, &store, &Failing(HttpError::Network), &ask("hi")), Err(AiError::Network));
+        assert_eq!(complete_with(&config, &store, &Failing(HttpError::NotLoopback), &ask("hi")), Err(AiError::NotLocal));
     }
 
     #[test]

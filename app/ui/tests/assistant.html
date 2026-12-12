@@ -18,7 +18,8 @@ let tabs = [
 ];
 T.ipc = { send: (cmd, f) => sent.push({ cmd, ...f }) };
 T.store = { get: () => ({ tabs }), activeTab: () => tabs.find((t) => t.active), wsTabs: () => tabs, ui: { workspace: "Geral" } };
-T.actions = { navigate: (url, tab) => opened.push({ url, tab }) };
+const settingsOpened = [];
+T.actions = { navigate: (url, tab) => opened.push({ url, tab }), openInternal: (url, cat) => settingsOpened.push({ url, cat }) };
 T.toast = { show() {} };
 </script>
 <script src="../js/assistant.js"></script>
@@ -67,6 +68,19 @@ T_TEST(async () => {
   assert(last().mode === 'ask' && last().question === 'Quem escreveu?', 'question sent');
   T.assistant.onAssistant({ req: last().req, status: 'error', message: 'Nenhum modelo de IA está configurado.' });
   assert(root.textContent.includes('Nenhum modelo'), 'error shown');
+  assert(!$('[data-act=open-settings]', root), 'a plain error has no action button');
+
+  /* an error with the settings action shows a button that opens the AI settings */
+  $('.as-input').value = 'De novo';
+  $('[data-act=send]').click();
+  T.assistant.onAssistant({ req: last().req, status: 'error', message: 'O provedor recusou a chave. <b>x</b>', action: 'open_settings' });
+  assert(!$('b', root) && root.textContent.includes('<b>x</b>'), 'error text stays text');
+  $('[data-act=open-settings]', root).click();
+  assert(settingsOpened.length === 1 && settingsOpened[0].url === 'godri://settings' && settingsOpened[0].cat === 'modelo-ia', 'button opens the AI settings');
+  $('.as-input').value = 'Outra';
+  $('[data-act=send]').click();
+  T.assistant.onAssistant({ req: last().req, status: 'error', message: 'Erro.', action: 'something_else' });
+  assert(!$$('[data-act=open-settings]', root).some((b) => b.closest('.as-msg').textContent.includes('Erro.')), 'an unknown action gets no button');
   $('.as-input').value = '   ';
   const before = sent.length;
   $('[data-act=send]').click();

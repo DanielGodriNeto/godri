@@ -217,8 +217,8 @@ mod tests {
     #[test]
     fn a_failing_call_ends_the_translation_with_the_error() {
         let page = page(&["x"]);
-        let err = translate(&page, "English", "n", |_, _| Err(ModelError::Failed("boom".into()))).unwrap_err();
-        assert_eq!(err, ModelError::Failed("boom".into()));
+        let err = translate(&page, "English", "n", |_, _| Err(ModelError::Provider(crate::ai_chat::AiError::Network))).unwrap_err();
+        assert_eq!(err, ModelError::Provider(crate::ai_chat::AiError::Network));
     }
 
     #[test]
