@@ -15,6 +15,7 @@
   const MODEL_RE = /^[A-Za-z0-9._:/@-]{1,128}$/;
   const KEY_RE = /^[\x21-\x7e]+$/;
   const KEY_MAX = 2560;
+  const TEST_WAIT_MS = 20000;
 
   /* Same rules as ai_provider.rs: https for remote hosts, http only for this computer, no user name, query or fragment. */
   function isLoopback(host) { return host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host); }
@@ -44,7 +45,7 @@
 
   function build() {
     const saved0 = ai();
-    let testing = false;
+    let testing = false, watchdog = 0;
     const sel = h("select", { class: "field", "aria-label": "Provedor" },
       h("option", { value: "" }, "Desligado (sem IA)"), KINDS.map((k) => h("option", { value: k.id }, k.name)));
     sel.value = byId(saved0.kind) ? saved0.kind : "";
@@ -110,10 +111,22 @@
       if (!kind()) return;
       if (dirty()) return say("Salve as mudanças antes de testar.", "err");
       testing = true;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => finishTest("A resposta demorou demais. Tente de novo.", "err"), TEST_WAIT_MS);
       say("Testando a conexão…", "busy");
       refresh();
       T.ipc.send("ai_test");
     }
+
+    function finishTest(text, state) {
+      clearTimeout(watchdog);
+      if (!testing) return;
+      testing = false;
+      say(text, state);
+      refresh();
+    }
+
+    function dropTest() { clearTimeout(watchdog); testing = false; }
 
     function onRemoveKey() {
       const k = kind();
@@ -124,18 +137,15 @@
 
     function onOff() { T.ipc.send("ai_provider_clear"); sel.value = ""; refresh(); say("IA desligada.", "ok"); }
 
-    sel.addEventListener("change", () => { say("", ""); refresh(); });
-    url.addEventListener("input", refresh);
+    sel.addEventListener("change", () => { dropTest(); say("", ""); refresh(); });
+    url.addEventListener("input", () => { dropTest(); refresh(); });
     url.addEventListener("change", refresh);
     refresh();
 
     current = {
       root, sync: refresh,
       result(res) {
-        if (!testing) return;
-        testing = false;
-        say(String((res && res.message) || "Não consegui testar."), res && res.status === "ok" ? "ok" : "err");
-        refresh();
+        finishTest(String((res && res.message) || "Não consegui testar."), res && res.status === "ok" ? "ok" : "err");
       },
     };
     return root;

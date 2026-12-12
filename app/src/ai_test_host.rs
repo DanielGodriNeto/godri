@@ -8,6 +8,15 @@ use crate::{ai_service, Browser, UserEvent};
 /// A test is running (one at a time, so a stuck click cannot pile up requests).
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// Frees the busy flag when the worker ends, even if it panics.
+struct Free;
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Browser {
     fn ai_test_reply(&self, json: &str) {
         let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onAiTest && window.godri.onAiTest({json})"));
@@ -21,8 +30,8 @@ impl Browser {
         let provider = self.model.settings.ai_provider();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
+            let _free = Free;
             let json = ai_service::test_json(&ai_service::run_test_live(provider.as_ref()));
-            RUNNING.store(false, Ordering::SeqCst);
             let _ = proxy.send_event(UserEvent::AiTestDone(json));
         });
     }
