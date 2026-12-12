@@ -138,4 +138,20 @@ pub(super) mod tests {
         assert!(reuse.take_dirty(), "the normal tab that was left is still counted");
         assert_eq!(reuse.len(), 1);
     }
+
+    #[test]
+    fn grouping_does_not_learn_from_or_suggest_for_a_private_tab() {
+        assert!(!teaches_grouping(&blank(1, "https://secret.test/", true)));
+        assert!(teaches_grouping(&blank(2, "https://a.test/", false)));
+        assert!(!teaches_grouping(&blank(3, "tandem://start", false)), "internal pages stay out as before");
+    }
+
+    #[test]
+    fn a_private_tab_gets_no_thumbnail() {
+        assert!(!may_thumbnail(&blank(1, "https://secret.test/", true)));
+        assert!(may_thumbnail(&blank(2, "https://a.test/", false)));
+        let mut agent = blank(3, "https://a.test/", false);
+        agent.agent = Some(AgentTab::default());
+        assert!(!may_thumbnail(&agent));
+    }
 }

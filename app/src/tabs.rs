@@ -424,7 +424,7 @@ impl Tabs {
         let proxy = self.factory.proxy.clone();
         let tab = &mut self.tabs[index];
         let recent = tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP);
-        let Some(engine) = tab.engine.as_ref().filter(|_| tab.agent.is_none() && !recent) else { return };
+        let Some(engine) = tab.engine.as_ref().filter(|_| may_thumbnail(tab) && !recent) else { return };
         let sent = engine.capture(
             false,
             Box::new(move |bytes| {
@@ -1175,14 +1175,17 @@ impl Tabs {
     pub fn set_group(&mut self, id: u32, group: Option<String>) {
         let group = group.filter(|g| !g.trim().is_empty());
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
-        if !is_internal(&tab.url) {
+        let teaches = teaches_grouping(tab);
+        if teaches {
             let from = tab.group.as_deref().filter(|_| tab.group_suggested);
             self.model.relocate(&tab.url, &tab.title, from, group.as_deref());
         }
         tab.group = group;
         tab.group_suggested = false;
         tab.group_locked = true;
-        grouping::save(&self.model);
+        if teaches {
+            grouping::save(&self.model);
+        }
     }
 
     /// Puts ungrouped, undecided web tabs into the group the model predicts.
@@ -1190,7 +1193,7 @@ impl Tabs {
     pub fn suggest_groups(&mut self) -> bool {
         let mut changed = false;
         for tab in self.tabs.iter_mut() {
-            if tab.group.is_some() || tab.group_locked || is_internal(&tab.url) {
+            if tab.group.is_some() || tab.group_locked || !teaches_grouping(tab) {
                 continue;
             }
             if let Some((group, _)) = self.model.predict(&tab.url, &tab.title) {
@@ -1354,6 +1357,17 @@ impl Tabs {
             tab.group_locked = saved.group_locked;
         }
     }
+}
+
+/// True when the grouping model may learn from, and suggest groups for, this tab: a web tab
+/// that is not private.
+fn teaches_grouping(tab: &Tab) -> bool {
+    tab.persists() && !is_internal(&tab.url)
+}
+
+/// True when a thumbnail of this tab may be taken and kept: a user's tab that is not private.
+fn may_thumbnail(tab: &Tab) -> bool {
+    tab.agent.is_none() && tab.persists()
 }
 
 /// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
