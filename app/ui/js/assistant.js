@@ -89,7 +89,7 @@
     }
     waiting = null;
     if (res.status === "done") add({ kind: "ai", text: String(res.text || ""), citations: Array.isArray(res.citations) ? res.citations : [], skipped: Array.isArray(res.skipped) ? res.skipped : [] });
-    else add({ kind: "err", text: String(res.message || "Não foi possível responder.") });
+    else add({ kind: "err", text: String(res.message || "Não foi possível responder."), action: res.action === "open_settings" ? "open_settings" : null });
     paint();
   }
 
@@ -123,7 +123,10 @@
 
   function msgNode(m) {
     if (m.kind === "ai") return h("div", { class: "as-msg ai" }, answerNodes(m));
-    return h("div", { class: "as-msg " + m.kind, role: m.kind === "err" ? "alert" : null }, m.text);
+    const fix = m.action === "open_settings"
+      ? h("div", { class: "as-row" }, h("button", { class: "btn sm", "data-act": "open-settings", onClick: () => T.actions.openInternal("godri://settings", "ia") }, "Abrir configurações de IA"))
+      : null;
+    return h("div", { class: "as-msg " + m.kind, role: m.kind === "err" ? "alert" : null }, m.text, fix);
   }
 
   function consentNode() {
