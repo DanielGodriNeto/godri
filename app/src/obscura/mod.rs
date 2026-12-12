@@ -139,6 +139,8 @@ fn start_message(error: &StartError) -> &'static str {
         StartError::Pin(P::NoBinary) => "O Obscura não foi encontrado. Baixe você mesmo e rode scripts\\obscura-pin.ps1 (veja docs/OBSCURA-STEALTH.md).",
         StartError::Pin(P::Unreadable(_)) => "Um arquivo do Obscura sumiu ou não pôde ser lido. A pesquisa não rodou.",
         StartError::Pin(P::Mismatch(_)) => "Um arquivo do Obscura não confere com o hash fixado. Nada foi executado.",
+        StartError::Pin(P::Unexpected(_)) => "Há um programa ou biblioteca a mais na pasta do Obscura. Nada foi executado.",
+        StartError::Pin(P::CopyFailed(_)) => "Não foi possível preparar uma cópia verificada do Obscura. Nada foi executado.",
         StartError::Pin(P::Malformed) => "A lista de hashes do Obscura está inválida nesta versão.",
         StartError::System => "Não foi possível preparar o navegador auxiliar.",
         StartError::Helper(_) => "O navegador auxiliar não respondeu.",

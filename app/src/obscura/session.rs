@@ -70,7 +70,10 @@ pub fn run_task(configured: Option<&str>, stealth: bool, task: &str, ask: &mut d
 
     let base = std::env::temp_dir();
     process::sweep_stale(&base);
-    let (mut running, port, token) = first_verified(PORT_TRIES, || start_helper(verified.exe(), &base, stealth))?;
+    // The helper runs from a copy in a folder of its own: nothing else in the user's install
+    // folder can reach its DLL search path. Declared after `verified`, so it is released first.
+    let installed = verified.install_copy(&pin, &base).map_err(StartError::Pin)?;
+    let (mut running, port, token) = first_verified(PORT_TRIES, || start_helper(installed.exe(), &base, stealth))?;
     let mcp = HttpMcp::connect(port, &token, START_WAIT, || running.is_alive()).map_err(StartError::Helper)?;
     let outcome = drive(mcp, task, ask);
     drop(running); // kills the helper and deletes the profile before the files are released
