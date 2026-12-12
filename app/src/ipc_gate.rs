@@ -94,6 +94,7 @@ impl UiCommand {
             | C::AiProviderClear
             | C::AiKeySet { .. }
             | C::AiKeyClear { .. }
+            | C::AiTest
             | C::ObscuraStealth { .. }
             | C::ObscuraRun { .. } => false,
         }
