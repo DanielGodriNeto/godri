@@ -119,4 +119,23 @@ pub(super) mod tests {
         let tabs = vec![blank(1, "https://secret.test/", true)];
         assert!(session_of(&tabs, 0, &[]).tabs.is_empty());
     }
+
+    #[test]
+    fn closing_a_private_tab_does_not_feed_reopen_closed() {
+        assert!(closed_entry(&blank(1, "https://secret.test/", true), true).is_none());
+        assert_eq!(closed_entry(&blank(2, "https://a.test/", false), true).map(|c| c.url), Some("https://a.test/".to_string()));
+        assert!(closed_entry(&blank(3, "https://a.test/", false), false).is_none());
+    }
+
+    #[test]
+    fn switching_to_or_from_a_private_tab_teaches_the_reuse_model_nothing() {
+        let (normal, private) = (blank(1, "https://a.test/", false), blank(2, "https://secret.test/", true));
+        let mut reuse = Reuse::default();
+        note_switch_between(&mut reuse, Some(&private), Some(&private), 100);
+        assert!(!reuse.take_dirty());
+        assert_eq!(reuse.probability("https://secret.test/"), Reuse::default().probability("https://secret.test/"));
+        note_switch_between(&mut reuse, Some(&normal), Some(&private), 100);
+        assert!(reuse.take_dirty(), "the normal tab that was left is still counted");
+        assert_eq!(reuse.len(), 1);
+    }
 }

@@ -282,18 +282,12 @@ impl Tabs {
     }
 
     /// Teaches the reuse chances that the front tab was left and tab `to` came back.
-    /// Agent tabs count as private: they write nothing. (There are no private windows yet.)
+    /// Agent tabs and private tabs write nothing.
     fn note_switch(&mut self, to: usize) {
         if to == self.active {
             return;
         }
-        let today = reuse::today();
-        if let Some(from) = self.tabs.get(self.active) {
-            self.reuse.note_left(&from.url, today, from.agent.is_some());
-        }
-        if let Some(back) = self.tabs.get(to) {
-            self.reuse.note_returned(&back.url, today, back.agent.is_some());
-        }
+        note_switch_between(&mut self.reuse, self.tabs.get(self.active), self.tabs.get(to), reuse::today());
     }
 
     /// Saves the reuse chances if they changed.
@@ -330,8 +324,8 @@ impl Tabs {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
         self.tile.remove(id);
-        if remember && !is_internal(&tab.url) {
-            self.closed.push(ClosedTab { url: tab.url.clone(), title: tab.title.clone() });
+        if let Some(entry) = closed_entry(&tab, remember) {
+            self.closed.push(entry);
         }
         if self.tabs.is_empty() {
             self.open(START_PAGE, settings);
@@ -1359,6 +1353,23 @@ impl Tabs {
             tab.group_suggested = saved.group_suggested;
             tab.group_locked = saved.group_locked;
         }
+    }
+}
+
+/// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
+/// close that must not be undone, or for a private tab.
+fn closed_entry(tab: &Tab, remember: bool) -> Option<ClosedTab> {
+    (remember && tab.persists() && !is_internal(&tab.url)).then(|| ClosedTab { url: tab.url.clone(), title: tab.title.clone() })
+}
+
+/// Counts that `from` was left and `back` came to the front. Agent tabs and private tabs write
+/// nothing.
+fn note_switch_between(reuse: &mut Reuse, from: Option<&Tab>, back: Option<&Tab>, today: u32) {
+    if let Some(from) = from {
+        reuse.note_left(&from.url, today, from.agent.is_some() || !from.persists());
+    }
+    if let Some(back) = back {
+        reuse.note_returned(&back.url, today, back.agent.is_some() || !back.persists());
     }
 }
 
