@@ -28,6 +28,14 @@ impl Proxy {
         (is_host_name(host) && plain_digits).then(|| Self { host: host.to_ascii_lowercase(), port })
     }
 
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The address as Chromium and Servo take it.
     pub fn uri(&self) -> String {
         format!("http://{}:{}", self.host, self.port)

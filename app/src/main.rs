@@ -59,6 +59,7 @@ mod net_guard;
 mod net_proxy;
 mod obscura;
 mod page_menu;
+mod pinned_get;
 mod permissions;
 mod popup_layer;
 mod print;

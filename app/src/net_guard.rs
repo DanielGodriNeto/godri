@@ -4,6 +4,9 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::time::Duration;
+
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a host was refused. Carries no URL, only the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +105,15 @@ pub struct SystemResolver;
 
 impl Resolver for SystemResolver {
     fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
-        Ok((host, 443).to_socket_addrs()?.map(|a| a.ip()).collect())
+        // `to_socket_addrs` cannot be interrupted: ask from a helper thread and stop waiting
+        // after the timeout (the thread ends when the system gives up).
+        let name = host.to_string();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let found = (name.as_str(), 443).to_socket_addrs().map(|found| found.map(|a| a.ip()).collect::<Vec<_>>());
+            let _ = sender.send(found);
+        });
+        receiver.recv_timeout(LOOKUP_TIMEOUT).map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
     }
 }
 
