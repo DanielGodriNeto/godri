@@ -36,7 +36,7 @@ let answer: Result<String, AiError> = ai_chat::complete(&config, &ChatRequest {
 | 429 | O limite de uso ou a cota do provedor acabou | nenhuma |
 | 5xx | O provedor está com problema agora | nenhuma |
 | outro status | O provedor devolveu um erro inesperado | nenhuma |
-| rede, TLS, tempo esgotado | Não consegui falar com o provedor | nenhuma |
+| rede, TLS, tempo esgotado | Não consegui falar com o provedor, ou ele demorou demais | nenhuma |
 | resposta fora do formato | A resposta do provedor veio fora do formato esperado | configurações |
 | resposta grande demais | A resposta passou do tamanho permitido e foi descartada | nenhuma |
 
