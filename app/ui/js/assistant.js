@@ -124,7 +124,7 @@
   function msgNode(m) {
     if (m.kind === "ai") return h("div", { class: "as-msg ai" }, answerNodes(m));
     const fix = m.action === "open_settings"
-      ? h("div", { class: "as-row" }, h("button", { class: "btn sm", "data-act": "open-settings", onClick: () => T.actions.openInternal("godri://settings", "ia") }, "Abrir configurações de IA"))
+      ? h("div", { class: "as-row" }, h("button", { class: "btn sm", "data-act": "open-settings", onClick: () => T.actions.openInternal("godri://settings", "modelo-ia") }, "Abrir configurações de IA"))
       : null;
     return h("div", { class: "as-msg " + m.kind, role: m.kind === "err" ? "alert" : null }, m.text, fix);
   }

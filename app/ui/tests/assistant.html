@@ -76,7 +76,7 @@ T_TEST(async () => {
   T.assistant.onAssistant({ req: last().req, status: 'error', message: 'O provedor recusou a chave. <b>x</b>', action: 'open_settings' });
   assert(!$('b', root) && root.textContent.includes('<b>x</b>'), 'error text stays text');
   $('[data-act=open-settings]', root).click();
-  assert(settingsOpened.length === 1 && settingsOpened[0].url === 'godri://settings' && settingsOpened[0].cat === 'ia', 'button opens the AI settings');
+  assert(settingsOpened.length === 1 && settingsOpened[0].url === 'godri://settings' && settingsOpened[0].cat === 'modelo-ia', 'button opens the AI settings');
   $('.as-input').value = 'Outra';
   $('[data-act=send]').click();
   T.assistant.onAssistant({ req: last().req, status: 'error', message: 'Erro.', action: 'something_else' });

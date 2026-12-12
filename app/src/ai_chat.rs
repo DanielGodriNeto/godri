@@ -106,7 +106,7 @@ impl AiError {
             Self::KeyNeedsHttps => ("Há uma chave salva, mas o endereço usa HTTP e a chave iria sem proteção. Use HTTPS ou remova a chave nas configurações.", Some(UserAction::OpenSettings)),
             Self::NotLocal => ("O endereço usa HTTP, que só vale para este computador. Use HTTPS nas configurações.", Some(UserAction::OpenSettings)),
             Self::EmptyRequest => ("O pedido veio vazio. Escreva algo e tente de novo.", None),
-            Self::Network => ("Não consegui falar com o provedor. Confira a conexão e o endereço e tente de novo.", None),
+            Self::Network => ("Não consegui falar com o provedor, ou ele demorou demais. Confira a conexão e o endereço e tente de novo.", None),
             Self::BadResponse => ("A resposta do provedor veio fora do formato esperado. Confira se o endereço e o modelo são desse provedor.", Some(UserAction::OpenSettings)),
             Self::TooBig => ("A resposta passou do tamanho permitido e foi descartada. Peça algo mais curto.", None),
             Self::Status(code) => return status_message(*code),
