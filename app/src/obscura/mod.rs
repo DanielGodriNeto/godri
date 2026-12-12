@@ -79,6 +79,49 @@ pub fn result_json(req: u64, result: &Result<Outcome, StartError>) -> String {
     body.to_string()
 }
 
+/// What the UI shows when the research thread panicked.
+const INTERNAL_ERROR: &str = "A pesquisa parou por um erro interno.";
+
+/// Sends the final `ObscuraDone` of a task exactly once. If the task never reports (the thread
+/// panicked or returned early), `Drop` sends an error instead, so the UI never stays busy.
+pub struct DoneOnDrop<S: Fn(u64, String)> {
+    req: u64,
+    send: S,
+    sent: bool,
+}
+
+impl<S: Fn(u64, String)> DoneOnDrop<S> {
+    pub fn new(req: u64, send: S) -> Self {
+        Self { req, send, sent: false }
+    }
+
+    pub fn finish(&mut self, json: String) {
+        if !self.sent {
+            self.sent = true;
+            (self.send)(self.req, json);
+        }
+    }
+}
+
+impl<S: Fn(u64, String)> Drop for DoneOnDrop<S> {
+    fn drop(&mut self) {
+        let json = error_json(self.req, INTERNAL_ERROR);
+        self.finish(json);
+    }
+}
+
+/// Runs `work` (which returns the result JSON) and reports it through `send`. A panic in `work`
+/// is caught and reported as a friendly error; `send` is called exactly once either way.
+pub fn run_reported(req: u64, send: impl Fn(u64, String), work: impl FnOnce() -> String) {
+    let mut done = DoneOnDrop::new(req, send);
+    let json = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| error_json(req, INTERNAL_ERROR));
+    done.finish(json);
+}
+
+fn error_json(req: u64, message: &str) -> String {
+    json!({"req": req, "status": "error", "message": message}).to_string()
+}
+
 fn stop_message(stop: &Stop) -> &'static str {
     match stop {
         Stop::Steps => "A pesquisa passou do limite de passos sem chegar a uma resposta.",
@@ -106,6 +149,44 @@ fn start_message(error: &StartError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn collect() -> (std::sync::mpsc::Sender<(u64, String)>, std::sync::mpsc::Receiver<(u64, String)>) {
+        std::sync::mpsc::channel()
+    }
+
+    #[test]
+    fn a_panic_in_the_work_still_reports_one_friendly_error() {
+        let (tx, rx) = collect();
+        run_reported(5, |req, json| tx.send((req, json)).unwrap(), || panic!("boom with a secret detail"));
+        let (req, json) = rx.try_recv().expect("ObscuraDone must be sent");
+        assert!(rx.try_recv().is_err(), "exactly one message");
+        let body: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!((req, body["req"].as_u64(), body["status"].as_str()), (5, Some(5), Some("error")));
+        assert_eq!(body["message"], INTERNAL_ERROR);
+        assert!(!json.contains("secret"), "the panic text never reaches the UI");
+    }
+
+    #[test]
+    fn a_normal_result_is_sent_once_and_untouched() {
+        let (tx, rx) = collect();
+        run_reported(6, |req, json| tx.send((req, json)).unwrap(), || "{\"req\":6,\"status\":\"done\"}".to_string());
+        assert_eq!(rx.try_recv().unwrap(), (6, "{\"req\":6,\"status\":\"done\"}".to_string()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_guard_dropped_without_finishing_reports_an_error() {
+        let (tx, rx) = collect();
+        drop(DoneOnDrop::new(7, |req, json| tx.send((req, json)).unwrap()));
+        let (req, json) = rx.try_recv().unwrap();
+        assert_eq!(req, 7);
+        assert!(json.contains("erro interno"));
+        let mut finished = DoneOnDrop::new(8, |req, json| tx.send((req, json)).unwrap());
+        finished.finish("{}".into());
+        drop(finished);
+        assert_eq!(rx.try_recv().unwrap().1, "{}");
+        assert!(rx.try_recv().is_err(), "a finished guard does not report again");
+    }
 
     #[test]
     fn tasks_are_trimmed_and_bounded() {

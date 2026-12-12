@@ -218,11 +218,10 @@ fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>, McpError> {
         if size == 0 {
             return Ok(body);
         }
-        if body.len() + size > MAX_REPLY_BYTES {
-            return Err(McpError::BadReply);
-        }
+        // The helper picks `size`: the sum must not wrap around the limit.
+        let total = body.len().checked_add(size).filter(|n| *n <= MAX_REPLY_BYTES).ok_or(McpError::BadReply)?;
         let start = body.len();
-        body.resize(start + size, 0);
+        body.resize(total, 0);
         reader.read_exact(&mut body[start..]).map_err(|_| McpError::Transport)?;
         read_line(reader)?;
     }
@@ -301,6 +300,19 @@ mod tests {
         let sse = parse_reply_body(b"event: message\ndata: {\"id\":1}\n\n").unwrap();
         assert_eq!(sse["id"], 1);
         assert_eq!(parse_reply_body(b"nonsense").unwrap_err(), McpError::BadReply);
+    }
+
+    #[test]
+    fn chunk_sizes_that_overflow_or_pass_the_limit_are_refused_without_allocating() {
+        let first = "4\r\nabcd\r\n";
+        for size in [usize::MAX, usize::MAX - 3, usize::MAX - 4, MAX_REPLY_BYTES - 3] {
+            let raw = format!("{first}{size:x}\r\n");
+            assert_eq!(read_chunked(&mut BufReader::new(raw.as_bytes())).unwrap_err(), McpError::BadReply, "size {size:x}");
+        }
+        let alone = format!("{:x}\r\n", usize::MAX);
+        assert_eq!(read_chunked(&mut BufReader::new(alone.as_bytes())).unwrap_err(), McpError::BadReply);
+        let two_halves = format!("{:x}\r\n{}\r\n{:x}\r\n", MAX_REPLY_BYTES / 2, "a".repeat(MAX_REPLY_BYTES / 2), MAX_REPLY_BYTES / 2 + 1);
+        assert_eq!(read_chunked(&mut BufReader::new(two_halves.as_bytes())).unwrap_err(), McpError::BadReply);
     }
 
     #[test]
