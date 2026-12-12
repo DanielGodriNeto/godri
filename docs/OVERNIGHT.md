@@ -227,3 +227,10 @@ Em série, por disputarem `tabs.rs`, `settings.js` ou `webview2_ext.rs`: M2, P4.
 - Testes: servidor MCP falso em loopback; o binário real nunca rodou. O app não foi aberto.
 - Riscos: protocolo real do Obscura não exercido; defeito possível na versão fixada; redirecionamento para outro host não aparece no log.
 
+
+### 2026-12-12: fix/issue-5-obscura-port-owner (corrida de porta do auxiliar do Obscura, issue 5)
+- Problema: `free_loopback_port` solta a porta antes de o filho escutar; outro processo local podia ocupá-la e receber o token no primeiro pedido.
+- Correção: `process::listener_pids` lê `GetExtendedTcpTable` (listeners IPv4 de loopback e 0.0.0.0) e `process::verify_owner` espera até o PID do filho ser o único dono da porta, sem enviar nenhum byte. `session::start_helper` chama a verificação antes de `HttpMcp::connect`; outro dono mata o filho (Drop), e `first_verified` repete com porta, token e perfil novos até 3 vezes, depois `StartError::PortTaken` com mensagem própria. A opção `--port 0` não foi usada (binário real ausente); a defesa do dono basta.
+- Revisão independente (contexto limpo, Sonnet, lente de segurança): nenhum achado médio. Risco residual apontado: um processo do mesmo usuário pode fazer bind com SO_REUSEADDR depois da checagem.
+- Testes escritos antes do código: parser da tabela, dono do próprio listener, porta ocupada pelo teste com filho `ping` (recusa e nenhuma conexão recebida), espera e fim se o filho morre, repetição de 3 tentativas. 788 passam no main, 0 falham, 3 ignorados; cada commit de código passou isolado. Varredura de segredos: nada. O app não foi aberto.
+- Riscos: se o Obscura real reexecutar um processo filho que escuta, o PID não bate e a pesquisa recusa (falso positivo); o binário real não foi exercido.
