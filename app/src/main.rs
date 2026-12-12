@@ -48,6 +48,7 @@ mod https_only;
 mod http_get;
 mod hibernate;
 mod instance;
+mod ipc_gate;
 mod library;
 mod list_rules;
 mod memory;
@@ -116,11 +117,12 @@ use model::Model;
 use tabs::Tabs;
 
 /// A message from the UI page. It can carry an API key, so Debug never shows it.
-pub struct UiBody(pub String);
+/// The flag says the page's origin is the embedded UI (`protocol::ui_origin_ok`).
+pub struct UiBody(pub String, pub bool);
 
 impl std::fmt::Debug for UiBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "UiBody(<{} bytes>)", self.0.len())
+        write!(f, "UiBody(<{} bytes>, from_ui: {})", self.0.len(), self.1)
     }
 }
 
@@ -325,7 +327,8 @@ impl Browser {
             .with_url(protocol::INDEX_URL)
             .with_bounds(full_rect(&window))
             .with_ipc_handler(move |req| {
-                let _ = ui_proxy.send_event(UserEvent::Ui(UiBody(req.body().clone())));
+                let from_ui = protocol::ui_origin_ok(req.uri());
+                let _ = ui_proxy.send_event(UserEvent::Ui(UiBody(req.body().clone(), from_ui)));
             })
             .build_as_child(&*window)
             .expect("ui webview");
@@ -817,8 +820,8 @@ impl ApplicationHandler<UserEvent> for App {
                     b.toast(&message);
                 }
             }
-            UserEvent::Ui(UiBody(body)) => {
-                if b.on_ui(&body) {
+            UserEvent::Ui(UiBody(body, from_ui)) => {
+                if ipc_gate::admit(&body, from_ui) && b.on_ui(&body) {
                     b.clear_before_exit();
                     event_loop.exit();
                 }

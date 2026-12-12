@@ -15,7 +15,20 @@ pub const SCHEME: &str = "tandem";
 /// Address of the UI entry page.
 pub const INDEX_URL: &str = "http://tandem.localhost/index.html";
 
-type Table = [(&'static str, &'static [u8])];
+/// Host the UI is served from (`SCHEME` seen through WebView2).
+const UI_HOST: &str = "tandem.localhost";
+
+/// True when an IPC message comes from the embedded UI: scheme `http`, host exactly `tandem.localhost`,
+/// no userinfo, default port. Anything else (another site, `about:blank`, `file:`) is not the UI.
+pub fn ui_origin_ok(uri: &wry::http::Uri) -> bool {
+    let Some(authority) = uri.authority() else { return false };
+    uri.scheme_str() == Some("http")
+        && !authority.as_str().contains('@')
+        && authority.host().eq_ignore_ascii_case(UI_HOST)
+        && matches!(authority.port_u16(), None | Some(80))
+}
+
+type Table =[(&'static str, &'static [u8])];
 
 /// Content type for a file name, by extension.
 pub fn content_type(path: &str) -> &'static str {
@@ -70,6 +83,41 @@ mod tests {
     use super::*;
 
     const FILES: &Table = &[("index.html", b"<html>"), ("css/app.css", b"a{}"), ("secret.txt", b"x")];
+
+    fn origin(text: &str) -> bool {
+        // A text that is not even a valid URI never reaches `ui_origin_ok`: wry hands over a parsed `Uri`.
+        text.parse::<wry::http::Uri>().is_ok_and(|uri| ui_origin_ok(&uri))
+    }
+
+    #[test]
+    fn the_embedded_ui_origin_is_accepted() {
+        assert!(origin(INDEX_URL));
+        assert!(origin("http://tandem.localhost/"));
+        assert!(origin("http://tandem.localhost/css/app.css"));
+        assert!(origin("http://tandem.localhost:80/index.html"));
+        assert!(origin("http://TANDEM.localhost/index.html"));
+    }
+
+    #[test]
+    fn any_other_origin_is_refused() {
+        for uri in [
+            "http://tandem.localhost.evil.com/",
+            "http://evil.tandem.localhost/",
+            "https://tandem.localhost/",
+            "http://user@tandem.localhost/",
+            "http://tandem.localhost@evil.com/",
+            "http://tandem.localhost:8080/",
+            "http://tandem.localhost./",
+            "http://127.0.0.1/",
+            "http://localhost/",
+            "about:blank",
+            "file:///C:/x.html",
+            "tandem://localhost/",
+            "/index.html",
+        ] {
+            assert!(!origin(uri), "{uri} must be refused");
+        }
+    }
 
     #[test]
     fn finds_files_and_defaults_to_index() {
