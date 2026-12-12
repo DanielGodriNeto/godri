@@ -99,6 +99,7 @@ fn start_message(error: &StartError) -> &'static str {
         StartError::Pin(P::Malformed) => "A lista de hashes do Obscura está inválida nesta versão.",
         StartError::System => "Não foi possível preparar o navegador auxiliar.",
         StartError::Helper(_) => "O navegador auxiliar não respondeu.",
+        StartError::PortTaken => "Outro programa ocupou a porta do navegador auxiliar. A pesquisa não rodou e nada foi enviado a ele.",
     }
 }
 

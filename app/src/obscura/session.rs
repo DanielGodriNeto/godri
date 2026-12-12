@@ -2,6 +2,7 @@
 //! loopback only, in a temporary profile), connect, run the read-only agent, and stop the helper.
 //! Everything the helper owns is released when this returns, or when Godri dies (the job object).
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
@@ -10,13 +11,15 @@ use crate::ai_chat::{AiError, ChatRequest};
 
 use super::mcp::{HttpMcp, McpError, Tool};
 use super::pin::{self, Pin, PinError};
-use super::process::{self, Profile};
+use super::process::{self, OwnerError, Profile, Running};
 use super::rate::MIN_GAP;
 use super::research::{self, Deps, Outcome, PageError, Pages};
 use super::audit;
 
 /// How long the helper may take to answer after it starts.
 const START_WAIT: Duration = Duration::from_secs(20);
+/// How many times a start is repeated on a new port when another process took the port.
+const PORT_TRIES: u32 = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
@@ -26,6 +29,8 @@ pub enum StartError {
     System,
     /// The helper did not come up.
     Helper(McpError),
+    /// Another process listens on the helper's port: the token was not sent.
+    PortTaken,
 }
 
 /// The real page loader: navigate, then read the page as markdown.
@@ -65,15 +70,40 @@ pub fn run_task(configured: Option<&str>, stealth: bool, task: &str, ask: &mut d
 
     let base = std::env::temp_dir();
     process::sweep_stale(&base);
-    let profile = Profile::create_in(&base).map_err(|_| StartError::System)?;
-    let port = process::free_loopback_port().map_err(|_| StartError::System)?;
-    let token = process::fresh_token().map_err(|_| StartError::System)?;
-    let launch = process::obscura_launch(verified.exe(), port, stealth, &token, profile.path());
-    let mut running = process::spawn(&launch, profile).map_err(|_| StartError::System)?;
+    let (mut running, port, token) = first_verified(PORT_TRIES, || start_helper(verified.exe(), &base, stealth))?;
     let mcp = HttpMcp::connect(port, &token, START_WAIT, || running.is_alive()).map_err(StartError::Helper)?;
     let outcome = drive(mcp, task, ask);
     drop(running); // kills the helper and deletes the profile before the files are released
     Ok(outcome)
+}
+
+/// Starts the helper on a fresh port and token, and proves that it, and nobody else, owns the
+/// port. The token is only sent to the helper after this returns, so an impostor never sees it.
+/// A helper that lost the port race is killed on the way out.
+fn start_helper(exe: &Path, base: &Path, stealth: bool) -> Result<(Running, u16, String), StartError> {
+    let profile = Profile::create_in(base).map_err(|_| StartError::System)?;
+    let port = process::free_loopback_port().map_err(|_| StartError::System)?;
+    let token = process::fresh_token().map_err(|_| StartError::System)?;
+    let launch = process::obscura_launch(exe, port, stealth, &token, profile.path());
+    let mut running = process::spawn(&launch, profile).map_err(|_| StartError::System)?;
+    let pid = running.id();
+    match process::verify_owner(port, pid, START_WAIT, || running.is_alive()) {
+        Ok(()) => Ok((running, port, token)),
+        Err(OwnerError::PortTaken) => Err(StartError::PortTaken),
+        Err(OwnerError::NotReady) => Err(StartError::Helper(McpError::NotReady)),
+    }
+}
+
+/// Runs `start` up to `tries` times while another process keeps taking the port.
+fn first_verified<T>(tries: u32, mut start: impl FnMut() -> Result<T, StartError>) -> Result<T, StartError> {
+    let mut last = StartError::PortTaken;
+    for _ in 0..tries {
+        match start() {
+            Err(StartError::PortTaken) => last = StartError::PortTaken,
+            other => return other,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]
@@ -113,6 +143,57 @@ mod tests {
         let tools = fake.tools_called();
         assert!(!tools.is_empty());
         assert!(tools.iter().all(|t| t == "browser_navigate" || t == "browser_markdown"), "{tools:?}");
+    }
+
+    #[test]
+    fn a_taken_port_is_retried_on_a_new_port_up_to_three_times() {
+        let mut calls = 0;
+        let ok = first_verified(PORT_TRIES, || {
+            calls += 1;
+            if calls < 3 { Err(StartError::PortTaken) } else { Ok(calls) }
+        });
+        assert_eq!(ok, Ok(3));
+        let mut calls = 0;
+        let refused: Result<(), StartError> = first_verified(PORT_TRIES, || {
+            calls += 1;
+            Err(StartError::PortTaken)
+        });
+        assert_eq!(refused, Err(StartError::PortTaken));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn other_start_errors_are_not_retried() {
+        let mut calls = 0;
+        let out: Result<(), StartError> = first_verified(PORT_TRIES, || {
+            calls += 1;
+            Err(StartError::System)
+        });
+        assert_eq!(out, Err(StartError::System));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn an_impostor_on_the_port_gets_no_connection_and_the_stand_in_helper_is_killed() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = std::env::temp_dir().join(format!("godri-sess-{}", std::process::id()));
+        let profile = Profile::create_in(&base).unwrap();
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let launch = process::Launch {
+            exe: format!("{system}\\System32\\ping.exe").into(),
+            args: ["-n", "60", "127.0.0.1"].map(Into::into).into(),
+            env: vec![("SystemRoot".into(), system)],
+            profile: profile.path().to_path_buf(),
+        };
+        let mut running = process::spawn(&launch, profile).unwrap();
+        let pid = running.id();
+        let verdict = process::verify_owner(port, pid, Duration::from_secs(1), || running.is_alive());
+        assert_eq!(verdict, Err(OwnerError::PortTaken));
+        assert!(listener.accept().is_err(), "the impostor must see no connection, so no token");
+        drop(running);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
