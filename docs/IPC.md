@@ -224,3 +224,7 @@ UI para o núcleo: `ext_list`, `ext_install {text}` (ID ou link da Chrome Web St
 `ext_set {id, enabled}`, `ext_remove {id}`. Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled}])`
 e `onToast`. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
 A opção `passwords` (padrão `true`) liga o salvar/preencher senhas do Chromium nas abas do usuário.
+
+## Origem das mensagens
+
+O canal da UI aceita só mensagens cuja origem (`req.uri()`) é a UI embutida: esquema `http`, host exato `tandem.localhost`, sem userinfo, porta padrão (`protocol::ui_origin_ok`). Negado por padrão: de qualquer outra origem (outra página, `about:blank`, `file:`) nenhum comando passa, nem os de janela nem os de extensões. A lista de exceções (`ipc_gate`) está vazia, porque nenhuma página web precisa deste canal. O `match` de `foreign_origin_may_send` não tem curinga: um comando novo não compila até ser classificado. Cada mensagem recusada soma num contador e vai para o log só como total, nunca com o conteúdo (pode haver chave de API). Não se confia em `Referer`.
