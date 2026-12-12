@@ -1320,23 +1320,7 @@ impl Tabs {
     // ---- session ----
 
     pub fn session(&self) -> Session {
-        let saved: Vec<&Tab> = self.tabs.iter().filter(|t| t.agent.is_none()).collect();
-        let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let active = saved.iter().position(|t| Some(t.id) == active_id).unwrap_or(0);
-        let tabs = saved
-            .into_iter()
-            .map(|t| SessionTab {
-                url: t.url.clone(),
-                title: t.title.clone(),
-                pinned: t.pinned,
-                group: t.group.clone(),
-                group_suggested: t.group_suggested,
-                group_locked: t.group_locked,
-                workspace: t.workspace.clone(),
-            })
-            .collect();
-        let workspaces = self.workspaces.iter().filter(|w| *w != scope::WORKSPACE).cloned().collect();
-        Session { tabs, active, workspaces }
+        session_of(&self.tabs, self.active, &self.workspaces)
     }
 
     /// Recreates saved tabs; all but the active one start hibernated.
@@ -1376,6 +1360,28 @@ impl Tabs {
             tab.group_locked = saved.group_locked;
         }
     }
+}
+
+/// The tabs to save: agent tabs and private tabs never are. `active` is an index into `tabs`; if
+/// that tab is not saved, the first saved tab is the active one.
+fn session_of(tabs: &[Tab], active: usize, workspaces: &[String]) -> Session {
+    let saved: Vec<&Tab> = tabs.iter().filter(|t| t.agent.is_none() && t.persists()).collect();
+    let active_id = tabs.get(active).map(|t| t.id);
+    let active = saved.iter().position(|t| Some(t.id) == active_id).unwrap_or(0);
+    let tabs = saved
+        .into_iter()
+        .map(|t| SessionTab {
+            url: t.url.clone(),
+            title: t.title.clone(),
+            pinned: t.pinned,
+            group: t.group.clone(),
+            group_suggested: t.group_suggested,
+            group_locked: t.group_locked,
+            workspace: t.workspace.clone(),
+        })
+        .collect();
+    let workspaces = workspaces.iter().filter(|w| *w != scope::WORKSPACE).cloned().collect();
+    Session { tabs, active, workspaces }
 }
 
 fn engine_label(tab: &Tab) -> &'static str {

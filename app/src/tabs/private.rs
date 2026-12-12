@@ -97,4 +97,26 @@ pub(super) mod tests {
         assert!(!blank(1, "https://a.test/", true).persists());
         assert!(blank(2, "https://a.test/", false).persists());
     }
+
+    #[test]
+    fn the_session_never_holds_a_private_tab() {
+        let tabs = vec![blank(1, "https://a.test/", false), blank(2, "https://secret.test/", true), blank(3, "https://b.test/", false)];
+        let session = session_of(&tabs, 0, &["Geral".to_string()]);
+        let urls: Vec<&str> = session.tabs.iter().map(|t| t.url.as_str()).collect();
+        assert_eq!(urls, ["https://a.test/", "https://b.test/"]);
+        assert!(!serde_json::to_string(&session).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn the_session_active_tab_follows_the_saved_tab_and_ignores_a_private_front_tab() {
+        let tabs = vec![blank(1, "https://a.test/", false), blank(2, "https://secret.test/", true), blank(3, "https://b.test/", false)];
+        assert_eq!(session_of(&tabs, 2, &[]).active, 1);
+        assert_eq!(session_of(&tabs, 1, &[]).active, 0, "a private front tab leaves the first saved tab active");
+    }
+
+    #[test]
+    fn a_session_of_only_private_tabs_is_empty() {
+        let tabs = vec![blank(1, "https://secret.test/", true)];
+        assert!(session_of(&tabs, 0, &[]).tabs.is_empty());
+    }
 }
