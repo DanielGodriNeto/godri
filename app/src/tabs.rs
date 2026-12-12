@@ -24,6 +24,7 @@ use crate::tab_policy::{self, Remaining};
 use crate::tab_meta::{group_color, initial_title, is_internal};
 
 mod agent;
+mod private;
 
 pub use agent::{AgentInfo, AgentTab};
 
@@ -64,6 +65,9 @@ struct Tab {
     agent: Option<AgentTab>,
     /// The article shown in place of the page (reader view), if on.
     reader: Option<Article>,
+    /// Opened as a private tab: nothing about it may reach the disk or a learning model
+    /// (docs/issues/privacy.md). Every writer asks `persists()`.
+    private: bool,
 }
 
 /// A tab as the assistant sees it before reading.
@@ -381,6 +385,7 @@ impl Tabs {
             last_thumb: None,
             agent: None,
             reader: None,
+            private: false,
         };
         self.next_id += 1;
         self.tabs.push(tab);
