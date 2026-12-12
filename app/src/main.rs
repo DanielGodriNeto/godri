@@ -54,6 +54,7 @@ mod memory;
 mod migrate;
 mod omnibox;
 mod model;
+mod net_guard;
 mod net_proxy;
 mod obscura;
 mod page_menu;
