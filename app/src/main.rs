@@ -8,6 +8,7 @@ mod ai_chat;
 mod ai_http;
 mod ai_provider;
 mod ai_service;
+mod ai_test_host;
 mod assistant;
 mod assistant_model;
 mod blocker;
@@ -158,6 +159,8 @@ pub enum UserEvent {
     TranslatePage(u64, u32, String, String),
     /// A translation ended: request number and the JSON for `onTranslate`.
     TranslateDone(u64, String),
+    /// The AI connection test ended: the JSON for `onAiTest`.
+    AiTestDone(String),
     /// A feed refresh round finished (worker thread).
     FeedsFetched(Vec<feeds::Fetched>),
     /// The feeds a page announces: JSON text from the detection script, and the page URL asked.
@@ -675,6 +678,10 @@ impl Browser {
             self.translate_ask(req, id, &lang, confirm.unwrap_or(false));
             return;
         }
+        if matches!(cmd, UiCommand::AiTest) {
+            self.ai_test();
+            return;
+        }
         if self.feed_command(&cmd) {
             return;
         }
@@ -843,6 +850,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ObscuraDone(req, json) => b.obscura_done(req, &json),
             UserEvent::TranslatePage(req, id, url, json) => b.translate_page(req, id, &url, &json),
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
+            UserEvent::AiTestDone(json) => b.ai_test_done(&json),
             UserEvent::FeedsFetched(results) => b.feeds_fetched(results),
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),

@@ -54,7 +54,7 @@ Comandos `ai_provider_set`, `ai_provider_clear`, `ai_key_set`, `ai_key_clear` (v
 - [x] Configuração inválida ou ausente volta para o padrão (IA desligada), nunca meio aplicada.
 
 ## Limites conhecidos
-- A UI de Configurações para escolher o provedor ainda não existe (só IPC e estado); a frente do painel assistente a consome.
+- A tela fica em Configurações > Modelo de IA (`ai-settings.js`). Provedor remoto mostra o aviso de que o texto das páginas sai do computador. O endereço aparece em destaque, com aviso se o nome tiver caracteres fora de ASCII (punycode). A tela mostra só "••••1234"; a chave nunca volta para a UI.
 - Uma UI comprometida pode apontar `base_url` para um servidor HTTPS do atacante e enviar o prompt para lá. A chave só sai se o usuário a salvou para aquele provedor. O token de DevTools (`GODRI_DEVTOOLS_PORT`) dá acesso à UI: nunca ligar no uso normal.
 - A chave fica num `String` normal durante a chamada (não é zerada na memória).
-- Sem teste de conexão pela UI ainda.
+- O botão "Testar conexão" (`ai_test`, resposta `onAiTest`) envia um pedido mínimo (8 tokens) com limite de 15 s por fase, uma chamada por vez, e mostra só frases fixas.

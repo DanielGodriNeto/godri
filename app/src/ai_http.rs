@@ -16,7 +16,8 @@ use windows::Win32::Networking::WinHttp::{
 
 use crate::ai_provider::{pick_loopback, Endpoint};
 
-const TIMEOUT_MS: i32 = 120_000;
+/// Wait for each WinHTTP phase (resolve, connect, send, receive) in a normal model call.
+pub const TIMEOUT_MS: i32 = 120_000;
 const CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +90,8 @@ fn connect_host(endpoint: &Endpoint) -> Result<String, HttpError> {
 }
 
 /// `POST endpoint + path` with `headers` (name, value) and `body`; the answer's status and body.
-pub fn post(endpoint: &Endpoint, path: &str, headers: &[(String, String)], body: &[u8], max_response: usize) -> Result<Response, HttpError> {
+/// `timeout_ms` bounds each WinHTTP phase.
+pub fn post(endpoint: &Endpoint, path: &str, headers: &[(String, String)], body: &[u8], max_response: usize, timeout_ms: i32) -> Result<Response, HttpError> {
     let host = connect_host(endpoint)?;
     let header_text: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     let wide: Vec<u16> = header_text.encode_utf16().collect();
@@ -98,7 +100,7 @@ pub fn post(endpoint: &Endpoint, path: &str, headers: &[(String, String)], body:
     // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle`, every pointer outlives its call.
     let request = unsafe {
         let session = Handle::open(WinHttpOpen(&HSTRING::from("Godri"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
-        let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
+        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
         let connection = Handle::open(WinHttpConnect(session.0, &HSTRING::from(host.as_str()), endpoint.port, 0))?;
         let request = Handle::open(WinHttpOpenRequest(connection.0, &HSTRING::from("POST"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS).to_ne_bytes();
@@ -158,7 +160,7 @@ mod tests {
         });
         let endpoint = Endpoint { https: false, host: "127.0.0.1".into(), port: origin_port, base_path: String::new() };
         let headers = [("X-Test-Key".to_string(), "sk-redirect-test".to_string())];
-        let response = post(&endpoint, "/v1/x", &headers, b"{}", 1024).unwrap();
+        let response = post(&endpoint, "/v1/x", &headers, b"{}", 1024, TIMEOUT_MS).unwrap();
         assert_eq!(response.status, 302);
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(target.accept().is_err(), "the redirect target must never be contacted");

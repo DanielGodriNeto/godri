@@ -34,6 +34,7 @@
       onAssistant: (res) => T.assistant.onAssistant(res),
       onObscura: (res) => T.obscura.onObscura(res),
       onTranslate: (res) => T.translate.onTranslate(res),
+      onAiTest: (res) => T.aiSettings.onAiTest(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
       onFeedCandidates: (d) => T.feeds.onCandidates(d),
       onCapture: (url, mode) => T.capture.onCapture(url, mode),

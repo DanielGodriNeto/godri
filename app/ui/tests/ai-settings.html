@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:900px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// The "IA" settings section: provider, address, model and API key. Checks validation before anything is sent,
+// that the key never stays anywhere after saving, the connection test and that every text stays text.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const SECRET = 'sk-live-ABCDEFGH-12345678-WXYZ1234';
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const src = await (await fetch('../js/ai-settings.js')).text();
+  assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|localStorage|sessionStorage/.test(src), 'ai-settings.js never builds HTML from strings and never touches storage');
+
+  const sent = [];
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sent.push(Object.assign({ cmd }, fields)); return realSend(cmd, fields); };
+  const aiSent = () => sent.filter((m) => /^ai_/.test(m.cmd));
+
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  assert(T.settingsPage.categories().some((c) => c.id === 'modelo-ia'), 'the AI model category is listed');
+  T.settingsPage.goto('modelo-ia');
+  await wait(300);
+  const main = () => d.querySelector('.set-main');
+  const q = (s) => main().querySelector(s);
+  const change = (el) => el.dispatchEvent(new w.Event('change', { bubbles: true }));
+  const input = (el, v) => { el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); change(el); };
+  const sel = q('select[aria-label="Provedor"]'), url = q('input[aria-label="Endereço do provedor"]'), model = q('input[aria-label="Modelo"]'), key = q('input[aria-label="Chave de API"]');
+  assert(sel && url && model && key, 'all four controls exist');
+  assert(key.type === 'password' && key.autocomplete !== 'on', 'the key field is a password field');
+  assert(sel.value === '', 'the default is no provider (AI off)');
+  assert(!q('.ai-remote-note'), 'no remote notice while AI is off');
+
+  /* nothing is sent when the form is wrong */
+  sel.value = 'openai'; change(sel);
+  assert(q('.ai-remote-note') && q('.ai-remote-note').textContent.includes('sai deste computador'), 'a remote provider warns that text leaves the computer');
+  input(model, 'gpt-x');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0 && /chave/i.test(q('.ai-msg').textContent), 'an empty key for a remote provider is refused without sending');
+  input(key, 'bad key with spaces');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0 && q('.ai-msg').textContent.length > 0, 'a key with spaces is refused');
+  input(key, SECRET);
+  input(url, 'http://api.example.com');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0 && /https/i.test(q('.ai-msg').textContent), 'http for a remote host is refused');
+  input(url, 'https://user:pw@api.example.com');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0, 'a url with a user name is refused');
+  input(url, 'https://api.example.com/v1?x=1');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0, 'a url with a query is refused');
+  input(url, 'https://api.example.com');
+  input(model, 'bad model');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0 && /modelo/i.test(q('.ai-msg').textContent), 'a model name with a space is refused');
+  input(model, '');
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0, 'an empty model is refused');
+
+  /* look-alike hosts are shown in punycode */
+  input(url, 'https://api.exämple.com');
+  assert(q('.ai-host').textContent.includes('xn--'), 'the host is shown in punycode: ' + q('.ai-host').textContent);
+  assert(q('.ai-host-warn'), 'a warning appears for a non-ASCII name');
+  input(url, 'https://api.example.com');
+  assert(q('.ai-host').textContent.includes('api.example.com') && !q('.ai-host-warn'), 'a plain name has no warning');
+
+  /* a good save sends the provider without the key, then the key once, and wipes the field */
+  input(model, 'gpt-x');
+  key.value = SECRET;
+  q('[data-act=ai-save]').click();
+  await wait(200);
+  const msgs = aiSent();
+  assert(msgs.length === 2 && msgs[0].cmd === 'ai_provider_set' && msgs[1].cmd === 'ai_key_set', 'provider then key: ' + msgs.map((m) => m.cmd));
+  assert(!JSON.stringify(msgs[0]).includes(SECRET) && msgs[0].kind === 'openai' && msgs[0].model === 'gpt-x' && msgs[0].base_url === 'https://api.example.com', 'ai_provider_set carries no key');
+  assert(msgs[1].key === SECRET && msgs[1].kind === 'openai', 'ai_key_set carries the key once');
+  assert(key.value === '', 'the key field is empty right after sending');
+  const everywhere = () => [main().innerHTML, JSON.stringify(T.store.get()), JSON.stringify(T.store.settings()), JSON.stringify(Object.assign({}, w.localStorage)), JSON.stringify(Object.assign({}, w.sessionStorage)), d.body.innerHTML].join('|');
+  assert(!everywhere().includes(SECRET) && !everywhere().includes('ABCDEFGH'), 'the key is nowhere: not in the DOM, the state, the settings or the storage');
+  assert(main().textContent.includes('••••1234'), 'only the mask is shown: ' + main().textContent.slice(0, 200));
+  assert(key.placeholder.includes('••••1234') || main().textContent.includes('••••1234'), 'the saved key is told by its mask');
+  assert(key.value === '', 'the field is never filled with the saved key');
+
+  /* saving again with the key field empty keeps the saved key and sends no key */
+  sent.length = 0;
+  input(model, 'gpt-y');
+  q('[data-act=ai-save]').click();
+  await wait(100);
+  assert(aiSent().length === 1 && aiSent()[0].cmd === 'ai_provider_set', 'with a saved key, an empty field sends only the provider');
+
+  /* connection test */
+  sent.length = 0;
+  input(model, 'gpt-z');
+  q('[data-act=ai-test]').click();
+  assert(aiSent().length === 0 && /salve/i.test(q('.ai-msg').textContent), 'testing with unsaved changes asks to save first');
+  input(model, 'gpt-y');
+  q('[data-act=ai-test]').click();
+  assert(aiSent().length === 1 && aiSent()[0].cmd === 'ai_test', 'ai_test is sent');
+  assert(q('[data-act=ai-test]').disabled && /testando/i.test(q('.ai-msg').textContent), 'the button is off while testing');
+  w.godri.onAiTest({ status: 'error', message: 'O provedor recusou a chave. <img src=x onerror="window.pwned=1"> Confira.', action: 'open_settings' });
+  assert(!q('.ai-msg img') && q('.ai-msg').textContent.includes('recusou a chave') && q('.ai-msg').textContent.includes('<img'), 'the error is plain text');
+  assert(w.pwned === undefined, 'no handler ran');
+  assert(!q('[data-act=ai-test]').disabled, 'the button is back');
+  q('[data-act=ai-test]').click();
+  w.godri.onAiTest({ status: 'ok', message: 'Conexão funcionando: o modelo respondeu.' });
+  assert(q('.ai-msg').textContent.includes('funcionando') && q('.ai-msg').dataset.state === 'ok', 'success is shown');
+  w.godri.onAiTest({ status: 'ok', message: 'late' });
+  assert(!q('.ai-msg').textContent.includes('late'), 'a result nobody waits for is ignored');
+
+  /* removing the key */
+  sent.length = 0;
+  q('[data-act=ai-remove-key]').click();
+  assert(aiSent().length === 1 && aiSent()[0].cmd === 'ai_key_clear' && aiSent()[0].kind === 'openai', 'ai_key_clear is sent for the provider');
+  await wait(100);
+  assert(!main().textContent.includes('••••1234'), 'the mask is gone');
+  assert(q('[data-act=ai-remove-key]').disabled, 'nothing left to remove');
+
+  /* local providers need no key and allow http on this computer only */
+  sel.value = 'ollama'; change(sel);
+  assert(!q('.ai-remote-note') && key.disabled, 'a local provider has no key and no remote notice');
+  input(url, 'http://localhost:11434');
+  input(model, 'llama3');
+  sent.length = 0;
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 1 && aiSent()[0].cmd === 'ai_provider_set', 'a local provider saves without a key');
+  input(url, 'http://203.0.113.9:11434');
+  sent.length = 0;
+  q('[data-act=ai-save]').click();
+  assert(aiSent().length === 0, 'a local provider refuses a remote address');
+
+  /* turning AI off */
+  q('[data-act=ai-off]').click();
+  assert(aiSent().some((m) => m.cmd === 'ai_provider_clear'), 'AI can be turned off');
+
+  /* text from the core stays text */
+  w.godri.onState(Object.assign({}, T.store.get(), { ai: { configured: true, ready: true, kind: 'ollama', baseUrl: 'http://localhost:11434', model: '<img src=x onerror="window.pwned=2">', needsKey: false, keyHints: { openai: '<b>••••9</b>' } } }));
+  T.settingsPage.render(true);
+  await wait(200);
+  assert(!main().querySelector('img') && !main().querySelector('b b') && w.pwned === undefined, 'state text never becomes elements');
+});
+</script>
+</body></html>
