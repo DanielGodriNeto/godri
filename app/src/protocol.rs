@@ -119,6 +119,17 @@ mod tests {
         }
     }
 
+    /// Without an icon link, WebView2 asks the UI origin for `/favicon.ico`, gets a 404 and logs a
+    /// console error on every load. The embedded UI has no such file, so the page must declare one.
+    #[test]
+    fn the_ui_page_declares_an_icon_so_no_favicon_request_is_made() {
+        let index = UI_FILES.iter().find(|(name, _)| *name == "index.html").expect("index.html is embedded").1;
+        let index = std::str::from_utf8(index).expect("index.html is utf-8");
+        let head = &index[..index.find("</head>").expect("index.html has a head")];
+        assert!(head.contains("rel=\"icon\""), "index.html needs <link rel=\"icon\"> in its head");
+        assert!(lookup(UI_FILES, "/favicon.ico").is_none(), "no favicon.ico is embedded, so the link must not point at one");
+    }
+
     #[test]
     fn finds_files_and_defaults_to_index() {
         assert_eq!(lookup(FILES, "/index.html"), Some(&b"<html>"[..]));
