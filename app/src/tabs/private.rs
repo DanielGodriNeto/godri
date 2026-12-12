@@ -171,4 +171,35 @@ pub(super) mod tests {
         assert_eq!(layout_urls(&tabs, &[3, 2, 1]), ["https://b.test/", "https://a.test/"]);
         assert!(!may_remember_site(&tabs[1]) && may_remember_site(&tabs[0]));
     }
+
+    #[test]
+    fn a_private_tab_runs_on_chromium_with_the_private_role_and_carries_no_cookies() {
+        let (private, normal) = (blank(1, "https://secret.test/", true), blank(2, "https://a.test/", false));
+        assert_eq!(engine_for(&private, EngineKind::Servo), EngineKind::Chromium);
+        assert_eq!(engine_for(&normal, EngineKind::Servo), EngineKind::Servo);
+        assert_eq!(role_of(&private), ViewRole::Private);
+        assert_eq!(role_of(&normal), ViewRole::Tab);
+        let cookies = vec!["sid=1".to_string()];
+        assert!(carried_cookies(&private, &cookies).is_empty());
+        assert_eq!(carried_cookies(&normal, &cookies).len(), 1);
+    }
+
+    #[test]
+    fn an_agent_tab_keeps_the_agent_role_even_if_flagged_private() {
+        let mut tab = blank(1, "https://a.test/", true);
+        tab.agent = Some(AgentTab::default());
+        assert_eq!(role_of(&tab), ViewRole::Agent);
+    }
+
+    #[test]
+    fn a_tab_opened_from_a_private_tab_is_private() {
+        assert!(child_is_private(&blank(1, "https://a.test/", true)));
+        assert!(!child_is_private(&blank(2, "https://a.test/", false)));
+    }
+
+    #[test]
+    fn the_engine_choice_of_a_private_tab_is_not_remembered() {
+        assert!(!remembers_engine_choice(blank(1, "https://a.test/", true).persists()));
+        assert!(remembers_engine_choice(blank(2, "https://a.test/", false).persists()));
+    }
 }

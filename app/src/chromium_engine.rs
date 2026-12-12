@@ -123,7 +123,7 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
         if role == ViewRole::Agent {
             return crate::agent::rules::allows_navigation(&next);
         }
-        if role != ViewRole::Tab || !https_only.get() {
+        if !role.is_user_tab() || !https_only.get() {
             return true;
         }
         match upgrader.borrow_mut().decide(&next) {
@@ -143,7 +143,7 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
 /// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
 /// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
 fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>) {
-    if role != ViewRole::Tab {
+    if !role.is_user_tab() {
         return;
     }
     // Weak: WebView2 owns this handler, so a strong reference would make the view live forever.
@@ -218,7 +218,7 @@ impl ChromiumEngine {
         let guard_proxy = proxy.clone();
         let upgrade_proxy = proxy.clone();
         let view_id = crate::gesture::new_view_id();
-        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(wry::WebViewBuilder::new())), downloads, proxy, for_agent, window_hwnd(window));
+        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(wry::WebViewBuilder::new().with_incognito(role.in_private_profile()))), downloads, proxy, for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy);
@@ -248,6 +248,7 @@ impl ChromiumEngine {
         });
         let asker = match role {
             ViewRole::Tab => crate::permissions::Asker::Tab,
+            ViewRole::Private => crate::permissions::Asker::Private,
             ViewRole::Panel => crate::permissions::Asker::Panel,
             ViewRole::Agent => crate::permissions::Asker::Agent,
         };
@@ -271,7 +272,7 @@ impl ChromiumEngine {
             let _ = key_proxy.send_event(UserEvent::Key(press));
             true
         });
-        if role == ViewRole::Tab {
+        if role.is_user_tab() {
             let menu_proxy = guard_proxy.clone();
             crate::webview2_ext::on_context_menu(&view, move |placement, goal| {
                 let _ = menu_proxy.send_event(UserEvent::PageMenuOpen(view_id, placement, goal));

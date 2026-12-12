@@ -260,10 +260,12 @@ impl Tabs {
         let Some(source) = self.tabs.iter().position(owner) else { return false };
         let Some(url) = page_menu::goal_url(goal, settings.search_engine()) else { return false };
         let (workspace, pinned, source_id) = (self.tabs[source].workspace.clone(), self.tabs[source].pinned, self.tabs[source].id);
+        let private = child_is_private(&self.tabs[source]);
         let stack = (placement == Placement::Stack).then(|| self.tabs[source].group.clone().unwrap_or_else(|| page_menu::stack_name(&self.tabs[source].url)));
         let active_id = self.tabs.get(self.active).map(|t| t.id);
         self.push_tab(url.clone(), initial_title(&url), workspace, false);
-        let new_id = self.tabs.pop().map(|tab| {
+        let new_id = self.tabs.pop().map(|mut tab| {
+            tab.private = private;
             let id = tab.id;
             self.tabs.insert(page_menu::insert_at(source, pinned, self.tabs.len()), tab);
             id
@@ -469,7 +471,9 @@ impl Tabs {
     /// False when the view could not be created; the tab then keeps what it had.
     fn spawn_engine(&mut self, index: usize, kind: EngineKind, cookies: &[String]) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
-        let Ok(engine) = self.factory.create(kind, &tab.url, cookies, if tab.agent.is_some() { ViewRole::Agent } else { ViewRole::Tab }) else { return false };
+        let kind = engine_for(tab, kind);
+        let cookies = carried_cookies(tab, cookies);
+        let Ok(engine) = self.factory.create(kind, &tab.url, cookies, role_of(tab)) else { return false };
         if !tab.zoom_known && tab.agent.is_none() {
             tab.zoom = self.factory.sites.borrow().zoom_for_url(&tab.url);
             tab.zoom_known = true;
@@ -833,7 +837,7 @@ impl Tabs {
 
     /// Manual swap of the active tab; the choice is remembered for the site.
     pub fn swap_engine(&mut self) {
-        let current = self.tabs.get(self.active).filter(|t| t.agent.is_none()).and_then(|t| t.engine.as_ref());
+        let current = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
         let Some(kind) = current.map(|e| e.kind().other()) else { return };
         self.rebuild_on(self.active, kind);
     }
@@ -855,9 +859,10 @@ impl Tabs {
         let Some(tab) = self.tabs.get(index) else { return };
         let Some(engine) = &tab.engine else { return };
         let url = tab.url.clone();
-        let cookies = crate::cookie_transfer::scoped_for(&url, &engine.cookies(&url));
+        let persists = tab.persists();
+        let cookies = if persists { crate::cookie_transfer::scoped_for(&url, &engine.cookies(&url)) } else { Vec::new() };
         self.spawn_engine(index, kind, &cookies);
-        if self.rules.remember(&url, kind) {
+        if remembers_engine_choice(persists) && self.rules.remember(&url, kind) {
             rules::save(&self.rules);
         }
         self.sync_views();
@@ -1072,6 +1077,11 @@ impl Tabs {
             engine.set_zoom(tab.zoom);
         }
         may_remember_site(tab).then(|| (tab.url.clone(), tab.zoom))
+    }
+
+    /// False when the active tab is private: nothing chosen in it may be kept.
+    pub fn active_persists(&self) -> bool {
+        self.tabs.get(self.active).is_none_or(Tab::persists)
     }
 
     /// Address of the active tab.
@@ -1381,6 +1391,38 @@ fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
 /// that is not private.
 fn teaches_grouping(tab: &Tab) -> bool {
     tab.persists() && !is_internal(&tab.url)
+}
+
+/// The engine a tab really runs on: a private tab is always Chromium (InPrivate), because
+/// Servo shares its in-memory cookies between tabs.
+fn engine_for(tab: &Tab, picked: EngineKind) -> EngineKind {
+    if tab.persists() { picked } else { EngineKind::Chromium }
+}
+
+/// The view role of a tab's engine.
+fn role_of(tab: &Tab) -> ViewRole {
+    if tab.agent.is_some() {
+        ViewRole::Agent
+    } else if tab.persists() {
+        ViewRole::Tab
+    } else {
+        ViewRole::Private
+    }
+}
+
+/// Cookies carried into a new engine: none for a private tab, in either direction.
+fn carried_cookies<'a>(tab: &Tab, cookies: &'a [String]) -> &'a [String] {
+    if tab.persists() { cookies } else { &[] }
+}
+
+/// A new tab opened from `parent` (popup, link in a new tab, page menu) keeps its privacy.
+fn child_is_private(parent: &Tab) -> bool {
+    parent.private
+}
+
+/// True when moving a tab to another engine may be remembered as the site's engine.
+fn remembers_engine_choice(persists: bool) -> bool {
+    persists
 }
 
 /// True when a choice made in this tab (its page zoom) may be kept for its site: a user's tab

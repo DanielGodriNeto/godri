@@ -248,7 +248,12 @@ impl<T> Default for Pending<T> {
 
 impl<T> Pending<T> {
     pub fn add(&mut self, origin: &str, kind: Kind, handle: T, now: Instant) -> Prompt {
-        let prompt = Prompt { id: self.next, origin: origin.to_string(), kind, can_remember: true };
+        self.add_with(origin, kind, handle, now, true)
+    }
+
+    /// Like `add`; `can_remember` false offers no "remember" and never stores the answer.
+    pub fn add_with(&mut self, origin: &str, kind: Kind, handle: T, now: Instant, can_remember: bool) -> Prompt {
+        let prompt = Prompt { id: self.next, origin: origin.to_string(), kind, can_remember };
         self.next += 1;
         self.items.push((prompt.clone(), handle, now));
         prompt
@@ -305,6 +310,9 @@ pub enum Asker {
     Panel,
     /// An AI-agent tab: always refused, whatever is remembered.
     Agent,
+    /// A private tab: asks every time, ignores what the normal profile remembered and
+    /// remembers nothing.
+    Private,
 }
 
 /// What `Hub::request` decided.
@@ -347,6 +355,9 @@ impl<T> Hub<T> {
         if who == Asker::Agent {
             return Outcome::Now(Decision::Block, handle);
         }
+        if who == Asker::Private {
+            return self.request_private(view_id, requesting_url, kind, handle, now);
+        }
         match self.store.decide(requesting_url, kind) {
             Verdict::Allow => Outcome::Now(Decision::Allow, handle),
             Verdict::Block | Verdict::Refuse => Outcome::Now(Decision::Block, handle),
@@ -356,6 +367,14 @@ impl<T> Hub<T> {
                 Outcome::Asked(self.pending.add(&origin, kind, (view_id, handle), now))
             }
         }
+    }
+
+    fn request_private(&mut self, view_id: u64, requesting_url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
+        if self.store.decide(requesting_url, kind) == Verdict::Refuse {
+            return Outcome::Now(Decision::Block, handle);
+        }
+        let origin = origin_key(requesting_url).unwrap_or_default();
+        Outcome::Asked(self.pending.add_with(&origin, kind, (view_id, handle), now, false))
     }
 
     /// The user answered prompt `id`. `None` for an unknown or already answered prompt.
@@ -665,5 +684,35 @@ mod tests {
         assert!(load_from(&file).is_empty());
         assert!(!hub.revoke_all());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_private_tab_asks_even_where_the_profile_allows_and_remembers_nothing() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let first = hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, 0, now);
+        let Outcome::Asked(prompt) = first else { panic!("a normal tab asks") };
+        hub.answer(prompt.id, Answer { allow: true, remember: true });
+        assert!(matches!(hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, 0, now), Outcome::Now(Decision::Allow, _)));
+        let Outcome::Asked(private) = hub.request(Asker::Private, 2, "https://a.com/", Kind::Camera, 0, now) else { panic!("a private tab asks") };
+        assert!(!private.can_remember);
+        let before = hub.entries().len();
+        hub.answer(private.id, Answer { allow: true, remember: true });
+        assert_eq!(hub.entries().len(), before, "nothing new was stored");
+    }
+
+    #[test]
+    fn a_private_tab_never_stores_a_decision() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let Outcome::Asked(prompt) = hub.request(Asker::Private, 2, "https://b.com/", Kind::Geolocation, 0, Instant::now()) else { panic!() };
+        assert!(matches!(hub.answer(prompt.id, Answer { allow: true, remember: true }), Some((Decision::Allow, _))));
+        assert!(hub.entries().is_empty());
+        assert!(matches!(hub.request(Asker::Tab, 1, "https://b.com/", Kind::Geolocation, 0, Instant::now()), Outcome::Asked(_)));
+    }
+
+    #[test]
+    fn a_private_tab_is_still_refused_for_origins_nobody_may_ask_for() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        assert!(matches!(hub.request(Asker::Private, 2, "file:///c:/a.html", Kind::Camera, 0, Instant::now()), Outcome::Now(Decision::Block, _)));
     }
 }
