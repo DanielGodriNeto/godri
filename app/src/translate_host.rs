@@ -58,7 +58,7 @@ impl Browser {
             let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), system, user);
             let json = match translate::translate(&page, language, &nonce, ask) {
                 Ok(done) => translate::done_json(req, &done, &lang, &url),
-                Err(error) => assistant::error_json(req, &error.to_string()),
+                Err(error) => assistant::model_error_json(req, &error),
             };
             let _ = proxy.send_event(UserEvent::TranslateDone(req, json));
         });

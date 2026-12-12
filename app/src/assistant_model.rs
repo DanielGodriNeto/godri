@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::ai_chat::{self, AiError, ChatRequest, Message, Role};
+use crate::ai_chat::{self, AiError, ChatRequest, Message, Role, UserMessage};
 use crate::ai_provider::ProviderConfig;
 
 /// Longest answer asked from the model.
@@ -18,15 +18,22 @@ pub enum ModelError {
     /// No model is configured.
     NotConfigured,
     /// The provider answered with an error or not at all.
-    Failed(String),
+    Provider(AiError),
+}
+
+impl ModelError {
+    /// The sentence and action the UI shows for this error.
+    pub fn user_message(&self) -> UserMessage {
+        match self {
+            Self::NotConfigured => AiError::NoProvider.user_message(),
+            Self::Provider(error) => error.user_message(),
+        }
+    }
 }
 
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotConfigured => f.write_str("Nenhum modelo de IA está configurado."),
-            Self::Failed(why) => write!(f, "O modelo não respondeu: {why}"),
-        }
+        f.write_str(self.user_message().text)
     }
 }
 
@@ -49,7 +56,7 @@ fn ask_with(
     };
     send(config, &request).map_err(|e| match e {
         AiError::NoProvider => ModelError::NotConfigured,
-        other => ModelError::Failed(format!("{other:?}")),
+        other => ModelError::Provider(other),
     })
 }
 
@@ -73,6 +80,7 @@ mod tests {
         assert_eq!(out, Err(ModelError::NotConfigured));
         assert!(!*sent.borrow());
         assert!(ModelError::NotConfigured.to_string().contains("configurado"));
+        assert_eq!(ModelError::NotConfigured.user_message().action, Some(crate::ai_chat::UserAction::OpenSettings));
     }
 
     #[test]
@@ -97,6 +105,9 @@ mod tests {
         let cfg = config();
         assert_eq!(ask_with(Some(&cfg), "s", "u", |_, _| Err(AiError::NoProvider)), Err(ModelError::NotConfigured));
         let failed = ask_with(Some(&cfg), "s", "u", |_, _| Err(AiError::Status(401))).unwrap_err();
-        assert!(matches!(&failed, ModelError::Failed(why) if why.contains("401")));
+        assert_eq!(failed, ModelError::Provider(AiError::Status(401)));
+        let shown = failed.to_string();
+        assert!(shown.contains("chave") && !shown.contains("401") && !shown.contains("Status"), "{shown}");
+        assert_eq!(failed.user_message().action, Some(crate::ai_chat::UserAction::OpenSettings));
     }
 }

@@ -492,7 +492,7 @@ impl Browser {
             let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), system, user);
             let json = match assistant::answer(ready.mode, &ready.question, &ready.pages, &nonce, ask) {
                 Ok(answer) => assistant::done_json(ready.req, &answer, &ready.skipped),
-                Err(error) => assistant::error_json(ready.req, &error.to_string()),
+                Err(error) => assistant::model_error_json(ready.req, &error),
             };
             let _ = proxy.send_event(UserEvent::AssistantAnswer(ready.req, json));
         });
