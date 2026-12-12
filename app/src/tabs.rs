@@ -1085,7 +1085,7 @@ impl Tabs {
 
     fn unload(&mut self, index: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
-        if tab.engine.is_none() {
+        if tab.engine.is_none() || !tab.persists() {
             return false;
         }
         tab.engine = None;
@@ -1098,16 +1098,7 @@ impl Tabs {
         self.tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| Candidate {
-                id: t.id,
-                active: i == self.active,
-                pinned: t.pinned || t.agent.is_some() || self.tile.contains(t.id),
-                live_web: t.engine.is_some(),
-                last_active: t.last_active,
-                audible: t.engine.as_ref().is_some_and(|e| e.audible()),
-                dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
-                reuse: self.reuse.probability(&t.url),
-            })
+            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), self.reuse.probability(&t.url)))
             .collect()
     }
 
@@ -1356,6 +1347,21 @@ impl Tabs {
             tab.group_suggested = saved.group_suggested;
             tab.group_locked = saved.group_locked;
         }
+    }
+}
+
+/// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to
+/// come back from a normal profile (and its address would sit in a hibernated tab).
+fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
+    Candidate {
+        id: t.id,
+        active,
+        pinned: t.pinned || t.agent.is_some() || tiled || !t.persists(),
+        live_web: t.engine.is_some(),
+        last_active: t.last_active,
+        audible: t.engine.as_ref().is_some_and(|e| e.audible()),
+        dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
+        reuse,
     }
 }
 

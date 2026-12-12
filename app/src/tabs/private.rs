@@ -154,4 +154,14 @@ pub(super) mod tests {
         agent.agent = Some(AgentTab::default());
         assert!(!may_thumbnail(&agent));
     }
+
+    #[test]
+    fn a_private_tab_is_never_picked_for_hibernation() {
+        let mut private = blank(1, "https://secret.test/", true);
+        private.engine = Some(Box::new(Fake { url: "https://secret.test/", title: "S" }));
+        assert!(!candidate_of(&private, false, false, 500).unloadable());
+        let mut normal = blank(2, "https://a.test/", false);
+        normal.engine = Some(Box::new(Fake { url: "https://a.test/", title: "A" }));
+        assert!(candidate_of(&normal, false, false, 500).unloadable());
+    }
 }
