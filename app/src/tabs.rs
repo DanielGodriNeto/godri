@@ -219,10 +219,22 @@ impl Tabs {
 
     /// Opens `text` (URL or search) in a new active tab of the current workspace.
     pub fn open(&mut self, text: &str, settings: &Settings) {
+        self.open_as(text, settings, false);
+    }
+
+    /// Like `open`, but the tab is private: it saves nothing and teaches nothing (`Tab::persists`).
+    pub fn open_private(&mut self, text: &str, settings: &Settings) {
+        self.open_as(text, settings, true);
+    }
+
+    fn open_as(&mut self, text: &str, settings: &Settings, private: bool) {
         let url = to_url(text, settings.search_engine());
         let workspace = self.active_workspace();
         let beside = self.tabs.get(self.active).map(|t| (self.active, t.pinned));
         self.push_tab(url.clone(), initial_title(&url), workspace, false);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.private = private;
+        }
         let at = tab_policy::insert_index(settings.new_tab_at(), beside, self.tabs.len() - 1);
         if let Some(tab) = self.tabs.pop() {
             self.tabs.insert(at, tab);
@@ -947,8 +959,7 @@ impl Tabs {
         let tab = self.tabs.iter().find(|t| t.id == id)?;
         let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
         let chromium = tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium);
-        // No private windows exist yet; when they do, this is where the flag is read.
-        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: false, readable: web && chromium })
+        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable: web && chromium })
     }
 
     /// Asks tab `id` for its text for the assistant. The answer reaches the event loop later as
@@ -1268,6 +1279,7 @@ impl Tabs {
                 workspace: t.workspace.clone(),
                 zoom: t.zoom,
                 agent: t.agent.is_some(),
+                private: t.private,
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
                 hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),

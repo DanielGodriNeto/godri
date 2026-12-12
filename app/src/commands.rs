@@ -19,6 +19,7 @@ pub enum UiCommand {
     Layout { x: f64, y: f64, width: f64, height: f64 },
     Navigate { text: String },
     NewTab { url: Option<String> },
+    NewPrivateTab { url: Option<String> },
     Select { id: u32 },
     Close { id: u32 },
     ReopenClosed,
@@ -248,6 +249,7 @@ impl Model {
                 self.page_command(cmd);
             }
             C::NewTab { .. }
+            | C::NewPrivateTab { .. }
             | C::Select { .. }
             | C::Close { .. }
             | C::ReopenClosed
@@ -513,6 +515,7 @@ impl Model {
         let settings = &self.settings;
         match cmd {
             C::NewTab { url } => self.tabs.open(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
+            C::NewPrivateTab { url } => self.tabs.open_private(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
             C::Select { id } => self.tabs.select(id, settings),
             C::Close { id } => self.tabs.close(id, settings),
             C::ReopenClosed => self.tabs.reopen_closed(settings),
@@ -710,6 +713,7 @@ mod tests {
             Some(UiCommand::Layout { .. })
         ));
         assert!(matches!(parse(r#"{"cmd":"new_tab"}"#), Some(UiCommand::NewTab { url: None })));
+        assert!(matches!(parse(r#"{"cmd":"new_private_tab"}"#), Some(UiCommand::NewPrivateTab { url: None })));
         assert!(matches!(
             parse(r#"{"cmd":"set_group","id":3,"group":null}"#),
             Some(UiCommand::SetGroup { id: 3, group: None })

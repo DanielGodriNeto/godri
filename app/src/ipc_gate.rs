@@ -19,6 +19,7 @@ impl UiCommand {
             | C::Layout { .. }
             | C::Navigate { .. }
             | C::NewTab { .. }
+            | C::NewPrivateTab { .. }
             | C::Select { .. }
             | C::Close { .. }
             | C::ReopenClosed
@@ -184,6 +185,7 @@ mod tests {
         r#"{"cmd":"webpanel_add","url":"https://a.test"}"#,
         r#"{"cmd":"navigate","text":"a.test"}"#,
         r#"{"cmd":"new_tab"}"#,
+        r#"{"cmd":"new_private_tab"}"#,
         r#"{"cmd":"close","id":1}"#,
         r#"{"cmd":"ext_list"}"#,
         r#"{"cmd":"ext_install","text":"x"}"#,
