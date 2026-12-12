@@ -462,7 +462,7 @@ impl Tabs {
         let kind = if tab.agent.is_some() {
             EngineKind::Chromium
         } else {
-            pick_engine(&tab.url, &self.rules, settings.engine_policy())
+            engine_for(tab, pick_engine(&tab.url, &self.rules, settings.engine_policy()))
         };
         self.spawn_engine(index, kind, &[]);
     }
@@ -744,7 +744,7 @@ impl Tabs {
     pub fn apply_tile(&mut self, workspace: &str, urls: &[String], split: &tile::Split, settings: &Settings) -> Result<(), &'static str> {
         let mut ids: Vec<u32> = Vec::new();
         for url in urls {
-            let reuse = self.tabs.iter().position(|t| t.workspace == workspace && t.url == *url && t.agent.is_none() && !ids.contains(&t.id));
+            let reuse = self.tabs.iter().position(|t| t.workspace == workspace && t.url == *url && t.agent.is_none() && t.persists() && !ids.contains(&t.id));
             let index = reuse.unwrap_or_else(|| {
                 self.push_tab(url.clone(), initial_title(url), workspace.to_string(), false);
                 self.tabs.len() - 1
@@ -883,7 +883,7 @@ impl Tabs {
         let wanted = if tab.agent.is_some() {
             EngineKind::Chromium
         } else {
-            pick_engine(&url, &self.rules, settings.engine_policy())
+            engine_for(tab, pick_engine(&url, &self.rules, settings.engine_policy()))
         };
         if tab.engine.as_ref().is_some_and(|e| e.kind() == wanted) {
             apply_site_zoom(tab, &from, &self.factory.sites.borrow());
