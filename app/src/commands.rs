@@ -550,6 +550,7 @@ impl Model {
 
     fn library_command(&mut self, cmd: UiCommand, now: i64) {
         use UiCommand as C;
+        let persists = self.tabs.active_persists();
         let lib = &mut self.library;
         let dirty = match cmd {
             C::SettingsSet { settings } => return self.set_settings(settings),
@@ -576,7 +577,7 @@ impl Model {
                 self.tabs.forget_reuse(&url);
                 lib.remove_history_url(&url).then_some(Dirty::History)
             }
-            C::OmniboxTyped { url } => lib.bump_typed(&url).then_some(Dirty::History),
+            C::OmniboxTyped { url } => typed_dirty(persists, lib, &url),
             _ => None,
         };
         if let Some(dirty) = dirty {
@@ -605,6 +606,12 @@ impl Model {
         let Some(file) = downloads.file_of(id) else { return };
         crate::downloads::reveal(file);
     }
+}
+
+/// Counts an address picked from the address bar, unless the active tab is private or an
+/// agent's: what was typed there must not reach the history file.
+fn typed_dirty(active_persists: bool, lib: &mut library::Library, url: &str) -> Option<Dirty> {
+    (active_persists && lib.bump_typed(url)).then_some(Dirty::History)
 }
 
 /// The toast after a capture was saved (or not); shows the file name only.
@@ -665,6 +672,16 @@ pub fn saved_capture_message(result: Result<std::path::PathBuf, &'static str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_in_a_private_or_agent_tab_leaves_the_history_alone() {
+        let mut lib = library::Library::default();
+        lib.record_visit("https://a.com/", "A", 1);
+        assert!(typed_dirty(false, &mut lib, "https://a.com/").is_none());
+        assert_eq!(lib.history[0].typed_count, 0);
+        assert!(typed_dirty(true, &mut lib, "https://a.com/").is_some());
+        assert_eq!(lib.history[0].typed_count, 1);
+    }
 
     #[test]
     fn capture_toast_names_only_the_file() {

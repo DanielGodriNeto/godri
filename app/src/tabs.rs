@@ -1079,9 +1079,9 @@ impl Tabs {
         may_remember_site(tab).then(|| (tab.url.clone(), tab.zoom))
     }
 
-    /// False when the active tab is private: nothing chosen in it may be kept.
+    /// False when the active tab is private or an agent's: nothing chosen in it may be kept.
     pub fn active_persists(&self) -> bool {
-        self.tabs.get(self.active).is_none_or(Tab::persists)
+        self.tabs.get(self.active).is_none_or(|t| t.persists() && t.agent.is_none())
     }
 
     /// Address of the active tab.
