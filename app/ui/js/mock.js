@@ -35,6 +35,7 @@
     agent: { enabled: true, active: true },
     obscura: { stealth: false, needsNotice: true, noticeVersion: 1, noticeText: "Aviso de exemplo (modo de teste).", binary: "ready" },
     blocker: { mode: "ads", ready: true },
+    ai: { configured: false, ready: false, kind: null, baseUrl: null, model: null, needsKey: false, keyHints: {} },
     webPanels: [{ id: 1, title: "Chat", url: "https://chat.example.com/", zoom: 1, mobile: false }],
     webPanel: null,
     panelUnread: { 1: 3 },
@@ -364,6 +365,31 @@
       if (t && t.agent && !m.confirm) return reply({ status: "consent", tabs: [{ id: t.id, title: t.title }] });
       reply({ status: "done", lang: m.lang, url: t ? t.url : "", title: "Título traduzido (simulado)", paragraphs: ["Primeiro parágrafo traduzido de forma simulada.", "Segundo parágrafo, também simulado."], truncated: false });
     },
+    ai_provider_set(m) {
+      const remote = m.kind === "openai" || m.kind === "anthropic";
+      if (!remote && m.kind !== "ollama" && m.kind !== "lmstudio") return toast("Provedor desconhecido.");
+      S.ai.configured = true;
+      S.ai.kind = m.kind;
+      S.ai.baseUrl = m.base_url || null;
+      S.ai.model = m.model;
+      S.ai.needsKey = remote;
+      S.ai.ready = !remote || !!S.ai.keyHints[m.kind];
+      toast("Modelo de IA salvo.");
+    },
+    ai_provider_clear() { S.ai = { configured: false, ready: false, kind: null, baseUrl: null, model: null, needsKey: false, keyHints: S.ai.keyHints }; toast("IA desligada."); },
+    ai_key_set(m) {
+      S.ai.keyHints[m.kind] = "••••" + String(m.key).slice(-4);
+      S.ai.ready = S.ai.configured && S.ai.kind === m.kind ? true : S.ai.ready;
+      toast("Chave salva no Gerenciador de Credenciais do Windows.");
+    },
+    ai_key_clear(m) {
+      delete S.ai.keyHints[m.kind];
+      if (S.ai.kind === m.kind && S.ai.needsKey) S.ai.ready = false;
+    },
+    ai_test() {
+      const ok = S.ai.configured && S.ai.ready;
+      setTimeout(() => window.godri.onAiTest(ok ? { status: "ok", message: "Conexão funcionando: o modelo respondeu." } : { status: "error", message: "Nenhum modelo de IA está configurado. Escolha um nas configurações.", action: "open_settings" }), 300);
+    },
     feeds_get() { pushFeeds(); },
     feed_add(m) {
       if (!/^https:\/\/[^/]+\.[^/]+/.test(m.url)) return toast("Use o endereço de um feed que comece com https://");
@@ -469,7 +495,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
