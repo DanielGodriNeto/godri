@@ -92,27 +92,9 @@ pub fn frame_kind(src: &str) -> Option<&'static str> {
 
 // ---- hosts the agent may not reach ----
 
-fn blocked_v4(ip: std::net::Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || (a == 100 && (64..128).contains(&b))
-        || a == 0
-}
-
 /// Loopback, private, link-local and other non-public addresses.
 pub fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => blocked_v4(v4),
-        std::net::IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            let mapped = v6.to_ipv4_mapped().is_some_and(blocked_v4);
-            v6.is_loopback() || v6.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || mapped
-        }
-    }
+    !crate::net_guard::is_public_ip(ip)
 }
 
 /// True for names that point inside the user's machine or network.
