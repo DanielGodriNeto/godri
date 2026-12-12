@@ -41,6 +41,57 @@ pub(super) mod tests {
         }
     }
 
+    /// Reports a fixed page, as an engine that just committed a navigation.
+    pub struct Fake {
+        pub url: &'static str,
+        pub title: &'static str,
+    }
+
+    impl Engine for Fake {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Chromium
+        }
+        fn load(&self, _: &str) {}
+        fn back(&self) {}
+        fn forward(&self) {}
+        fn reload(&self) {}
+        fn stop(&self) {}
+        fn set_zoom(&self, _: f64) {}
+        fn loading(&self) -> bool {
+            false
+        }
+        fn set_visible(&self, _: bool) {}
+        fn set_bounds(&self, _: Bounds) {}
+        fn snapshot(&self) -> (Option<String>, Option<String>) {
+            (Some(self.url.into()), Some(self.title.into()))
+        }
+        fn cookies(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    fn browsing(private: bool) -> Tab {
+        let mut tab = blank(1, "https://a.test/", private);
+        tab.engine = Some(Box::new(Fake { url: "https://secret.test/page", title: "Secret" }));
+        tab
+    }
+
+    #[test]
+    fn a_normal_tab_reports_its_visit_for_the_history() {
+        let mut out = Refresh::default();
+        refresh_tab(&mut browsing(false), &mut out);
+        assert_eq!(out.events.len(), 1);
+    }
+
+    #[test]
+    fn a_private_tab_reports_nothing_to_the_history_but_still_updates() {
+        let mut tab = browsing(true);
+        let mut out = Refresh::default();
+        refresh_tab(&mut tab, &mut out);
+        assert!(out.events.is_empty());
+        assert!(out.changed && tab.url == "https://secret.test/page" && tab.title == "Secret");
+    }
+
     #[test]
     fn a_private_tab_does_not_persist_and_a_normal_one_does() {
         assert!(!blank(1, "https://a.test/", true).persists());

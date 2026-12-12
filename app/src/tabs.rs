@@ -1425,7 +1425,7 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
     tab.url = new_url.unwrap_or_else(|| tab.url.clone());
     tab.title = new_title.unwrap_or_else(|| tab.title.clone());
     out.changed = true;
-    if tab.agent.is_some() {
+    if tab.agent.is_some() || !tab.persists() {
         return;
     }
     let (url, title) = (tab.url.clone(), tab.title.clone());
