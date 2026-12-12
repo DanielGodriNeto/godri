@@ -145,7 +145,16 @@ pub struct WinHttp;
 
 impl Transport for WinHttp {
     fn post(&self, config: &ProviderConfig, wire: &WireRequest) -> Result<Response, HttpError> {
-        ai_http::post(&config.endpoint, &wire.path, &wire.headers, &wire.body, MAX_RESPONSE_BYTES)
+        ai_http::post(&config.endpoint, &wire.path, &wire.headers, &wire.body, MAX_RESPONSE_BYTES, ai_http::TIMEOUT_MS)
+    }
+}
+
+/// WinHTTP with a shorter wait per phase, for quick checks such as the connection test.
+pub struct WinHttpQuick(pub i32);
+
+impl Transport for WinHttpQuick {
+    fn post(&self, config: &ProviderConfig, wire: &WireRequest) -> Result<Response, HttpError> {
+        ai_http::post(&config.endpoint, &wire.path, &wire.headers, &wire.body, MAX_RESPONSE_BYTES, self.0)
     }
 }
 
