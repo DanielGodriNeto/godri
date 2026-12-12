@@ -511,9 +511,15 @@ impl Browser {
         let path = self.model.settings.obscura_path().map(str::to_string);
         let stealth = obscura::consent::load().effective();
         std::thread::spawn(move || {
-            let mut ask = |request: &ai_chat::ChatRequest| ai_chat::complete(&provider, request);
-            let result = obscura::session::run_task(path.as_deref(), stealth, &task, &mut ask);
-            let _ = proxy.send_event(UserEvent::ObscuraDone(req, obscura::result_json(req, &result)));
+            let send = |req: u64, json: String| {
+                let _ = proxy.send_event(UserEvent::ObscuraDone(req, json));
+            };
+            // A panic still sends `ObscuraDone`, so `obscura_busy` is always cleared.
+            obscura::run_reported(req, send, || {
+                let mut ask = |request: &ai_chat::ChatRequest| ai_chat::complete(&provider, request);
+                let result = obscura::session::run_task(path.as_deref(), stealth, &task, &mut ask);
+                obscura::result_json(req, &result)
+            });
         });
     }
 
