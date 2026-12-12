@@ -24,6 +24,7 @@ use crate::tab_policy::{self, Remaining};
 use crate::tab_meta::{group_color, initial_title, is_internal};
 
 mod agent;
+mod private;
 
 pub use agent::{AgentInfo, AgentTab};
 
@@ -64,6 +65,9 @@ struct Tab {
     agent: Option<AgentTab>,
     /// The article shown in place of the page (reader view), if on.
     reader: Option<Article>,
+    /// Opened as a private tab: nothing about it may reach the disk or a learning model
+    /// (docs/issues/privacy.md). Every writer asks `persists()`.
+    private: bool,
 }
 
 /// A tab as the assistant sees it before reading.
@@ -215,10 +219,22 @@ impl Tabs {
 
     /// Opens `text` (URL or search) in a new active tab of the current workspace.
     pub fn open(&mut self, text: &str, settings: &Settings) {
+        self.open_as(text, settings, false);
+    }
+
+    /// Like `open`, but the tab is private: it saves nothing and teaches nothing (`Tab::persists`).
+    pub fn open_private(&mut self, text: &str, settings: &Settings) {
+        self.open_as(text, settings, true);
+    }
+
+    fn open_as(&mut self, text: &str, settings: &Settings, private: bool) {
         let url = to_url(text, settings.search_engine());
         let workspace = self.active_workspace();
         let beside = self.tabs.get(self.active).map(|t| (self.active, t.pinned));
         self.push_tab(url.clone(), initial_title(&url), workspace, false);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.private = private;
+        }
         let at = tab_policy::insert_index(settings.new_tab_at(), beside, self.tabs.len() - 1);
         if let Some(tab) = self.tabs.pop() {
             self.tabs.insert(at, tab);
@@ -244,10 +260,12 @@ impl Tabs {
         let Some(source) = self.tabs.iter().position(owner) else { return false };
         let Some(url) = page_menu::goal_url(goal, settings.search_engine()) else { return false };
         let (workspace, pinned, source_id) = (self.tabs[source].workspace.clone(), self.tabs[source].pinned, self.tabs[source].id);
+        let private = child_is_private(&self.tabs[source]);
         let stack = (placement == Placement::Stack).then(|| self.tabs[source].group.clone().unwrap_or_else(|| page_menu::stack_name(&self.tabs[source].url)));
         let active_id = self.tabs.get(self.active).map(|t| t.id);
         self.push_tab(url.clone(), initial_title(&url), workspace, false);
-        let new_id = self.tabs.pop().map(|tab| {
+        let new_id = self.tabs.pop().map(|mut tab| {
+            tab.private = private;
             let id = tab.id;
             self.tabs.insert(page_menu::insert_at(source, pinned, self.tabs.len()), tab);
             id
@@ -278,18 +296,12 @@ impl Tabs {
     }
 
     /// Teaches the reuse chances that the front tab was left and tab `to` came back.
-    /// Agent tabs count as private: they write nothing. (There are no private windows yet.)
+    /// Agent tabs and private tabs write nothing.
     fn note_switch(&mut self, to: usize) {
         if to == self.active {
             return;
         }
-        let today = reuse::today();
-        if let Some(from) = self.tabs.get(self.active) {
-            self.reuse.note_left(&from.url, today, from.agent.is_some());
-        }
-        if let Some(back) = self.tabs.get(to) {
-            self.reuse.note_returned(&back.url, today, back.agent.is_some());
-        }
+        note_switch_between(&mut self.reuse, self.tabs.get(self.active), self.tabs.get(to), reuse::today());
     }
 
     /// Saves the reuse chances if they changed.
@@ -326,8 +338,8 @@ impl Tabs {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
         self.tile.remove(id);
-        if remember && !is_internal(&tab.url) {
-            self.closed.push(ClosedTab { url: tab.url.clone(), title: tab.title.clone() });
+        if let Some(entry) = closed_entry(&tab, remember) {
+            self.closed.push(entry);
         }
         if self.tabs.is_empty() {
             self.open(START_PAGE, settings);
@@ -381,6 +393,7 @@ impl Tabs {
             last_thumb: None,
             agent: None,
             reader: None,
+            private: false,
         };
         self.next_id += 1;
         self.tabs.push(tab);
@@ -425,7 +438,7 @@ impl Tabs {
         let proxy = self.factory.proxy.clone();
         let tab = &mut self.tabs[index];
         let recent = tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP);
-        let Some(engine) = tab.engine.as_ref().filter(|_| tab.agent.is_none() && !recent) else { return };
+        let Some(engine) = tab.engine.as_ref().filter(|_| may_thumbnail(tab) && !recent) else { return };
         let sent = engine.capture(
             false,
             Box::new(move |bytes| {
@@ -449,7 +462,7 @@ impl Tabs {
         let kind = if tab.agent.is_some() {
             EngineKind::Chromium
         } else {
-            pick_engine(&tab.url, &self.rules, settings.engine_policy())
+            engine_for(tab, pick_engine(&tab.url, &self.rules, settings.engine_policy()))
         };
         self.spawn_engine(index, kind, &[]);
     }
@@ -458,7 +471,9 @@ impl Tabs {
     /// False when the view could not be created; the tab then keeps what it had.
     fn spawn_engine(&mut self, index: usize, kind: EngineKind, cookies: &[String]) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
-        let Ok(engine) = self.factory.create(kind, &tab.url, cookies, if tab.agent.is_some() { ViewRole::Agent } else { ViewRole::Tab }) else { return false };
+        let kind = engine_for(tab, kind);
+        let cookies = carried_cookies(tab, cookies);
+        let Ok(engine) = self.factory.create(kind, &tab.url, cookies, role_of(tab)) else { return false };
         if !tab.zoom_known && tab.agent.is_none() {
             tab.zoom = self.factory.sites.borrow().zoom_for_url(&tab.url);
             tab.zoom_known = true;
@@ -719,7 +734,7 @@ impl Tabs {
     /// Workspace, addresses and shares of the tiles on screen, for saving a layout.
     pub fn tile_snapshot(&self) -> Option<(String, Vec<String>, tile::Split)> {
         let view = self.tile_view()?;
-        let urls = view.ids.iter().filter_map(|id| self.position(*id)).map(|i| self.tabs[i].url.clone()).collect();
+        let urls = layout_urls(&self.tabs, &view.ids);
         let workspace = self.tabs[self.active].workspace.clone();
         Some((workspace, urls, tile::Split { cols: view.cols, row: view.row }))
     }
@@ -729,7 +744,7 @@ impl Tabs {
     pub fn apply_tile(&mut self, workspace: &str, urls: &[String], split: &tile::Split, settings: &Settings) -> Result<(), &'static str> {
         let mut ids: Vec<u32> = Vec::new();
         for url in urls {
-            let reuse = self.tabs.iter().position(|t| t.workspace == workspace && t.url == *url && t.agent.is_none() && !ids.contains(&t.id));
+            let reuse = self.tabs.iter().position(|t| t.workspace == workspace && t.url == *url && t.agent.is_none() && t.persists() && !ids.contains(&t.id));
             let index = reuse.unwrap_or_else(|| {
                 self.push_tab(url.clone(), initial_title(url), workspace.to_string(), false);
                 self.tabs.len() - 1
@@ -822,7 +837,7 @@ impl Tabs {
 
     /// Manual swap of the active tab; the choice is remembered for the site.
     pub fn swap_engine(&mut self) {
-        let current = self.tabs.get(self.active).filter(|t| t.agent.is_none()).and_then(|t| t.engine.as_ref());
+        let current = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
         let Some(kind) = current.map(|e| e.kind().other()) else { return };
         self.rebuild_on(self.active, kind);
     }
@@ -844,9 +859,10 @@ impl Tabs {
         let Some(tab) = self.tabs.get(index) else { return };
         let Some(engine) = &tab.engine else { return };
         let url = tab.url.clone();
-        let cookies = crate::cookie_transfer::scoped_for(&url, &engine.cookies(&url));
+        let persists = tab.persists();
+        let cookies = if persists { crate::cookie_transfer::scoped_for(&url, &engine.cookies(&url)) } else { Vec::new() };
         self.spawn_engine(index, kind, &cookies);
-        if self.rules.remember(&url, kind) {
+        if remembers_engine_choice(persists) && self.rules.remember(&url, kind) {
             rules::save(&self.rules);
         }
         self.sync_views();
@@ -867,7 +883,7 @@ impl Tabs {
         let wanted = if tab.agent.is_some() {
             EngineKind::Chromium
         } else {
-            pick_engine(&url, &self.rules, settings.engine_policy())
+            engine_for(tab, pick_engine(&url, &self.rules, settings.engine_policy()))
         };
         if tab.engine.as_ref().is_some_and(|e| e.kind() == wanted) {
             apply_site_zoom(tab, &from, &self.factory.sites.borrow());
@@ -948,8 +964,7 @@ impl Tabs {
         let tab = self.tabs.iter().find(|t| t.id == id)?;
         let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
         let chromium = tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium);
-        // No private windows exist yet; when they do, this is where the flag is read.
-        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: false, readable: web && chromium })
+        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable: web && chromium })
     }
 
     /// Asks tab `id` for its text for the assistant. The answer reaches the event loop later as
@@ -1061,7 +1076,12 @@ impl Tabs {
         if let Some(engine) = &tab.engine {
             engine.set_zoom(tab.zoom);
         }
-        (tab.agent.is_none()).then(|| (tab.url.clone(), tab.zoom))
+        may_remember_site(tab).then(|| (tab.url.clone(), tab.zoom))
+    }
+
+    /// False when the active tab is private or an agent's: nothing chosen in it may be kept.
+    pub fn active_persists(&self) -> bool {
+        self.tabs.get(self.active).is_none_or(|t| t.persists() && t.agent.is_none())
     }
 
     /// Address of the active tab.
@@ -1086,7 +1106,7 @@ impl Tabs {
 
     fn unload(&mut self, index: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
-        if tab.engine.is_none() {
+        if tab.engine.is_none() || !tab.persists() {
             return false;
         }
         tab.engine = None;
@@ -1099,16 +1119,7 @@ impl Tabs {
         self.tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| Candidate {
-                id: t.id,
-                active: i == self.active,
-                pinned: t.pinned || t.agent.is_some() || self.tile.contains(t.id),
-                live_web: t.engine.is_some(),
-                last_active: t.last_active,
-                audible: t.engine.as_ref().is_some_and(|e| e.audible()),
-                dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
-                reuse: self.reuse.probability(&t.url),
-            })
+            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), self.reuse.probability(&t.url)))
             .collect()
     }
 
@@ -1176,14 +1187,17 @@ impl Tabs {
     pub fn set_group(&mut self, id: u32, group: Option<String>) {
         let group = group.filter(|g| !g.trim().is_empty());
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
-        if !is_internal(&tab.url) {
+        let teaches = teaches_grouping(tab);
+        if teaches {
             let from = tab.group.as_deref().filter(|_| tab.group_suggested);
             self.model.relocate(&tab.url, &tab.title, from, group.as_deref());
         }
         tab.group = group;
         tab.group_suggested = false;
         tab.group_locked = true;
-        grouping::save(&self.model);
+        if teaches {
+            grouping::save(&self.model);
+        }
     }
 
     /// Puts ungrouped, undecided web tabs into the group the model predicts.
@@ -1191,7 +1205,7 @@ impl Tabs {
     pub fn suggest_groups(&mut self) -> bool {
         let mut changed = false;
         for tab in self.tabs.iter_mut() {
-            if tab.group.is_some() || tab.group_locked || is_internal(&tab.url) {
+            if tab.group.is_some() || tab.group_locked || !teaches_grouping(tab) {
                 continue;
             }
             if let Some((group, _)) = self.model.predict(&tab.url, &tab.title) {
@@ -1275,6 +1289,7 @@ impl Tabs {
                 workspace: t.workspace.clone(),
                 zoom: t.zoom,
                 agent: t.agent.is_some(),
+                private: t.private,
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
                 hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),
@@ -1315,23 +1330,7 @@ impl Tabs {
     // ---- session ----
 
     pub fn session(&self) -> Session {
-        let saved: Vec<&Tab> = self.tabs.iter().filter(|t| t.agent.is_none()).collect();
-        let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let active = saved.iter().position(|t| Some(t.id) == active_id).unwrap_or(0);
-        let tabs = saved
-            .into_iter()
-            .map(|t| SessionTab {
-                url: t.url.clone(),
-                title: t.title.clone(),
-                pinned: t.pinned,
-                group: t.group.clone(),
-                group_suggested: t.group_suggested,
-                group_locked: t.group_locked,
-                workspace: t.workspace.clone(),
-            })
-            .collect();
-        let workspaces = self.workspaces.iter().filter(|w| *w != scope::WORKSPACE).cloned().collect();
-        Session { tabs, active, workspaces }
+        session_of(&self.tabs, self.active, &self.workspaces)
     }
 
     /// Recreates saved tabs; all but the active one start hibernated.
@@ -1371,6 +1370,114 @@ impl Tabs {
             tab.group_locked = saved.group_locked;
         }
     }
+}
+
+/// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to
+/// come back from a normal profile (and its address would sit in a hibernated tab).
+fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
+    Candidate {
+        id: t.id,
+        active,
+        pinned: t.pinned || t.agent.is_some() || tiled || !t.persists(),
+        live_web: t.engine.is_some(),
+        last_active: t.last_active,
+        audible: t.engine.as_ref().is_some_and(|e| e.audible()),
+        dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
+        reuse,
+    }
+}
+
+/// True when the grouping model may learn from, and suggest groups for, this tab: a web tab
+/// that is not private.
+fn teaches_grouping(tab: &Tab) -> bool {
+    tab.persists() && !is_internal(&tab.url)
+}
+
+/// The engine a tab really runs on: a private tab is always Chromium (InPrivate), because
+/// Servo shares its in-memory cookies between tabs.
+fn engine_for(tab: &Tab, picked: EngineKind) -> EngineKind {
+    if tab.persists() { picked } else { EngineKind::Chromium }
+}
+
+/// The view role of a tab's engine.
+fn role_of(tab: &Tab) -> ViewRole {
+    if tab.agent.is_some() {
+        ViewRole::Agent
+    } else if tab.persists() {
+        ViewRole::Tab
+    } else {
+        ViewRole::Private
+    }
+}
+
+/// Cookies carried into a new engine: none for a private tab, in either direction.
+fn carried_cookies<'a>(tab: &Tab, cookies: &'a [String]) -> &'a [String] {
+    if tab.persists() { cookies } else { &[] }
+}
+
+/// A new tab opened from `parent` (popup, link in a new tab, page menu) keeps its privacy.
+fn child_is_private(parent: &Tab) -> bool {
+    parent.private
+}
+
+/// True when moving a tab to another engine may be remembered as the site's engine.
+fn remembers_engine_choice(persists: bool) -> bool {
+    persists
+}
+
+/// True when a choice made in this tab (its page zoom) may be kept for its site: a user's tab
+/// that is not private.
+fn may_remember_site(tab: &Tab) -> bool {
+    tab.agent.is_none() && tab.persists()
+}
+
+/// The addresses of the tiled tabs `ids` that a saved layout may hold: never a private tab's.
+fn layout_urls(tabs: &[Tab], ids: &[u32]) -> Vec<String> {
+    ids.iter().filter_map(|id| tabs.iter().find(|t| t.id == *id)).filter(|t| t.persists()).map(|t| t.url.clone()).collect()
+}
+
+/// True when a thumbnail of this tab may be taken and kept: a user's tab that is not private.
+fn may_thumbnail(tab: &Tab) -> bool {
+    may_remember_site(tab)
+}
+
+/// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
+/// close that must not be undone, or for a private tab.
+fn closed_entry(tab: &Tab, remember: bool) -> Option<ClosedTab> {
+    (remember && tab.persists() && !is_internal(&tab.url)).then(|| ClosedTab { url: tab.url.clone(), title: tab.title.clone() })
+}
+
+/// Counts that `from` was left and `back` came to the front. Agent tabs and private tabs write
+/// nothing.
+fn note_switch_between(reuse: &mut Reuse, from: Option<&Tab>, back: Option<&Tab>, today: u32) {
+    if let Some(from) = from {
+        reuse.note_left(&from.url, today, from.agent.is_some() || !from.persists());
+    }
+    if let Some(back) = back {
+        reuse.note_returned(&back.url, today, back.agent.is_some() || !back.persists());
+    }
+}
+
+/// The tabs to save: agent tabs and private tabs never are. `active` is an index into `tabs`; if
+/// that tab is not saved, the first saved tab is the active one.
+fn session_of(tabs: &[Tab], active: usize, workspaces: &[String]) -> Session {
+    let saved: Vec<&Tab> = tabs.iter().filter(|t| t.agent.is_none() && t.persists()).collect();
+    let active_id = tabs.get(active).map(|t| t.id);
+    let active = saved.iter().position(|t| Some(t.id) == active_id).unwrap_or(0);
+    let tabs = saved
+        .into_iter()
+        .map(|t| SessionTab {
+            url: t.url.clone(),
+            title: t.title.clone(),
+            pinned: t.pinned,
+            group: t.group.clone(),
+            group_suggested: t.group_suggested,
+            group_locked: t.group_locked,
+            workspace: t.workspace.clone(),
+        })
+        .collect();
+    let workspaces = workspaces.iter().filter(|w| *w != scope::WORKSPACE).cloned().collect();
+    Session { tabs, active, workspaces }
 }
 
 fn engine_label(tab: &Tab) -> &'static str {
@@ -1420,7 +1527,7 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
     tab.url = new_url.unwrap_or_else(|| tab.url.clone());
     tab.title = new_title.unwrap_or_else(|| tab.title.clone());
     out.changed = true;
-    if tab.agent.is_some() {
+    if tab.agent.is_some() || !tab.persists() {
         return;
     }
     let (url, title) = (tab.url.clone(), tab.title.clone());

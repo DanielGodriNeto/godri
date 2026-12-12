@@ -30,6 +30,8 @@ pub struct TabView {
     pub zoom: f64,
     /// Created for an AI agent (workspace "Agentes").
     pub agent: bool,
+    /// A private tab: it saves nothing and teaches nothing.
+    pub private: bool,
     /// Shown as an article (reader view); the text arrives with `onReader`.
     pub reader: bool,
     /// Shown side by side with other tabs (tiling).
@@ -190,6 +192,7 @@ mod tests {
             workspace: "Geral".into(),
             zoom: 1.0,
             agent: false,
+            private: false,
             reader: false,
             tiled: false,
             hover_url: Some("https://a.example/".into()),

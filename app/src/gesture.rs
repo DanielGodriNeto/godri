@@ -77,20 +77,32 @@ pub enum ViewRole {
     Tab,
     Agent,
     Panel,
+    /// A private tab: a normal tab on an in-memory WebView2 profile, with no autofill.
+    Private,
 }
 
 impl ViewRole {
+    /// The user's own tab, normal or private: it gets gestures, the blocker, HTTPS-only and the
+    /// page menu. Agent tabs and web panels get none of that.
+    pub fn is_user_tab(self) -> bool {
+        matches!(self, Self::Tab | Self::Private)
+    }
+
     /// Agent tabs and web panels get no script and no IPC handler at all.
     pub fn has_gestures(self) -> bool {
-        self == Self::Tab
+        self.is_user_tab()
     }
-}
 
-impl ViewRole {
-    /// Password saving and autofill only in the user's own tabs, and only when the user wants it.
-    /// Agent tabs and web panels never get it (there are no private windows yet).
+    /// Password saving and autofill only in the user's normal tabs, and only when the user
+    /// wants it. Agent tabs, web panels and private tabs never get it.
     pub fn autofill(self, wanted: bool) -> bool {
         self == Self::Tab && wanted
+    }
+
+    /// The view runs on a WebView2 InPrivate profile: cookies, cache, storage and downloads
+    /// history live in memory and go away with the last private view.
+    pub fn in_private_profile(self) -> bool {
+        self == Self::Private
     }
 }
 
@@ -209,6 +221,16 @@ mod tests {
         assert!(ViewRole::Tab.has_gestures());
         assert!(!ViewRole::Agent.has_gestures());
         assert!(!ViewRole::Panel.has_gestures());
+        assert!(ViewRole::Private.has_gestures(), "a private tab is still the user's tab");
+    }
+
+    #[test]
+    fn only_the_private_role_gets_the_in_memory_profile_and_no_autofill() {
+        assert!(ViewRole::Private.in_private_profile());
+        for role in [ViewRole::Tab, ViewRole::Agent, ViewRole::Panel] {
+            assert!(!role.in_private_profile());
+        }
+        assert!(!ViewRole::Private.autofill(true));
     }
 
     #[test]

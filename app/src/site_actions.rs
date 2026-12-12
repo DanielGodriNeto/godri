@@ -7,6 +7,7 @@ use crate::model::Model;
 use crate::site_prefs::{self, key_of, SitePrefs};
 use crate::state::SiteView;
 
+const PRIVATE_NO_SITE_PREFS: &str = "Aba privada: o Godri não guarda preferências de site.";
 const NO_SITE: &str = "Esta página não tem ações por site.";
 const SCRIPTS_CHROMIUM_ONLY: &str = "Desligar scripts do site só funciona em abas Chromium. Troque o motor da aba.";
 
@@ -20,6 +21,11 @@ pub fn can_switch_scripts(engine: Option<EngineKind>) -> bool {
 /// never dropped, so the page itself (or an image opened on its own) still loads.
 pub fn drops_for_site(prefs: &SitePrefs, page: Option<&str>, load: Load) -> bool {
     load == Load::Resource(Kind::Image) && page.is_some_and(|page| prefs.for_url(page).no_images)
+}
+
+/// The toast that refuses a site preference made in a private tab (nothing is kept for it).
+fn private_refusal(active_persists: bool) -> Option<&'static str> {
+    (!active_persists).then_some(PRIVATE_NO_SITE_PREFS)
 }
 
 impl Model {
@@ -36,6 +42,9 @@ impl Model {
     /// the site may load them, `reset` forgets everything about the site (zoom included).
     /// The page reloads when it has to, so the choice shows. Returns a toast, if any.
     pub fn site_pref(&mut self, images: Option<bool>, scripts: Option<bool>, reset: bool) -> Option<String> {
+        if let Some(refusal) = private_refusal(self.tabs.active_persists()) {
+            return Some(refusal.into());
+        }
         let key = self.tabs.active_url().and_then(key_of);
         let Some(key) = key else { return Some(NO_SITE.into()) };
         if scripts == Some(false) && !can_switch_scripts(self.tabs.active_engine()) {
@@ -86,6 +95,12 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_preference_is_refused_in_a_private_tab_only() {
+        assert!(private_refusal(false).is_some());
+        assert!(private_refusal(true).is_none());
+    }
 
     fn images_off(site: &str) -> SitePrefs {
         let mut prefs = SitePrefs::default();

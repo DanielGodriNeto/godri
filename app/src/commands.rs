@@ -19,6 +19,7 @@ pub enum UiCommand {
     Layout { x: f64, y: f64, width: f64, height: f64 },
     Navigate { text: String },
     NewTab { url: Option<String> },
+    NewPrivateTab { url: Option<String> },
     Select { id: u32 },
     Close { id: u32 },
     ReopenClosed,
@@ -253,6 +254,7 @@ impl Model {
                 self.page_command(cmd);
             }
             C::NewTab { .. }
+            | C::NewPrivateTab { .. }
             | C::Select { .. }
             | C::Close { .. }
             | C::ReopenClosed
@@ -518,6 +520,7 @@ impl Model {
         let settings = &self.settings;
         match cmd {
             C::NewTab { url } => self.tabs.open(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
+            C::NewPrivateTab { url } => self.tabs.open_private(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
             C::Select { id } => self.tabs.select(id, settings),
             C::Close { id } => self.tabs.close(id, settings),
             C::ReopenClosed => self.tabs.reopen_closed(settings),
@@ -552,6 +555,7 @@ impl Model {
 
     fn library_command(&mut self, cmd: UiCommand, now: i64) {
         use UiCommand as C;
+        let persists = self.tabs.active_persists();
         let lib = &mut self.library;
         let dirty = match cmd {
             C::SettingsSet { settings } => return self.set_settings(settings),
@@ -578,7 +582,7 @@ impl Model {
                 self.tabs.forget_reuse(&url);
                 lib.remove_history_url(&url).then_some(Dirty::History)
             }
-            C::OmniboxTyped { url } => lib.bump_typed(&url).then_some(Dirty::History),
+            C::OmniboxTyped { url } => typed_dirty(persists, lib, &url),
             _ => None,
         };
         if let Some(dirty) = dirty {
@@ -607,6 +611,12 @@ impl Model {
         let Some(file) = downloads.file_of(id) else { return };
         crate::downloads::reveal(file);
     }
+}
+
+/// Counts an address picked from the address bar, unless the active tab is private or an
+/// agent's: what was typed there must not reach the history file.
+fn typed_dirty(active_persists: bool, lib: &mut library::Library, url: &str) -> Option<Dirty> {
+    (active_persists && lib.bump_typed(url)).then_some(Dirty::History)
 }
 
 /// The toast after a capture was saved (or not); shows the file name only.
@@ -669,6 +679,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typing_in_a_private_or_agent_tab_leaves_the_history_alone() {
+        let mut lib = library::Library::default();
+        lib.record_visit("https://a.com/", "A", 1);
+        assert!(typed_dirty(false, &mut lib, "https://a.com/").is_none());
+        assert_eq!(lib.history[0].typed_count, 0);
+        assert!(typed_dirty(true, &mut lib, "https://a.com/").is_some());
+        assert_eq!(lib.history[0].typed_count, 1);
+    }
+
+    #[test]
     fn capture_toast_names_only_the_file() {
         let ok = saved_capture_message(Ok(std::path::PathBuf::from("C:/p/Godri a.png")));
         assert_eq!(ok, "Captura salva em Imagens\\Godri: Godri a.png");
@@ -715,6 +735,7 @@ mod tests {
             Some(UiCommand::Layout { .. })
         ));
         assert!(matches!(parse(r#"{"cmd":"new_tab"}"#), Some(UiCommand::NewTab { url: None })));
+        assert!(matches!(parse(r#"{"cmd":"new_private_tab"}"#), Some(UiCommand::NewPrivateTab { url: None })));
         assert!(matches!(
             parse(r#"{"cmd":"set_group","id":3,"group":null}"#),
             Some(UiCommand::SetGroup { id: 3, group: None })
