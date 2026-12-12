@@ -18,6 +18,12 @@ pub enum HttpError {
     Network,
     Status(u32),
     TooBig,
+    /// The name resolves to an address that is not public (`net_guard`).
+    Blocked,
+    /// The certificate or the TLS handshake was refused.
+    Tls,
+    /// The answer is not valid HTTP/1.1 or breaks a limit on headers.
+    Protocol,
     /// Only from `get_no_redirect`: the answer was a redirect to this `Location` (as sent, maybe relative).
     Redirect(String),
 }

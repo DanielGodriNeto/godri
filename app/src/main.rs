@@ -46,6 +46,7 @@ mod hover;
 mod tab_policy;
 mod https_only;
 mod http_get;
+mod http_wire;
 mod hibernate;
 mod instance;
 mod library;
