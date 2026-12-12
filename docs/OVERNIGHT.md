@@ -240,3 +240,10 @@ Em série, por disputarem `tabs.rs`, `settings.js` ou `webview2_ext.rs`: M2, P4.
 - Revisão independente (contexto limpo, Sonnet, lente de segurança): nenhum achado médio. Dois baixos corrigidos (`::ffff:0:a.b.c.d` e `100::/64`), com teste.
 - Testes escritos antes do código: tabela de recusados e aceitos, nome com IP misto, resolvedor que erra ou devolve lista vazia. 799 passam no main, 0 falham, 3 ignorados; os testes antigos de `agent::rules` não mudaram.
 - Risco: o chamador impõe o tempo limite do resolvedor do sistema; a conferência sozinha não impede rebinding (issues 2 e 3).
+
+### 2026-12-12: feat/issue-16-ai-friendly-errors (erros do provedor de IA em frases claras, issue 16)
+- Problema: `ModelError::Failed` mostrava `Status(401)` cru na UI.
+- Entrou: `AiError::user_message()` devolve `UserMessage { text, action }` com frase fixa em português (`&'static str`: nenhum trecho do corpo, do prompt ou da chave chega nela) e ação opcional `OpenSettings`. Novo `AiError::TooBig` (resposta grande demais deixou de virar `Network`). `ModelError::Provider(AiError)` substitui `Failed(String)`; `assistant::model_error_json` manda `{message, action}` ao painel e à tradução. O painel mostra o botão "Abrir configurações de IA" só para a ação `open_settings` (lista permitida). Tabela em `docs/AI-PROVIDER.md`.
+- Revisão independente (contexto limpo, Sonnet, lente de segurança e UX): um achado médio, o botão abria a categoria "ia", que é a de agentes, sem campo de chave. Corrigido: o botão aponta para a categoria `modelo-ia`, criada na issue 15. Sem achado de vazamento nem XSS.
+- Testes escritos antes do código: tabela de mensagens, mensagem sem corpo nem chave (servidor falso devolvendo 401 com a chave no corpo), mapeamento do transporte, JSON com e sem ação, `assistant.html` com botão e ação desconhecida. Um teste com servidor de 1 MiB falhou de forma intermitente e foi trocado por transporte falso. 799 passam no main, 0 falham, 3 ignorados. Varredura de segredos: nada. O app não foi aberto.
+- Riscos: até a issue 15 entrar, o botão abre as configurações sem a seção `modelo-ia`; timeout do WinHTTP aparece como erro de rede.
