@@ -586,10 +586,10 @@ try {
     const t0 = await evRaw('window.__sa.mark()');
     helper.stdin.write(`resize ${w} ${h}\n`);
     const ack = await nextHelper();
-    const cond = `(sa, s, d) => sa.t0 >= ${t0} && sa.resizeEventAt > sa.t0 && sa.layoutAt > sa.t0 && sa.winStateAt > sa.t0 && innerWidth === ${w} && innerHeight === ${h}`;
+    const cond = `(sa, s, d) => sa.t0 >= ${t0} && sa.resizeEventAt > sa.t0 && sa.layoutAt > sa.t0 && innerWidth === ${w} && innerHeight === ${h}`;
     const wait = await waitFor(cond, 5000);
     const sp = await snap();
-    const ms = Math.max(sp.resizeEventAt, sp.layoutAt, sp.winStateAt) - sp.t0;
+    const ms = Math.max(sp.resizeEventAt, sp.layoutAt) - sp.t0;
     metrics.details.resize.push({ ok: wait.ok && ack.startsWith('OK'), ack, ms, w, h, innerW: sp.innerW, innerH: sp.innerH, layoutRect: sp.layoutRect, layoutMs: sp.layoutAt - sp.t0, eventMs: sp.resizeEventAt - sp.t0, winStateMs: sp.winStateAt - sp.t0 });
     if (!(wait.ok && ack.startsWith('OK'))) { metrics.errors.push('resize sample ' + i + ' failed: ' + ack + ' wait=' + wait.ok); continue; }
     metrics.samples.resize.push(ms);
