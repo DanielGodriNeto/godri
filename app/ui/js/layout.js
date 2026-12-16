@@ -87,5 +87,5 @@
     return () => { watch.disconnect(); popups.delete(node); schedule(); };
   }
 
-  T.layout = { init, sync: schedule, hold, holdWhile, isHeld: () => holds > 0 };
+  T.layout = { init, sync: schedule, hold, holdWhile };
 })((window.T = window.T || {}));

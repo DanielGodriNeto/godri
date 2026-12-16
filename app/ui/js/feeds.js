@@ -137,5 +137,5 @@
     return root;
   }
 
-  T.feeds = { build, onFeeds, onCandidates, detect, refresh, markAll, addByAddress, unread: () => data.unread, busy: () => data.busy };
+  T.feeds = { build, onFeeds, onCandidates, detect, refresh, markAll, unread: () => data.unread, busy: () => data.busy };
 })((window.T = window.T || {}));
