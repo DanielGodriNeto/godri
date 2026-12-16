@@ -24,11 +24,17 @@
   /* The "tandem." key prefix is the product's old name, kept so saved UI preferences survive the rename. */
   const saved = (k, d) => { try { return JSON.parse(store.getItem("tandem." + k)) ?? d; } catch (e) { return d; } };
   const persist = (k, v) => { try { store.setItem("tandem." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
+  const savedTyped = (() => {
+    const raw = saved("typed", {}), out = Object.create(null);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) Object.keys(raw).forEach((k) => { if (Number.isInteger(raw[k]) && raw[k] > 0) out[k] = raw[k]; });
+    return out;
+  })();
+  const savedCollapsed = (() => { const raw = saved("collapsed", []); return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []; })();
 
   const ui = {
-    workspace: null, lastActiveId: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
+    workspace: null, lastActiveId: null, lastActiveWs: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
     panel: saved("panel", null), panelW: saved("panelW", 300),
-    collapsed: new Set(saved("collapsed", [])), typed: saved("typed", {}), suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
+    collapsed: new Set(savedCollapsed), typed: savedTyped, suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
   };
 
   let state = emptyState(), hasState = false;
@@ -60,17 +66,18 @@
   function reconcileWorkspace() {
     const list = allWorkspaces();
     const a = activeTab();
-    const fresh = ui.known.size ? state.tabs.filter((t) => !ui.known.has(t.id)) : [];
+    const fresh = state.tabs.filter((t) => !ui.known.has(t.id));
     if (ui.pendingWs && fresh.length) {
       const target = fresh.find((t) => t.active) || fresh[0];
       if (tabWs(target) !== ui.pendingWs) T.ipc.send("set_workspace", { id: target.id, workspace: ui.pendingWs });
       ui.workspace = ui.pendingWs;
       ui.pendingWs = null;
-      if (a) ui.lastActiveId = a.id;
+      if (a) { ui.lastActiveId = a.id; ui.lastActiveWs = tabWs(a); }
     }
     if (!ui.workspace || !list.includes(ui.workspace)) ui.workspace = list[0] || "Geral";
-    if (a && a.id !== ui.lastActiveId) {
+    if (a && (a.id !== ui.lastActiveId || tabWs(a) !== ui.lastActiveWs)) {
       ui.lastActiveId = a.id;
+      ui.lastActiveWs = tabWs(a);
       if (list.includes(tabWs(a))) ui.workspace = tabWs(a);
     }
     if (a) ui.lastActiveByWs[tabWs(a)] = a.id;
@@ -80,7 +87,7 @@
 
   function setState(raw) {
     const s = Object.assign(emptyState(), raw);
-    s.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
+    s.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
     s.tabs = filterClosing(s.tabs);
     state = s;
     hasState = true;
@@ -101,7 +108,7 @@
         next.tabs = filterClosing(raw.tabs);
         changed.tabs = true;
       } else if (k === "settings") {
-        next.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
+        next.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
         changed.settings = true;
       } else {
         next[k] = raw[k];
