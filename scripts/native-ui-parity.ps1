@@ -76,6 +76,8 @@ public static class ParityWin {
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char ch);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 }
 '@
 
@@ -460,7 +462,7 @@ Set-Content -Path (Join-Path $beforeProfile 'appdata\Godri\settings.json') -Valu
 try {
   [void][ParityWin]::SetProcessDPIAware()
 
-  # --- 00 BEFORE: capture existing WebView2 UI baseline (no GODRI_NATIVE_UI) ---
+  # --- 00 BEFORE: capture legacy WebView2 UI baseline via GODRI_WEBVIEW_UI=1 ---
   $beforePid = 0
   $beforeHwnd = [IntPtr]::Zero
   $beforeOut = Join-Path $Out 'before-01-startpage.png'
@@ -472,6 +474,7 @@ try {
     WEBVIEW2_USER_DATA_FOLDER = (Join-Path $beforeProfile 'wv2')
     GODRI_TRACE_STARTUP = '1'
     GODRI_NATIVE_UI = $null
+    GODRI_WEBVIEW_UI = '1'
   }
   foreach ($k in $ovB.Keys) {
     $savedB[$k] = [Environment]::GetEnvironmentVariable($k)
@@ -487,7 +490,7 @@ try {
       $siB = New-Object ParityWin+SI
       $siB.cb = [Runtime.InteropServices.Marshal]::SizeOf($siB)
       $siB.flags = 0x1 -bor 0x100
-      $siB.show = 7
+      $siB.show = 4
       $siB.hout = $hb; $siB.herr = $hb
       $piB = New-Object ParityWin+PI
       if (-not [ParityWin]::CreateProcess($exe, "`"$exe`"", [IntPtr]::Zero, [IntPtr]::Zero, $true, 0x08000000, [IntPtr]::Zero, (Split-Path $exe), [ref]$siB, [ref]$piB)) {
@@ -505,6 +508,7 @@ try {
     }
     $beforeLaunchMs = [math]::Round(((Get-Date) - $tB0).TotalMilliseconds, 0)
     if ($beforeHwnd -ne [IntPtr]::Zero) {
+      [void][ParityWin]::SetWindowPos($beforeHwnd, [IntPtr]1, 0, 0, 0, 0, 0x0013)
       Start-Sleep -Milliseconds 3500
       $bIds = @(Get-RunProcessIdsFast $beforePid)
       $beforeProcs = $bIds.Count
@@ -528,12 +532,14 @@ try {
     APPDATA = $appData
     LOCALAPPDATA = $localAppData
     WEBVIEW2_USER_DATA_FOLDER = $wv2
-    GODRI_NATIVE_UI = '1'
+    GODRI_NATIVE_UI = $null
+    GODRI_WEBVIEW_UI = $null
     GODRI_TRACE_STARTUP = '1'
   }
   foreach ($k in $overrides.Keys) {
     $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k)
-    Set-Item -Path "Env:$k" -Value $overrides[$k]
+    if ($null -eq $overrides[$k]) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
+    else { Set-Item -Path "Env:$k" -Value $overrides[$k] }
   }
   try {
     $launchStart = Get-Date
@@ -544,7 +550,7 @@ try {
       $si = New-Object ParityWin+SI
       $si.cb = [Runtime.InteropServices.Marshal]::SizeOf($si)
       $si.flags = 0x1 -bor 0x100 # STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES
-      $si.show = 7               # SW_SHOWMINNOACTIVE
+      $si.show = 4               # SW_SHOWNOACTIVATE
       $si.hout = $hfile; $si.herr = $hfile
       $pi = New-Object ParityWin+PI
       $ok = [ParityWin]::CreateProcess($exe, "`"$exe`"", [IntPtr]::Zero, [IntPtr]::Zero, $true, 0x08000000, [IntPtr]::Zero, (Split-Path $exe), [ref]$si, [ref]$pi)
@@ -572,6 +578,7 @@ try {
     throw "Godri main window not found (pid $rootPid)"
   }
   $launchMs = [math]::Round(((Get-Date) - $launchStart).TotalMilliseconds, 0)
+  [void][ParityWin]::SetWindowPos($hwnd, [IntPtr]1, 0, 0, 0, 0, 0x0013)
   $fgAfterLaunch = [ParityWin]::GetForegroundWindow()
 
   # Wait until first paint (or a short settle) so the trace has startup marks.
@@ -617,6 +624,7 @@ try {
     '03-sidebar.png' = Join-Path $Out '03-sidebar.png'
     '04-new-tab.png' = Join-Path $Out '04-new-tab.png'
     '05-navigated.png' = Join-Path $Out '05-navigated.png'
+    '06-settings.png' = Join-Path $Out '06-settings.png'
   }
   $captureMs = [ordered]@{}
 
@@ -684,6 +692,22 @@ try {
   Start-Sleep -Milliseconds 1600
   Save-Shot '05-navigated.png'
   $hitCount = [int]$script:httpHits
+
+  # 06 secondary panels + settings: exercise History, Downloads, Notes, Reading, then open Settings/Mods.
+  $panelClicks = @()
+  foreach ($slot in 1..4) {
+    $py = [int][Math]::Round((102.0 + $slot * 36.0) * $scale)
+    Post-Click $hwnd $railX $py
+    Start-Sleep -Milliseconds 180
+    $panelClicks += @{ slot = $slot; x = $railX; y = $py }
+  }
+  $settingsY = [int][Math]::Round(($hlog - 44.0) * $scale)
+  Post-Click $hwnd $railX $settingsY
+  Start-Sleep -Milliseconds 450
+  Save-Shot '06-settings.png'
+
+  $interactions['panelSwitchClicks'] = $panelClicks
+  $interactions['settingsClick'] = @{ x = $railX; y = $settingsY }
   $interactions['bookmarkNavClick'] = @{ x = $bmX; y = $bmY }
   $interactions['url'] = $url
   $interactions['serverHits'] = $hitCount
@@ -698,9 +722,9 @@ try {
   $graceDeadline = (Get-Date).AddSeconds(5)
   while ((Get-Date) -lt $graceDeadline) {
     $left = @()
-    try { if ($rootPid -gt 0) { $left = @(Get-RunProcesses $rootPid $Scratch) } } catch {}
+    try { if ($rootPid -gt 0) { $left = @(Get-RunProcessIdsFast $rootPid) } } catch {}
     if ($left.Count -eq 0) { break }
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 300
   }
   $afterGrace = @()
   try { if ($rootPid -gt 0) { $afterGrace = @(Get-RunProcesses $rootPid $Scratch) } } catch {}
@@ -739,12 +763,12 @@ $isolation = [ordered]@{
   foregroundUnchanged = (($fgBefore -eq $fgAfterLaunch) -and ($fgBefore -eq $fgAfter))
   appWindowNotForeground = ($hwnd -ne [IntPtr]::Zero -and $fgAfterLaunch -ne $hwnd)
   launch = 'CreateProcess(SW_SHOWMINNOACTIVE | CREATE_NO_WINDOW)'
-  env = @{ GODRI_NATIVE_UI = '1'; GODRI_TRACE_STARTUP = '1'; APPDATA = $appData; LOCALAPPDATA = $localAppData; WEBVIEW2_USER_DATA_FOLDER = $wv2 }
+  env = @{ GODRI_NATIVE_UI = 'default'; GODRI_TRACE_STARTUP = '1'; APPDATA = $appData; LOCALAPPDATA = $localAppData; WEBVIEW2_USER_DATA_FOLDER = $wv2 }
 }
 
 # Validate screenshots.
 $allShotsValid = $true
-foreach ($name in @('before-01-startpage.png', '01-startpage.png', '02-menu.png', '03-sidebar.png', '04-new-tab.png', '05-navigated.png')) {
+foreach ($name in @('before-01-startpage.png', '01-startpage.png', '02-menu.png', '03-sidebar.png', '04-new-tab.png', '05-navigated.png', '06-settings.png')) {
   $path = Join-Path $Out $name
   $info = [ordered]@{ file = $path; exists = (Test-Path $path); bytes = 0; width = 0; height = 0; distinctColors = 0; samples = 0; nonBlank = $false; valid = $false }
   if ($info.exists) {
@@ -770,7 +794,7 @@ $result = [ordered]@{
   scratch = $Scratch
   config = [ordered]@{
     timeoutSec = $TimeoutSec
-    nativeUi = 'GODRI_NATIVE_UI=1'
+    nativeUi = 'default (native Rust UI, fallback GODRI_WEBVIEW_UI=1)'
     startupTrace = 'GODRI_TRACE_STARTUP=1'
     localUrl = $url
     keepScratch = [bool]$KeepScratch
