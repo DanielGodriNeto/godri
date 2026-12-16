@@ -55,6 +55,7 @@ mod library;
 mod list_rules;
 mod memory;
 mod migrate;
+mod native_ui;
 mod omnibox;
 mod model;
 mod net_guard;
@@ -264,9 +265,43 @@ mod zorder {
     }
 }
 
+fn use_native_ui() -> bool {
+    std::env::var_os("GODRI_NATIVE_UI").is_some() || std::env::args().any(|a| a == "--native-ui")
+}
+
+fn build_legacy_ui(
+    window: &Window,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> (
+    wry::WebView,
+    Option<isize>,
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+) {
+    let ui_proxy = proxy.clone();
+    let ui = extensions::enable(devtools::apply(wry::WebViewBuilder::new()))
+        .with_custom_protocol(protocol::SCHEME.into(), protocol::handle)
+        .with_url(protocol::INDEX_URL)
+        .with_bounds(full_rect(window))
+        .with_ipc_handler(move |req| {
+            let from_ui = protocol::ui_origin_ok(req.uri());
+            let _ = ui_proxy.send_event(UserEvent::Ui(UiBody(req.body().clone(), from_ui)));
+        })
+        .build_as_child(window)
+        .expect("ui webview");
+    startup_trace::mark("ui webview built");
+    let ui_hwnd = zorder::first_webview(window);
+    let shared_env = {
+        use wry::WebViewExtWindows;
+        ui.environment()
+    };
+    (ui, ui_hwnd, shared_env)
+}
+
 struct Browser {
     window: Rc<Window>,
-    ui: wry::WebView,
+    ui: Option<wry::WebView>,
+    native: Option<native_ui::NativeChrome>,
+    native_toast: Option<String>,
     ui_hwnd: Option<isize>,
     /// Popup rects (physical pixels) the raised UI layer is clipped to; empty when it sits below.
     popup_px: Vec<popup_layer::PxRect>,
@@ -331,7 +366,9 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 
     fn clear_engine(&mut self) -> bool {
-        clear_run::clear_engine_blocking(&self.browser.ui, &self.plan, clear_on_close::WAIT_AT_EXIT)
+        self.browser.ui.as_ref().is_none_or(|ui| {
+            clear_run::clear_engine_blocking(ui, &self.plan, clear_on_close::WAIT_AT_EXIT)
+        })
     }
 
     fn erase_files(&mut self) -> bool {
@@ -359,32 +396,36 @@ impl Browser {
         startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
         startup_trace::mark("main window created");
-        let ui_proxy = proxy.clone();
-        let ui = extensions::enable(devtools::apply(wry::WebViewBuilder::new()))
-            .with_custom_protocol(protocol::SCHEME.into(), protocol::handle)
-            .with_url(protocol::INDEX_URL)
-            .with_bounds(full_rect(&window))
-            .with_ipc_handler(move |req| {
-                let from_ui = protocol::ui_origin_ok(req.uri());
-                let _ = ui_proxy.send_event(UserEvent::Ui(UiBody(req.body().clone(), from_ui)));
-            })
-            .build_as_child(&*window)
-            .expect("ui webview");
-        startup_trace::mark("ui webview built");
-        let ui_hwnd = zorder::first_webview(&window);
-        let shared_env = {
-            use wry::WebViewExtWindows;
-            ui.environment()
+        let (ui, native, ui_hwnd, shared_env) = if use_native_ui() {
+            let boot_settings = settings::load();
+            match native_ui::NativeChrome::new(&window, &boot_settings) {
+                Ok(native) => {
+                    startup_trace::mark("native chrome built");
+                    (None, Some(native), None, None)
+                }
+                Err(_) => {
+                    let (u, hwnd, env) = build_legacy_ui(&window, &proxy);
+                    (Some(u), None, hwnd, Some(env))
+                }
+            }
+        } else {
+            let (u, hwnd, env) = build_legacy_ui(&window, &proxy);
+            (Some(u), None, hwnd, Some(env))
         };
-        let restore = clear_left_over(&ui);
-        let model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()), restore, Some(shared_env));
+        let restore = clear_left_over(ui.as_ref());
+        let mut model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()), restore, shared_env);
+        if let Some(n) = &native {
+            model.tabs.set_layout(n.content_bounds());
+        }
         startup_trace::mark("model built");
         hibernate::spawn_ticker(proxy.clone());
-        let poll_proxy = proxy.clone();
-        popup_layer::spawn_press_poller(move || {
-            let _ = poll_proxy.send_event(UserEvent::PopupPress);
-        });
-        let mut browser = Self { window, ui, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
+        if ui_hwnd.is_some() {
+            let poll_proxy = proxy.clone();
+            popup_layer::spawn_press_poller(move || {
+                let _ = poll_proxy.send_event(UserEvent::PopupPress);
+            });
+        }
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -396,6 +437,7 @@ impl Browser {
             }
         }));
         browser.lower_ui();
+        browser.sync_native();
         startup_trace::mark("browser ready");
         browser
     }
@@ -441,11 +483,12 @@ impl Browser {
 
     /// A press while popups are open: when it landed outside them, ask the UI to close them.
     fn popup_press(&self) {
+        let Some(ui) = &self.ui else { return };
         let (Some((x, y)), Ok(origin)) = (popup_layer::cursor(), self.window.inner_position()) else { return };
         if popup_layer::contains(&self.popup_px, x - origin.x, y - origin.y) {
             return;
         }
-        let _ = self.ui.evaluate_script("window.godri && window.godri.onPopupDismiss && window.godri.onPopupDismiss()");
+        let _ = ui.evaluate_script("window.godri && window.godri.onPopupDismiss && window.godri.onPopupDismiss()");
     }
 
     /// The user quits. With "clear on close" on (and no other Godri on this profile), the plan is
@@ -487,31 +530,113 @@ impl Browser {
         }
     }
 
+    fn sync_native(&mut self) {
+        if let Some(native) = &mut self.native {
+            let views = self.model.tabs.view();
+            native.state.sync_tabs(&views, self.window.is_maximized(), self.native_toast.clone());
+            self.window.request_redraw();
+        }
+    }
+
+    fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
+        use native_ui::NativeAction as A;
+        let cmd = match act {
+            A::None => return false,
+            A::Redraw | A::FocusOmnibox => {
+                if matches!(act, A::FocusOmnibox) {
+                    self.window.focus_window();
+                }
+                self.window.request_redraw();
+                return false;
+            }
+            A::LayoutChanged => {
+                if let Some(n) = &self.native {
+                    self.model.tabs.set_layout(n.content_bounds());
+                }
+                self.window.request_redraw();
+                return false;
+            }
+            A::WinMin => {
+                self.window.set_minimized(true);
+                return false;
+            }
+            A::WinMax | A::ToggleMaximize => {
+                self.window.set_maximized(!self.window.is_maximized());
+                self.sync_native();
+                return false;
+            }
+            A::WinClose => return true,
+            A::DragWindow => {
+                let _ = self.window.drag_window();
+                return false;
+            }
+            A::SelectTab(id) => UiCommand::Select { id },
+            A::CloseTab(id) => UiCommand::Close { id },
+            A::NewTab(url) => UiCommand::NewTab { url },
+            A::Navigate(text) => UiCommand::Navigate { text },
+            A::Back => UiCommand::Back,
+            A::Forward => UiCommand::Forward,
+            A::Reload => UiCommand::Reload,
+            A::SwapEngine => UiCommand::Swap,
+            A::Zoom(level) => UiCommand::Zoom { level },
+            A::SelectIndex(idx) => {
+                let Some(id) = self.model.tabs.view().get(idx).map(|t| t.id) else { return false };
+                UiCommand::Select { id }
+            }
+            A::CycleTab(next) => {
+                let views = self.model.tabs.view();
+                if views.len() < 2 {
+                    return false;
+                }
+                let cur = views.iter().position(|t| t.active).unwrap_or(0);
+                let idx = if next { (cur + 1) % views.len() } else { (cur + views.len() - 1) % views.len() };
+                UiCommand::Select { id: views[idx].id }
+            }
+        };
+        self.native_toast = self.model.dispatch(cmd, unix_now());
+        self.push_state();
+        false
+    }
+
     fn push_state(&mut self) {
         self.save_session();
         self.push_state_only();
     }
 
     fn push_state_only(&mut self) {
+        if self.native.is_some() {
+            self.sync_native();
+        }
+        if self.ui.is_none() {
+            return;
+        }
         self.lower_ui();
         let Some(push) = self.model.state_push(&mut self.state_cache) else { return };
         let script = match push {
             state::StatePush::Full(json) => format!("window.godri && window.godri.onState && window.godri.onState({json})"),
             state::StatePush::Patch(json) => format!("window.godri && window.godri.onStatePatch && window.godri.onStatePatch({json})"),
         };
-        let _ = self.ui.evaluate_script(&script);
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&script);
+        }
     }
 
-    fn toast(&self, message: &str) {
+    fn toast(&mut self, message: &str) {
+        if self.native.is_some() {
+            self.native_toast = Some(message.to_string());
+            self.sync_native();
+        }
+        let Some(ui) = &self.ui else { return };
         let json = serde_json::to_string(message).unwrap_or_else(|_| "\"\"".into());
         let script = format!("window.godri && window.godri.onToast && window.godri.onToast({json})");
-        let _ = self.ui.evaluate_script(&script);
+        let _ = ui.evaluate_script(&script);
     }
 
     fn thumb(&self, id: u32, jpeg: &[u8]) {
+        let Some(ui) = &self.ui else { return };
         let url = serde_json::to_string(&capture::data_url("image/jpeg", jpeg)).unwrap_or_else(|_| "\"\"".into());
         let script = format!("window.godri && window.godri.onThumb && window.godri.onThumb({id},{url})");
-        let _ = self.ui.evaluate_script(&script);
+        let _ = ui.evaluate_script(&script);
     }
 
     /// An article arrived for tab `id`: show it, or say there is none.
@@ -521,13 +646,15 @@ impl Browser {
             return;
         };
         self.push_state();
+        let Some(ui) = &self.ui else { return };
         let script = format!("window.godri && window.godri.onReader && window.godri.onReader({id},{article})");
-        let _ = self.ui.evaluate_script(&script);
+        let _ = ui.evaluate_script(&script);
     }
 
     /// Sends the assistant's reply (JSON) to the panel.
     fn assistant_reply(&self, json: &str) {
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onAssistant && window.godri.onAssistant({json})"));
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAssistant && window.godri.onAssistant({json})"));
     }
 
     /// A question from the assistant panel: checks it, asks for consent where needed, then
@@ -615,7 +742,9 @@ impl Browser {
     }
 
     fn reply_obscura(&self, json: &str) {
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onObscura && window.godri.onObscura({json})"));
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!("window.godri && window.godri.onObscura && window.godri.onObscura({json})"));
+        }
     }
 
     /// The model call of `req` ended; shows the reply unless the request was dropped meanwhile.
@@ -628,25 +757,33 @@ impl Browser {
     }
 
     /// A capture arrived: save it whole, or give it to the UI to crop or copy.
-    fn shot_ready(&self, delivery: capture::Delivery, png: Option<Vec<u8>>) {
+    fn shot_ready(&mut self, delivery: capture::Delivery, png: Option<Vec<u8>>) {
         let Some(png) = png else { return self.toast("Não foi possível capturar a página.") };
-        if delivery == capture::Delivery::Save {
+        if delivery == capture::Delivery::Save || self.ui.is_none() {
             return self.toast(&commands::saved_capture_message(capture::save_page_capture(&png)));
         }
+        let Some(ui) = &self.ui else { return };
         let url = serde_json::to_string(&capture::data_url("image/png", &png)).unwrap_or_else(|_| "\"\"".into());
         let mode = delivery.ui_mode();
         if delivery == capture::Delivery::Copy {
             // The clipboard API only works in a focused document.
-            let _ = self.ui.focus();
+            let _ = ui.focus();
         }
         let script = format!("window.godri && window.godri.onCapture && window.godri.onCapture({url},\"{mode}\")");
-        let _ = self.ui.evaluate_script(&script);
+        let _ = ui.evaluate_script(&script);
     }
 
     /// Hands the keyboard to the UI and replays the shortcut there.
-    fn page_key(&self, press: &shortcut_keys::KeyPress) {
-        let _ = self.ui.focus();
-        let _ = self.ui.evaluate_script(&shortcut_keys::replay_script(press));
+    fn page_key(&mut self, press: &shortcut_keys::KeyPress) {
+        if let Some(native) = &mut self.native {
+            let act = native.state.on_shortcut(press);
+            let _ = self.handle_native_action(act);
+            return;
+        }
+        if let Some(ui) = &self.ui {
+            let _ = ui.focus();
+            let _ = ui.evaluate_script(&shortcut_keys::replay_script(press));
+        }
     }
 
     /// Runs what a mouse gesture on the active page asks for.
@@ -678,23 +815,26 @@ impl Browser {
 
     /// Hands the waiting Servo page menu to the UI, which draws it.
     fn show_servo_menu(&self, seq: u64, selection: Option<String>) {
+        let Some(ui) = &self.ui else { return };
         let Some(host) = self.model.tabs.servo_host() else { return };
         if !host.menu_ready(seq, selection) {
             return;
         }
         let Some(json) = host.menu_json() else { return };
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onPageMenu && window.godri.onPageMenu({json})"));
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenu && window.godri.onPageMenu({json})"));
     }
 
     fn suggestions(&self, seq: u64, list: &[String]) {
+        let Some(ui) = &self.ui else { return };
         let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
         let script = format!("window.godri && window.godri.onSuggest && window.godri.onSuggest({seq},{json})");
-        let _ = self.ui.evaluate_script(&script);
+        let _ = ui.evaluate_script(&script);
     }
 
     fn find_result(&self, json: &str) {
+        let Some(ui) = &self.ui else { return };
         let script = format!("window.godri && window.godri.onFind && window.godri.onFind({json})");
-        let _ = self.ui.evaluate_script(&script);
+        let _ = ui.evaluate_script(&script);
     }
 
     /// Runs a native window command. Returns `true` when the app must quit.
@@ -722,8 +862,10 @@ impl Browser {
             return;
         }
         self.last_maximized = Some(maximized);
-        let script = format!("window.godri && window.godri.onWindowState && window.godri.onWindowState({{maximized:{maximized}}})");
-        let _ = self.ui.evaluate_script(&script);
+        if let Some(ui) = &self.ui {
+            let script = format!("window.godri && window.godri.onWindowState && window.godri.onWindowState({{maximized:{maximized}}})");
+            let _ = ui.evaluate_script(&script);
+        }
     }
 
     /// Handles one UI message. Returns `true` when the app must quit.
@@ -732,7 +874,9 @@ impl Browser {
             return self.on_window(cmd);
         }
         if let Some(cmd) = extensions::ExtCommand::parse(body) {
-            extensions::handle(cmd, &self.ui, &self.proxy);
+            if let Some(ui) = &self.ui {
+                extensions::handle(cmd, ui, &self.proxy);
+            }
             return false;
         }
         self.on_model_command(body);
@@ -748,7 +892,9 @@ impl Browser {
             if !text.is_empty() && self.model.tabs.needs_prewarm() {
                 let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
             }
-            let _ = self.ui.evaluate_script(&self.model.omnibox_script(text, *seq, unix_now()));
+            if let Some(ui) = &self.ui {
+                let _ = ui.evaluate_script(&self.model.omnibox_script(text, *seq, unix_now()));
+            }
             return;
         }
         if let UiCommand::SuggestQuery { text, seq } = &cmd {
@@ -787,7 +933,17 @@ impl Browser {
     }
 
     fn on_resize(&mut self) {
-        let _ = self.ui.set_bounds(full_rect(&self.window));
+        if let Some(native) = &mut self.native {
+            let size = self.window.inner_size();
+            native.resize(size.width, size.height, self.window.scale_factor());
+            let bounds = native.content_bounds();
+            self.model.tabs.set_layout(bounds);
+            native.state.sync_tabs(&self.model.tabs.view(), self.window.is_maximized(), self.native_toast.clone());
+            self.window.request_redraw();
+        }
+        if let Some(ui) = &self.ui {
+            let _ = ui.set_bounds(full_rect(&self.window));
+        }
         self.lower_ui();
         self.push_window_state();
     }
@@ -797,13 +953,13 @@ impl Browser {
 /// whether the last session may be restored: false only when the clear did not finish in time
 /// (the marker stays, and the next start tries again), so no old page loads with data that was
 /// meant to be gone.
-fn clear_left_over(ui: &wry::WebView) -> bool {
-    use clear_on_close::{at_start_in, erase_files, mark_done_in, marker_path, StartAction, WAIT_AT_START};
+fn clear_left_over(ui: Option<&wry::WebView>) -> bool {
+    use clear_on_close::{at_start_in, engine_kinds, erase_files, mark_done_in, marker_path, StartAction, WAIT_AT_START};
     let Some(marker) = marker_path() else { return true };
     match at_start_in(&marker, instance::is_first()) {
         StartAction::Normal | StartAction::Wait => true,
         StartAction::ClearFirst(plan) => {
-            if !clear_run::clear_engine_blocking(ui, &plan, WAIT_AT_START) {
+            if engine_kinds(&plan) != 0 && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
                 return false;
             }
             if !erase_files(&plan) {
@@ -855,7 +1011,7 @@ fn build_model(
         tabs.restore(&session::load(), &settings);
     }
     startup_trace::mark("session restored");
-    for arg in std::env::args().skip(1) {
+    for arg in std::env::args().skip(1).filter(|a| a != "--native-ui") {
         tabs.open(&arg, &settings);
     }
     if tabs.is_empty() {
@@ -967,12 +1123,26 @@ impl ApplicationHandler<UserEvent> for App {
                 b.push_state();
                 b.toast(&message);
             }
-            UserEvent::ExtPrepared(result) => extensions::prepared(result, &b.ui, &b.proxy),
-            UserEvent::ExtFolderPicked(folder) => extensions::folder_picked(&folder, &b.ui, &b.proxy),
-            UserEvent::ExtList(list) => {
-                let _ = b.ui.evaluate_script(&extensions::list_script(&list));
+            UserEvent::ExtPrepared(result) => {
+                if let Some(ui) = &b.ui {
+                    extensions::prepared(result, ui, &b.proxy);
+                }
             }
-            UserEvent::ExtRefresh => extensions::refresh(&b.ui, &b.proxy),
+            UserEvent::ExtFolderPicked(folder) => {
+                if let Some(ui) = &b.ui {
+                    extensions::folder_picked(&folder, ui, &b.proxy);
+                }
+            }
+            UserEvent::ExtList(list) => {
+                if let Some(ui) = &b.ui {
+                    let _ = ui.evaluate_script(&extensions::list_script(&list));
+                }
+            }
+            UserEvent::ExtRefresh => {
+                if let Some(ui) = &b.ui {
+                    extensions::refresh(ui, &b.proxy);
+                }
+            }
             UserEvent::ExtMessage(message) => b.toast(&message),
             UserEvent::PrewarmWebView => b.model.tabs.prewarm_chromium(),
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
@@ -1007,6 +1177,46 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => b.on_resize(),
+            WindowEvent::RedrawRequested => {
+                if let Some(native) = &mut b.native {
+                    native.paint();
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                if let Some(native) = &mut b.native {
+                    native.modifiers = m.state();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(native) = &mut b.native {
+                    if native.set_cursor(position.x, position.y) {
+                        b.window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(native) = &mut b.native {
+                    let act = native.mouse_button(button, state);
+                    if b.handle_native_action(act) {
+                        b.clear_before_exit();
+                        event_loop.exit();
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
+                if let Some(native) = &mut b.native {
+                    let act = native.state.on_winit_key(
+                        &event.logical_key,
+                        event.physical_key,
+                        event.text.as_deref(),
+                        native.modifiers,
+                    );
+                    if b.handle_native_action(act) {
+                        b.clear_before_exit();
+                        event_loop.exit();
+                    }
+                }
+            }
             _ => {}
         }
     }

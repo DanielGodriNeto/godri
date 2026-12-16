@@ -102,12 +102,16 @@ impl Browser {
     pub(crate) fn feed_candidates(&mut self, _page: &str, json: &str) {
         let found = feeds::candidates(json);
         let payload = self.feeds.candidates_json(&found);
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onFeedCandidates && window.godri.onFeedCandidates({payload})"));
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!("window.godri && window.godri.onFeedCandidates && window.godri.onFeedCandidates({payload})"));
+        }
     }
 
     fn push_feeds(&self) -> bool {
         let json = self.feeds.json(unix_now());
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onFeeds && window.godri.onFeeds({json})"));
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!("window.godri && window.godri.onFeeds && window.godri.onFeeds({json})"));
+        }
         true
     }
 }

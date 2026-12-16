@@ -8,7 +8,9 @@ const STALE_SECS: i64 = 240;
 
 impl Browser {
     fn translate_reply(&self, json: &str) {
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onTranslate && window.godri.onTranslate({json})"));
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!("window.godri && window.godri.onTranslate && window.godri.onTranslate({json})"));
+        }
     }
 
     fn translate_busy(&self) -> bool {
