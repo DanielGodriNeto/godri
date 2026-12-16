@@ -26,6 +26,7 @@ mod cookie_transfer;
 mod cosmetic;
 mod download_dir;
 mod downloads;
+mod download_accel;
 mod devtools;
 mod engine;
 mod ext_install;

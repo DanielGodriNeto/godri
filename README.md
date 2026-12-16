@@ -48,5 +48,32 @@ O bloqueador baixa as listas por HTTPS ao ligar o modo (e as renova toda semana)
 
 Só as listas do uBlock podem pedir scriptlets. Os scriptlets que rodam nas páginas são código próprio do Godri (`app/src/scriptlets.rs`), não código do uBlock Origin.
 
+## Download paralelo e créditos
+O download paralelo adaptativo (`app/src/download_accel.rs`) usa padrões de segmentação, escalonamento moderado de conexões, work-stealing e recuo em limite do servidor inspirados no [Prism Download Manager](https://github.com/FortoGraphy/prism-download-manager), de Jan Sechovec e contribuidores, sob a licença MIT:
+
+```
+MIT License
+
+Copyright (c) 2026 Jan Sechovec and Prism contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Próximo passo
 Fase 4: atalhos que funcionem com o foco dentro da página, painéis web, bloqueio de anúncios e testes de login real com troca de motor.
