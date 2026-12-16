@@ -1,11 +1,194 @@
-use super::canvas::{Canvas, Rect};
+use super::canvas::{Align, Canvas, Rect};
 use super::theme::Theme;
 use super::{ChromeState, HitTarget};
 
-pub fn draw(c: &Canvas<'_>, rect: Rect, _state: &ChromeState, theme: &Theme) {
-    c.fill_rect(rect, theme.bg0);
+const PAD: f64 = 8.0;
+const BTN_W: f64 = 24.0;
+const RESET_W: f64 = 46.0;
+const GAP: f64 = 2.0;
+const CLUSTER_GAP: f64 = 10.0;
+const ENGINE_W: f64 = 78.0;
+const TABS_W: f64 = 64.0;
+
+struct Layout {
+    info: Rect,
+    tabs: Rect,
+    engine: Rect,
+    tile: Rect,
+    zoom_minus: Rect,
+    zoom_reset: Rect,
+    zoom_plus: Rect,
 }
 
-pub fn hit_test(_rect: Rect, _state: &ChromeState, _theme: &Theme, _x: f64, _y: f64) -> HitTarget {
+fn layout(rect: Rect, state: &ChromeState) -> Layout {
+    let ch = (rect.h - 12.0).max(18.0);
+    let cy = rect.y + (rect.h - ch) * 0.5;
+    let mut x = rect.right() - PAD;
+
+    let zoom_plus = Rect::new(x - BTN_W, cy, BTN_W, ch);
+    x = zoom_plus.x - GAP;
+    let zoom_reset = Rect::new(x - RESET_W, cy, RESET_W, ch);
+    x = zoom_reset.x - GAP;
+    let zoom_minus = Rect::new(x - BTN_W, cy, BTN_W, ch);
+    x = zoom_minus.x - CLUSTER_GAP;
+    let tile = Rect::new(x - BTN_W, cy, BTN_W, ch);
+    x = tile.x - CLUSTER_GAP;
+    let engine = Rect::new(x - ENGINE_W, cy, ENGINE_W, ch);
+    x = engine.x - CLUSTER_GAP;
+    let tabs = Rect::new(x - TABS_W, cy, TABS_W, ch);
+
+    let info_w = (tabs.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
+    let info = Rect::new(rect.x + PAD, cy, info_w, ch);
+    let _ = state;
+    Layout { info, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
+}
+
+pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1.0), theme.line_strong);
+
+    let l = layout(rect, state);
+    let small = c.fonts.small;
+
+    // Left area: toast pill > hover URL > loading/ready status.
+    if let Some(msg) = state.snap.toast.as_deref().filter(|m| !m.is_empty()) {
+        let est = msg.chars().count() as f64 * 6.5 + 24.0;
+        let pill = Rect::new(l.info.x, l.info.y, est.min(l.info.w), l.info.h);
+        c.round_rect(pill, 7.0, theme.bg3, Some(theme.accent));
+        c.text(
+            small,
+            msg,
+            Rect::new(pill.x + 10.0, pill.y, pill.w - 16.0, pill.h),
+            theme.text,
+            Align::Left,
+        );
+    } else if let Some(hover) = state.snap.hover.as_deref().filter(|h| !h.is_empty()) {
+        c.text(small, hover, l.info, theme.text2, Align::Left);
+    } else {
+        let (label, color) = if state.snap.loading {
+            ("Carregando...", theme.text2)
+        } else {
+            ("Pronto", theme.text3)
+        };
+        c.text(small, label, l.info, color, Align::Left);
+    }
+
+    // Right cluster: tab count.
+    let tabs_label = format!("{} abas", state.snap.tabs.len());
+    c.text(small, &tabs_label, l.tabs, theme.text3, Align::Right);
+
+    // Engine pill: colored dot + label.
+    let (eng_color, dot_color) = match state.snap.engine_label {
+        "Servo" => (theme.servo, theme.servo),
+        "Chromium" => (theme.chromium, theme.chromium),
+        _ => (theme.text2, theme.text3),
+    };
+    let _ = eng_color;
+    c.round_rect(l.engine, 9.0, theme.bg2, Some(theme.line));
+    let dot_r = 8.0;
+    let dot = Rect::new(
+        l.engine.x + 8.0,
+        l.engine.y + (l.engine.h - dot_r) * 0.5,
+        dot_r,
+        dot_r,
+    );
+    c.round_rect(dot, 4.0, dot_color, None);
+    c.text(
+        small,
+        state.snap.engine_label,
+        Rect::new(l.engine.x + 20.0, l.engine.y, l.engine.w - 24.0, l.engine.h),
+        dot_color,
+        Align::Left,
+    );
+
+    // Tile toggle.
+    if state.snap.tiled {
+        c.round_rect(l.tile, 6.0, theme.bg3, Some(theme.accent));
+    } else if state.hovered == HitTarget::TileToggle {
+        c.round_rect(l.tile, 6.0, theme.bg3, None);
+    }
+    let tile_color = if state.snap.tiled { theme.accent } else { theme.text2 };
+    c.text(small, "⊞", l.tile, tile_color, Align::Center);
+
+    // Zoom controls.
+    let draw_btn = |r: Rect, label: &str, target: HitTarget| {
+        if state.hovered == target {
+            c.round_rect(r, 6.0, theme.bg3, None);
+        }
+        c.text(small, label, r, theme.text2, Align::Center);
+    };
+    draw_btn(l.zoom_minus, "-", HitTarget::ZoomMinus);
+    let pct = format!("{}%", state.snap.zoom_pct);
+    draw_btn(l.zoom_reset, &pct, HitTarget::ZoomReset);
+    draw_btn(l.zoom_plus, "+", HitTarget::ZoomPlus);
+}
+
+pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {
+    let _ = theme;
+    if !rect.contains(x, y) {
+        return HitTarget::None;
+    }
+    let l = layout(rect, state);
+    for (r, target) in [
+        (l.zoom_plus, HitTarget::ZoomPlus),
+        (l.zoom_reset, HitTarget::ZoomReset),
+        (l.zoom_minus, HitTarget::ZoomMinus),
+        (l.tile, HitTarget::TileToggle),
+    ] {
+        if r.contains(x, y) {
+            return target;
+        }
+    }
     HitTarget::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_ui::theme::Theme;
+
+    fn center(r: Rect) -> (f64, f64) {
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    #[test]
+    fn hit_test_zoom_controls() {
+        let state = ChromeState::default();
+        let theme = Theme::vivaldi_dark();
+        let rect = Rect::new(0.0, 0.0, 800.0, theme.statusbar_h());
+        let l = layout(rect, &state);
+
+        let (x, y) = center(l.zoom_minus);
+        assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::ZoomMinus);
+        let (x, y) = center(l.zoom_reset);
+        assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::ZoomReset);
+        let (x, y) = center(l.zoom_plus);
+        assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::ZoomPlus);
+    }
+
+    #[test]
+    fn hit_test_tile_toggle() {
+        let state = ChromeState::default();
+        let theme = Theme::vivaldi_dark();
+        let rect = Rect::new(0.0, 0.0, 800.0, theme.statusbar_h());
+        let l = layout(rect, &state);
+
+        let (x, y) = center(l.tile);
+        assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::TileToggle);
+        assert_eq!(hit_test(rect, &state, &theme, 10.0, 10.0), HitTarget::None);
+        assert_eq!(hit_test(rect, &state, &theme, x, rect.bottom() + 20.0), HitTarget::None);
+    }
+
+    #[test]
+    fn controls_do_not_overlap() {
+        let state = ChromeState::default();
+        let rect = Rect::new(0.0, 0.0, 800.0, 32.0);
+        let l = layout(rect, &state);
+        assert!(l.tabs.right() <= l.engine.x);
+        assert!(l.engine.right() <= l.tile.x);
+        assert!(l.tile.right() <= l.zoom_minus.x);
+        assert!(l.zoom_minus.right() <= l.zoom_reset.x);
+        assert!(l.zoom_reset.right() <= l.zoom_plus.x);
+        assert!(l.zoom_plus.right() <= rect.right());
+    }
 }
