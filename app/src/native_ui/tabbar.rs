@@ -277,8 +277,8 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let ws = if state.snap.workspace.is_empty() { "Geral" } else { state.snap.workspace.as_str() };
     let ws_text = Rect::new(l.workspace.x + 8.0, l.workspace.y, l.workspace.w - 24.0, l.workspace.h);
     c.text(c.fonts.small, ws, ws_text, theme.text2, Align::Left);
-    let ws_arrow = Rect::new(l.workspace.right() - 16.0, l.workspace.y, 12.0, l.workspace.h);
-    c.text(c.fonts.small, "▾", ws_arrow, theme.text3, Align::Center);
+    let ws_arrow = Rect::new(l.workspace.right() - 18.0, l.workspace.y + (l.workspace.h - 16.0) * 0.5, 16.0, 16.0);
+    super::icons::draw(c, super::icons::Icon::ChevronDown, ws_arrow, theme.text3);
 
     // Stack color lines.
     for line in &l.stack_lines {
@@ -355,7 +355,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
                 c.round_rect(cr, 4.0, theme.bg4, None);
             }
             let x_color = if state.hovered == HitTarget::TabClose(tab.id) { theme.text } else { theme.text3 };
-            c.text(c.fonts.small, "×", cr, x_color, Align::Center);
+            super::icons::draw(c, super::icons::Icon::Close, cr, x_color);
         }
     }
 
@@ -373,22 +373,27 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     if state.hovered == HitTarget::NewTab {
         c.round_rect(l.new_tab, 6.0, theme.bg3, None);
     }
-    c.text(c.fonts.ui, "+", l.new_tab, theme.text2, Align::Center);
+    super::icons::draw(c, super::icons::Icon::Plus, l.new_tab, theme.text2);
 
     // Window controls.
     let controls = [
-        (l.win_min, "-", HitTarget::WinMin),
-        (l.win_max, "□", HitTarget::WinMax),
-        (l.win_close, "×", HitTarget::WinClose),
+        (l.win_min, super::icons::Icon::Minimize, HitTarget::WinMin),
+        (
+            l.win_max,
+            if state.snap.maximized { super::icons::Icon::Restore } else { super::icons::Icon::Maximize },
+            HitTarget::WinMax,
+        ),
+        (l.win_close, super::icons::Icon::Close, HitTarget::WinClose),
     ];
-    for (r, glyph, target) in controls {
+    for (r, icon, target) in controls {
         let hovered = state.hovered == target;
         if hovered {
             let bg = if target == HitTarget::WinClose { theme.danger } else { theme.bg3 };
             c.fill_rect(r, bg);
         }
         let color = if hovered { theme.text } else { theme.text2 };
-        c.text(c.fonts.small, glyph, r, color, Align::Center);
+        let ir = Rect::new(r.x + (r.w - 18.0) * 0.5, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0);
+        super::icons::draw(c, icon, ir, color);
     }
 }
 

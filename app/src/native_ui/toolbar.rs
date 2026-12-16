@@ -117,20 +117,20 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
     // Left navigation buttons.
     let nav = [
-        (l.back, "←", HitTarget::Back, if state.snap.can_back { theme.text } else { theme.text3 }),
-        (l.forward, "→", HitTarget::Forward, if state.snap.can_forward { theme.text } else { theme.text3 }),
+        (l.back, super::icons::Icon::Back, HitTarget::Back, if state.snap.can_back { theme.text } else { theme.text3 }),
+        (l.forward, super::icons::Icon::Forward, HitTarget::Forward, if state.snap.can_forward { theme.text } else { theme.text3 }),
         (
             l.reload,
-            if state.snap.loading { "×" } else { "↻" },
+            if state.snap.loading { super::icons::Icon::Close } else { super::icons::Icon::Reload },
             HitTarget::Reload,
             theme.text,
         ),
     ];
-    for (r, glyph, target, color) in nav {
+    for (r, icon, target, color) in nav {
         if state.hovered == target {
             c.round_rect(r, 6.0, theme.bg3, None);
         }
-        c.text(c.fonts.ui, glyph, r, color, Align::Center);
+        super::icons::draw(c, icon, r, color);
     }
 
     // Center omnibox pill.
@@ -188,7 +188,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         c.round_rect(l.shield, 6.0, theme.bg3, None);
     }
     let shield_color = if blocker_active { theme.ok } else { theme.text2 };
-    c.text(c.fonts.ui, "🛡", l.shield, shield_color, Align::Center);
+    super::icons::draw(c, super::icons::Icon::Shield, l.shield, shield_color);
     if state.snap.blocked > 0 && state.blocker_mode != "off" {
         let count = if state.snap.blocked > 99 {
             "99+".to_string()
@@ -202,7 +202,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     if state.hovered == HitTarget::SiteActions {
         c.round_rect(l.site, 6.0, theme.bg3, None);
     }
-    c.text(c.fonts.ui, "⚙", l.site, theme.text2, Align::Center);
+    super::icons::draw(c, super::icons::Icon::Settings, l.site, theme.text2);
 
     let engine_fill = if state.hovered == HitTarget::SwapEngine { theme.bg4 } else { theme.bg3 };
     c.round_rect(l.engine, 4.0, engine_fill, None);

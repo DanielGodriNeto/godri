@@ -108,7 +108,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         c.round_rect(l.tile, 6.0, theme.bg3, None);
     }
     let tile_color = if state.snap.tiled { theme.accent } else { theme.text2 };
-    c.text(small, "⊞", l.tile, tile_color, Align::Center);
+    super::icons::draw(c, super::icons::Icon::Tile, l.tile, tile_color);
 
     // Zoom controls.
     let draw_btn = |r: Rect, label: &str, target: HitTarget| {

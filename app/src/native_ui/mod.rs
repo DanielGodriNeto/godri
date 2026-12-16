@@ -2,6 +2,7 @@
 //! Keeps default WebView2 UI untouched until visual & feature parity is complete.
 
 pub mod canvas;
+pub mod icons;
 pub mod menus;
 pub mod settings;
 pub mod sidebar;

@@ -138,7 +138,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
             c.fill_rect(Rect::new(rect.x, r.y + 6.0, 3.0, r.h - 12.0), theme.accent);
         }
         let color = if active { theme.text } else { theme.text2 };
-        c.text(c.fonts.ui, kind.glyph(), r, color, Align::Center);
+        super::icons::draw(c, super::icons::Icon::from_panel(kind), r, color);
     }
     c.fill_rect(Rect::new(rect.x + theme.rail_w() - 1.0, rect.y, 1.0, rect.h), theme.line_strong);
 
@@ -158,7 +158,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     if state.hovered == HitTarget::PanelClose {
         c.round_rect(close, 5.0, theme.bg3, None);
     }
-    c.text(c.fonts.ui, "×", close, theme.text2, Align::Center);
+    super::icons::draw(c, super::icons::Icon::Close, close, theme.text2);
     c.fill_rect(Rect::new(panel.x, panel.y + HEADER_H, panel.w, 1.0), theme.line);
 
     if kind == PanelKind::Settings {

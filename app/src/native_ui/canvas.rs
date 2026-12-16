@@ -1,14 +1,16 @@
 //! Double-buffered Win32 GDI drawing primitives (`< 1 ms` startup, ClearType text).
 
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC, GetStockObject, ReleaseDC, RoundRect,
-    SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HBITMAP, HDC, HFONT, HGDIOBJ, NULL_PEN,
-    OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT,
+    Arc, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, ExtCreatePen, FillRect, GetDC,
+    GetStockObject, LineTo, MoveToEx, Polygon, Polyline, ReleaseDC, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, BS_SOLID, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FF_SWISS, HBITMAP, HDC, HFONT, HGDIOBJ, HPEN, LOGBRUSH, NULL_BRUSH, NULL_PEN,
+    OUT_DEFAULT_PRECIS, PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_JOIN_ROUND, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -206,6 +208,110 @@ impl<'a> Canvas<'a> {
             let flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | a;
             let _ = DrawTextW(self.dc, &mut utf16, &mut pr, DRAW_TEXT_FORMAT(flags.0));
             SelectObject(self.dc, old_font);
+        }
+    }
+
+    fn geo_pen(&self, color: COLORREF, width: f64) -> HPEN {
+        let lb = LOGBRUSH { lbStyle: BS_SOLID, lbColor: color, lbHatch: 0 };
+        let px_w = (width * self.scale).round().max(1.0) as u32;
+        let style = PS_GEOMETRIC.0 | PS_SOLID.0 | PS_ENDCAP_ROUND.0 | PS_JOIN_ROUND.0;
+        unsafe { ExtCreatePen(windows::Win32::Graphics::Gdi::PEN_STYLE(style), px_w, &lb, None) }
+    }
+
+    pub fn line(&self, x0: f64, y0: f64, x1: f64, y1: f64, color: COLORREF, width: f64) {
+        unsafe {
+            let pen = self.geo_pen(color, width);
+            let old = SelectObject(self.dc, HGDIOBJ(pen.0));
+            let _ = MoveToEx(self.dc, self.px(x0), self.px(y0), None);
+            let _ = LineTo(self.dc, self.px(x1), self.px(y1));
+            SelectObject(self.dc, old);
+            let _ = DeleteObject(HGDIOBJ(pen.0));
+        }
+    }
+
+    pub fn polyline(&self, pts: &[(f64, f64)], color: COLORREF, width: f64) {
+        if pts.len() < 2 {
+            return;
+        }
+        let gdi: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x: self.px(x), y: self.px(y) }).collect();
+        unsafe {
+            let pen = self.geo_pen(color, width);
+            let old = SelectObject(self.dc, HGDIOBJ(pen.0));
+            let _ = Polyline(self.dc, &gdi);
+            SelectObject(self.dc, old);
+            let _ = DeleteObject(HGDIOBJ(pen.0));
+        }
+    }
+
+    pub fn polygon(&self, pts: &[(f64, f64)], fill: Option<COLORREF>, stroke: Option<(COLORREF, f64)>) {
+        if pts.len() < 3 {
+            return;
+        }
+        let gdi: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x: self.px(x), y: self.px(y) }).collect();
+        unsafe {
+            let (br, old_br) = match fill {
+                Some(c) => {
+                    let b = CreateSolidBrush(c);
+                    (Some(b), SelectObject(self.dc, HGDIOBJ(b.0)))
+                }
+                None => (None, SelectObject(self.dc, GetStockObject(NULL_BRUSH))),
+            };
+            let (pen, old_pen) = match stroke {
+                Some((c, w)) => {
+                    let p = self.geo_pen(c, w);
+                    (Some(p), SelectObject(self.dc, HGDIOBJ(p.0)))
+                }
+                None => (None, SelectObject(self.dc, GetStockObject(NULL_PEN))),
+            };
+            let _ = Polygon(self.dc, &gdi);
+            SelectObject(self.dc, old_pen);
+            if let Some(p) = pen {
+                let _ = DeleteObject(HGDIOBJ(p.0));
+            }
+            SelectObject(self.dc, old_br);
+            if let Some(b) = br {
+                let _ = DeleteObject(HGDIOBJ(b.0));
+            }
+        }
+    }
+
+    pub fn circle(&self, cx: f64, cy: f64, r: f64, fill: Option<COLORREF>, stroke: Option<(COLORREF, f64)>) {
+        let (l, t, ri, b) = (self.px(cx - r), self.px(cy - r), self.px(cx + r), self.px(cy + r));
+        unsafe {
+            let (br, old_br) = match fill {
+                Some(c) => {
+                    let br_h = CreateSolidBrush(c);
+                    (Some(br_h), SelectObject(self.dc, HGDIOBJ(br_h.0)))
+                }
+                None => (None, SelectObject(self.dc, GetStockObject(NULL_BRUSH))),
+            };
+            let (pen, old_pen) = match stroke {
+                Some((c, w)) => {
+                    let p = self.geo_pen(c, w);
+                    (Some(p), SelectObject(self.dc, HGDIOBJ(p.0)))
+                }
+                None => (None, SelectObject(self.dc, GetStockObject(NULL_PEN))),
+            };
+            let _ = Ellipse(self.dc, l, t, ri, b);
+            SelectObject(self.dc, old_pen);
+            if let Some(p) = pen {
+                let _ = DeleteObject(HGDIOBJ(p.0));
+            }
+            SelectObject(self.dc, old_br);
+            if let Some(br_h) = br {
+                let _ = DeleteObject(HGDIOBJ(br_h.0));
+            }
+        }
+    }
+
+    pub fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: COLORREF, width: f64) {
+        let pr = self.px_rect(rect);
+        unsafe {
+            let pen = self.geo_pen(color, width);
+            let old = SelectObject(self.dc, HGDIOBJ(pen.0));
+            let _ = Arc(self.dc, pr.left, pr.top, pr.right, pr.bottom, self.px(sx), self.px(sy), self.px(ex), self.px(ey));
+            SelectObject(self.dc, old);
+            let _ = DeleteObject(HGDIOBJ(pen.0));
         }
     }
 }
