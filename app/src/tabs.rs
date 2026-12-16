@@ -24,6 +24,8 @@ use crate::tab_policy::{self, Remaining};
 use crate::tab_meta::{group_color, initial_title, is_internal};
 
 mod agent;
+#[cfg(test)]
+mod invariants;
 mod private;
 
 pub use agent::{AgentInfo, AgentTab};
