@@ -344,6 +344,19 @@ impl Default for NetCache {
 }
 
 impl NetCache {
+    fn clear(&mut self) {
+        self.generation = 0;
+        for s in &mut self.slots {
+            s.generation = 0;
+            s.url.clear();
+            s.page.clear();
+        }
+        self.page_slot.page.clear();
+        self.page_slot.host.clear();
+        self.page_slot.etld1.clear();
+        self.page_slot.has_etld1 = false;
+    }
+
     fn clear_for(&mut self, generation: u64) {
         if self.generation != generation {
             self.generation = generation;
@@ -731,6 +744,13 @@ pub struct PageGuard {
 }
 
 impl PageGuard {
+    /// Clears pending navigation, blocked counter, and per-tab cache (used when claiming a warm view).
+    pub fn reset(&self) {
+        *self.pending.borrow_mut() = None;
+        self.blocked.set(0);
+        self.cache.borrow_mut().clear();
+    }
+
     /// The view starts a main-frame navigation to `uri`.
     pub fn navigating(&self, uri: &str) {
         *self.pending.borrow_mut() = Some(uri.to_string());

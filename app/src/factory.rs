@@ -4,11 +4,12 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 
 use crate::blocker::Blocker;
-use crate::chromium_engine::ChromiumEngine;
+use crate::chromium_engine::{allows_warm, ChromiumEngine, WarmView};
 use crate::downloads::Downloads;
 use crate::event_scope;
 use crate::engine::{Bounds, Engine, EngineKind};
@@ -69,9 +70,44 @@ pub struct EngineFactory {
     pub sites: Rc<RefCell<SitePrefs>>,
     /// Remembered site permissions and the prompts waiting for the user.
     pub permissions: crate::permissions::Shared,
+    /// Shared WebView2 environment from the UI layer (skips re-creating the environment per tab).
+    pub env: Option<ICoreWebView2Environment>,
+    /// Strictly isolated warm view for `ViewRole::Tab` only; Private and Agent tabs never touch it.
+    pub warm: RefCell<Option<WarmView>>,
 }
 
 impl EngineFactory {
+    /// Pre-warms one hidden `ViewRole::Tab` WebView2 if none is waiting yet.
+    pub fn prewarm(&self) {
+        if self.warm.borrow().is_some() {
+            return;
+        }
+        if let Ok(view) = ChromiumEngine::prewarm(
+            &self.window,
+            self.env.as_ref(),
+            self.bounds.get(),
+            self.proxy.clone(),
+            self.downloads.clone(),
+            self.blocker.clone(),
+            self.sites.clone(),
+            self.passwords.get(),
+            self.https_only.clone(),
+            self.permissions.clone(),
+        ) {
+            *self.warm.borrow_mut() = Some(view);
+        }
+    }
+
+    pub fn has_warm(&self) -> bool {
+        self.warm.borrow().is_some()
+    }
+
+    pub fn clear_warm(&self) {
+        if let Some(warm) = self.warm.borrow_mut().take() {
+            warm.destroy();
+        }
+    }
+
     /// New engine on `url`; `cookies` (Set-Cookie strings) are installed first.
     /// `role` decides the view's powers: agent views ask the human before
     /// downloads, and only normal tabs get mouse gestures.
@@ -84,8 +120,17 @@ impl EngineFactory {
                 None => self.create(EngineKind::Chromium, url, cookies, role),
             },
             EngineKind::Chromium => {
+                if allows_warm(role) {
+                    if let Some(warm) = self.warm.borrow_mut().take() {
+                        if let Ok(engine) = ChromiumEngine::claim_warm(warm, url, cookies, self.bounds.get(), self.passwords.get()) {
+                            let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+                            return Ok(Box::new(engine));
+                        }
+                    }
+                }
                 let engine = ChromiumEngine::new(
                     &self.window,
+                    self.env.as_ref(),
                     url,
                     cookies,
                     self.bounds.get(),
@@ -98,8 +143,24 @@ impl EngineFactory {
                     self.https_only.clone(),
                     self.permissions.clone(),
                 )?;
+                if allows_warm(role) {
+                    let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+                }
                 Ok(Box::new(engine))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warm_pool_allows_only_normal_user_tabs() {
+        assert!(allows_warm(ViewRole::Tab));
+        assert!(!allows_warm(ViewRole::Private));
+        assert!(!allows_warm(ViewRole::Agent));
+        assert!(!allows_warm(ViewRole::Panel));
     }
 }

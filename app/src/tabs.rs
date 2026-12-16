@@ -159,6 +159,14 @@ impl Tabs {
         self.factory.servo.get().map(|h| &**h)
     }
 
+    pub fn prewarm_chromium(&self) {
+        self.factory.prewarm();
+    }
+
+    pub fn needs_prewarm(&self) -> bool {
+        !self.factory.has_warm()
+    }
+
     fn hide_servo(&self) {
         if let Some(host) = self.servo_host() {
             host.window.set_visible(false);
@@ -610,6 +618,7 @@ impl Tabs {
     /// Destroys every page view: tab engines, web panels and agent tabs. The tab list stays (the
     /// session was saved before). True only when every engine confirmed it ended its page.
     pub fn destroy_views(&mut self) -> bool {
+        self.factory.clear_warm();
         self.panel_open = None;
         self.panel_rect = None;
         let mut all = true;
