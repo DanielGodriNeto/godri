@@ -11,6 +11,7 @@
   let known = new Set();
   const entering = new Map(); // id -> start time of the grow animation
   const closing = new Map(); // id -> start time of the shrink animation
+  let remoteFavKey = "0";
 
   const isVertical = () => /^(left|right)$/.test(S.settings().tabPosition);
   const twoLevel = () => S.settings().stackStyle === "two";
@@ -30,7 +31,7 @@
     const tt = h("span", { class: "tt" });
     const x = h("button", { class: "x", tabindex: -1, title: "Fechar aba (Ctrl+W)", "aria-label": "Fechar aba", onClick: (e) => { e.stopPropagation(); T.actions.closeTab(el._r.tab.id); } }, T.icon("close", 12));
     const el = h("div", { class: "tab", draggable: true, role: "tab", tabindex: -1, dataset: { id: t.id } }, fav, tt, x);
-    el._r = { tab: t, vertical, cls: "", sel: "", label: "", title: null, favKey: "", fav, tt, sndKey: "", snd: null, aiKey: "", ai: null, x };
+    el._r = { tab: t, vertical, cls: "", sel: "", label: "", title: null, favKey: "", url: null, host: null, fav, tt, sndKey: "", snd: null, aiKey: "", ai: null, x };
     wireTab(el);
     syncTabNode(el, t, vertical);
     return el;
@@ -53,9 +54,11 @@
     if (label !== r.label) { el.setAttribute("aria-label", label); r.label = label; }
     if (titleText !== r.title) { r.tt.textContent = titleText; r.title = titleText; }
 
-    const remoteFav = (S.settings() || {}).remoteFavicons === true ? "1" : "0";
-    const host = U.host(t.url);
-    const favKey = t.loading ? "load" : ("fav|" + t.url + "|" + (host ? "" : t.title) + "|" + remoteFav);
+    if (t.url !== r.url) {
+      r.url = t.url;
+      r.host = U.host(t.url);
+    }
+    const favKey = t.loading ? "load" : ("fav|" + t.url + "|" + (r.host ? "" : t.title) + "|" + remoteFavKey);
     if (favKey !== r.favKey) {
       const nextFav = favFor(t);
       r.fav.replaceWith(nextFav);
@@ -153,13 +156,14 @@
   const tabsIn = (list) => Array.from(list.querySelectorAll('[role="tab"]:not(.closing)'));
   const tablistOf = (el) => el.closest('[role="tablist"]');
 
-  function setStop(list, stop) {
-    if (list) tabsIn(list).forEach((n) => { const v = n === stop ? 0 : -1; if (n.tabIndex !== v) n.tabIndex = v; });
+  function setStop(tabs, stop) {
+    for (const n of tabs) { const v = n === stop ? 0 : -1; if (n.tabIndex !== v) n.tabIndex = v; }
   }
 
   function rove(list) {
     const tabs = tabsIn(list);
-    setStop(list, tabs.find((n) => n.getAttribute("aria-selected") === "true") || tabs[0]);
+    if (!tabs.length) return;
+    setStop(tabs, tabs.find((n) => n.getAttribute("aria-selected") === "true") || tabs[0]);
   }
 
   function roveAll() {
@@ -167,7 +171,7 @@
   }
 
   function focusTab(node) {
-    setStop(tablistOf(node), node);
+    setStop(tabsIn(tablistOf(node)), node);
     node.focus();
   }
 
@@ -611,12 +615,13 @@
 
   function animateStrip(scroll, vertical) {
     const now = performance.now();
-    const dur = growMs();
     const ids = S.get().tabs.map((t) => t.id);
     const fresh = known.size ? ids.filter((id) => !known.has(id)) : [];
     known = new Set(ids);
+    if (U.reducedMotion()) return;
     if (fresh.length <= 2) fresh.forEach((id) => entering.set(id, now));
-    if (U.reducedMotion() || (!entering.size && !closing.size)) return;
+    if (!entering.size && !closing.size) return;
+    const dur = growMs();
     entering.forEach((t, id) => { if (now - t >= dur) entering.delete(id); });
     if (!entering.size && !closing.size) return;
     scroll.querySelectorAll(".tab:not(.pinned)").forEach((el) => {
@@ -778,9 +783,9 @@
   function render() {
     const keep = focusAfter || focusedId();
     focusAfter = null;
+    remoteFavKey = (S.settings() || {}).remoteFavicons === true ? "1" : "0";
     T.tiling.prune();
     if (isVertical()) { renderSubstrip([]); renderSide(); } else renderTop();
-    T.layout.sync();
     roveAll();
     restoreFocus(keep);
   }

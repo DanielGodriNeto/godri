@@ -17,7 +17,6 @@
     if (full || T.findbar.isOpen() || ch.tabs) T.findbar.render();
     if (full || ch.tabs || ch.settings) T.content.render();
     if (full || ch.tile || ch.tabs) T.tiling.render();
-    T.layout.sync();
   }
 
   function schedule(_, changed) {
