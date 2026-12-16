@@ -54,6 +54,7 @@
     T.windowFrame.init();
     T.theme.watchSystem();
     T.themeEditor.applySaved();
+    if (T.mods) T.mods.apply();
     S.subscribe(schedule);
     T.ipc.send("ready");
     T.ipc.send("feeds_get");

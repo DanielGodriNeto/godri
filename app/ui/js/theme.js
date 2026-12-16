@@ -65,6 +65,24 @@
     return s.themeStyle !== "warm" && s.accent === WARM_ACCENT ? VIVALDI_ACCENT : s.accent;
   }
 
+  function iconSrc(s) {
+    const pick = s && s.appIcon;
+    if (pick === "koi-night") return "assets/icon-koi-night.png";
+    if (pick === "custom" && s && typeof s.customAppIcon === "string" && s.customAppIcon.startsWith("data:image/")) {
+      return s.customAppIcon;
+    }
+    return "assets/icon-koi-day.png";
+  }
+
+  function applyIcon(s) {
+    const src = iconSrc(s);
+    const link = document.querySelector('link[rel="icon"]');
+    if (link && link.getAttribute("href") !== src) link.setAttribute("href", src);
+    document.querySelectorAll(".app-icon-img").forEach((img) => {
+      if (img.getAttribute("src") !== src) img.setAttribute("src", src);
+    });
+  }
+
   function apply(s) {
     const root = document.documentElement;
     const dark = isDark(s, new Date());
@@ -80,6 +98,7 @@
     app.dataset.panelside = s.panelSide === "right" ? "right" : "left";
     app.classList.toggle("no-status", !s.showStatusBar);
     app.classList.toggle("autohide", s.autoHideUi === true);
+    applyIcon(s);
   }
 
   function watchSystem() {
@@ -87,5 +106,5 @@
     setInterval(() => apply(T.store.settings()), 60000); // follows the theme schedule
   }
 
-  T.theme = { apply, watchSystem, inkFor, scheduledDark, sunTimes };
+  T.theme = { apply, applyIcon, iconSrc, watchSystem, inkFor, scheduledDark, sunTimes };
 })((window.T = window.T || {}));

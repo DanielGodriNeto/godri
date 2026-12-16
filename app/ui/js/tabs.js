@@ -354,7 +354,10 @@
 
   /* Godri logo at the far left; the only way into the main menu. */
   function logoButton() {
-    return h("button", { class: "logo-btn", title: "Menu do Godri", "aria-label": "Menu do Godri", "aria-haspopup": "menu", onClick: (e) => T.addressbar.mainMenu(e.currentTarget) }, T.icon("godri", 18), T.icon("chevD", 10));
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
+    return h("button", { class: "logo-btn", title: "Menu do Godri", "aria-label": "Menu do Godri", "aria-haspopup": "menu", onClick: (e) => T.addressbar.mainMenu(e.currentTarget) },
+      h("img", { class: "app-icon-img logo-icon-img", src, alt: "Godri" }),
+      T.icon("chevD", 10));
   }
 
   /* ---------- group suggestion: a dot beside the tab list, a menu with accept / decline per group ---------- */
