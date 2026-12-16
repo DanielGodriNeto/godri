@@ -94,3 +94,49 @@ Opções: `-Only godri-auto,chrome`, `-Settle 20`, `-IdleSecs 30`, `-GodriExe <c
 `scripts/bench-gate.ps1` (~2 min): 2 páginas (example, wikipedia), 3 execuções cada, mediana. Compara tamanho do exe, tempo até a primeira janela e memória privada com `bench-baseline.json`; falha (saída 1) se algo piorar mais de 10 % (início tem folga extra de 75 ms, porque oscila dezenas de ms). `-Update` regrava a linha de base (use um exe que já rodou uma vez, senão a varredura do antivírus infla o início); `-SelfTest` testa só a lógica de comparação; `-GodriExe` aponta outro exe.
 
 Linha de base de 2026-12-10: exe 116,2 MB; example 283 ms e 200 MB; wikipedia 261 ms e 296 MB.
+
+## Otimizações hot-path (#111, #112, #114)
+
+Medições em build `--release` via `cargo test --release -p godri perf_bench -- --ignored --nocapture` e rastro isolado `GODRI_TRACE_STARTUP=1` com `APPDATA`/`WEBVIEW2_USER_DATA_FOLDER` temporários.
+
+### Gargalos reais identificados
+
+1. **Cosmética ativa mesmo com bloqueador desligado (`webview2_ext.rs`):** `on_cosmetics` registrava handlers `DOMContentLoaded` + `NavigationCompleted` + `WebMessageReceived` e injetava `OBSERVE_SCRIPT` (`MutationObserver`) + `COLLECT_SCRIPT` (`querySelectorAll`) em toda página mesmo com `adblock = off`.
+2. **Alocação e parsing redundante por subrecurso (`blocker.rs`, `webview2_ext.rs`):** `on_requests` extraía `Uri()` via COM, clonava `page: String`, reparseava URLs em `site_actions::drops_for_site` e executava `is_allowed` (`Vec<String>`/`O(labels^2)`), `RwLock::read()` duplo e `adblock::Request::new` (parsing completo + PSL) para cada recurso repetido na página.
+3. **Cache cosmético e geração de CSS (`blocker.rs`, `cosmetic.rs`):** `url_cosmetic_resources` era recomputado entre `scriptlet_js` e `cosmetic_css`, `hiding_css` alocava múltiplas `String` por seletor (até 30k seletores), e `parse_names` construía árvore `serde_json::Value`.
+4. **Roteamento e preferências por domínio (`router.rs`, `rules.rs`, `site_prefs.rs`, `https_only.rs`):** `pick_engine` parseava a URL até 3x e alocava `format!(".{h}")` no loop de `CHROMIUM_HOSTS`; `Rules::get`, `SitePrefs::for_url` e `Upgrader::decide` parseavam URLs mesmo com mapa vazio ou esquema `https://`.
+5. **Criação de abas WebView2 e eventos de UI/disco (`chromium_engine.rs`, `factory.rs`, `model.rs`, `tabs.rs`, `main.rs`):** cada aba reconstruía `ICoreWebView2Environment` sem compartilhar o ambiente da UI; `Model::refresh` serializava o histórico em disco no caminho crítico; `StateChanged` (disparado em hover) gravava `session.json` e consultava `CanGoBack`/`CanGoForward` COM em abas inativas; redirecionamentos em abas Servo esperavam `LoadStatus::Complete` + `PROBE_SCRIPT` antes de migrar para Chromium.
+
+### Tabela comparativa ANTES x DEPOIS (microbenchmarks release)
+
+| Hot path (`perf_bench`) | Antes mean (p50 / p95) | Depois mean (p50 / p95) | Ganho (`mean`) |
+|---|---|---|---|
+| `router::pick_engine(Auto, empty_rules, yt)` | 1208.5 ns (1125 / 1847) | 47.3 ns (35 / 80) | **25.5x** |
+| `router::pick_engine(Auto, 50_rules, miss)` | 1416.4 ns (1158 / 2376) | 49.3 ns (48 / 49) | **28.7x** |
+| `router::pick_engine(Auto, 50_rules, hit)` | 403.6 ns (384 / 577) | 57.4 ns (57 / 58) | **7.0x** |
+| `router::pick_engine(Servo, 50_rules, yt)` | 908.7 ns (847 / 1394) | 74.0 ns (73 / 74) | **12.3x** |
+| `rules::Rules::get(empty)` | 359.7 ns (341 / 548) | 3.5 ns (4 / 4) | **102.8x** |
+| `rules::Rules::get(50_rules, miss)` | 441.7 ns (380 / 732) | 61.1 ns (61 / 61) | **7.2x** |
+| `blocker::blocks(Mode::Off)` | 4.8 ns (5 / 5) | 1.6 ns (2 / 2) | **3.0x** |
+| `blocker::blocks(Ads, empty_allow)` | 2449.8 ns (2135 / 4260) | 93.8 ns (90 / 110) | **26.1x** |
+| `blocker::blocks(Ads, 20_allow)` | 2514.9 ns (2340 / 3755) | 76.4 ns (75 / 75) | **32.9x** |
+| `PageGuard::should_drop(Ads, repeated_reqs)` | 2237.4 ns (2122 / 3134) | 87.3 ns (84 / 86) | **25.6x** |
+| `PageGuard::should_drop(Off)` | 10.0 ns (10 / 10) | 1.6 ns (2 / 2) | **6.3x** |
+| `blocker::cosmetic_css(Ads, site_only)` | 955.3 us (884.9 / 1471.1) | 1.81 us (1.7 / 2.2) | **527.6x** |
+| `blocker::cosmetic_css(Ads, 1500_classes_ids)` | 256.9 us (235.3 / 366.6) | 23.3 us (22.8 / 23.6) | **11.0x** |
+| `blocker::hiding_css(3000_selectors)` | 1066.6 us (964.3 / 1564.7) | 430.1 us (416.7 / 504.4) | **2.5x** |
+| `blocker::scriptlet_js(Ads, yt)` | 226.3 us (198.6 / 343.2) | 224.1 ns (200 / 300) | **1009.8x** |
+| `cosmetic::parse_collected(1500_items)` | 201.2 us (175.1 / 326.6) | 111.1 us (108.7 / 119.5) | **1.8x** |
+| `cosmetic::inject_script(3000_rules)` | 55.3 us (55.4 / 66.4) | 43.4 us (42.4 / 53.6) | **1.3x** |
+| `site_actions::drops_for_site(empty_prefs)` | 369.0 ns (344 / 608) | 1.4 ns (1 / 2) | **263.6x** |
+| `site_actions::drops_for_site(50_sites, miss)` | 401.3 ns (384 / 479) | 59.6 ns (59 / 60) | **6.7x** |
+| `https_only::Upgrader::decide(https)` | 306.0 ns (270 / 530) | 29.8 ns (30 / 30) | **10.3x** |
+
+### Rastro de partida isolado (`GODRI_TRACE_STARTUP=1`) e isolamento
+
+| Cenário (`WEBVIEW2_USER_DATA_FOLDER` temporário) | Antes | Depois | Observação |
+|---|---|---|---|
+| `godri://start` (`browser ready`) | 841 ms | 418 ms (**2.01x**) | `ServoSlot::ensure` = **0 ms** (não criado) |
+| 3 abas CLI (`youtube`, `docs.google`, `discord`) — sobrecarga Godri acima do IPC WebView2 | ~0.2–0.7 ms/aba | ~0.5–1.0 ms/aba; `prewarm` assíncrono pós-ready (276 ms) | Criação fria do controlador COM (`build_as_child`: 95–228 ms) ocorre dentro de `msedgewebview2.exe`; após `prewarm`, novas abas normais evitam essa chamada |
+
+- **Isolamento estrito (#112):** `allows_warm(role)` libera o `WarmView` pré-aquecido **apenas** para `ViewRole::Tab`. Abas privadas (`ViewRole::Private`, `InPrivate`), abas de agente IA (`ViewRole::Agent`) e painéis web (`ViewRole::Panel`) sempre constroem uma instância isolada do zero e nunca herdam cookies/caches de sessão padrão. `PageGuard` mantém `NetCache` por aba (descartado ao fechar/resetar).
