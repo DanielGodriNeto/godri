@@ -19,7 +19,7 @@ use crate::session::{Session, SessionTab};
 use crate::settings::Settings;
 use crate::state::{GroupView, TabView, TileView};
 use crate::tile::{self, Tile};
-use crate::grouping::{self, GroupModel};
+use crate::grouping::{self, GroupModel, Source};
 use crate::tab_policy::{self, Remaining};
 use crate::tab_meta::{group_color, initial_title, is_internal};
 
@@ -1190,7 +1190,8 @@ impl Tabs {
         let teaches = teaches_grouping(tab);
         if teaches {
             let from = tab.group.as_deref().filter(|_| tab.group_suggested);
-            self.model.relocate(&tab.url, &tab.title, from, group.as_deref());
+            let source = grouping_source(tab.group_suggested, from, group.as_deref());
+            self.model.relocate_from(&tab.url, &tab.title, from, group.as_deref(), source);
         }
         tab.group = group;
         tab.group_suggested = false;
@@ -1387,6 +1388,11 @@ fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
     }
 }
 
+/// Where a `set_group` call's label came from: keeping a suggested group accepts it.
+fn grouping_source(was_suggested: bool, from: Option<&str>, to: Option<&str>) -> Source {
+    if was_suggested && to.is_some() && from == to { Source::Accepted } else { Source::Manual }
+}
+
 /// True when the grouping model may learn from, and suggest groups for, this tab: a web tab
 /// that is not private.
 fn teaches_grouping(tab: &Tab) -> bool {
@@ -1536,4 +1542,23 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
     } else {
         PageEvent::Retitled { url, title }
     });
+}
+
+#[cfg(test)]
+mod grouping_source_tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_tab_teaches_manual_and_accepting_a_suggestion_teaches_accepted() {
+        let (url, title) = ("https://www.youtube.com/watch?v=1", "Cool clip");
+        let mut model = GroupModel::with_seeds();
+        let moved = grouping_source(false, None, Some("Dev"));
+        assert_eq!(moved, Source::Manual);
+        model.relocate_from(url, title, None, Some("Dev"), moved);
+        assert!(!model.to_json().contains("accepted_counts"), "manual move must not mark accepted");
+        let accepted = grouping_source(true, Some("Lazer"), Some("Lazer"));
+        assert_eq!(accepted, Source::Accepted);
+        model.relocate_from(url, title, Some("Lazer"), Some("Lazer"), accepted);
+        assert!(model.to_json().contains("accepted_counts"), "accepted suggestion must be marked");
+    }
 }
