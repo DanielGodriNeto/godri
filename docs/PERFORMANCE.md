@@ -182,3 +182,7 @@ Medições em build `--release` via `cargo test --release -p godri perf_bench --
 | 3 abas CLI (`youtube`, `docs.google`, `discord`) — sobrecarga Godri acima do IPC WebView2 | ~0.2–0.7 ms/aba | ~0.5–1.0 ms/aba; `prewarm` assíncrono pós-ready (276 ms) | Criação fria do controlador COM (`build_as_child`: 95–228 ms) ocorre dentro de `msedgewebview2.exe`; após `prewarm`, novas abas normais evitam essa chamada |
 
 - **Isolamento estrito (#112):** `allows_warm(role)` libera o `WarmView` pré-aquecido **apenas** para `ViewRole::Tab`. Abas privadas (`ViewRole::Private`, `InPrivate`), abas de agente IA (`ViewRole::Agent`) e painéis web (`ViewRole::Panel`) sempre constroem uma instância isolada do zero e nunca herdam cookies/caches de sessão padrão. `PageGuard` mantém `NetCache` por aba (descartado ao fechar/resetar).
+
+## Avaliacao do agrupamento (M1b)
+
+Fixture publica (306 linhas): somente sementes P 0,958 / R 0,936 / acuracia 0,922; 5 dobras treinadas P 0,904 / R 0,968 / acuracia 0,895; 5 dobras por host P 0,903 / R 0,891 / acuracia 0,840. Perfil local em 2026-12-16: 0 linhas manuais rotuladas, nada medido. Comando: `scripts/grouping-eval.ps1` (TSV temporario fora do repositorio, apagado ao fim; saida so com numeros e grupos por indice).

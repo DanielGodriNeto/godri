@@ -12,8 +12,10 @@ const SEED_WEIGHT: u32 = 20;
 const USER_WEIGHT: u32 = SEED_WEIGHT;
 /// User feedback weighed this many times a seed keyword before `FORMAT_VERSION` 1.
 const LEGACY_USER_WEIGHT: u32 = 3 * SEED_WEIGHT;
-/// Saved-file format: 1 stores user feedback at `USER_WEIGHT`; files without it used the legacy weight.
-const FORMAT_VERSION: u32 = 1;
+/// Version at which user feedback switched to `USER_WEIGHT`.
+const WEIGHT_VERSION: u32 = 1;
+/// Saved-file format: 2 records where each learned label came from; version 1 used the current weight.
+const FORMAT_VERSION: u32 = 2;
 /// Minimum posterior probability needed to suggest a group. Above ~0.81 seeds-only recall collapses.
 const MIN_PROBABILITY: f64 = 0.8;
 
@@ -78,32 +80,77 @@ const SEEDS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Where a learned label came from: a manual action or an accepted suggestion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Manual,
+    Accepted,
+}
+
 /// Token counts of one group.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Group {
     counts: BTreeMap<String, u32>,
     total: u32,
+    /// Part of `counts` learned from accepted suggestions; the rest is manual.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accepted_counts: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    accepted_total: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn add_count(counts: &mut BTreeMap<String, u32>, token: &str, weight: u32) {
+    let count = counts.entry(token.to_string()).or_insert(0);
+    *count = count.saturating_add(weight);
+}
+
+fn sub_count(counts: &mut BTreeMap<String, u32>, token: &str, weight: u32) -> u32 {
+    let Some(count) = counts.get_mut(token) else { return 0 };
+    let removed = weight.min(*count);
+    *count -= removed;
+    if *count == 0 {
+        counts.remove(token);
+    }
+    removed
 }
 
 impl Group {
-    fn add(&mut self, token: &str, weight: u32) {
-        let count = self.counts.entry(token.to_string()).or_insert(0);
-        *count = count.saturating_add(weight);
+    fn add(&mut self, token: &str, weight: u32, source: Source) {
+        add_count(&mut self.counts, token, weight);
         self.total = self.total.saturating_add(weight);
+        if source == Source::Accepted {
+            add_count(&mut self.accepted_counts, token, weight);
+            self.accepted_total = self.accepted_total.saturating_add(weight);
+        }
     }
 
     fn sub(&mut self, token: &str, weight: u32) {
-        let Some(count) = self.counts.get_mut(token) else { return };
-        let removed = weight.min(*count);
-        *count -= removed;
+        let removed = sub_count(&mut self.counts, token, weight);
         self.total = self.total.saturating_sub(removed);
-        if *count == 0 {
-            self.counts.remove(token);
-        }
+        let removed_accepted = sub_count(&mut self.accepted_counts, token, removed);
+        self.accepted_total = self.accepted_total.saturating_sub(removed_accepted);
     }
 
     fn has(&self, token: &str) -> bool {
         self.counts.contains_key(token)
+    }
+
+    /// Same group without the labels learned from accepted suggestions.
+    fn manual_only(&self) -> Self {
+        let mut out = self.clone();
+        for (token, weight) in &self.accepted_counts {
+            sub_count(&mut out.counts, token, *weight);
+        }
+        out.total = out.total.saturating_sub(self.accepted_total);
+        out.accepted_counts.clear();
+        out.accepted_total = 0;
+        out
     }
 
     /// Log-likelihood of the tokens with Laplace smoothing over `vocab` words.
@@ -135,7 +182,7 @@ impl GroupModel {
         for (name, words) in SEEDS {
             let group = model.groups.entry((*name).to_string()).or_default();
             for word in *words {
-                group.add(word, seed_weight);
+                group.add(word, seed_weight, Source::Manual);
             }
         }
         model
@@ -179,14 +226,32 @@ impl GroupModel {
 
     /// Records that the user put this tab in `group` (creates the group if new).
     pub fn learn(&mut self, url: &str, title: &str, group: &str) {
-        self.learn_weighted(url, title, group, USER_WEIGHT);
+        self.learn_from(url, title, group, Source::Manual);
     }
 
-    fn learn_weighted(&mut self, url: &str, title: &str, group: &str, weight: u32) {
+    /// Records a label and whether it came from a manual action or an accepted suggestion.
+    pub fn learn_from(&mut self, url: &str, title: &str, group: &str, source: Source) {
+        self.learn_weighted(url, title, group, USER_WEIGHT, source);
+    }
+
+    fn learn_weighted(&mut self, url: &str, title: &str, group: &str, weight: u32, source: Source) {
         let entry = self.groups.entry(group.to_string()).or_default();
         for token in tokens(url, title) {
-            entry.add(&token, weight);
+            entry.add(&token, weight, source);
         }
+    }
+
+    /// The model without the labels learned from accepted suggestions.
+    pub fn manual_only(&self) -> Self {
+        let groups = self
+            .groups
+            .iter()
+            .filter_map(|(name, group)| {
+                let manual = group.manual_only();
+                (!manual.counts.is_empty()).then(|| (name.clone(), manual))
+            })
+            .collect();
+        Self { version: FORMAT_VERSION, groups }
     }
 
     /// Reverts feedback: the user removed this tab from `group`.
@@ -199,14 +264,25 @@ impl GroupModel {
 
     /// The user moved a tab: forgets the automatic group `from` and learns the chosen `to`.
     pub fn relocate(&mut self, url: &str, title: &str, from: Option<&str>, to: Option<&str>) {
+        self.relocate_from(url, title, from, to, Source::Manual);
+    }
+
+    /// Like `relocate`, recording where the chosen label came from. Accepting a suggestion
+    /// (`from == to`, an accepted source) still records an accepted example.
+    pub fn relocate_from(&mut self, url: &str, title: &str, from: Option<&str>, to: Option<&str>, source: Source) {
         if from == to {
+            if source == Source::Accepted {
+                if let Some(group) = to {
+                    self.learn_from(url, title, group, Source::Accepted);
+                }
+            }
             return;
         }
         if let Some(prev) = from {
             self.unlearn(url, title, prev);
         }
         if let Some(next) = to {
-            self.learn(url, title, next);
+            self.learn_from(url, title, next, source);
         }
     }
 
@@ -218,8 +294,12 @@ impl GroupModel {
         let Some(moved) = self.groups.remove(from) else { return };
         let target = self.groups.entry(to.to_string()).or_default();
         for (token, count) in moved.counts {
-            target.add(&token, count);
+            target.add(&token, count, Source::Manual);
         }
+        for (token, count) in moved.accepted_counts {
+            add_count(&mut target.accepted_counts, &token, count);
+        }
+        target.accepted_total = target.accepted_total.saturating_add(moved.accepted_total);
     }
 
     /// Names of all known groups, sorted.
@@ -244,22 +324,22 @@ impl GroupModel {
     /// Rescales a file saved with the legacy user weight so old training keeps its relative
     /// strength: the seed part of each count stays, the user part shrinks to `USER_WEIGHT`.
     fn migrated(mut self) -> Self {
-        if self.version >= FORMAT_VERSION {
-            return self;
-        }
-        for (name, group) in self.groups.iter_mut() {
-            let seeds: BTreeSet<&str> = SEEDS
-                .iter()
-                .filter(|(n, _)| n == name)
-                .flat_map(|(_, words)| words.iter().copied())
-                .collect();
-            for (token, count) in group.counts.iter_mut() {
-                let seed_part = if seeds.contains(token.as_str()) { (*count).min(SEED_WEIGHT) } else { 0 };
-                let user_part = (*count - seed_part).div_ceil(LEGACY_USER_WEIGHT / USER_WEIGHT);
-                *count = seed_part + user_part;
+        if self.version < WEIGHT_VERSION {
+            for (name, group) in self.groups.iter_mut() {
+                let seeds: BTreeSet<&str> = SEEDS
+                    .iter()
+                    .filter(|(n, _)| n == name)
+                    .flat_map(|(_, words)| words.iter().copied())
+                    .collect();
+                for (token, count) in group.counts.iter_mut() {
+                    let seed_part = if seeds.contains(token.as_str()) { (*count).min(SEED_WEIGHT) } else { 0 };
+                    let user_part = (*count - seed_part).div_ceil(LEGACY_USER_WEIGHT / USER_WEIGHT);
+                    *count = seed_part + user_part;
+                }
+                group.total = group.counts.values().sum();
             }
-            group.total = group.counts.values().sum();
         }
+        // Older files have no `accepted_*` fields, so every learned label stays manual.
         self.version = FORMAT_VERSION;
         self
     }
@@ -410,6 +490,41 @@ mod tests {
     }
 
     #[test]
+    fn version_one_file_loads_without_loss_as_manual() {
+        let old = r#"{"version":1,"groups":{"Dev":{"counts":{"github":40,"acme":20},"total":60}}}"#;
+        let m = GroupModel::from_json(old);
+        let dev = &m.groups["Dev"];
+        assert_eq!((dev.counts["github"], dev.counts["acme"], dev.total), (40, 20, 60));
+        assert!(dev.accepted_counts.is_empty() && dev.accepted_total == 0);
+        assert_eq!(m.manual_only().groups["Dev"].counts["acme"], 20);
+    }
+
+    #[test]
+    fn accepted_lessons_are_marked_and_left_out_of_the_manual_model() {
+        let mut m = GroupModel::with_seeds();
+        m.learn_from("https://intranet.acme.com/", "Painel", "Trabalho", Source::Accepted);
+        let before = m.groups["Trabalho"].counts["intranet"];
+        assert_eq!(m.groups["Trabalho"].accepted_counts["intranet"], USER_WEIGHT);
+        let back = GroupModel::from_json(&m.to_json());
+        assert_eq!(back.groups["Trabalho"].accepted_counts["intranet"], USER_WEIGHT);
+        let manual = m.manual_only();
+        // The seed count stays in both; only the accepted lesson is removed.
+        assert_eq!(manual.groups["Trabalho"].counts.get("intranet").copied().unwrap_or(0), before - USER_WEIGHT);
+        assert_eq!(back.manual_only().groups["Trabalho"].counts.get("intranet").copied().unwrap_or(0), before - USER_WEIGHT);
+    }
+
+    #[test]
+    fn relocating_records_the_source() {
+        let (url, title) = ("https://www.youtube.com/watch?v=1", "Cool clip");
+        let mut m = GroupModel::with_seeds();
+        m.relocate(url, title, Some("Lazer"), Some("Dev"));
+        assert!(m.groups["Dev"].accepted_counts.is_empty(), "manual move is manual");
+        m.relocate_from(url, title, Some("Dev"), Some("Dev"), Source::Accepted);
+        assert!(!m.groups["Dev"].accepted_counts.is_empty());
+        assert!(m.groups["Dev"].counts.contains_key("host:youtube.com"));
+    }
+
+    #[test]
     fn why_tokens_are_plain_alphanumerics() {
         let m = GroupModel::with_seeds();
         let why = m.why("https://github.com/a%3Cscript%3E", "<img src=x onerror=alert(1)> rust \"&", "Dev");
@@ -537,22 +652,48 @@ mod eval {
         url: String,
         title: String,
         label: String,
+        source: Source,
     }
 
-    fn rows() -> Vec<Row> {
-        FIXTURE
-            .lines()
+    fn parse_rows(text: &str) -> Vec<Row> {
+        text.lines()
             .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
             .map(|l| {
                 let mut cols = l.split('\t');
-                let (url, title, label) = (cols.next(), cols.next(), cols.next());
+                let (url, title, label, source) = (cols.next(), cols.next(), cols.next(), cols.next());
                 Row {
                     url: url.expect("url column").to_string(),
                     title: title.expect("title column").to_string(),
                     label: label.expect("label column").trim().to_string(),
+                    source: match source.map(str::trim) {
+                        Some(s) if s.eq_ignore_ascii_case("accepted") => Source::Accepted,
+                        _ => Source::Manual,
+                    },
                 }
             })
             .collect()
+    }
+
+    fn rows() -> Vec<Row> {
+        parse_rows(FIXTURE)
+    }
+
+    /// Host used to split folds so the same site never appears in training and test together.
+    fn host_of(url: &str) -> String {
+        url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_lowercase)).unwrap_or_default()
+    }
+
+    fn host_fold(host: &str) -> usize {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in host.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        (hash % FOLDS as u64) as usize
+    }
+
+    fn fold_of(row: &Row) -> usize {
+        host_fold(&host_of(&row.url))
     }
 
     #[derive(Default)]
@@ -568,12 +709,16 @@ mod eval {
         by_group: BTreeMap<String, Tally>,
         /// (expected, predicted) -> count, for the confusion list.
         confusion: BTreeMap<(String, String), u32>,
+        rows: u32,
+        correct: u32,
     }
 
     impl Report {
         fn record(&mut self, expected: &str, got: Option<&str>) {
-            let got_name = got.unwrap_or(NONE).to_string();
-            *self.confusion.entry((expected.to_string(), got_name)).or_insert(0) += 1;
+            let got_name = got.unwrap_or(NONE);
+            *self.confusion.entry((expected.to_string(), got_name.to_string())).or_insert(0) += 1;
+            self.rows += 1;
+            self.correct += u32::from(got_name == expected);
             if expected != NONE {
                 let t = self.by_group.entry(expected.to_string()).or_default();
                 t.labelled += 1;
@@ -600,19 +745,49 @@ mod eval {
             mean(self.by_group.values().filter_map(|t| Self::ratio(t.hits, t.labelled)))
         }
 
-        fn print(&self, title: &str) {
-            println!("== {title}: precision {:.3}, recall {:.3}", self.precision(), self.recall());
-            for (name, t) in &self.by_group {
+        fn accuracy(&self) -> f64 {
+            Self::ratio(self.correct, self.rows).unwrap_or(0.0)
+        }
+
+        fn text(&self, title: &str, labels: &BTreeMap<String, String>) -> String {
+            let name = |n: &str| labels.get(n).cloned().unwrap_or_else(|| n.to_string());
+            let mut out = format!(
+                "== {title}: precision {:.3}, recall {:.3}, accuracy {:.3}\n",
+                self.precision(),
+                self.recall(),
+                self.accuracy()
+            );
+            for (group, t) in &self.by_group {
                 let p = Self::ratio(t.hits, t.predicted).unwrap_or(0.0);
                 let r = Self::ratio(t.hits, t.labelled).unwrap_or(0.0);
                 let c = Self::ratio(t.decided, t.labelled).unwrap_or(0.0);
-                println!("  {name:<10} P {p:.2}  R {r:.2}  cover {c:.2}  ({} rows)", t.labelled);
+                out.push_str(&format!("  {:<10} P {p:.2}  R {r:.2}  cover {c:.2}  ({} rows)\n", name(group), t.labelled));
             }
             for ((want, got), n) in &self.confusion {
                 if want != got {
-                    println!("  confusion: {want} -> {got} x{n}");
+                    out.push_str(&format!("  confusion: {} -> {} x{n}\n", name(want), name(got)));
                 }
             }
+            out
+        }
+
+        fn print(&self, title: &str) {
+            print!("{}", self.text(title, &BTreeMap::new()));
+        }
+
+        fn indexed_text(&self, title: &str) -> String {
+            let mut names: BTreeSet<&str> = BTreeSet::new();
+            for name in self.by_group.keys().chain(self.confusion.keys().flat_map(|(a, b)| [a, b].into_iter())) {
+                names.insert(name.as_str());
+            }
+            let labels: BTreeMap<String, String> =
+                names.into_iter().enumerate().map(|(i, n)| (n.to_string(), format!("G{}", i + 1))).collect();
+            self.text(title, &labels)
+        }
+
+        /// Prints with group names replaced by opaque indices (safe for real browsing data).
+        fn print_indexed(&self, title: &str) {
+            print!("{}", self.indexed_text(title));
         }
     }
 
@@ -657,14 +832,54 @@ mod eval {
         for fold in 0..FOLDS {
             let mut model = GroupModel::with_seed_weight(tuning.seed_weight);
             for row in all.iter().enumerate().filter(|(i, _)| i % FOLDS != fold).map(|(_, r)| r) {
-                if row.label != NONE {
-                    model.learn_weighted(&row.url, &row.title, &row.label, tuning.user_weight);
+                if row.label != NONE && row.source == Source::Manual {
+                    model.learn_weighted(&row.url, &row.title, &row.label, tuning.user_weight, Source::Manual);
                 }
             }
             let test: Vec<&Row> = all.iter().enumerate().filter(|(i, _)| i % FOLDS == fold).map(|(_, r)| r).collect();
             judge(&model, tuning, &test, &mut report);
         }
         report
+    }
+
+    /// Cross-validation whose folds are whole hosts, so no site is in training and test at once.
+    fn cross_validated_by_host(all: &[Row], tuning: Tuning) -> Report {
+        let mut report = Report::default();
+        let folds: Vec<usize> = all.iter().map(fold_of).collect();
+        for fold in 0..FOLDS {
+            let mut model = GroupModel::with_seed_weight(tuning.seed_weight);
+            for (i, row) in all.iter().enumerate() {
+                if folds[i] != fold && row.label != NONE && row.source == Source::Manual {
+                    model.learn_weighted(&row.url, &row.title, &row.label, tuning.user_weight, Source::Manual);
+                }
+            }
+            let test: Vec<&Row> = all.iter().enumerate().filter(|(i, _)| folds[*i] == fold).map(|(_, r)| r).collect();
+            if test.is_empty() {
+                continue;
+            }
+            judge(&model, tuning, &test, &mut report);
+        }
+        report
+    }
+
+    /// Paths outside the repository only; real profile exports never enter the repo.
+    fn outside_repo(path: &std::path::Path) -> bool {
+        let Ok(canon) = path.canonicalize() else { return false };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(std::path::Path::new("."));
+        let Ok(root) = root.canonicalize() else { return false };
+        !canon.starts_with(root)
+    }
+
+    fn read_external(path: Option<&std::path::Path>) -> Result<Option<Vec<Row>>, String> {
+        let Some(path) = path else { return Ok(None) };
+        if !outside_repo(path) {
+            return Err("GODRI_EVAL_TSV must point to a file outside the repository".into());
+        }
+        std::fs::read_to_string(path).map(|text| Some(parse_rows(&text))).map_err(|e| format!("cannot read GODRI_EVAL_TSV: {e}"))
+    }
+
+    fn manual_rows(rows: Vec<Row>) -> Vec<Row> {
+        rows.into_iter().filter(|r| r.source == Source::Manual).collect()
     }
 
     #[test]
@@ -698,6 +913,97 @@ mod eval {
         report.print("5-fold with simulated training");
         assert!(report.precision() >= MIN_TRAINED_PRECISION, "precision {:.3}", report.precision());
         assert!(report.recall() >= MIN_TRAINED_RECALL, "recall {:.3}", report.recall());
+    }
+
+    #[test]
+    fn hosts_never_appear_in_training_and_test_folds_together() {
+        let all = rows();
+        let folds: Vec<usize> = all.iter().map(fold_of).collect();
+        let mut seen = BTreeSet::new();
+        for fold in 0..FOLDS {
+            let train: BTreeSet<String> = all.iter().enumerate().filter(|(i, _)| folds[*i] != fold).map(|(_, r)| host_of(&r.url)).collect();
+            let test: BTreeSet<String> = all.iter().enumerate().filter(|(i, _)| folds[*i] == fold).map(|(_, r)| host_of(&r.url)).collect();
+            assert!(train.is_disjoint(&test), "fold {fold} leaks a host between train and test");
+            seen.extend(test);
+            for (i, row) in all.iter().enumerate() {
+                if folds[i] == fold {
+                    assert!(host_fold(&host_of(&row.url)) == fold);
+                }
+            }
+        }
+        assert!(!seen.is_empty());
+    }
+
+    #[test]
+    fn local_eval_uses_only_manual_rows() {
+        let text = "https://a.example/x\tA\tDev\tmanual\nhttps://b.example/y\tB\tLazer\taccepted\nhttps://c.example/z\tC\tTrabalho\n";
+        let all = parse_rows(text);
+        assert_eq!(all[2].source, Source::Manual, "missing column defaults to manual");
+        let manual = manual_rows(all);
+        assert_eq!(manual.len(), 2);
+        assert!(manual.iter().all(|r| r.source == Source::Manual));
+    }
+
+    #[test]
+    fn external_source_is_optional_and_must_live_outside_the_repo() {
+        assert!(read_external(None).unwrap().is_none(), "without GODRI_EVAL_TSV nothing runs");
+        let inside = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("grouping/fixtures/tabs.tsv");
+        assert!(read_external(Some(&inside)).is_err(), "repo files are refused");
+    }
+
+    #[test]
+    fn fixture_eval_with_host_folds() {
+        let report = cross_validated_by_host(&rows(), Tuning::current());
+        assert!(report.rows > 0, "host folds must cover the fixture");
+        assert!(report.precision() > 0.85 && report.recall() > 0.85, "P {:.3} R {:.3}", report.precision(), report.recall());
+    }
+
+    #[test]
+    fn indexed_report_contains_no_host_url_title_or_group_name() {
+        let all = rows();
+        let report = cross_validated_by_host(&all, Tuning::current());
+        let text = report.indexed_text("local");
+        for row in &all {
+            let host = host_of(&row.url);
+            assert!(!text.contains(&row.url), "url leaked");
+            assert!(!text.contains(&row.title), "title leaked");
+            if !host.is_empty() {
+                assert!(!text.contains(&host), "host leaked: {host}");
+            }
+            if row.label != NONE {
+                assert!(!text.contains(&format!("  {}", row.label)), "group name leaked: {}", row.label);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "reads GODRI_EVAL_TSV (local profile export); prints aggregate numbers only"]
+    fn grouping_eval_real() {
+        let path = std::env::var_os("GODRI_EVAL_TSV").map(PathBuf::from);
+        let real_rows = match read_external(path.as_deref()) {
+            Ok(Some(rows)) => rows,
+            Ok(None) => {
+                println!("GODRI_EVAL_TSV is not set; nothing to do");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let manual = manual_rows(real_rows);
+        if manual.is_empty() {
+            println!("no manual labels to evaluate");
+            return;
+        }
+        let tuning = Tuning::current();
+        let real = cross_validated_by_host(&manual, tuning);
+        real.print_indexed("local (manual labels, folds by host)");
+        let fixture = cross_validated_by_host(&rows(), tuning);
+        fixture.print_indexed("fixture (folds by host)");
+        println!(
+            "== delta (local - fixture): precision {:+.3}, recall {:+.3}, accuracy {:+.3}",
+            real.precision() - fixture.precision(),
+            real.recall() - fixture.recall(),
+            real.accuracy() - fixture.accuracy()
+        );
     }
 
     /// Prints the grid used to choose the production constants.
