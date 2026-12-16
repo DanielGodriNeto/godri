@@ -470,6 +470,7 @@ impl Tabs {
     /// Replaces the engine of tab `index` with a new one of `kind` on its URL.
     /// False when the view could not be created; the tab then keeps what it had.
     fn spawn_engine(&mut self, index: usize, kind: EngineKind, cookies: &[String]) -> bool {
+        let _span = crate::startup_trace::span("tabs::spawn_engine");
         let Some(tab) = self.tabs.get_mut(index) else { return false };
         let kind = engine_for(tab, kind);
         let cookies = carried_cookies(tab, cookies);

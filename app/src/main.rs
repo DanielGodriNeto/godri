@@ -61,6 +61,8 @@ mod net_proxy;
 mod obscura;
 mod page_menu;
 mod permissions;
+#[cfg(test)]
+mod perf_bench;
 mod popup_layer;
 mod print;
 mod protocol;

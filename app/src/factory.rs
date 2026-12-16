@@ -42,6 +42,7 @@ impl ServoSlot {
         if let Some(host) = self.host.get() {
             return Some(host.clone());
         }
+        let _span = crate::startup_trace::span("ServoSlot::ensure(new)");
         let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone()))?;
         host.window.set_visible(false);
         let _ = self.host.set(host.clone());

@@ -207,6 +207,7 @@ impl ChromiumEngine {
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
     ) -> wry::Result<Self> {
+        let _span = crate::startup_trace::span("ChromiumEngine::new");
         let for_agent = role == ViewRole::Agent;
         let first_url = if cookies.is_empty() { url } else { "about:blank" };
         let info = Rc::new(RefCell::new(PageInfo::default()));
@@ -222,6 +223,7 @@ impl ChromiumEngine {
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy);
+        let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
         let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone())
             .with_navigation_handler(navigation)
             .with_url(first_url)
@@ -241,6 +243,7 @@ impl ChromiumEngine {
                 let _ = load_proxy.send_event(UserEvent::PageChanged);
             })
             .build_as_child(window)?;
+        drop(build_span);
         let (hover_info, hover_proxy) = (info.clone(), guard_proxy.clone());
         crate::webview2_ext::on_status_text(&view, move |text| {
             hover_info.borrow_mut().hover = crate::hover::clean(&text);
