@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<iframe id="wframe" style="width:900px;height:300px;border:0"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function middleClickAt(w, el, x, y) {
+  el.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 1, clientX: x, clientY: y }));
+  el.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, clientX: x, clientY: y }));
+  el.dispatchEvent(new w.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1, clientX: x, clientY: y }));
+}
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(800);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+
+  // Maximized top-tabs Fitts' law: y = 0 must hit .tab and close on middle click.
+  d.getElementById('app').dataset.tabpos = 'top';
+  d.documentElement.dataset.maximized = 'true';
+  T.util.reducedMotion = () => true;
+
+  // Pin tab 1 if none pinned, keep normal & stacked tabs in mock state.
+  const firstTab = T.store.wsTabs()[0];
+  if (firstTab && !firstTab.pinned) {
+    T.ipc.send('pin', { id: firstTab.id, pinned: true });
+    await wait(50);
+  }
+  T.tabs.render();
+
+  const bar = d.getElementById('tabbar');
+  const regularTab = bar.querySelector('.tabs-scroll > .tab:not(.pinned)');
+  const stackTab = bar.querySelector('.tabs-scroll .stack .tab');
+  const pinnedTab = bar.querySelector('.tabs-pins .tab.pinned');
+  assert(regularTab && stackTab && pinnedTab, 'regular, stacked, and pinned tabs rendered');
+
+  const sent = [];
+  const origSend = T.ipc.send;
+  T.ipc.send = (c, p) => { sent.push([c, p]); return origSend(c, p); };
+
+  // 1. Regular tab at y = 0
+  {
+    const r = regularTab.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    const hit = d.elementFromPoint(x, 0);
+    assert(hit && hit.closest('.tab') === regularTab, 'y=0 hits regular tab, got ' + (hit && hit.className));
+    // Left pointerdown at y=0 must not trigger window_drag
+    hit.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 0 }));
+    assert(!sent.some(([c]) => c === 'window_drag'), 'left pointerdown at y=0 on tab does not drag window');
+    const id = Number(regularTab.dataset.id);
+    middleClickAt(w, hit, x, 0);
+    await wait(50);
+    assert(sent.some(([c, p]) => c === 'close' && p && p.id === id), 'middle click at y=0 closes regular tab');
+  }
+
+  // 2. Stacked tab at y = 0
+  {
+    T.tabs.render();
+    const st = bar.querySelector('.tabs-scroll .stack .tab');
+    assert(st, 'stack tab present');
+    const r = st.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    const hit = d.elementFromPoint(x, 0);
+    assert(hit && hit.closest('.tab') === st, 'y=0 hits stacked tab, got ' + (hit && hit.className));
+    const id = Number(st.dataset.id);
+    middleClickAt(w, hit, x, 0);
+    await wait(50);
+    assert(sent.some(([c, p]) => c === 'close' && p && p.id === id), 'middle click at y=0 closes stacked tab');
+  }
+
+  // 3. Pinned tab at y = 0
+  {
+    T.tabs.render();
+    const pt = bar.querySelector('.tabs-pins .tab.pinned');
+    assert(pt, 'pinned tab present');
+    const r = pt.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    const hit = d.elementFromPoint(x, 0);
+    assert(hit && hit.closest('.tab') === pt, 'y=0 hits pinned tab, got ' + (hit && hit.className));
+    const id = Number(pt.dataset.id);
+    middleClickAt(w, hit, x, 0);
+    await wait(50);
+    assert(sent.some(([c, p]) => c === 'close' && p && p.id === id), 'middle click at y=0 closes pinned tab');
+  }
+  T.ipc.send = origSend;
+
+  // 4. Unmaximized window with .wedge.n overlay: middle-click at y=0 must close underlying tab, not drag/resize.
+  const wf = document.getElementById('wframe');
+  const wd = wf.contentDocument, ww = wf.contentWindow;
+  wd.open();
+  wd.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
+    <link rel="stylesheet" href="../css/tokens.css">
+    <link rel="stylesheet" href="../css/base.css">
+    <link rel="stylesheet" href="../css/app.css">
+    <link rel="stylesheet" href="../css/tabs.css">
+    <script src="../js/dom.js"><\/script>
+    <script src="../js/icons.js"><\/script>
+    <script>
+      window.ipc = { postMessage: function(raw) { window.__msgs.push(JSON.parse(raw)); } };
+      window.__msgs = [];
+    <\/script>
+    <script src="../js/ipc.js"><\/script>
+    <script src="../js/window.js"><\/script>
+  </head><body>
+    <div id="app" data-tabpos="top">
+      <header id="tabbar">
+        <div class="tabs-wrap">
+          <div class="tabs-scroll" role="tablist">
+            <div class="tab" data-id="77" role="tab" style="width:160px"><span class="tt">Test</span></div>
+          </div>
+        </div>
+        <div class="tabs-spacer"></div>
+      </header>
+    </div>
+  </body></html>`);
+  wd.close();
+  await wait(150);
+
+  const closed = [];
+  ww.T.actions = { closeTab: (id) => closed.push(id) };
+  ww.T.windowFrame.init();
+  const wedgeN = wd.querySelector('.wedge.n');
+  assert(wedgeN, '.wedge.n mounted when unmaximized');
+  const tab77 = wd.querySelector('.tab[data-id="77"]');
+  const tr = tab77.getBoundingClientRect();
+  const mx = Math.round(tr.left + tr.width / 2);
+  const topHit = wd.elementFromPoint(mx, 0);
+  middleClickAt(ww, topHit, mx, 0);
+  assert(closed.length === 1 && closed[0] === 77, 'middle click at y=0 over .wedge.n closes underlying tab 77, got ' + JSON.stringify(closed));
+  assert(!ww.__msgs.some((m) => m.cmd === 'window_drag' || m.cmd === 'window_resize'), 'no window_drag or window_resize on middle click: ' + JSON.stringify(ww.__msgs));
+});
+</script>
+</body></html>

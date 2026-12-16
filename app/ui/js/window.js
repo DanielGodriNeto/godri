@@ -35,11 +35,30 @@
       ctlButton("close", "Fechar", "winClose", () => T.ipc.send("window_close")));
   }
 
+  function tabUnderEdge(edge, e) {
+    const prev = edge.style.pointerEvents;
+    edge.style.pointerEvents = "none";
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    edge.style.pointerEvents = prev;
+    return hit ? hit.closest("#tabbar .tab") : null;
+  }
+
   function buildEdges() {
     return EDGES.map((dir) => {
       const edge = h("div", { class: "wedge " + dir });
       edge.addEventListener("pointerdown", (e) => {
         if (e.button === 0) T.ipc.send("window_resize", { direction: dir });
+      });
+      edge.addEventListener("mousedown", (e) => {
+        if (e.button === 1) e.preventDefault();
+      });
+      edge.addEventListener("auxclick", (e) => {
+        if (e.button !== 1) return;
+        const tab = tabUnderEdge(edge, e);
+        if (tab && tab.dataset.id) {
+          e.preventDefault();
+          T.actions.closeTab(Number(tab.dataset.id));
+        }
       });
       return edge;
     });
