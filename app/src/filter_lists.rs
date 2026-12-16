@@ -1,6 +1,12 @@
 //! Filter lists for the blocker: where they are cached, the download over
 //! HTTPS, and the checks a list must pass before it replaces the cached copy.
 //! Files live in `%APPDATA%\Godri\filters\`.
+//!
+//! The compiled-rules `.dat` snapshot format and its loader come from
+//! `brave/adblock-rust` (MPL-2.0): `adblock::Engine::serialize()` is the raw
+//! `.dat` writer (called `serialize_raw` in older releases) and
+//! `Engine::deserialize()` reads it back. When the snapshot is missing, stale
+//! or corrupt we recompile from the filter list texts.
 
 use std::hash::{Hash, Hasher};
 use std::os::windows::process::CommandExt;
@@ -132,7 +138,7 @@ pub fn load_cached() -> Lists {
 const MAX_ENGINE_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
 fn engine_cache_path(mode: Mode) -> Option<std::path::PathBuf> {
-    store::path(&format!("filters/engine-{}.bin", mode.name()))
+    store::path(&format!("filters/engine-{}.dat", mode.name()))
 }
 
 /// Fingerprint of what the compiled rules depend on: this app version, the bundled
@@ -297,7 +303,7 @@ mod tests {
     fn temp_cache(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("godri-engine-cache-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        dir.join("filters").join("engine-ads.bin")
+        dir.join("filters").join("engine-ads.dat")
     }
 
     fn small_engine() -> Engine {
@@ -354,6 +360,51 @@ mod tests {
     fn the_cache_key_changes_with_the_mode() {
         assert_ne!(cache_key(Mode::Trackers), cache_key(Mode::Ads));
         assert_eq!(cache_key(Mode::Ads), cache_key(Mode::Ads));
+    }
+
+    #[test]
+    fn a_corrupt_dat_snapshot_falls_back_to_compiling_the_lists() {
+        let file = temp_cache("dat-fallback");
+        write_engine_cache(&file, 5, Mode::Ads, &small_engine());
+        assert!(file.extension().is_some_and(|e| e == "dat"));
+        let mut bytes = std::fs::read(&file).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xFF;
+        std::fs::write(&file, bytes).unwrap();
+        assert!(read_engine_cache(&file, 5, Mode::Ads).is_none(), "corrupt snapshot must be refused");
+        assert!(!file.exists(), "corrupt snapshot must be deleted so the next boot recompiles");
+        let fallback = small_engine();
+        let request = adblock::request::Request::new("https://ads.example.com/a.js", "https://news.example/", "script", "GET").unwrap();
+        assert!(fallback.check_network_request(&request).should_block(), "textual fallback still works");
+        std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn dat_snapshot_load_beats_recompiling_the_lists() {
+        let rules: String = (0..60_000)
+            .map(|i| {
+                if i % 10 == 0 {
+                    let tracker = i % 97;
+                    format!("||ad{i}.tracker{tracker}.example^$third-party,script\n")
+                } else {
+                    format!("||host{i}.example^\n")
+                }
+            })
+            .collect();
+        let lists = Lists { ads: Some(rules), privacy: None, fallback: String::new(), ..Lists::default() };
+        let started = Instant::now();
+        let compiled = blocker::build_engine(Mode::Ads, &lists).unwrap();
+        let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let file = temp_cache("dat-timing");
+        write_engine_cache(&file, 9, Mode::Ads, &compiled);
+        let started = Instant::now();
+        let restored = read_engine_cache(&file, 9, Mode::Ads).expect("dat snapshot should load");
+        let load_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let request = adblock::request::Request::new("https://ad0.tracker0.example/a.js", "https://news.example/", "script", "GET").unwrap();
+        assert!(restored.check_network_request(&request).should_block(), "restored snapshot keeps rules");
+        println!("dat snapshot: compile {compile_ms:.1} ms, load {load_ms:.1} ms, {:.1}x faster", compile_ms / load_ms.max(0.001));
+        assert!(load_ms < compile_ms, "snapshot load must be faster than textual compile ({load_ms:.1} vs {compile_ms:.1} ms)");
+        std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     /// Run by hand with GODRI_BENCH_LISTS set to a folder holding the four list files, using the ignored-tests and nocapture flags.
