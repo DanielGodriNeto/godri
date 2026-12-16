@@ -129,6 +129,21 @@ Depois: o restante de segurança (#6, #9 a #14), as telas de IA (#17 a #20), pri
 | #106 | Servo: ações indisponíveis aparecem com explicação e "Abrir no Chromium" | `area:engine`, `area:ui`, `type:feature`, `priority:low` | - |
 | #107 | Servo: medir a paridade por recurso (estende compat.ps1) | `area:engine`, `area:tooling`, `type:feature`, `priority:low` | - |
 | #108 | Atualizar o Servo de 0.8.0 para 0.9.0 | `area:engine`, `type:feature`, `priority:low`, `needs-decision` | - |
+| #109 | Fechar aba pisca a interface e tem resposta lenta | `area:ui`, `type:bug`, `priority:high` | - |
+| #110 | Clique com botão do meio no topo da tela não fecha a aba (Fitts's Law) | `area:ui`, `type:bug`, `priority:medium` | - |
+| #111 | Lentidão severa ao abrir sites (ex.: YouTube): medir baseline e acelerar 100x | `area:perf`, `area:engine`, `type:bug`, `priority:high` | - |
+| #112 | Prewarm de WebView2 e criação preguiçosa do Servo para abertura instantânea | `area:perf`, `area:engine`, `type:feature`, `priority:high` | #111 |
+| #113 | Eliminar rebuild total de DOM e reduzir serialização IPC no loop de abas/navegação | `area:perf`, `area:ui`, `type:feature`, `priority:high` | #109, #111 |
+| #114 | Otimizar hot path do bloqueador, roteador e regras por domínio (latência sub-ms) | `area:perf`, `area:network`, `type:feature`, `priority:high` | #111 |
+| #115 | Auditoria e remoção de código morto, warnings e módulos órfãos em app/src/ | `area:tooling`, `area:engine`, `type:feature`, `priority:medium` | - |
+| #116 | Consolidar e enxugar app/ui/js/ e app/ui/css/ removendo duplicação sem quebrar testes | `area:ui`, `area:tooling`, `type:feature`, `priority:medium` | - |
+| #117 | Enxugar dependências e features do Cargo.toml para reduzir binário e tempo de build | `area:perf`, `area:tooling`, `type:feature`, `priority:medium` | #42 |
+| #118 | Property tests para invariantes de abas privadas e agente (histórico, sessão, hibernação, zoom, reuse) | `area:security`, `area:engine`, `type:feature`, `priority:high` | #25 |
+| #119 | Property tests para IPC gate, rede (net_guard), proxy e limites do Obscura | `area:security`, `area:network`, `type:feature`, `priority:high` | - |
+| #120 | Property tests e fuzzing de estado da UI (state.js, abas, pilhas, mods, configurações) | `area:ui`, `type:feature`, `priority:medium` | - |
+| #121 | Mapear e testar invariantes implícitas de abas, ciclo de vida e troca de motor | `area:engine`, `area:research`, `type:research`, `priority:high` | - |
+| #122 | Mapear e buscar contraexemplos nas invariantes de segurança do agente IA e permissões | `area:security`, `area:ai`, `type:research`, `priority:high` | #97, #98, #99, #101 |
+| #123 | Playtest automatizado de estresse (100+ abas, YouTube, troca rápida, hibernação e fechamento em rajada) | `area:engine`, `area:perf`, `type:research`, `priority:medium` | #109, #111 |
 
 ## Pesquisas concluídas
 
@@ -140,27 +155,27 @@ Depois: o restante de segurança (#6, #9 a #14), as telas de IA (#17 a #20), pri
 
 | Label | Issues |
 |---|---|
-| `area:ai` | 26 |
-| `area:engine` | 15 |
-| `area:network` | 10 |
-| `area:perf` | 14 |
-| `area:research` | 6 |
-| `area:security` | 38 |
-| `area:tooling` | 6 |
-| `area:ui` | 45 |
+| `area:ai` | 27 |
+| `area:engine` | 21 |
+| `area:network` | 12 |
+| `area:perf` | 20 |
+| `area:research` | 7 |
+| `area:security` | 41 |
+| `area:tooling` | 9 |
+| `area:ui` | 50 |
 | `needs-decision` | 2 |
-| `priority:high` | 14 |
+| `priority:high` | 23 |
 | `priority:low` | 52 |
-| `priority:medium` | 42 |
-| `type:bug` | 19 |
-| `type:feature` | 83 |
-| `type:research` | 6 |
+| `priority:medium` | 48 |
+| `type:bug` | 22 |
+| `type:feature` | 92 |
+| `type:research` | 9 |
 | `wave:2` | 10 |
 | `wave:3` | 16 |
 | `wave:4` | 2 |
 | `wave:5` | 17 |
 
-Total: 108 issues.
+Total: 123 issues.
 
 ## Specs
 
