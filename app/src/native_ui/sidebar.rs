@@ -19,6 +19,17 @@ pub fn panel_width(state: &ChromeState) -> f64 {
     if state.active_panel.is_some() { PANEL_W } else { 0.0 }
 }
 
+pub fn panel_item_url(state: &ChromeState, idx: usize) -> Option<String> {
+    let list = match state.active_panel? {
+        PanelKind::Bookmarks => &state.snap.bookmarks,
+        PanelKind::History => &state.snap.history,
+        PanelKind::Notes => &state.snap.notes,
+        PanelKind::Reading => &state.snap.reading,
+        _ => return None,
+    };
+    list.get(idx).map(|(_, url)| url.clone()).filter(|u| !u.is_empty())
+}
+
 fn top_kinds() -> impl Iterator<Item = PanelKind> {
     PanelKind::ALL.iter().copied().filter(|k| *k != PanelKind::Settings)
 }
@@ -82,33 +93,30 @@ fn scroll_offset(state: &ChromeState) -> f64 {
     state.panel_scroll.offset.max(0.0)
 }
 
-fn panel_rows(kind: PanelKind) -> &'static [(&'static str, &'static str)] {
+fn empty_message(kind: PanelKind) -> Option<&'static str> {
     match kind {
-        PanelKind::Bookmarks => &[
-            ("Documentação do projeto", "godri.dev/docs"),
-            ("Notícias de tecnologia", "noticias.exemplo.com"),
-            ("Guia de referência", "manual.exemplo.com"),
-        ],
-        PanelKind::History => &[
-            ("Página inicial", "godri://start · Hoje"),
-            ("Resultados da pesquisa", "busca.exemplo.com · Hoje"),
-            ("Artigo sobre Rust", "blog.exemplo.com · Ontem"),
-        ],
-        PanelKind::Downloads => &[
-            ("relatorio.pdf", "Concluído"),
-            ("arquivo.zip", "Concluído"),
-            ("foto.png", "Em andamento"),
-        ],
-        PanelKind::Notes => &[
-            ("Ideia rápida", "Sem página"),
-            ("Revisar depois", "exemplo.com"),
-            ("Referência de API", "godri.dev/docs"),
-        ],
-        PanelKind::Reading => &[
-            ("Artigo salvo para depois", "exemplo.com"),
-            ("Guia completo de GDI", "docs.exemplo.com"),
-            ("Anotações de leitura", "blog.exemplo.com"),
-        ],
+        PanelKind::Bookmarks => Some("Nenhum favorito ainda"),
+        PanelKind::History => Some("Nenhum histórico ainda"),
+        PanelKind::Downloads => Some("Nenhum download nesta sessão"),
+        PanelKind::Notes => Some("Nenhuma nota ainda"),
+        PanelKind::Reading => Some("Nenhum item de leitura ainda"),
+        _ => None,
+    }
+}
+
+fn live_list<'a>(state: &'a ChromeState, kind: PanelKind) -> Option<&'a [(String, String)]> {
+    match kind {
+        PanelKind::Bookmarks => Some(&state.snap.bookmarks),
+        PanelKind::History => Some(&state.snap.history),
+        PanelKind::Downloads => Some(&state.snap.downloads),
+        PanelKind::Notes => Some(&state.snap.notes),
+        PanelKind::Reading => Some(&state.snap.reading),
+        _ => None,
+    }
+}
+
+fn static_rows(kind: PanelKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
         PanelKind::Feeds => &[
             ("Novidades da semana", "blog.exemplo.com · não lido"),
             ("Atualizações do projeto", "godri.dev · não lido"),
@@ -124,7 +132,15 @@ fn panel_rows(kind: PanelKind) -> &'static [(&'static str, &'static str)] {
             ("Privacidade", "Bloqueador, cookies e dados"),
             ("Idioma e região", "Português (Brasil)"),
         ],
+        _ => &[],
     }
+}
+
+fn panel_rows(state: &ChromeState, kind: PanelKind) -> Vec<(&str, &str)> {
+    if let Some(list) = live_list(state, kind) {
+        return list.iter().map(|(t, s)| (t.as_str(), s.as_str())).collect();
+    }
+    static_rows(kind).iter().map(|&(t, s)| (t, s)).collect()
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
@@ -168,7 +184,16 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     }
 
     let scroll = scroll_offset(state);
-    for (i, (title, sub)) in panel_rows(kind).iter().enumerate() {
+    let rows = panel_rows(state, kind);
+    if rows.is_empty() {
+        if let Some(msg) = empty_message(kind) {
+            let body = Rect::new(panel.x, list_top(panel), panel.w, (panel.bottom() - list_top(panel)).max(0.0));
+            let msg_r = Rect::new(body.x + 16.0, body.y, body.w - 32.0, 60.0);
+            c.text(c.fonts.small, msg, msg_r, theme.text3, Align::Center);
+        }
+        return;
+    }
+    for (i, (title, sub)) in rows.iter().enumerate() {
         let Some(r) = visible_row_rect(panel, i, scroll) else {
             continue;
         };
@@ -211,7 +236,8 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
         return super::settings::hit_test(body, state, theme, x, y);
     }
     let scroll = scroll_offset(state);
-    for i in 0..panel_rows(kind).len() {
+    let rows = panel_rows(state, kind);
+    for i in 0..rows.len() {
         if let Some(r) = visible_row_rect(panel, i, scroll) {
             if r.contains(x, y) {
                 return HitTarget::PanelItem(i);
@@ -225,12 +251,41 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
 mod tests {
     use super::*;
 
+    fn populate(state: &mut ChromeState) {
+        state.snap.bookmarks = vec![
+            ("Favorito A".into(), "https://a.example".into()),
+            ("Favorito B".into(), "https://b.example".into()),
+        ];
+        state.snap.history = vec![
+            ("Histórico A".into(), "https://h1.example".into()),
+            ("Histórico B".into(), "https://h2.example".into()),
+        ];
+        state.snap.downloads = vec![
+            ("arquivo-a.pdf".into(), "Completed".into()),
+            ("arquivo-b.zip".into(), "InProgress".into()),
+        ];
+        state.snap.notes = vec![
+            ("Nota A".into(), "https://n1.example".into()),
+            ("Nota B".into(), String::new()),
+        ];
+        state.snap.reading = vec![
+            ("Leitura A".into(), "https://r1.example".into()),
+            ("Leitura B".into(), "https://r2.example".into()),
+        ];
+    }
+
     fn fixture(kind: Option<PanelKind>) -> (Theme, ChromeState, Rect) {
         let theme = Theme::vivaldi_dark();
         let mut state = ChromeState::default();
         state.active_panel = kind;
         let w = theme.rail_w() + panel_width(&state);
         let rect = Rect::new(0.0, 82.0, w, 600.0);
+        (theme, state, rect)
+    }
+
+    fn live_fixture(kind: PanelKind) -> (Theme, ChromeState, Rect) {
+        let (theme, mut state, rect) = fixture(Some(kind));
+        populate(&mut state);
         (theme, state, rect)
     }
 
@@ -264,7 +319,7 @@ mod tests {
     fn rail_gap_and_panel_header_are_none() {
         let (theme, state, rect) = fixture(None);
         assert_eq!(hit_test(rect, &state, &theme, rect.x + 1.0, rect.y + 1.0), HitTarget::None);
-        let (theme2, state2, rect2) = fixture(Some(PanelKind::Notes));
+        let (theme2, state2, rect2) = live_fixture(PanelKind::Notes);
         let panel = panel_rect(rect2, &state2, &theme2).unwrap();
         let header_mid = panel.y + HEADER_H / 2.0;
         assert_eq!(
@@ -276,7 +331,7 @@ mod tests {
     #[test]
     fn panel_close_button_hits() {
         for kind in PanelKind::ALL {
-            let (theme, state, rect) = fixture(Some(*kind));
+            let (theme, state, rect) = live_fixture(*kind);
             let panel = panel_rect(rect, &state, &theme).unwrap();
             let close = close_rect(panel);
             assert_eq!(
@@ -288,6 +343,52 @@ mod tests {
     }
 
     #[test]
+    fn live_panels_show_real_snapshot_rows() {
+        assert_eq!(panel_rows(&live_fixture(PanelKind::Bookmarks).1, PanelKind::Bookmarks)[0], ("Favorito A", "https://a.example"));
+        assert_eq!(panel_rows(&live_fixture(PanelKind::History).1, PanelKind::History)[1], ("Histórico B", "https://h2.example"));
+        assert_eq!(panel_rows(&live_fixture(PanelKind::Downloads).1, PanelKind::Downloads)[0], ("arquivo-a.pdf", "Completed"));
+        assert_eq!(panel_rows(&live_fixture(PanelKind::Notes).1, PanelKind::Notes)[0], ("Nota A", "https://n1.example"));
+        assert_eq!(panel_rows(&live_fixture(PanelKind::Reading).1, PanelKind::Reading)[1], ("Leitura B", "https://r2.example"));
+    }
+
+    #[test]
+    fn empty_lists_render_helpful_message_and_click_none() {
+        for kind in [PanelKind::Bookmarks, PanelKind::History, PanelKind::Downloads, PanelKind::Notes, PanelKind::Reading] {
+            let (theme, state, rect) = fixture(Some(kind));
+            assert!(panel_rows(&state, kind).is_empty());
+            assert!(empty_message(kind).is_some());
+            let panel = panel_rect(rect, &state, &theme).unwrap();
+            let body_y = list_top(panel) + 20.0;
+            assert_eq!(
+                hit_test(rect, &state, &theme, panel.x + panel.w / 2.0, body_y),
+                HitTarget::None
+            );
+            assert_eq!(panel_item_url(&state, 0), None);
+        }
+    }
+
+    #[test]
+    fn panel_item_url_reads_snapshot_urls() {
+        let (_, mut state, _) = fixture(Some(PanelKind::Bookmarks));
+        populate(&mut state);
+        assert_eq!(panel_item_url(&state, 0).as_deref(), Some("https://a.example"));
+        assert_eq!(panel_item_url(&state, 2), None);
+
+        state.active_panel = Some(PanelKind::History);
+        assert_eq!(panel_item_url(&state, 1).as_deref(), Some("https://h2.example"));
+
+        state.active_panel = Some(PanelKind::Notes);
+        assert_eq!(panel_item_url(&state, 0).as_deref(), Some("https://n1.example"));
+        assert_eq!(panel_item_url(&state, 1), None, "note without url does not open");
+
+        state.active_panel = Some(PanelKind::Reading);
+        assert_eq!(panel_item_url(&state, 1).as_deref(), Some("https://r2.example"));
+
+        state.active_panel = Some(PanelKind::Downloads);
+        assert_eq!(panel_item_url(&state, 0), None);
+    }
+
+    #[test]
     fn panel_items_hit_and_respect_scroll() {
         for kind in PanelKind::ALL {
             if *kind == PanelKind::Settings {
@@ -295,9 +396,10 @@ mod tests {
                 assert_eq!(hit_test(rect, &state, &theme, theme.rail_w() + 60.0, rect.y + HEADER_H + 66.0), HitTarget::PanelItem(0));
                 continue;
             }
-            let (theme, mut state, rect) = fixture(Some(*kind));
+            let (theme, mut state, rect) = live_fixture(*kind);
+            state.panel_scroll.offset = 0.0;
             let panel = panel_rect(rect, &state, &theme).unwrap();
-            let rows = panel_rows(*kind);
+            let rows = panel_rows(&state, *kind);
             assert!(!rows.is_empty());
             let first = visible_row_rect(panel, 0, 0.0).unwrap();
             let (cx, cy) = (first.x + first.w / 2.0, first.y + first.h / 2.0);
@@ -310,5 +412,19 @@ mod tests {
             let (sx, sy) = (second.x + second.w / 2.0, second.y + second.h / 2.0);
             assert_eq!(hit_test(rect, &state, &theme, sx, sy), HitTarget::PanelItem(1));
         }
+    }
+
+    #[test]
+    fn long_lists_scroll_to_later_rows() {
+        let (theme, mut state, rect) = fixture(Some(PanelKind::Bookmarks));
+        state.snap.bookmarks = (0..20).map(|i| (format!("Fav {i}"), format!("https://e{i}.example"))).collect();
+        let panel = panel_rect(rect, &state, &theme).unwrap();
+        let scroll = ROW_H * 5.0;
+        state.panel_scroll.offset = scroll;
+        let r = visible_row_rect(panel, 5, scroll).unwrap();
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        assert_eq!(hit_test(rect, &state, &theme, cx, cy), HitTarget::PanelItem(5));
+        assert_eq!(panel_item_url(&state, 5).as_deref(), Some("https://e5.example"));
+        assert!(visible_row_rect(panel, 0, scroll).is_none());
     }
 }
