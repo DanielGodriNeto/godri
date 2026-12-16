@@ -30,7 +30,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -52,6 +52,8 @@ pub const MIN_PARALLEL: u64 = 1024 * 1024;
 pub const STEAL_THRESHOLD: u64 = 256 * 1024;
 /// Never open more connections than there are meaningful bytes left to split between them.
 const MIN_BYTES_PER_CONNECTION: u64 = 256 * 1024;
+/// How often the supervisor compares aggregate throughput and adjusts the connection count.
+const SAMPLE_INTERVAL: Duration = Duration::from_millis(120);
 /// Throughput must improve by at least this percentage after opening more connections, or the
 /// scaler rolls back and stabilizes.
 const GAIN_PERCENT: f64 = 125.0;
@@ -59,6 +61,9 @@ const GAIN_PERCENT: f64 = 125.0;
 const GAIN_CONFIRMATIONS: u32 = 2;
 /// Consecutive samples without improvement that mark a plateau and trigger rollback.
 const PLATEAU_MISSES: u32 = 3;
+const REFUSAL_BACKOFF_BASE: Duration = Duration::from_millis(50);
+const REFUSAL_BACKOFF_MAX: Duration = Duration::from_secs(2);
+const MAX_REFUSALS_WITHOUT_PROGRESS: u32 = 10;
 const INITIAL_SEGMENTS: u64 = 4;
 const CHUNK: usize = 64 * 1024;
 const SAVE_EVERY: u64 = 1024 * 1024;
@@ -100,6 +105,8 @@ pub struct Outcome {
     pub parallel: bool,
     pub connections: usize,
     pub steals: usize,
+    /// Highest number of simultaneous connections used during the download.
+    pub peak_connections: usize,
 }
 
 /// Decides how many concurrent connections to use. Starts moderate, grows while the file is
@@ -457,6 +464,14 @@ struct Shared {
     requests: AtomicUsize,
     progress: AtomicU64,
     last_save: AtomicU64,
+    target: AtomicUsize,
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    connected: AtomicUsize,
+    running: AtomicUsize,
+    scaling: Mutex<AdaptiveScaler>,
+    slot_wait: Mutex<()>,
+    slot_cv: Condvar,
 }
 
 impl Shared {
@@ -467,6 +482,45 @@ impl Shared {
             }
         }
         self.cv.notify_all();
+        self.slot_cv.notify_all();
+    }
+
+    fn acquire_slot(&self) -> bool {
+        loop {
+            if self.failed.load(Ordering::SeqCst) {
+                return false;
+            }
+            let target = self.target.load(Ordering::SeqCst).max(1);
+            let mut active = self.active.load(Ordering::SeqCst);
+            loop {
+                if active >= target {
+                    break;
+                }
+                match self.active.compare_exchange(active, active + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => {
+                        self.peak.fetch_max(active + 1, Ordering::SeqCst);
+                        return true;
+                    }
+                    Err(now) => active = now,
+                }
+            }
+            let guard = self.slot_wait.lock().unwrap();
+            let _ = self.slot_cv.wait_timeout(guard, Duration::from_millis(20)).unwrap();
+        }
+    }
+
+    fn release_slot(&self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        self.slot_cv.notify_all();
+    }
+
+    fn report_refusal(&self) {
+        let connected = self.connected.load(Ordering::SeqCst);
+        if let Ok(mut scaler) = self.scaling.lock() {
+            let target = scaler.refused(connected);
+            self.target.store(target, Ordering::SeqCst);
+        }
+        self.slot_cv.notify_all();
     }
 
     fn save_state(&self, segs: &[Seg]) {
@@ -489,6 +543,21 @@ impl Shared {
     }
 }
 
+struct ConnectedGuard<'a>(&'a Shared);
+
+impl<'a> ConnectedGuard<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.connected.fetch_add(1, Ordering::SeqCst);
+        Self(shared)
+    }
+}
+
+impl Drop for ConnectedGuard<'_> {
+    fn drop(&mut self) {
+        self.0.connected.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Option<File>) -> Result<(), Error> {
     let headers = format!("Range: bytes={}-{}\r\n", start, end - 1);
     let resp = open_get(&shared.url, &headers)?;
@@ -499,6 +568,7 @@ fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Opt
     if resp.status != 206 {
         return Err(Error::Status(resp.status));
     }
+    let _connected = ConnectedGuard::new(shared);
     if file.is_none() {
         *file = Some(OpenOptions::new().write(true).open(&shared.dest).map_err(|_| Error::Io)?);
     }
@@ -555,50 +625,93 @@ fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Opt
     }
 }
 
-fn worker(id: usize, shared: &Shared) {
-    let mut file: Option<File> = None;
+struct RunningGuard<'a>(&'a Shared);
+
+impl Drop for RunningGuard<'_> {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+        self.0.slot_cv.notify_all();
+        self.0.cv.notify_all();
+    }
+}
+
+fn claim_work(id: usize, shared: &Shared) -> Option<(usize, u64, u64)> {
+    let mut segs = shared.segs.lock().unwrap();
     loop {
         if shared.failed.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(i) = segs.iter().position(|s| s.owner.is_none() && !s.done && s.pos < s.end) {
+            segs[i].owner = Some(id);
+            let (start, end) = (segs[i].pos, segs[i].end);
+            return Some((i, start, end));
+        }
+        // Work-stealing: halve the largest remaining segment above the threshold.
+        let victim = segs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.owner.is_some() && s.owner != Some(id) && !s.done && s.end.saturating_sub(s.pos) > STEAL_THRESHOLD)
+            .max_by_key(|(_, s)| s.end.saturating_sub(s.pos))
+            .map(|(i, s)| (i, s.end.saturating_sub(s.pos)));
+        if let Some((vi, remaining)) = victim {
+            let split = segs[vi].pos + remaining / 2;
+            let old_end = segs[vi].end;
+            segs[vi].end = split;
+            let idx = segs.len();
+            segs.push(Seg { start: split, end: old_end, pos: split, owner: Some(id), done: false });
+            shared.steals.fetch_add(1, Ordering::SeqCst);
+            return Some((idx, split, old_end));
+        }
+        if segs.iter().all(|s| s.done) {
+            return None;
+        }
+        let (guard, _) = shared.cv.wait_timeout(segs, Duration::from_millis(20)).unwrap();
+        segs = guard;
+    }
+}
+
+fn worker(id: usize, shared: &Shared) {
+    let _running = RunningGuard(shared);
+    let mut file: Option<File> = None;
+    let mut refusal_attempts: u32 = 0;
+    loop {
+        if shared.failed.load(Ordering::SeqCst) || !shared.acquire_slot() {
             break;
         }
-        let claimed = {
-            let mut segs = shared.segs.lock().unwrap();
-            loop {
-                if shared.failed.load(Ordering::SeqCst) {
-                    break None;
-                }
-                if let Some(i) = segs.iter().position(|s| s.owner.is_none() && !s.done && s.pos < s.end) {
-                    segs[i].owner = Some(id);
-                    let (start, end) = (segs[i].pos, segs[i].end);
-                    break Some((i, start, end));
-                }
-                // Work-stealing: halve the largest remaining segment above the threshold.
-                let victim = segs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.owner.is_some() && s.owner != Some(id) && !s.done && s.end.saturating_sub(s.pos) > STEAL_THRESHOLD)
-                    .max_by_key(|(_, s)| s.end.saturating_sub(s.pos))
-                    .map(|(i, s)| (i, s.end.saturating_sub(s.pos)));
-                if let Some((vi, remaining)) = victim {
-                    let split = segs[vi].pos + remaining / 2;
-                    let old_end = segs[vi].end;
-                    segs[vi].end = split;
-                    let idx = segs.len();
-                    segs.push(Seg { start: split, end: old_end, pos: split, owner: Some(id), done: false });
-                    shared.steals.fetch_add(1, Ordering::SeqCst);
-                    break Some((idx, split, old_end));
-                }
-                if segs.iter().all(|s| s.done) {
-                    break None;
-                }
-                let (guard, _) = shared.cv.wait_timeout(segs, Duration::from_millis(20)).unwrap();
-                segs = guard;
-            }
-        };
-        let Some((idx, start, end)) = claimed else { break };
-        if let Err(err) = run_segment(idx, start, end, shared, &mut file) {
-            shared.fail(err);
+        let Some((idx, start, end)) = claim_work(id, shared) else {
+            shared.release_slot();
             break;
+        };
+        match run_segment(idx, start, end, shared, &mut file) {
+            Ok(()) => {
+                refusal_attempts = 0;
+                shared.release_slot();
+            }
+            Err(Error::Status(code)) if code == 429 || code == 503 => {
+                {
+                    let mut segs = shared.segs.lock().unwrap();
+                    let seg = &mut segs[idx];
+                    if seg.owner == Some(id) && !seg.done {
+                        seg.owner = None;
+                    }
+                }
+                shared.cv.notify_all();
+                shared.report_refusal();
+                shared.release_slot();
+                refusal_attempts += 1;
+                if refusal_attempts >= MAX_REFUSALS_WITHOUT_PROGRESS {
+                    shared.fail(Error::Status(code));
+                    break;
+                }
+                let shift = refusal_attempts.min(6);
+                let delay = REFUSAL_BACKOFF_BASE.saturating_mul(1u32 << shift).min(REFUSAL_BACKOFF_MAX);
+                std::thread::sleep(delay);
+            }
+            Err(err) => {
+                shared.fail(err);
+                shared.release_slot();
+                break;
+            }
         }
     }
 }
@@ -636,7 +749,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     if !parallel {
         let _ = std::fs::remove_file(&state_file);
         let bytes = simple_download(&url, dest)?;
-        return Ok(Outcome { bytes, resumed: false, parallel: false, connections: 1, steals: 0 });
+        return Ok(Outcome { bytes, resumed: false, parallel: false, connections: 1, steals: 0, peak_connections: 1 });
     }
     let size = probe.size.expect("checked");
     let mut resumed = false;
@@ -666,11 +779,11 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     let missing = missing_ranges(size, &base_done);
     if missing.is_empty() {
         let _ = std::fs::remove_file(&state_file);
-        return Ok(Outcome { bytes: size, resumed, parallel: true, connections: 0, steals: 0 });
+        return Ok(Outcome { bytes: size, resumed, parallel: true, connections: 0, steals: 0, peak_connections: 0 });
     }
     let segs = build_segments(&missing);
     let total_missing: u64 = missing.iter().map(|(a, b)| b - a).sum();
-    let workers = ((total_missing / (256 * 1024)) as usize).clamp(1, MAX_CONNECTIONS);
+    let initial_target = ((total_missing / MIN_BYTES_PER_CONNECTION).max(1) as usize).min(INITIAL_CONNECTIONS).max(1);
     let shared = Shared {
         orig: url_text.to_string(),
         url,
@@ -688,6 +801,14 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         requests: AtomicUsize::new(0),
         progress: AtomicU64::new(0),
         last_save: AtomicU64::new(0),
+        target: AtomicUsize::new(initial_target),
+        active: AtomicUsize::new(0),
+        peak: AtomicUsize::new(0),
+        connected: AtomicUsize::new(0),
+        running: AtomicUsize::new(0),
+        scaling: Mutex::new(AdaptiveScaler::new(initial_target)),
+        slot_wait: Mutex::new(()),
+        slot_cv: Condvar::new(),
     };
     {
         let guard = shared.segs.lock().unwrap();
@@ -695,12 +816,54 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     }
     let shared_ref = &shared;
     std::thread::scope(|scope| {
-        for id in 0..workers {
+        let mut spawned = 0usize;
+        while spawned < initial_target && spawned < MAX_CONNECTIONS {
+            let id = spawned;
+            spawned += 1;
+            shared_ref.running.fetch_add(1, Ordering::SeqCst);
             scope.spawn(move || worker(id, shared_ref));
+        }
+        let mut last_bytes = 0u64;
+        let mut last_at = Instant::now();
+        loop {
+            if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            let wake_at = Instant::now() + SAMPLE_INTERVAL;
+            while Instant::now() < wake_at {
+                if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            let now = Instant::now();
+            let bytes = shared.progress.load(Ordering::SeqCst);
+            let delta = bytes.saturating_sub(last_bytes);
+            let elapsed = now.duration_since(last_at);
+            last_bytes = bytes;
+            last_at = now;
+            let remaining = total_missing.saturating_sub(bytes);
+            let new_target = {
+                let mut scaler = shared.scaling.lock().unwrap();
+                let target = scaler.sample(delta, elapsed, remaining);
+                shared.target.store(target, Ordering::SeqCst);
+                target
+            };
+            shared.slot_cv.notify_all();
+            while spawned < new_target && spawned < MAX_CONNECTIONS {
+                let id = spawned;
+                spawned += 1;
+                shared_ref.running.fetch_add(1, Ordering::SeqCst);
+                scope.spawn(move || worker(id, shared_ref));
+            }
         }
     });
     let connections = shared.requests.load(Ordering::SeqCst);
     let steals = shared.steals.load(Ordering::SeqCst);
+    let peak_connections = shared.peak.load(Ordering::SeqCst);
     if shared.failed.load(Ordering::SeqCst) {
         let guard = shared.segs.lock().unwrap();
         shared.save_state(&guard);
@@ -719,7 +882,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         return Err(Error::Network);
     }
     let _ = std::fs::remove_file(&state_file);
-    Ok(Outcome { bytes: size, resumed, parallel: true, connections, steals })
+    Ok(Outcome { bytes: size, resumed, parallel: true, connections, steals, peak_connections })
 }
 
 #[cfg(test)]
