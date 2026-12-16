@@ -32,6 +32,18 @@
 
   let state = emptyState();
   const subs = new Set();
+  const closingIds = new Map(); // id -> expiry timestamp (ms) to ignore stale in-flight snapshots
+
+  function filterClosing(tabs) {
+    if (!closingIds.size || !Array.isArray(tabs)) return tabs;
+    const now = performance.now();
+    const present = new Set(tabs.map((t) => t.id));
+    closingIds.forEach((exp, id) => {
+      if (!present.has(id) || now >= exp) closingIds.delete(id);
+    });
+    if (!closingIds.size) return tabs;
+    return tabs.filter((t) => !closingIds.has(t.id));
+  }
 
   function emptyState() {
     return { tabs: [], closedCount: 0, workspaces: [], groups: [], bookmarks: [], history: [], notes: [], reading: [], downloads: [], sessions: [], memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 }, agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [], blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null, tileLayouts: [], settings: U.clone(DEFAULT_SETTINGS) };
@@ -68,9 +80,39 @@
   function setState(raw) {
     const s = Object.assign(emptyState(), raw);
     s.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
+    s.tabs = filterClosing(s.tabs);
     state = s;
     reconcileWorkspace();
-    subs.forEach((fn) => fn(state));
+    subs.forEach((fn) => fn(state, null));
+  }
+
+  function optimisticClose(id) {
+    const idx = state.tabs.findIndex((t) => t.id === id);
+    if (idx < 0 || state.tabs.length <= 1) return false;
+    closingIds.set(id, performance.now() + 1000);
+    const removed = state.tabs[idx];
+    const nextTabs = state.tabs.filter((t) => t.id !== id).map((t) => Object.assign({}, t));
+    if (removed.active && nextTabs.length) {
+      const policy = (state.settings && state.settings.closeTabTo) || "neighbor";
+      const ws = tabWs(removed);
+      const sameWs = nextTabs.filter((t) => tabWs(t) === ws);
+      let target = null;
+      if (policy === "recent") {
+        const lastId = ui.lastActiveByWs[ws];
+        if (lastId && lastId !== id) target = sameWs.find((t) => t.id === lastId) || null;
+      }
+      if (!target) {
+        const wsBefore = state.tabs.filter((t) => tabWs(t) === ws);
+        const wsIdx = wsBefore.findIndex((t) => t.id === id);
+        target = sameWs[Math.min(wsIdx, sameWs.length - 1)] || nextTabs[Math.min(idx, nextTabs.length - 1)];
+      }
+      if (target) target.active = true;
+    }
+    const closedCount = (state.closedCount || 0) + 1;
+    state = Object.assign({}, state, { tabs: nextTabs, closedCount });
+    reconcileWorkspace();
+    subs.forEach((fn) => fn(state, { tabs: nextTabs, closedCount }));
+    return true;
   }
 
   function updateSettings(mutator) {
@@ -107,7 +149,7 @@
     get: () => state,
     settings: () => state.settings,
     subscribe: (fn) => { subs.add(fn); },
-    setState, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
+    setState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
     allWorkspaces, defaultWs, tabWs, activeTab, wsTabs, groupInfo,
   };
 })((window.T = window.T || {}));

@@ -25,6 +25,7 @@
 .tab{position:relative;display:flex;align-items:center;gap:.375rem;height:var(--tab-h);padding:0 .375rem 0 .5rem;border-radius:.375rem;font-size:var(--tab-font);font-family:var(--font-ui);color:var(--text-2);cursor:default;min-width:0}
 .tab:hover{background:var(--bg3);color:var(--text)}
 .tab.anim{overflow:hidden}
+.tab.closing{pointer-events:none;overflow:hidden}
 .tab.active{background:var(--bg1);color:var(--text)}
 /* Vivaldi: inactive tabs sit a few percent darker than the strip, the active one clearly lighter (measured on 25-site-carregado.png). */
 [data-style=vivaldi] .tabs-scroll .tab:not(.active):not(:hover):not(.pinned){background:color-mix(in srgb,var(--bg0) 93%,black)}
