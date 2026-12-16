@@ -65,6 +65,8 @@ mod popup_layer;
 mod print;
 #[cfg(test)]
 mod proptest;
+#[cfg(test)]
+mod proptest_net;
 mod protocol;
 mod reader;
 mod risky_download;
