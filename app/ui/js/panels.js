@@ -24,6 +24,10 @@
   const pass = (q, ...fields) => !q || fields.some((f) => U.fuzzy(q, f || "") >= 0);
   const open = (url, e) => T.actions.navigate(url, !!(e && (e.ctrlKey || e.button === 1)));
 
+  /* Long lists render a window of rows and grow on demand; search still scans every item. */
+  const PANEL_PAGE = 100;
+  const moreRow = (total, shown) => h("button", { class: "btn sm p-more", style: { alignSelf: "center", margin: "8px auto" }, onClick: () => { cur.limit += PANEL_PAGE; update(true); } }, "Mostrar mais (" + (total - shown) + ")");
+
   /* ---------- web panels ---------- */
   const openWebPanel = () => { const s = S.get(); return s.webPanel == null ? null : s.webPanels.find((p) => p.id === s.webPanel) || null; };
   const wpLead = (p) => h("span", { class: "wp-ini" }, (p.title || "?").trim().charAt(0).toUpperCase());
@@ -89,13 +93,16 @@
       list(q) {
         const items = S.get().bookmarks.filter((b) => pass(q, b.title, b.url));
         if (!items.length) return empty("bookmark", q ? "Nada encontrado" : "Nenhum favorito ainda", q ? "Tente outro termo." : "Aperte Ctrl+D em uma página para guardá-la aqui.");
+        const shown = items.slice(0, cur.limit);
         const folders = {};
-        items.forEach((b) => (folders[b.folder || "Favoritos"] = folders[b.folder || "Favoritos"] || []).push(b));
-        return Object.keys(folders).map((f) => [group(f), folders[f].map((b) => li({
+        shown.forEach((b) => (folders[b.folder || "Favoritos"] = folders[b.folder || "Favoritos"] || []).push(b));
+        const out = Object.keys(folders).map((f) => [group(f), folders[f].map((b) => li({
           lead: T.favicon.make(b.url, b.title, 16), title: b.title, sub: U.host(b.url) || b.url, tip: b.url,
           onClick: (e) => open(b.url, e), onAux: (e) => open(b.url, e),
           acts: [act("trash", "Remover favorito", () => send("bookmark_remove", { id: b.id }))],
         }))]);
+        if (items.length > shown.length) out.push(moreRow(items.length, shown.length));
+        return out;
       },
     },
     downloads: {
@@ -118,8 +125,9 @@
       list(q) {
         const items = S.get().history.filter((x) => pass(q, x.title, x.url));
         if (!items.length) return empty("history", q ? "Nada encontrado" : "Seu histórico está vazio", q ? "Tente outro termo." : "As páginas que você visitar aparecem aqui.");
+        const shown = items.slice(0, cur.limit);
         const out = []; let day = "";
-        items.forEach((x) => {
+        shown.forEach((x) => {
           const d = U.dayLabel(x.time);
           if (d !== day) { out.push(group(d)); day = d; }
           out.push(li({
@@ -128,6 +136,7 @@
             acts: [act("close", "Remover do histórico", () => send("history_remove", { id: x.id }))],
           }));
         });
+        if (items.length > shown.length) out.push(moreRow(items.length, shown.length));
         return out;
       },
     },
@@ -321,7 +330,7 @@
     const def = DEFS[id];
     const box = document.getElementById("panel");
     const body = h("div", { class: "p-body" });
-    cur = { id, body, def, q: "", sig: def.sig ? def.sig() : "" };
+    cur = { id, body, def, q: "", lastQ: "", limit: PANEL_PAGE, sig: def.sig ? def.sig() : "" };
     const tools = h("div", { class: "p-tools" });
     if (def.search) {
       const input = h("input", { class: "field", type: "search", placeholder: def.search, "aria-label": def.search, spellcheck: false });
@@ -342,6 +351,7 @@
     if (!cur) return;
     const a = document.activeElement;
     if (!force && a && cur.body.contains(a) && a.matches("textarea,input")) return;
+    if (cur.lastQ !== cur.q) { cur.limit = PANEL_PAGE; cur.lastQ = cur.q; }
     const scroll = cur.body.scrollTop;
     mount(cur.body, cur.def.list(cur.q));
     cur.body.scrollTop = scroll;

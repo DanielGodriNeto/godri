@@ -37,6 +37,20 @@
     mount(s, builder());
   }
 
+  /* Cheap signature of the dial state: avoids serializing the whole speed dial (and folders) on every update. */
+  function dialKey() {
+    const p = sp();
+    let h = (2166136261 ^ p.groups.length ^ dialLimit) >>> 0;
+    const mix = (s) => { for (let i = 0; i < s.length; i++) h = (h ^ s.charCodeAt(i)) >>> 0, h = Math.imul(h, 16777619) >>> 0; };
+    mix(S.ui.startGroup || "");
+    for (const g of p.groups) mix("\u0001" + g);
+    for (const it of p.speedDial) {
+      mix("\u0002" + (it.title || "") + "\u0003" + (it.url || "") + "\u0003" + (it.group || ""));
+      if (it.folder) for (const c of it.items || []) mix("\u0004" + (c.title || "") + "\u0003" + (c.url || ""));
+    }
+    return p.speedDial.length + ":" + dialLimit + ":" + h;
+  }
+
   function update() {
     if (!root) return;
     root.dataset.bg = sp().background || "default";
@@ -44,9 +58,9 @@
     root.style.setProperty("--cols", String(sp().columns));
     slots.search.hidden = sp().showSearch === false;
     patch("sheet", sheetOpen ? T.startSheet.stateKey() : "", () => (sheetOpen ? T.startSheet.build(toggleSheet) : null));
-    const dialKey = JSON.stringify([sp().groups, sp().speedDial, S.ui.startGroup]);
-    patch("tabs", dialKey, groupTabs);
-    patch("dial", dialKey, dial);
+    const dk = dialKey();
+    patch("tabs", dk, groupTabs);
+    patch("dial", dk, dial);
     patch("widgets", widgetsKey(), widgets);
     patch("foot", [sp().showClock, sp().showWeather, sp().showStats, sp().showBookmarks, sp().showHistory, S.settings().showTechDetails].join(), foot);
   }
@@ -65,9 +79,18 @@
       h("span", { class: "dial-gap" }), quickButtons());
   }
 
+  /* Only a window of the group's shortcuts is mounted; the rest loads on demand. */
+  const DIAL_PAGE = 120;
+  let dialLimit = DIAL_PAGE;
+
   function dial() {
     const cg = currentGroup();
-    return sp().speedDial.map((it, i) => ({ it, i })).filter((x) => groupOf(x.it) === cg).map((x) => tile(x.it, x.i));
+    const all = [];
+    sp().speedDial.forEach((it, i) => { if (groupOf(it) === cg) all.push({ it, i }); });
+    const shown = all.slice(0, dialLimit);
+    const out = shown.map((x) => tile(x.it, x.i));
+    if (all.length > shown.length) out.push(h("button", { class: "btn sm dial-more", style: { gridColumn: "1/-1", justifySelf: "center", marginTop: "8px" }, onClick: () => { dialLimit += DIAL_PAGE; update(); } }, "Mostrar mais (" + (all.length - shown.length) + ")"));
+    return out;
   }
 
   /* ---------- folders: drop a tile on another to make a folder, drop on a folder to add ---------- */
@@ -228,7 +251,7 @@
 
   function widgets() {
     const p = sp(), out = [];
-    if (p.showBookmarks) out.push(listWidget("bookmark", "Favoritos", S.get().bookmarks.slice().reverse(), "Nenhum favorito ainda. Use Ctrl+D numa página.", "bookmarks"));
+    if (p.showBookmarks) { const bms = S.get().bookmarks; out.push(listWidget("bookmark", "Favoritos", bms.slice(-LIST_MAX).reverse(), "Nenhum favorito ainda. Use Ctrl+D numa página.", "bookmarks")); }
     if (p.showHistory) out.push(listWidget("history", "Recentes", S.get().history, "O histórico aparece aqui.", "history"));
     if (p.showClock) out.push(clockWidget());
     if (p.showWeather) out.push(weatherWidget());
