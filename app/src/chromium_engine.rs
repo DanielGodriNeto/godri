@@ -1,14 +1,26 @@
 //! Chromium engine: one WebView2 child view per tab.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Environment,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2_19, ICoreWebView2_3,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+};
+use webview2_com::{
+    wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    TrySuspendCompletedHandler,
+};
+use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
-use wry::WebViewBuilderExtWindows;
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
 use crate::blocker::{Blocker, Notifier, PageGuard};
 use crate::downloads::{claim_fails, Downloads};
@@ -218,6 +230,149 @@ pub fn allows_warm(role: ViewRole) -> bool {
     role == ViewRole::Tab
 }
 
+/// Wry's default disabled features combined with unused Chromium background features so
+/// the single `--disable-features` switch preserves both sets.
+const LEAN_DISABLED_FEATURES: &str =
+    "msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter";
+
+const LEAN_BROWSER_FLAGS: &[&str] = &[
+    "--disable-background-networking",
+    "--disable-breakpad",
+    "--disable-component-update",
+    "--disable-domain-reliability",
+];
+
+fn parse_devtools_port(value: &str) -> Option<u16> {
+    value.trim().parse::<u16>().ok().filter(|p| *p >= 1024)
+}
+
+fn build_browser_args(devtools_port: Option<&str>, proxy_arg: Option<&str>) -> String {
+    let mut args = format!("--disable-features={LEAN_DISABLED_FEATURES}");
+    for flag in LEAN_BROWSER_FLAGS {
+        args.push(' ');
+        args.push_str(flag);
+    }
+    if let Some(port) = devtools_port.and_then(parse_devtools_port) {
+        args.push_str(&format!(
+            " --remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
+        ));
+    }
+    if let Some(proxy) = proxy_arg {
+        args.push(' ');
+        args.push_str(proxy);
+    }
+    args
+}
+
+/// Builds lean Chromium browser arguments while keeping DevTools port and proxy settings intact.
+pub fn lean_browser_args() -> String {
+    let port = std::env::var("GODRI_DEVTOOLS_PORT").ok();
+    let proxy = crate::net_proxy::current().chromium_arg();
+    build_browser_args(port.as_deref(), proxy.as_deref())
+}
+
+thread_local! {
+    static SHARED_DEFAULT_ENV: RefCell<Option<ICoreWebView2Environment>> = const { RefCell::new(None) };
+}
+
+fn create_shared_environment(user_data_dir: Option<&Path>) -> Option<ICoreWebView2Environment> {
+    let data_directory = user_data_dir.map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default();
+    let options = CoreWebView2EnvironmentOptions::default();
+    // SAFETY: `options` is uniquely owned here before its COM interface is passed to WebView2.
+    unsafe {
+        options.set_additional_browser_arguments(lean_browser_args());
+        options.set_are_browser_extensions_enabled(true);
+    }
+    let (tx, rx) = mpsc::channel();
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+        move |error_code, environment| {
+            let result = (|| -> windows::core::Result<ICoreWebView2Environment> {
+                error_code?;
+                environment.ok_or_else(|| windows::core::Error::from(E_POINTER))
+            })();
+            tx.send(result)
+                .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+        },
+    ));
+    // SAFETY: `data_directory`, options COM interface, and handler outlive the call; WebView2 retains
+    // its own COM reference to `handler` until the async creation completes.
+    unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &data_directory,
+            &ICoreWebView2EnvironmentOptions::from(options),
+            &handler,
+        )
+        .ok()?;
+    }
+    wait_with_pump(rx).ok()?.ok()
+}
+
+/// Returns a shared WebView2 environment configured with lean browser arguments and
+/// extensions enabled so native-UI Chromium tabs share a single browser process.
+/// When `user_data_dir` is `None`, caches the default environment on the UI thread.
+pub fn shared_environment(user_data_dir: Option<&Path>) -> Option<ICoreWebView2Environment> {
+    if user_data_dir.is_none() {
+        if let Some(existing) = SHARED_DEFAULT_ENV.with(|cell| cell.borrow().clone()) {
+            return Some(existing);
+        }
+    }
+    let env = create_shared_environment(user_data_dir)?;
+    if user_data_dir.is_none() {
+        SHARED_DEFAULT_ENV.with(|cell| {
+            *cell.borrow_mut() = Some(env.clone());
+        });
+    }
+    Some(env)
+}
+
+fn memory_target_level(normal: bool) -> COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL {
+    if normal {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    }
+}
+
+fn set_memory_usage_target(view: &wry::WebView, normal: bool) {
+    let Ok(core19) = view.webview().cast::<ICoreWebView2_19>() else {
+        return;
+    };
+    // SAFETY: `core19` is a live `ICoreWebView2_19` interface on this view.
+    let _ = unsafe { core19.SetMemoryUsageTargetLevel(memory_target_level(normal)) };
+}
+
+fn should_suspend_on_hide(active: bool, audible: bool, loading: bool, role: ViewRole) -> bool {
+    active && !audible && !loading && role != ViewRole::Panel
+}
+
+#[derive(Default)]
+struct SuspendState {
+    suspended: Cell<bool>,
+    epoch: Cell<u64>,
+}
+
+impl SuspendState {
+    fn begin_suspend(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    fn finish_suspend(&self, token: u64, ok: bool) {
+        if ok && self.epoch.get() == token {
+            self.suspended.set(true);
+        }
+    }
+
+    fn clear(&self) -> bool {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+        self.suspended.replace(false)
+    }
+
+    fn is_suspended(&self) -> bool {
+        self.suspended.get()
+    }
+}
+
 /// Pre-warmed hidden WebView2 bound strictly to `ViewRole::Tab` (default profile).
 pub struct WarmView {
     engine: ChromiumEngine,
@@ -236,6 +391,11 @@ pub struct ChromiumEngine {
     view_id: u64,
     /// `CapturePreview` only completes for a shown view.
     visible: Cell<bool>,
+    /// Tracks renderer suspension state and invalidates stale async `TrySuspend` completions.
+    suspend_state: Rc<SuspendState>,
+    /// False only while an unclaimed `WarmView` is waiting in the pool.
+    active: Rc<Cell<bool>>,
+    role: ViewRole,
     /// Where the view belongs, for putting it back after an off-screen capture.
     bounds: Rc<Cell<Bounds>>,
     info: Rc<RefCell<PageInfo>>,
@@ -294,6 +454,7 @@ impl ChromiumEngine {
     ) -> wry::Result<Self> {
         let _span = crate::startup_trace::span("ChromiumEngine::claim_warm");
         let WarmView { engine, active } = warm;
+        engine.clear_suspended_and_resume();
         *engine.info.borrow_mut() = PageInfo { loading: true, ..PageInfo::default() };
         engine.form_dirty.set(false);
         engine.guard.reset();
@@ -371,7 +532,8 @@ impl ChromiumEngine {
     ) -> wry::Result<Self> {
         let for_agent = role == ViewRole::Agent;
         let first_url = if cookies.is_empty() { url } else { "about:blank" };
-        let info = Rc::new(RefCell::new(PageInfo::default()));
+        let initial_loading = !first_url.eq_ignore_ascii_case("about:blank");
+        let info = Rc::new(RefCell::new(PageInfo { loading: initial_loading, ..PageInfo::default() }));
         let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
         let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
         let audio_active = active.clone();
@@ -382,11 +544,12 @@ impl ChromiumEngine {
         let view_id = crate::gesture::new_view_id();
         let mut builder = wry::WebViewBuilder::new()
             .with_incognito(role.in_private_profile())
-            .with_visible(visible);
-        if let Some(env) = env {
-            builder = builder.with_environment(env.clone());
+            .with_visible(visible)
+            .with_additional_browser_args(lean_browser_args());
+        if let Some(env) = env.cloned().or_else(|| shared_environment(None)) {
+            builder = builder.with_environment(env);
         }
-        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(builder)), downloads, proxy.clone(), for_agent, window_hwnd(window));
+        let builder = with_downloads(crate::extensions::enable(builder), downloads, proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
@@ -484,16 +647,80 @@ impl ChromiumEngine {
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
-        with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active);
+        with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
         if !cookies.is_empty() {
             for raw in cookies {
                 if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
                     let _ = view.set_cookie(&cookie);
                 }
             }
+            if !url.eq_ignore_ascii_case("about:blank") {
+                info.borrow_mut().loading = true;
+            }
             view.load_url(url)?;
         }
-        Ok(Self { view, view_id, visible: Cell::new(visible), bounds: Rc::new(Cell::new(bounds)), info, guard, form_dirty, permissions })
+        Ok(Self {
+            view,
+            view_id,
+            visible: Cell::new(visible),
+            suspend_state: Rc::new(SuspendState::default()),
+            active,
+            role,
+            bounds: Rc::new(Cell::new(bounds)),
+            info,
+            guard,
+            form_dirty,
+            permissions,
+        })
+    }
+
+    /// Hides the view, lowers its memory target, and suspends loaded, silent user tabs.
+    pub fn hide(&self) {
+        self.visible.set(false);
+        let _ = self.view.set_visible(false);
+        set_memory_usage_target(&self.view, false);
+        let (audible, loading) = {
+            let info = self.info.borrow();
+            (info.audible, info.loading)
+        };
+        if should_suspend_on_hide(self.active.get(), audible, loading, self.role) {
+            self.try_suspend_view();
+        }
+    }
+
+    /// Resumes any suspended renderer, restores the Normal memory target, and shows the view.
+    pub fn show(&self) {
+        self.clear_suspended_and_resume();
+        self.visible.set(true);
+        set_memory_usage_target(&self.view, true);
+        let _ = self.view.set_visible(true);
+    }
+
+    fn try_suspend_view(&self) {
+        if self.visible.get() || self.suspend_state.is_suspended() {
+            return;
+        }
+        let Ok(core3) = self.view.webview().cast::<ICoreWebView2_3>() else {
+            return;
+        };
+        let token = self.suspend_state.begin_suspend();
+        let state = self.suspend_state.clone();
+        let handler = TrySuspendCompletedHandler::create(Box::new(move |result, ok| {
+            state.finish_suspend(token, result.is_ok() && ok);
+            Ok(())
+        }));
+        // SAFETY: `core3` and `handler` are live COM objects on the event-loop thread.
+        let _ = unsafe { core3.TrySuspend(&handler) };
+    }
+
+    fn clear_suspended_and_resume(&self) {
+        let was_suspended = self.suspend_state.clear();
+        if was_suspended || !self.visible.get() {
+            if let Ok(core3) = self.view.webview().cast::<ICoreWebView2_3>() {
+                // SAFETY: plain `Resume` call on a live `ICoreWebView2_3` interface.
+                let _ = unsafe { core3.Resume() };
+            }
+        }
     }
 
     fn run(&self, js: &str) {
@@ -508,6 +735,7 @@ impl ChromiumEngine {
     /// A hidden page renders no frames, so its capture would wait for a timeout.
     /// The view is shown far outside the window for the capture, then hidden again.
     fn capture_parked(&self, png: bool, done: Box<dyn FnOnce(Option<Vec<u8>>)>) -> bool {
+        self.clear_suspended_and_resume();
         let (view, home) = (self.view.clone(), self.bounds.clone());
         let _ = view.set_bounds(to_rect(PARKED));
         let _ = view.set_visible(true);
@@ -541,6 +769,7 @@ impl Engine for ChromiumEngine {
     }
 
     fn load(&self, url: &str) {
+        self.clear_suspended_and_resume();
         if self.view.load_url(url).is_ok() {
             self.info.borrow_mut().loading = true;
         }
@@ -555,6 +784,7 @@ impl Engine for ChromiumEngine {
     }
 
     fn reload(&self) {
+        self.clear_suspended_and_resume();
         let _ = self.view.reload();
     }
 
@@ -575,22 +805,20 @@ impl Engine for ChromiumEngine {
     }
 
     fn set_visible(&self, visible: bool) {
-        let changed = self.visible.replace(visible) != visible;
-        // Back to Normal before the page shows, Low only once it is hidden: the page is never
-        // visible while WebView2 still trims it.
-        if changed && visible {
-            crate::webview2_ext::apply_memory_level(&self.view, true);
+        if self.visible.get() == visible {
+            return;
         }
-        let _ = self.view.set_visible(visible);
-        if changed && !visible {
-            crate::webview2_ext::apply_memory_level(&self.view, false);
+        if visible {
+            self.show();
+        } else {
+            self.hide();
         }
     }
 
     fn suspend(&self) {
         // WebView2 only suspends hidden views, and a page playing sound must go on.
-        if !self.visible.get() && !self.audible() {
-            crate::webview2_ext::try_suspend(&self.view);
+        if !self.visible.get() && self.active.get() && !self.audible() {
+            self.try_suspend_view();
         }
     }
 
@@ -606,7 +834,7 @@ impl Engine for ChromiumEngine {
 
     fn eval(&self, js: &str, done: Box<dyn Fn(String) + Send>) -> bool {
         // Scripts do not run in a suspended page.
-        crate::webview2_ext::resume(&self.view);
+        self.clear_suspended_and_resume();
         self.view.evaluate_script_with_callback(js, done).is_ok()
     }
 
@@ -679,5 +907,67 @@ impl Engine for ChromiumEngine {
             .cookies_for_url(url)
             .map(|list| list.iter().map(ToString::to_string).collect())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lean_browser_args_preserve_wry_defaults_without_disabling_gpu() {
+        let args = build_browser_args(None, None);
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter"));
+        assert!(args.contains("--disable-background-networking"));
+        assert!(args.contains("--disable-breakpad"));
+        assert!(args.contains("--disable-component-update"));
+        assert!(args.contains("--disable-domain-reliability"));
+        assert!(!args.contains("--disable-gpu"));
+    }
+
+    #[test]
+    fn lean_browser_args_include_valid_devtools_port_and_proxy() {
+        let args = build_browser_args(Some("9335"), Some("--proxy-server=http://127.0.0.1:8080"));
+        assert!(args.contains("--remote-debugging-port=9335"));
+        assert!(args.contains("--remote-debugging-address=127.0.0.1"));
+        assert!(args.ends_with(" --proxy-server=http://127.0.0.1:8080"));
+
+        let bad_port = build_browser_args(Some("80"), None);
+        assert!(!bad_port.contains("--remote-debugging-port"));
+    }
+
+    #[test]
+    fn memory_target_levels_match_webview2_constants() {
+        assert_eq!(memory_target_level(true), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+        assert_eq!(memory_target_level(false), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    }
+
+    #[test]
+    fn suspend_on_hide_skips_unclaimed_audible_loading_and_panel_views() {
+        assert!(should_suspend_on_hide(true, false, false, ViewRole::Tab));
+        assert!(should_suspend_on_hide(true, false, false, ViewRole::Private));
+        assert!(!should_suspend_on_hide(false, false, false, ViewRole::Tab));
+        assert!(!should_suspend_on_hide(true, true, false, ViewRole::Tab));
+        assert!(!should_suspend_on_hide(true, false, true, ViewRole::Tab));
+        assert!(!should_suspend_on_hide(true, false, false, ViewRole::Panel));
+    }
+
+    #[test]
+    fn suspend_state_clears_immediately_and_drops_stale_completions() {
+        let state = SuspendState::default();
+        let token = state.begin_suspend();
+        state.finish_suspend(token, true);
+        assert!(state.is_suspended());
+        assert!(state.clear());
+        assert!(!state.is_suspended());
+
+        let stale = state.begin_suspend();
+        assert!(!state.clear());
+        state.finish_suspend(stale, true);
+        assert!(!state.is_suspended());
+
+        let current = state.begin_suspend();
+        state.finish_suspend(current, false);
+        assert!(!state.is_suspended());
     }
 }
