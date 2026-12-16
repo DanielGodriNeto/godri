@@ -1,7 +1,7 @@
 //! Bookmarks, history, notes and the reading list: pure data plus a thin
 //! load/save edge. Never holds cookies or page content.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ pub const HISTORY_SENT: usize = 300;
 const DEFAULT_FOLDER: &str = "Favoritos";
 const DAY: i64 = 86_400;
 const TYPED_BONUS: u32 = 40;
-const BOOKMARK_BONUS: u32 = 150;
+pub(crate) const BOOKMARK_BONUS: u32 = 150;
 
 /// Points of one visit by age: 4 days 100, 14 days 70, 31 days 50, 90 days 30, older 10.
 fn visit_weight(age_secs: i64) -> u32 {
@@ -74,7 +74,7 @@ pub enum Dirty {
 pub struct Library {
     pub bookmarks: Vec<Bookmark>,
     /// Newest first.
-    pub history: Vec<HistoryEntry>,
+    pub history: VecDeque<HistoryEntry>,
     pub notes: Vec<Note>,
     pub reading: Vec<ReadingItem>,
     next_id: u64,
@@ -99,7 +99,7 @@ impl Library {
             .chain(notes.iter().map(|n| n.id))
             .chain(reading.iter().map(|r| r.id));
         let next_id = ids.max().map_or(1, |m| m + 1);
-        Self { bookmarks, history, notes, reading, next_id }
+        Self { bookmarks, history: history.into(), notes, reading, next_id }
     }
 
     fn take_id(&mut self) -> u64 {
@@ -166,16 +166,19 @@ impl Library {
         if !is_recordable(url) {
             return false;
         }
-        if let Some(last) = self.history.first_mut().filter(|h| h.url == url) {
+        if let Some(last) = self.history.front_mut().filter(|h| h.url == url) {
             let retitled = !title.is_empty() && last.title != title;
             if retitled {
-                last.title = title.to_string();
+                last.title.clear();
+                last.title.push_str(title);
             }
             return retitled;
         }
         let id = self.take_id();
-        self.history.insert(0, HistoryEntry { id, url: url.into(), title: title.into(), time: now, typed_count: 0 });
-        self.history.truncate(HISTORY_CAP);
+        if self.history.len() >= HISTORY_CAP {
+            self.history.pop_back();
+        }
+        self.history.push_front(HistoryEntry { id, url: url.into(), title: title.into(), time: now, typed_count: 0 });
         true
     }
 
@@ -184,7 +187,8 @@ impl Library {
         let entry = self.history.iter_mut().find(|h| h.url == url);
         match entry {
             Some(h) if !title.is_empty() && h.title != title => {
-                h.title = title.to_string();
+                h.title.clear();
+                h.title.push_str(title);
                 true
             }
             _ => false,
@@ -198,17 +202,17 @@ impl Library {
     }
 
     pub fn remove_history(&mut self, id: u64) -> bool {
-        remove_by(&mut self.history, |h| h.id == id)
+        remove_by_deque(&mut self.history, |h| h.id == id)
     }
 
     /// The address of history entry `id`, if it exists.
-    pub fn history_url(&self, id: u64) -> Option<String> {
-        self.history.iter().find(|h| h.id == id).map(|h| h.url.clone())
+    pub fn history_url(&self, id: u64) -> Option<&str> {
+        self.history.iter().find(|h| h.id == id).map(|h| h.url.as_str())
     }
 
     /// Forgets every visit of `url` (the address bar's ×).
     pub fn remove_history_url(&mut self, url: &str) -> bool {
-        remove_by(&mut self.history, |h| h.url == url)
+        remove_by_deque(&mut self.history, |h| h.url == url)
     }
 
     /// Counts one pick of `url` from the address bar on its newest history entry.
@@ -223,8 +227,7 @@ impl Library {
     pub fn frecency_scores(&self, now: i64) -> HashMap<&str, u32> {
         let mut scores: HashMap<&str, u32> = HashMap::new();
         for h in &self.history {
-            let points = visit_weight(now - h.time) + h.typed_count.saturating_mul(TYPED_BONUS);
-            *scores.entry(h.url.as_str()).or_default() += points;
+            *scores.entry(h.url.as_str()).or_default() += visit_points(h, now);
         }
         for b in &self.bookmarks {
             *scores.entry(b.url.as_str()).or_default() += BOOKMARK_BONUS;
@@ -233,12 +236,23 @@ impl Library {
     }
 
     /// Newest entries first, at most `HISTORY_SENT`.
-    pub fn recent_history(&self) -> &[HistoryEntry] {
-        &self.history[..self.history.len().min(HISTORY_SENT)]
+    pub fn recent_history(&self) -> Vec<&HistoryEntry> {
+        self.history.iter().take(HISTORY_SENT).collect()
     }
 }
 
+/// Points one visit adds to its address at `now` (Unix seconds).
+pub(crate) fn visit_points(h: &HistoryEntry, now: i64) -> u32 {
+    visit_weight(now.saturating_sub(h.time)) + h.typed_count.saturating_mul(TYPED_BONUS)
+}
+
 fn remove_by<T>(items: &mut Vec<T>, matches: impl Fn(&T) -> bool) -> bool {
+    let before = items.len();
+    items.retain(|item| !matches(item));
+    items.len() != before
+}
+
+fn remove_by_deque<T>(items: &mut VecDeque<T>, matches: impl Fn(&T) -> bool) -> bool {
     let before = items.len();
     items.retain(|item| !matches(item));
     items.len() != before
@@ -336,6 +350,22 @@ mod tests {
         let weights: Vec<u32> = [0, 4, 5, 14, 15, 31, 32, 90, 91, 400].iter().map(|d| visit_weight(d * DAY)).collect();
         assert_eq!(weights, [100, 100, 70, 70, 50, 50, 30, 30, 10, 10]);
         assert_eq!(visit_weight(-5), 100);
+    }
+
+    #[test]
+    fn visit_points_tolerates_clock_behind_entry() {
+        let h = HistoryEntry {
+            id: 1,
+            url: "https://a.com/".into(),
+            title: "A".into(),
+            time: NOW + DAY,
+            typed_count: 1,
+        };
+        // Entry is in the future relative to `now`: age saturates at 0, full weight.
+        assert_eq!(visit_points(&h, NOW), 100 + TYPED_BONUS);
+        // Extreme values used to overflow the raw `now - h.time` subtraction.
+        let extreme = HistoryEntry { time: i64::MAX, ..h };
+        assert_eq!(visit_points(&extreme, i64::MIN), 100 + TYPED_BONUS);
     }
 
     #[test]

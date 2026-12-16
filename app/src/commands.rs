@@ -574,7 +574,7 @@ impl Model {
             }
             C::HistoryRemove { id } => {
                 if let Some(url) = lib.history_url(id) {
-                    self.tabs.forget_reuse(&url);
+                    self.tabs.forget_reuse(url);
                 }
                 lib.remove_history(id).then_some(Dirty::History)
             }
