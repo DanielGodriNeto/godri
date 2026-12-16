@@ -37,7 +37,7 @@ pub enum PinError {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pin {
-    pub version: String,
+    #[cfg(test)]
     pub archive: String,
     pub archive_sha256: String,
     pub files: BTreeMap<String, String>,

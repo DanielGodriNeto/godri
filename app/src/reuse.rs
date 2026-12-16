@@ -131,10 +131,6 @@ impl Reuse {
         self.hosts.len()
     }
 
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
-    }
-
     /// Parses a saved file; anything unreadable, oversized or out of bounds gives an empty state.
     pub fn from_json(text: &str) -> Self {
         if text.len() as u64 > MAX_FILE_BYTES {
@@ -238,7 +234,7 @@ mod tests {
     fn only_the_site_is_written_never_a_url_path_or_query() {
         let mut r = Reuse::default();
         r.note_left("https://user:pw@mail.alpha-example.com:8443/secret/path?token=abc#frag", DAY1, false);
-        let json = r.to_json();
+        let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains("alpha-example.com"));
         for leak in ["secret", "path", "token", "abc", "frag", "user", "pw", "8443", "https", "mail."] {
             assert!(!json.contains(leak), "the file holds `{leak}`: {json}");
@@ -247,7 +243,7 @@ mod tests {
 
     #[test]
     fn the_file_holds_counters_and_a_day_only() {
-        let json = learned().to_json();
+        let json = serde_json::to_string(&learned()).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         for stat in value["hosts"].as_object().unwrap().values() {
             let mut keys: Vec<_> = stat.as_object().unwrap().keys().cloned().collect();
@@ -308,7 +304,7 @@ mod tests {
         hosts.push_str("\"https://leak.example.com/path\":{\"left\":1,\"returned\":0,\"day\":9}");
         let r = Reuse::from_json(&format!("{{\"hosts\":{{{hosts}}}}}"));
         assert_eq!(r.len(), MAX_HOSTS);
-        assert!(!r.to_json().contains("leak"));
+        assert!(!serde_json::to_string(&r).unwrap().contains("leak"));
     }
 
     #[test]
@@ -319,7 +315,7 @@ mod tests {
         }
         let p = r.probability("https://alpha-example.com/");
         assert!(p < 10, "{p}");
-        assert!(r.to_json().contains("\"left\":"));
+        assert!(serde_json::to_string(&r).unwrap().contains("\"left\":"));
     }
 
     #[test]
@@ -349,7 +345,7 @@ mod tests {
         let mut r = learned();
         assert!(r.take_dirty());
         assert!(!r.take_dirty());
-        let back = Reuse::from_json(&r.to_json());
+        let back = Reuse::from_json(&serde_json::to_string(&r).unwrap());
         assert_eq!(back.probability("https://alpha-example.com/"), r.probability("https://alpha-example.com/"));
     }
 

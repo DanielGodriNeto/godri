@@ -96,11 +96,6 @@ pub fn listener_pids(port: u16) -> Vec<u32> {
     Vec::new()
 }
 
-/// The one PID that listens on `port`, or `None` when nobody does.
-pub fn listener_pid(port: u16) -> Option<u32> {
-    listener_pids(port).first().copied()
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum OwnerError {
     /// A process other than the helper listens on the port.
@@ -438,11 +433,11 @@ mod tests {
     fn this_process_is_the_owner_of_its_own_listener_and_nobody_else_is() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        assert_eq!(listener_pid(port), Some(std::process::id()));
+        assert_eq!(listener_pids(port).first().copied(), Some(std::process::id()));
         assert!(verify_owner(port, std::process::id(), Duration::from_secs(1), || true).is_ok());
         assert_eq!(verify_owner(port, std::process::id().wrapping_add(4), Duration::from_secs(1), || true), Err(OwnerError::PortTaken));
         drop(listener);
-        assert_eq!(listener_pid(port), None);
+        assert_eq!(listener_pids(port).first().copied(), None);
     }
 
     #[test]

@@ -223,6 +223,7 @@ impl GroupModel {
     }
 
     /// Names of all known groups, sorted.
+    #[cfg(test)]
     pub fn groups(&self) -> Vec<String> {
         self.groups.keys().cloned().collect()
     }

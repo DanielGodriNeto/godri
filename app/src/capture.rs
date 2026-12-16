@@ -42,12 +42,9 @@ impl Delivery {
     }
 }
 
-/// `data:<mime>;base64,<bytes>` for handing an image to the UI.
-pub fn data_url(mime: &str, bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(mime.len() + 13 + bytes.len().div_ceil(3) * 4);
-    out.push_str("data:");
-    out.push_str(mime);
-    out.push_str(";base64,");
+/// Encodes `bytes` as standard base64 (`=`-padded) and appends to `out`.
+pub fn push_base64(out: &mut String, bytes: &[u8]) {
+    out.reserve(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
         out.push(B64[(n >> 18) as usize & 63] as char);
@@ -55,6 +52,15 @@ pub fn data_url(mime: &str, bytes: &[u8]) -> String {
         out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
         out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
     }
+}
+
+/// `data:<mime>;base64,<bytes>` for handing an image to the UI.
+pub fn data_url(mime: &str, bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(mime.len() + 13 + bytes.len().div_ceil(3) * 4);
+    out.push_str("data:");
+    out.push_str(mime);
+    out.push_str(";base64,");
+    push_base64(&mut out, bytes);
     out
 }
 

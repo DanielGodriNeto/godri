@@ -80,6 +80,7 @@ pub const PAYMENT_FRAME_HOSTS: &[&str] = &[
 ];
 
 /// What an iframe pointing at `src` is: `captcha`, `frame_payment` or nothing.
+#[cfg(test)]
 pub fn frame_kind(src: &str) -> Option<&'static str> {
     let lower = src.to_ascii_lowercase();
     if CAPTCHA_FRAMES.iter().any(|hint| lower.contains(hint)) {

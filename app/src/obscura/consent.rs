@@ -55,6 +55,7 @@ impl StealthState {
         self.effective()
     }
 
+    #[cfg(test)]
     pub fn accepted_at(&self) -> Option<&str> {
         self.accepted_at.as_deref()
     }
