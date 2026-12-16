@@ -70,6 +70,7 @@ public static class ParityWin {
   [DllImport("kernel32", SetLastError = true)] public static extern bool SetHandleInformation(IntPtr h, int mask, int flags);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT r);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
@@ -166,7 +167,8 @@ function Pump-ParityHttp([int]$WaitMs = 100, [int]$MaxRequests = 4) {
 }
 
 function Stop-ParityHttp {
-  try { if ($script:httpListener) { $script:httpListener.Stop(); $script:httpListener.Close() } } catch {}
+  try { if ($script:httpListener) { $script:httpListener.Abort() } } catch {}
+  try { if ($script:httpListener) { $script:httpListener.Close() } } catch {}
   $script:httpListener = $null
   $script:httpPending = $null
 }
@@ -328,31 +330,17 @@ function Post-CtrlL([IntPtr]$h) {
 function Post-TypeText([IntPtr]$h, [string]$Text) {
   foreach ($ch in $Text.ToCharArray()) {
     $code = [int]$ch
-    $scan = -1
-    $vk = 0
-    $shifted = $false
-    try {
-      $scan = [ParityWin]::VkKeyScan($ch)
-      if ($scan -ne -1) {
-        $vk = $scan -band 0xFF
-        $shifted = (($scan -band 0x100) -ne 0)
-      }
-    } catch {}
-    if ($shifted -or $vk -eq 0) {
-      # Shifted punctuation (e.g. ':') cannot rely on unshifted WM_KEYDOWN+ToUnicode over PostMessage.
-      [void][ParityWin]::PostMessage($h, 0x0102, [IntPtr]$code, [IntPtr]1)
-      Start-Sleep -Milliseconds 18
-      continue
-    }
-    $sc = [int][ParityWin]::MapVirtualKey([uint32]$vk, 0)
-    $down = [IntPtr]([int64](1 -bor ($sc -shl 16)))
-    $up = [IntPtr]([int64](1 -bor ($sc -shl 16) -bor 0xC0000000))
-    [void][ParityWin]::PostMessage($h, 0x0100, [IntPtr]$vk, $down)
-    Start-Sleep -Milliseconds 12
+    # Queue the exact WM_CHAR first, then deliver WM_KEYDOWN (VK 0, no layout translation)
+    # synchronously so winit's PeekMessage pairs the char with a pending key event before
+    # the event loop can dispatch the char. No focus or global input state is touched.
+    $down = [IntPtr]1
+    $up = [IntPtr]([int64]0xC0000001)
     [void][ParityWin]::PostMessage($h, 0x0102, [IntPtr]$code, $down)
-    Start-Sleep -Milliseconds 12
-    [void][ParityWin]::PostMessage($h, 0x0101, [IntPtr]$vk, $up)
-    Start-Sleep -Milliseconds 12
+    $res = [IntPtr]::Zero
+    [void][ParityWin]::SendMessageTimeoutW($h, 0x0100, [IntPtr]0, $down, 2, 2000, [ref]$res)
+    Start-Sleep -Milliseconds 15
+    [void][ParityWin]::PostMessage($h, 0x0101, [IntPtr]0, $up)
+    Start-Sleep -Milliseconds 15
   }
 }
 
@@ -379,6 +367,13 @@ New-Item -ItemType Directory -Force (Join-Path $appData 'Godri'), $localAppData,
 $settingsPath = Join-Path $appData 'Godri\settings.json'
 Set-Content -Path $settingsPath -Value '{"enginePolicy":"auto","restoreSession":false,"hibernateMinutes":0,"autoGroup":false,"adblock":"off"}' -Encoding utf8
 $appLog = Join-Path $Scratch 'app.log'
+$navProfile = Join-Path $Scratch 'nav-profile'
+$navAppData = Join-Path $navProfile 'appdata'
+$navLocalAppData = Join-Path $navProfile 'localappdata'
+$navWv2 = Join-Path $navProfile 'wv2'
+New-Item -ItemType Directory -Force (Join-Path $navAppData 'Godri'), $navLocalAppData, $navWv2 | Out-Null
+Set-Content -Path (Join-Path $navAppData 'Godri\settings.json') -Value '{"enginePolicy":"auto","restoreSession":false,"hibernateMinutes":0,"autoGroup":false,"adblock":"off"}' -Encoding utf8
+$navAppLog = Join-Path $Scratch 'nav-app.log'
 
 # Compile the tiny C# Win32 capture helper (PrintWindow + System.Drawing.Bitmap) with Framework csc.
 $capCsPath = Join-Path $Scratch 'parity-helper.cs'
@@ -398,6 +393,8 @@ if ($cscProc.ExitCode -ne 0 -or -not (Test-Path $helperExe)) {
 $selfIds = Get-SelfChainIds
 $port = Get-FreePort
 $url = "http://127.0.0.1:$port/"
+$bookmarksJson = "[{`"id`":1,`"url`":`"$url`",`"title`":`"Godri Parity Site`",`"folder`":`"Favoritos`"}]"
+Set-Content -Path (Join-Path $appData 'Godri\bookmarks.json') -Value $bookmarksJson -Encoding utf8
 $html = @'
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Godri Parity Site</title>
@@ -442,6 +439,15 @@ $privateMB = 0
 $procIds = @()
 $hitCount = 0
 $isolation = $null
+$navPid = 0
+$navHwnd = [IntPtr]::Zero
+$navCleanup = $null
+$navPrivateMB = 0
+$navProcIds = @()
+$navTraceLines = @()
+$navLogText = ''
+$navLaunchMs = 0
+$navStopped = $false
 
 $beforeLaunchMs = 0
 $beforePrivateMB = 0
@@ -614,13 +620,14 @@ try {
   }
   $captureMs = [ordered]@{}
 
-  function Save-Shot([string]$Name) {
+  function Save-Shot([string]$Name, [IntPtr]$TargetHwnd = [IntPtr]::Zero) {
     $path = $shots[$Name]
     if (Test-Path $path) { Remove-Item $path -Force -ErrorAction SilentlyContinue }
     $t0 = Get-Date
     $capOut = Join-Path $Scratch 'cap.out.log'
     $capErr = Join-Path $Scratch 'cap.err.log'
-    $argLine = "capture $($hwnd.ToInt64()) " + (Quote-Arg $path)
+    $shotHwnd = if ($TargetHwnd -ne [IntPtr]::Zero) { $TargetHwnd } else { $hwnd }
+    $argLine = "capture $($shotHwnd.ToInt64()) " + (Quote-Arg $path)
     $p = Start-Process -FilePath $helperExe -ArgumentList $argLine -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput $capOut -RedirectStandardError $capErr
     $res = ''
     try { $res = (Get-Content $capOut -Raw -ErrorAction SilentlyContinue).Trim() } catch {}
@@ -659,16 +666,12 @@ try {
   Save-Shot '04-new-tab.png'
   $interactions['newTabClick'] = @{ x = $plusX; y = $plusY }
 
-  # 05 navigate: Ctrl+L (PostMessage), ensure omnibox focus via click, type URL + Enter.
-  Post-CtrlL $hwnd
-  Start-Sleep -Milliseconds 150
-  Post-Click $hwnd $omniX $omniY
-  Start-Sleep -Milliseconds 200
-  $bsScan = [int][ParityWin]::MapVirtualKey(0x08, 0)
-  for ($i = 0; $i -lt 8; $i++) { Post-KeyDownUp $hwnd 0x08 $bsScan }
-  Post-TypeText $hwnd $url
-  Start-Sleep -Milliseconds 150
-  Post-Enter $hwnd
+  # 05 navigate: open Favoritos sidebar and click the seeded local bookmark (`http://127.0.0.1:<port>/`).
+  Post-Click $hwnd $railX $railY
+  Start-Sleep -Milliseconds 350
+  $bmX = [int][Math]::Round((40.0 + 140.0) * $scale)
+  $bmY = [int][Math]::Round((42.0 + 40.0 + 38.0 + 6.0 + 20.0) * $scale)
+  Post-Click $hwnd $bmX $bmY
   $navDeadline = (Get-Date).AddSeconds([Math]::Min(15, [Math]::Max(3, $TimeoutSec)))
   $lastHitAt = $null
   while ((Get-Date) -lt $navDeadline) {
@@ -681,8 +684,7 @@ try {
   Start-Sleep -Milliseconds 1600
   Save-Shot '05-navigated.png'
   $hitCount = [int]$script:httpHits
-  $interactions['ctrlL'] = $true
-  $interactions['omniboxClick'] = @{ x = $omniX; y = $omniY }
+  $interactions['bookmarkNavClick'] = @{ x = $bmX; y = $bmY }
   $interactions['url'] = $url
   $interactions['serverHits'] = $hitCount
   $interactions['window'] = @{ hwnd = $hwnd.ToInt64(); clientW = ($cr.Right - $cr.Left); clientH = ($cr.Bottom - $cr.Top); scale = $scale; logicalW = $wlog; logicalH = $hlog }
