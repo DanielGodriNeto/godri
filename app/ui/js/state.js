@@ -23,11 +23,17 @@
   /* The "tandem." key prefix is the product's old name, kept so saved UI preferences survive the rename. */
   const saved = (k, d) => { try { return JSON.parse(store.getItem("tandem." + k)) ?? d; } catch (e) { return d; } };
   const persist = (k, v) => { try { store.setItem("tandem." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
+  const savedTyped = (() => {
+    const raw = saved("typed", {}), out = Object.create(null);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) Object.keys(raw).forEach((k) => { if (Number.isInteger(raw[k]) && raw[k] > 0) out[k] = raw[k]; });
+    return out;
+  })();
+  const savedCollapsed = (() => { const raw = saved("collapsed", []); return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []; })();
 
   const ui = {
     workspace: null, lastActiveId: null, lastActiveWs: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
     panel: saved("panel", null), panelW: saved("panelW", 300),
-    collapsed: new Set(saved("collapsed", [])), typed: saved("typed", {}), suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
+    collapsed: new Set(savedCollapsed), typed: savedTyped, suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
   };
 
   let state = emptyState();
