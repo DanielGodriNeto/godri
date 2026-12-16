@@ -147,30 +147,53 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
         return;
     }
     // Weak: WebView2 owns this handler, so a strong reference would make the view live forever.
-    let (script_view, script_sites) = (Rc::downgrade(view), sites.clone());
+    let (script_view, script_sites, nav_guard) = (Rc::downgrade(view), sites.clone(), guard.clone());
+    let scripts_enabled = Cell::new(true);
     crate::webview2_ext::on_navigation_start(view, move |uri| {
-        if let Some(view) = script_view.upgrade() {
-            crate::webview2_ext::set_scripts_enabled(&view, !script_sites.borrow().for_url(uri).no_scripts);
+        nav_guard.navigating(uri);
+        let prefs = script_sites.borrow();
+        let wanted = if !prefs.has_no_scripts() && scripts_enabled.get() {
+            true
+        } else {
+            !prefs.for_url(uri).no_scripts
+        };
+        drop(prefs);
+        if scripts_enabled.replace(wanted) != wanted {
+            if let Some(view) = script_view.upgrade() {
+                crate::webview2_ext::set_scripts_enabled(&view, wanted);
+            }
         }
     });
-    let nav_guard = guard.clone();
-    crate::webview2_ext::on_navigation_start(view, move |uri| nav_guard.navigating(uri));
     let notifier = Notifier::new(proxy);
-    let cosmetic = blocker.clone();
-    crate::webview2_ext::on_cosmetics(view, move |uri, found| cosmetic.cosmetic_css(uri, found));
-    let scriptlets = blocker.clone();
-    crate::webview2_ext::on_page_script(view, move |uri| scriptlets.scriptlet_js(uri));
-    crate::webview2_ext::on_requests(view, move |uri, load| {
-        let page = info.borrow().url.clone();
-        if crate::site_actions::drops_for_site(&sites.borrow(), page.as_deref(), load) {
-            return true;
-        }
-        let dropped = guard.should_drop(&blocker, uri, page.as_deref(), load);
-        if dropped {
-            notifier.wake();
-        }
-        dropped
-    });
+    let (cosmetic, cosmetic_active) = (blocker.clone(), blocker.clone());
+    crate::webview2_ext::on_cosmetics(
+        view,
+        move || cosmetic_active.mode() == crate::blocker::Mode::Ads && cosmetic_active.ready(),
+        move |uri, found| cosmetic.cosmetic_css(uri, found),
+    );
+    let (scriptlets, scriptlets_active) = (blocker.clone(), blocker.clone());
+    crate::webview2_ext::on_page_script(
+        view,
+        move || scriptlets_active.mode() == crate::blocker::Mode::Ads && scriptlets_active.ready(),
+        move |uri| scriptlets.scriptlet_js(uri),
+    );
+    let (req_blocker, req_sites) = (blocker.clone(), sites.clone());
+    crate::webview2_ext::on_requests(
+        view,
+        move || req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images(),
+        move |uri, load| {
+            let info_ref = info.borrow();
+            let page = info_ref.url.as_deref();
+            if crate::site_actions::drops_for_site(&sites.borrow(), page, load) {
+                return true;
+            }
+            let dropped = guard.should_drop(&blocker, uri, page, load);
+            if dropped {
+                notifier.wake();
+            }
+            dropped
+        },
+    );
 }
 
 pub struct ChromiumEngine {
