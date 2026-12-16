@@ -902,6 +902,23 @@ mod tests {
         cut_after: u64,
         chunk: usize,
         delay_ms: u64,
+        /// When nonzero, extra concurrent connections get HTTP 429.
+        max_allowed: usize,
+        /// When nonzero, all connections share this fixed aggregate bandwidth (bytes/s).
+        fixed_bandwidth_bps: u64,
+    }
+
+    struct Pacer {
+        next: Instant,
+        rate: f64,
+    }
+
+    struct DecGuard<'a>(&'a AtomicUsize);
+
+    impl Drop for DecGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     struct Server {
@@ -912,6 +929,8 @@ mod tests {
         cut_after: Arc<TestAtomic>,
         active: Arc<AtomicUsize>,
         max_active: Arc<AtomicUsize>,
+        refused: Arc<TestAtomic>,
+        max_pending: Arc<AtomicUsize>,
         stop: Arc<AtomicBool>,
     }
 
@@ -926,25 +945,55 @@ mod tests {
             let cut_after = Arc::new(TestAtomic::new(cfg.cut_after));
             let active = Arc::new(AtomicUsize::new(0));
             let max_active = Arc::new(AtomicUsize::new(0));
+            let refused = Arc::new(TestAtomic::new(0));
+            let pending = Arc::new(AtomicUsize::new(0));
+            let max_pending = Arc::new(AtomicUsize::new(0));
+            let pacer = Arc::new(Mutex::new(Pacer { next: Instant::now(), rate: cfg.fixed_bandwidth_bps as f64 }));
             let stop = Arc::new(AtomicBool::new(false));
             let chunk = if cfg.chunk == 0 { 64 * 1024 } else { cfg.chunk };
             let delay = Duration::from_millis(cfg.delay_ms);
             let accept = cfg.accept_ranges;
-            let (d, e, s, ca, ac, ma, st) = (data.clone(), etag.clone(), served.clone(), cut_after.clone(), active.clone(), max_active.clone(), stop.clone());
+            let max_allowed = cfg.max_allowed;
+            let (d, e, s, ca, ac, ma, rf, pe, mpe, pa, st) = (
+                data.clone(),
+                etag.clone(),
+                served.clone(),
+                cut_after.clone(),
+                active.clone(),
+                max_active.clone(),
+                refused.clone(),
+                pending.clone(),
+                max_pending.clone(),
+                pacer.clone(),
+                stop.clone(),
+            );
             std::thread::spawn(move || loop {
                 if st.load(Ordering::SeqCst) {
                     break;
                 }
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let (d, e, s, ca, ac, ma) = (d.clone(), e.clone(), s.clone(), ca.clone(), ac.clone(), ma.clone());
-                        std::thread::spawn(move || handle(stream, &d, &e, accept, &s, &ca, &ac, &ma, chunk, delay));
+                        let (d, e, s, ca, ac, ma, rf, pe, mpe, pa) = (
+                            d.clone(),
+                            e.clone(),
+                            s.clone(),
+                            ca.clone(),
+                            ac.clone(),
+                            ma.clone(),
+                            rf.clone(),
+                            pe.clone(),
+                            mpe.clone(),
+                            pa.clone(),
+                        );
+                        std::thread::spawn(move || {
+                            handle(stream, &d, &e, accept, &s, &ca, &ac, &ma, &rf, &pe, &mpe, &pa, max_allowed, chunk, delay)
+                        });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
                     Err(_) => break,
                 }
             });
-            Self { port, data, etag, served, cut_after, active, max_active, stop }
+            Self { port, data, etag, served, cut_after, active, max_active, refused, max_pending, stop }
         }
 
         fn url(&self) -> String {
@@ -961,6 +1010,14 @@ mod tests {
 
         fn reset_served(&self) {
             self.served.store(0, Ordering::SeqCst);
+        }
+
+        fn refused(&self) -> u64 {
+            self.refused.load(Ordering::SeqCst)
+        }
+
+        fn max_pending(&self) -> usize {
+            self.max_pending.load(Ordering::SeqCst)
         }
     }
 
@@ -981,6 +1038,11 @@ mod tests {
         cut_after: &Arc<TestAtomic>,
         active: &Arc<AtomicUsize>,
         max_active: &Arc<AtomicUsize>,
+        refused: &Arc<TestAtomic>,
+        pending: &Arc<AtomicUsize>,
+        max_pending: &Arc<AtomicUsize>,
+        pacer: &Arc<Mutex<Pacer>>,
+        max_allowed: usize,
         chunk: usize,
         delay: Duration,
     ) {
@@ -1005,6 +1067,30 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return;
         }
+        let now_pending = pending.fetch_add(1, Ordering::SeqCst) + 1;
+        max_pending.fetch_max(now_pending, Ordering::SeqCst);
+        let _pending = DecGuard(pending);
+        if max_allowed > 0 {
+            let allowed = loop {
+                let cur = active.load(Ordering::SeqCst);
+                if cur >= max_allowed {
+                    break false;
+                }
+                if active.compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    max_active.fetch_max(cur + 1, Ordering::SeqCst);
+                    break true;
+                }
+            };
+            if !allowed {
+                refused.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+        } else {
+            let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(now_active, Ordering::SeqCst);
+        }
+        let _active = DecGuard(active);
         let range = lines.find_map(|l| {
             let (k, v) = l.split_once(':')?;
             k.eq_ignore_ascii_case("range").then(|| v.trim().to_string())
@@ -1037,8 +1123,6 @@ mod tests {
         if stream.write_all(head.as_bytes()).is_err() {
             return;
         }
-        let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
-        max_active.fetch_max(now_active, Ordering::SeqCst);
         let limit = cut_after.load(Ordering::SeqCst);
         let mut sent = 0u64;
         while sent < len {
@@ -1050,6 +1134,19 @@ mod tests {
             }
             let allowed = ((limit - already) as usize).min(this);
             let offset = (start as usize) + sent as usize;
+            let fixed_rate = pacer.lock().unwrap().rate;
+            if fixed_rate > 0.0 {
+                let wait = {
+                    let mut p = pacer.lock().unwrap();
+                    let now = Instant::now();
+                    let start_at = p.next.max(now);
+                    p.next = start_at + Duration::from_secs_f64(allowed as f64 / fixed_rate);
+                    start_at.saturating_duration_since(now)
+                };
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+            }
             if stream.write_all(&body[offset..offset + allowed]).is_err() {
                 break;
             }
@@ -1058,11 +1155,10 @@ mod tests {
             if allowed < this {
                 break;
             }
-            if !delay.is_zero() {
+            if fixed_rate <= 0.0 && !delay.is_zero() {
                 std::thread::sleep(delay);
             }
         }
-        active.fetch_sub(1, Ordering::SeqCst);
         let _ = stream.flush();
     }
 
@@ -1093,7 +1189,7 @@ mod tests {
     #[test]
     fn parallel_work_stealing_is_byte_identical() {
         let data = payload(4 * 1024 * 1024, 7);
-        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: u64::MAX, chunk: 32 * 1024, delay_ms: 2 });
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: u64::MAX, chunk: 32 * 1024, delay_ms: 2, ..Default::default() });
         let dir = temp_dir("parallel");
         let dest = dir.join("file.bin");
         let outcome = download(&server.url(), &dest).unwrap();
@@ -1111,7 +1207,7 @@ mod tests {
     fn interruption_between_half_and_ninety_percent_resumes_only_missing_bytes() {
         let data = payload(4 * 1024 * 1024, 11);
         let cut = data.len() as u64 * 65 / 100;
-        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: cut, chunk: 32 * 1024, delay_ms: 2 });
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: cut, chunk: 32 * 1024, delay_ms: 2, ..Default::default() });
         let dir = temp_dir("resume");
         let dest = dir.join("file.bin");
         let first = download(&server.url(), &dest);
@@ -1137,7 +1233,7 @@ mod tests {
     #[test]
     fn server_without_ranges_falls_back_to_simple_download() {
         let data = payload(2 * 1024 * 1024, 23);
-        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: false, cut_after: u64::MAX, chunk: 64 * 1024, delay_ms: 0 });
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: false, cut_after: u64::MAX, chunk: 64 * 1024, delay_ms: 0, ..Default::default() });
         let dir = temp_dir("norange");
         let dest = dir.join("file.bin");
         let outcome = download(&server.url(), &dest).unwrap();
@@ -1150,7 +1246,7 @@ mod tests {
     #[test]
     fn small_file_uses_simple_download_even_with_ranges() {
         let data = payload(200 * 1024, 31);
-        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: u64::MAX, chunk: 32 * 1024, delay_ms: 0 });
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: u64::MAX, chunk: 32 * 1024, delay_ms: 0, ..Default::default() });
         let dir = temp_dir("small");
         let dest = dir.join("file.bin");
         let outcome = download(&server.url(), &dest).unwrap();
@@ -1164,7 +1260,7 @@ mod tests {
         let old = payload(4 * 1024 * 1024, 41);
         let new = payload(4 * 1024 * 1024, 99);
         let cut = old.len() as u64 * 60 / 100;
-        let server = Server::start(ServerCfg { data: old.clone(), etag: "v1".into(), accept_ranges: true, cut_after: cut, chunk: 32 * 1024, delay_ms: 2 });
+        let server = Server::start(ServerCfg { data: old.clone(), etag: "v1".into(), accept_ranges: true, cut_after: cut, chunk: 32 * 1024, delay_ms: 2, ..Default::default() });
         let dir = temp_dir("etag");
         let dest = dir.join("file.bin");
         assert!(download(&server.url(), &dest).is_err());
@@ -1230,5 +1326,87 @@ mod tests {
         assert!(scaler.plateaued());
         let later = scaler.sample(10_000_000, Duration::from_millis(120), remaining);
         assert!(later <= 3, "never grows again after a refusal: {later}");
+    }
+
+    #[test]
+    fn adaptive_scaling_passes_32_connections_when_throughput_grows() {
+        let data = payload(20 * 1024 * 1024, 53);
+        let server = Server::start(ServerCfg {
+            data: data.clone(),
+            etag: "v1".into(),
+            accept_ranges: true,
+            cut_after: u64::MAX,
+            chunk: 8 * 1024,
+            delay_ms: 12,
+            ..Default::default()
+        });
+        let dir = temp_dir("scaleup");
+        let dest = dir.join("file.bin");
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(outcome.parallel, "{outcome:?}");
+        assert!(outcome.peak_connections > 32, "large file with rising throughput should pass 32 connections: {outcome:?}");
+        assert!(server.max_active.load(Ordering::SeqCst) > 32, "server should see more than 32 concurrent connections");
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adaptive_scaling_stabilizes_and_rolls_back_on_plateau() {
+        let data = payload(8 * 1024 * 1024, 59);
+        let server = Server::start(ServerCfg {
+            data: data.clone(),
+            etag: "v1".into(),
+            accept_ranges: true,
+            cut_after: u64::MAX,
+            chunk: 32 * 1024,
+            delay_ms: 0,
+            fixed_bandwidth_bps: 16 * 1024 * 1024,
+            ..Default::default()
+        });
+        let dir = temp_dir("plateau");
+        let dest = dir.join("file.bin");
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(outcome.parallel, "{outcome:?}");
+        assert!(
+            outcome.peak_connections <= INITIAL_CONNECTIONS * 2,
+            "constant aggregate throughput must stop after one probe and roll back: {outcome:?}"
+        );
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adaptive_scaling_backs_off_on_http_429() {
+        let data = payload(2 * 1024 * 1024, 61);
+        let server = Server::start(ServerCfg {
+            data: data.clone(),
+            etag: "v1".into(),
+            accept_ranges: true,
+            cut_after: u64::MAX,
+            chunk: 32 * 1024,
+            delay_ms: 4,
+            max_allowed: 3,
+            ..Default::default()
+        });
+        let dir = temp_dir("refuse429");
+        let dest = dir.join("file.bin");
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(outcome.parallel, "{outcome:?}");
+        assert!(server.refused() > 0, "server should have answered 429 to excess connections");
+        assert!(
+            outcome.peak_connections <= INITIAL_CONNECTIONS,
+            "after a refusal it must not open further connections: {outcome:?}"
+        );
+        assert!(
+            server.max_pending() <= INITIAL_CONNECTIONS + 2,
+            "backoff must stop retry storms: pending {}",
+            server.max_pending()
+        );
+        assert!(server.max_active.load(Ordering::SeqCst) <= 3);
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
