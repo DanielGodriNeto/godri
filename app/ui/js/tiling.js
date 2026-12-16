@@ -163,8 +163,11 @@
     }
     const tile = S.get().tile;
     if (drag && tile && tile !== drag.tile) return;
+    if (!tile || tile.ids.length < 2) {
+      if (layer.childElementCount) layer.replaceChildren();
+      return;
+    }
     layer.replaceChildren();
-    if (!tile || tile.ids.length < 2) return;
     const w = content.clientWidth, hgt = content.clientHeight;
     const active = S.activeTab();
     rects(tile, w, hgt).filter((r) => active && r.id === active.id).forEach((r) => {

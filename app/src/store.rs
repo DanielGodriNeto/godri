@@ -66,6 +66,13 @@ pub fn save<T: Serialize>(name: &str, value: &T) {
     });
 }
 
+/// Writes already-serialized JSON to `name` atomically.
+pub fn save_bytes(name: &str, bytes: &[u8]) {
+    let Some(dir) = data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = write_atomic(&dir.join(name), bytes);
+}
+
 /// Writes to a sibling temp file, then renames over `path`, so a crash
 /// never leaves a half-written file behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

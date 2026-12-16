@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+function writeMetrics(obj) {
+  const pre = document.createElement('pre');
+  pre.id = 'metrics';
+  pre.textContent = JSON.stringify(obj);
+  document.body.appendChild(pre);
+}
+
+function makeTabs(n) {
+  const tabs = [];
+  for (let i = 1; i <= n; i++) {
+    tabs.push({
+      id: i,
+      url: 'https://site' + i + '.example.com/path/' + i,
+      title: 'Tab ' + i,
+      engine: i % 3 === 0 ? 'chromium' : 'servo',
+      active: i === 1,
+      pinned: false,
+      hibernated: false,
+      loading: false,
+      group: null,
+      groupSuggested: false,
+      groupWhy: [],
+      workspace: 'Geral',
+      zoom: 1,
+      agent: false,
+      private: false,
+      reader: false,
+      tiled: false,
+      hoverUrl: null,
+      canBack: true,
+      canForward: false,
+      audible: false,
+      muted: false,
+      blocked: 0,
+      agentWaiting: null,
+      agentWaitingBy: null,
+    });
+  }
+  return tabs;
+}
+
+function stats(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const p = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+  const mean = sorted.reduce((a, b) => a + b, 0) / (sorted.length || 1);
+  const round = (x) => Math.round(x * 1000) / 1000;
+  return { mean: round(mean), p50: round(p(0.5)), p95: round(p(0.95)), max: round(sorted[sorted.length - 1] || 0) };
+}
+
+T_TEST(() => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  assert(!!T && !!T.tabs, 'iframe UI booted');
+  T.util.reducedMotion = () => true;
+
+  // Deterministic frame clock: flush queued rAF work synchronously to measure UI work,
+  // not the headless compositor's frame cadence.
+  let nextRaf = 1;
+  const rafQueue = new Map();
+  w.requestAnimationFrame = (cb) => { const id = nextRaf++; rafQueue.set(id, cb); return id; };
+  w.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  const flushFrames = (maxFrames = 4) => {
+    let frames = 0;
+    while (rafQueue.size && frames < maxFrames) {
+      const batch = [...rafQueue.entries()];
+      rafQueue.clear();
+      const ts = w.performance.now();
+      for (const [, cb] of batch) cb(ts);
+      frames++;
+    }
+    return frames;
+  };
+
+  // Instrument layout reads, URL parsing and IPC sends.
+  let rectCalls = 0, computedCalls = 0, urlParses = 0;
+  let fakeContentRect = null;
+  const origRect = w.Element.prototype.getBoundingClientRect;
+  w.Element.prototype.getBoundingClientRect = function () {
+    rectCalls++;
+    if (fakeContentRect && this.id === 'content' && this.ownerDocument === d) return fakeContentRect;
+    return origRect.call(this);
+  };
+  const origGcs = w.getComputedStyle;
+  w.getComputedStyle = function (...args) { computedCalls++; return origGcs.apply(this, args); };
+  const OrigURL = w.URL;
+  w.URL = new Proxy(OrigURL, {
+    construct(target, args, newTarget) { urlParses++; return Reflect.construct(target, args, newTarget); },
+  });
+
+  const sent = [];
+  const origSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sent.push({ cmd, fields }); };
+
+  const base = T.store.get();
+  const tabs = makeTabs(50);
+  const state = Object.assign({}, base, { tabs, workspaces: ['Geral'], groups: [] });
+  T.store.setState(state);
+  T.theme.apply(T.store.settings());
+  T.tabs.render();
+  T.addressbar.render();
+  flushFrames();
+
+  const bar = d.getElementById('tabbar');
+  assert(bar.querySelectorAll('.tab[data-id]').length === 50, '50 tabs rendered');
+
+  // Warm up the switch path.
+  for (let i = 0; i < 4; i++) {
+    const cur = T.store.activeTab();
+    const target = T.store.wsTabs().find((t) => t.id !== cur.id);
+    w.godri.onStatePatch({ tabUpdates: [Object.assign({}, cur, { active: false }), Object.assign({}, target, { active: true })] });
+    flushFrames();
+  }
+
+  // ---- tab switch: 80 alternating switches ----
+  const switchMs = [], switchRects = [], switchComputed = [], switchUrls = [], switchIpc = [], switchFrames = [];
+  let switchFailures = 0;
+  for (let u = 0; u < 80; u++) {
+    const cur = T.store.activeTab();
+    const list = T.store.wsTabs();
+    const idx = list.findIndex((t) => t.id === cur.id);
+    const target = list[(idx + 1) % list.length];
+    const off = Object.assign({}, cur, { active: false });
+    const on = Object.assign({}, target, { active: true });
+    rectCalls = 0; computedCalls = 0; urlParses = 0; sent.length = 0;
+    const t0 = performance.now();
+    w.godri.onStatePatch({ tabUpdates: [off, on] });
+    const frames = flushFrames();
+    const dt = performance.now() - t0;
+    switchMs.push(dt);
+    switchRects.push(rectCalls);
+    switchComputed.push(computedCalls);
+    switchUrls.push(urlParses);
+    switchIpc.push(sent.length);
+    switchFrames.push(frames);
+    const activeEl = bar.querySelector('.tab.active');
+    if (!activeEl || Number(activeEl.dataset.id) !== target.id) switchFailures++;
+    const active = T.store.activeTab();
+    if (!active || active.id !== target.id) switchFailures++;
+  }
+
+  // ---- resize bounds: 30 frames with a changing content rect, plus 10 unchanged frames ----
+  const resizeMs = [], resizeRects = [], resizeComputed = [], resizeIpc = [];
+  let lastLayout = null;
+  let lastFake = null;
+  for (let u = 0; u < 30; u++) {
+    const height = 500 + (u % 10) * 15;
+    const width = 1200 + (u % 6) * 10;
+    lastFake = { x: 40, y: 82, width, height, left: 40, top: 82, right: 40 + width, bottom: 82 + height };
+    fakeContentRect = lastFake;
+    rectCalls = 0; computedCalls = 0; sent.length = 0;
+    const t0 = performance.now();
+    w.dispatchEvent(new w.Event('resize'));
+    flushFrames();
+    resizeMs.push(performance.now() - t0);
+    resizeRects.push(rectCalls);
+    resizeComputed.push(computedCalls);
+    const layoutMsgs = sent.filter((m) => m.cmd === 'layout');
+    resizeIpc.push(layoutMsgs.length);
+    if (layoutMsgs.length) lastLayout = layoutMsgs[layoutMsgs.length - 1].fields;
+  }
+  fakeContentRect = null;
+  assert(lastLayout && lastFake && lastLayout.x === 40 && lastLayout.y === 82 && lastLayout.width === lastFake.width && lastLayout.height === lastFake.height,
+    'layout IPC carries the last content rect: ' + JSON.stringify({ lastLayout, lastFake }));
+
+  const idleMs = [], idleRects = [], idleIpc = [];
+  fakeContentRect = lastFake;
+  for (let u = 0; u < 10; u++) {
+    rectCalls = 0; computedCalls = 0; sent.length = 0;
+    const t0 = performance.now();
+    w.dispatchEvent(new w.Event('resize'));
+    flushFrames();
+    idleMs.push(performance.now() - t0);
+    idleRects.push(rectCalls);
+    idleIpc.push(sent.filter((m) => m.cmd === 'layout').length);
+  }
+  fakeContentRect = null;
+
+  T.ipc.send = origSend;
+  w.Element.prototype.getBoundingClientRect = origRect;
+  w.getComputedStyle = origGcs;
+  w.URL = OrigURL;
+
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const round = (x) => Math.round(x * 1000) / 1000;
+  const metrics = {
+    switch: Object.assign(stats(switchMs), {
+      failures: switchFailures,
+      rectCallsPerSwitch: round(sum(switchRects) / switchRects.length),
+      computedPerSwitch: round(sum(switchComputed) / switchComputed.length),
+      urlParsesPerSwitch: round(sum(switchUrls) / switchUrls.length),
+      ipcPerSwitch: round(sum(switchIpc) / switchIpc.length),
+      framesPerSwitch: round(sum(switchFrames) / switchFrames.length),
+    }),
+    resize: Object.assign(stats(resizeMs), {
+      rectCallsPerFrame: round(sum(resizeRects) / resizeRects.length),
+      computedPerFrame: round(sum(resizeComputed) / resizeComputed.length),
+      layoutIpcPerFrame: round(sum(resizeIpc) / resizeIpc.length),
+    }),
+    resizeUnchanged: Object.assign(stats(idleMs), {
+      rectCallsPerFrame: round(sum(idleRects) / idleRects.length),
+      layoutIpcPerFrame: round(sum(idleIpc) / idleIpc.length),
+    }),
+  };
+  writeMetrics(metrics);
+  const dump = JSON.stringify(metrics);
+
+  assert(switchFailures === 0, 'every switch updates store and DOM active tab; ' + dump);
+  assert(metrics.resize.layoutIpcPerFrame === 1, 'each resize frame sends one layout IPC; ' + dump);
+  assert(metrics.resizeUnchanged.layoutIpcPerFrame === 0, 'unchanged layout sends no IPC; ' + dump);
+  assert(metrics.switch.ipcPerSwitch === 0, 'tab switch sends no IPC; ' + dump);
+  assert(metrics.switch.framesPerSwitch <= 1, 'tab switch finishes in one render frame; ' + dump);
+  assert(metrics.switch.rectCallsPerSwitch <= 2, 'tab switch reads layout at most twice; ' + dump);
+  assert(metrics.switch.computedPerSwitch === 0, 'tab switch reads no computed style; ' + dump);
+  assert(metrics.switch.urlParsesPerSwitch <= 5, 'tab switch does not re-parse every tab URL; ' + dump);
+  assert(metrics.switch.p95 < 100, 'switch p95 < 100ms; ' + dump);
+  assert(metrics.resize.p95 < 100, 'resize p95 < 100ms; ' + dump);
+});
+</script>
+</body></html>

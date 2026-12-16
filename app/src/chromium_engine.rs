@@ -1,6 +1,6 @@
 //! Chromium engine: one WebView2 child view per tab.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,6 +32,12 @@ struct PageInfo {
     loading: bool,
     /// The link under the mouse, already cleaned.
     hover: Option<String>,
+    /// WebView2 history/audio flags cached from events so state snapshots do not
+    /// make synchronous COM calls for every open tab on every tab switch.
+    can_back: bool,
+    can_forward: bool,
+    audible: bool,
+    muted: bool,
 }
 
 /// The Win32 handle of the app window, 0 when it cannot be read (a dialog then has no owner).
@@ -384,6 +390,8 @@ impl ChromiumEngine {
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let view_slot = Rc::new(OnceCell::<Rc<wry::WebView>>::new());
+        let load_view = view_slot.clone();
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
         let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone())
             .with_navigation_handler(navigation)
@@ -403,14 +411,29 @@ impl ChromiumEngine {
                 if matches!(event, wry::PageLoadEvent::Started) {
                     load_dirty.set(false);
                 }
+                let flags = load_view.get().map(|v| crate::webview2_ext::history_flags(v));
                 let mut info = load_info.borrow_mut();
                 info.url = Some(url);
                 info.loading = matches!(event, wry::PageLoadEvent::Started);
+                if let Some((back, forward)) = flags {
+                    info.can_back = back;
+                    info.can_forward = forward;
+                }
                 drop(info);
                 let _ = load_proxy.send_event(UserEvent::PageChanged);
             })
             .build_as_child(window)?;
         drop(build_span);
+        let view = Rc::new(view);
+        let _ = view_slot.set(view.clone());
+        {
+            let mut page = info.borrow_mut();
+            let (back, forward) = crate::webview2_ext::history_flags(&view);
+            page.can_back = back;
+            page.can_forward = forward;
+            page.audible = crate::webview2_ext::playing_audio(&view);
+            page.muted = crate::webview2_ext::is_muted(&view);
+        }
         let (hover_info, hover_proxy, hover_active) = (info.clone(), guard_proxy.clone(), active.clone());
         crate::webview2_ext::on_status_text(&view, move |text| {
             if !hover_active.get() {
@@ -435,7 +458,10 @@ impl ChromiumEngine {
                 }
             }
         });
+        let (audio_info, audio_view, audio_proxy) = (info.clone(), Rc::downgrade(&view), proxy.clone());
         crate::webview2_ext::on_audio_change(&view, move || {
+            let audible = audio_view.upgrade().is_some_and(|v| crate::webview2_ext::playing_audio(&v));
+            audio_info.borrow_mut().audible = audible;
             if audio_active.get() {
                 let _ = audio_proxy.send_event(UserEvent::StateChanged);
             }
@@ -458,7 +484,6 @@ impl ChromiumEngine {
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
-        let view = Rc::new(view);
         with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active);
         if !cookies.is_empty() {
             for raw in cookies {
@@ -617,11 +642,11 @@ impl Engine for ChromiumEngine {
     }
 
     fn can_go_back(&self) -> bool {
-        crate::webview2_ext::history_flags(&self.view).0
+        self.info.borrow().can_back
     }
 
     fn can_go_forward(&self) -> bool {
-        crate::webview2_ext::history_flags(&self.view).1
+        self.info.borrow().can_forward
     }
 
     fn form_dirty(&self) -> bool {
@@ -629,11 +654,11 @@ impl Engine for ChromiumEngine {
     }
 
     fn audible(&self) -> bool {
-        crate::webview2_ext::playing_audio(&self.view)
+        self.info.borrow().audible
     }
 
     fn muted(&self) -> bool {
-        crate::webview2_ext::is_muted(&self.view)
+        self.info.borrow().muted
     }
 
     fn on_focus(&self, handler: Box<dyn Fn()>) {
@@ -646,6 +671,7 @@ impl Engine for ChromiumEngine {
 
     fn set_muted(&self, muted: bool) {
         crate::webview2_ext::set_muted(&self.view, muted);
+        self.info.borrow_mut().muted = crate::webview2_ext::is_muted(&self.view);
     }
 
     fn cookies(&self, url: &str) -> Vec<String> {

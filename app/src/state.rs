@@ -10,7 +10,7 @@ use crate::saved_sessions::SessionSummary;
 use crate::tile_layouts::TileLayoutView;
 use crate::webpanels::WebPanel;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabView {
     pub id: u32,
@@ -150,6 +150,160 @@ pub struct State<'a> {
     pub site: Option<SiteView>,
 }
 
+/// Result of diffing a `State` against the last snapshot sent to the UI.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StatePush {
+    Full(String),
+    Patch(String),
+}
+
+/// Caches the serialized JSON of each top-level `State` section and each `TabView` so
+/// routine updates (`PageChanged`, hover URL, `Tick`, tab switch/close) send only changed slices.
+#[derive(Default)]
+pub struct StateCache {
+    initialized: bool,
+    tabs: Vec<(u32, String)>,
+    sections: Vec<(&'static str, String)>,
+}
+
+impl StateCache {
+    /// Forces the next `diff` to emit a full snapshot (e.g. when the UI sends `ready`).
+    pub fn reset(&mut self) {
+        self.initialized = false;
+        self.tabs.clear();
+        self.sections.clear();
+    }
+
+    /// Serializes `state` and returns `Full` on first push, `Patch` with only changed keys on
+    /// subsequent pushes, or `None` when nothing changed.
+    pub fn diff(&mut self, state: &State<'_>) -> Option<StatePush> {
+        let next_tabs: Vec<(u32, String)> = state
+            .tabs
+            .iter()
+            .map(|t| (t.id, serde_json::to_string(t).unwrap_or_else(|_| "{}".into())))
+            .collect();
+        let next_sections = serialize_sections(state);
+
+        if !self.initialized {
+            self.initialized = true;
+            self.tabs = next_tabs;
+            self.sections = next_sections;
+            return Some(StatePush::Full(assemble_full(&self.tabs, &self.sections)));
+        }
+
+        let mut out = String::from("{");
+        let mut first = true;
+
+        let same_ids = self.tabs.len() == next_tabs.len()
+            && self.tabs.iter().zip(&next_tabs).all(|(a, b)| a.0 == b.0);
+        if same_ids {
+            let changed: Vec<&str> = self
+                .tabs
+                .iter()
+                .zip(&next_tabs)
+                .filter_map(|(a, b)| (a.1 != b.1).then_some(b.1.as_str()))
+                .collect();
+            if !changed.is_empty() {
+                if changed.len() * 2 <= next_tabs.len() && changed.len() <= 8 {
+                    push_raw_array(&mut out, &mut first, "tabUpdates", changed.into_iter());
+                } else {
+                    push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, s)| s.as_str()));
+                }
+            }
+        } else {
+            push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, s)| s.as_str()));
+        }
+
+        for ((key, next_val), (_, prev_val)) in next_sections.iter().zip(&self.sections) {
+            if next_val != prev_val {
+                push_raw_field(&mut out, &mut first, key, next_val);
+            }
+        }
+
+        self.tabs = next_tabs;
+        self.sections = next_sections;
+
+        if first {
+            return None;
+        }
+        out.push('}');
+        Some(StatePush::Patch(out))
+    }
+}
+
+fn json_of<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+}
+
+fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
+    vec![
+        ("permissionPrompt", json_of(&s.permission_prompt)),
+        ("permissions", json_of(&s.permissions)),
+        ("closedCount", json_of(&s.closed_count)),
+        ("workspaces", json_of(&s.workspaces)),
+        ("groups", json_of(&s.groups)),
+        ("bookmarks", json_of(&s.bookmarks)),
+        ("history", json_of(&s.history)),
+        ("notes", json_of(&s.notes)),
+        ("reading", json_of(&s.reading)),
+        ("downloads", json_of(&s.downloads)),
+        ("sessions", json_of(&s.sessions)),
+        ("memory", json_of(&s.memory)),
+        ("settings", json_of(&s.settings)),
+        ("agent", json_of(&s.agent)),
+        ("ai", json_of(&s.ai)),
+        ("obscura", json_of(&s.obscura)),
+        ("blocker", json_of(&s.blocker)),
+        ("webPanels", json_of(&s.web_panels)),
+        ("webPanel", json_of(&s.web_panel)),
+        ("panelUnread", json_of(&s.panel_unread)),
+        ("tile", json_of(&s.tile)),
+        ("tileLayouts", json_of(&s.tile_layouts)),
+        ("site", json_of(&s.site)),
+    ]
+}
+
+fn push_raw_field(out: &mut String, first: &mut bool, key: &str, raw: &str) {
+    if !*first {
+        out.push(',');
+    }
+    *first = false;
+    out.push('"');
+    out.push_str(key);
+    out.push_str("\":");
+    out.push_str(raw);
+}
+
+fn push_raw_array<'a>(out: &mut String, first: &mut bool, key: &str, items: impl Iterator<Item = &'a str>) {
+    if !*first {
+        out.push(',');
+    }
+    *first = false;
+    out.push('"');
+    out.push_str(key);
+    out.push_str("\":[");
+    let mut item_first = true;
+    for raw in items {
+        if !item_first {
+            out.push(',');
+        }
+        item_first = false;
+        out.push_str(raw);
+    }
+    out.push(']');
+}
+
+fn assemble_full(tabs: &[(u32, String)], sections: &[(&'static str, String)]) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    push_raw_array(&mut out, &mut first, "tabs", tabs.iter().map(|(_, s)| s.as_str()));
+    for (key, val) in sections {
+        push_raw_field(&mut out, &mut first, key, val);
+    }
+    out.push('}');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +369,108 @@ mod tests {
         assert_eq!(json["canForward"], true);
         assert_eq!(json["muted"], false);
         assert_eq!(json["blocked"], 3);
+    }
+
+    fn sample_tab(id: u32, title: &str, active: bool) -> TabView {
+        TabView {
+            id,
+            url: format!("https://site{id}.example/"),
+            title: title.into(),
+            engine: "servo",
+            active,
+            pinned: false,
+            hibernated: false,
+            loading: false,
+            group: None,
+            group_suggested: false,
+            group_why: Vec::new(),
+            workspace: "Geral".into(),
+            zoom: 1.0,
+            agent: false,
+            private: false,
+            reader: false,
+            tiled: false,
+            hover_url: None,
+            can_back: true,
+            can_forward: false,
+            audible: false,
+            muted: false,
+            blocked: 0,
+            agent_waiting: None,
+            agent_waiting_by: None,
+        }
+    }
+
+    #[test]
+    fn state_cache_emits_full_then_minimal_patches_and_noops_when_unchanged() {
+        let history: Vec<HistoryEntry> = (0..50)
+            .map(|i| HistoryEntry { id: i, url: format!("https://h{i}.example/"), title: format!("H{i}"), time: 1000 + i as i64, typed_count: 0 })
+            .collect();
+        let settings = serde_json::json!({"theme": "dark", "tabPosition": "top"});
+        let workspaces = vec!["Geral".to_string()];
+        let mut tabs: Vec<TabView> = (1..=20).map(|i| sample_tab(i, &format!("Tab {i}"), i == 1)).collect();
+
+        let make_state = |tabs: Vec<TabView>| State {
+            permission_prompt: None,
+            permissions: Vec::new(),
+            tabs,
+            closed_count: 0,
+            workspaces: &workspaces,
+            groups: Vec::new(),
+            bookmarks: &[],
+            history: &history,
+            notes: &[],
+            reading: &[],
+            downloads: &[],
+            sessions: Vec::new(),
+            memory: Memory { app_mb: 160, live_tabs: 1, hibernated_tabs: 0 },
+            settings: &settings,
+            agent: AgentView { enabled: false, active: true },
+            ai: crate::ai_service::AiView { configured: false, ready: false, kind: None, base_url: None, model: None, needs_key: false, key_hints: std::collections::BTreeMap::new() },
+            obscura: crate::obscura::ObscuraView { stealth: false, needs_notice: false, notice_version: 1, notice_text: "", binary: "missing" },
+            blocker: BlockerView { mode: "off", ready: true },
+            web_panels: &[],
+            web_panel: None,
+            panel_unread: std::collections::BTreeMap::new(),
+            tile: None,
+            tile_layouts: Vec::new(),
+            site: None,
+        };
+
+        let mut cache = StateCache::default();
+        let first = cache.diff(&make_state(tabs.clone())).expect("first push");
+        let StatePush::Full(full_json) = first else { panic!("expected Full") };
+        let parsed_full: serde_json::Value = serde_json::from_str(&full_json).unwrap();
+        assert_eq!(parsed_full["tabs"].as_array().unwrap().len(), 20);
+        assert_eq!(parsed_full["history"].as_array().unwrap().len(), 50);
+
+        // Unchanged state produces None (zero IPC)
+        assert_eq!(cache.diff(&make_state(tabs.clone())), None);
+
+        // Mutate one tab's title and hoverUrl: only tabUpdates with that 1 tab is sent
+        tabs[4].title = "Updated 5".into();
+        tabs[4].hover_url = Some("https://link.test/".into());
+        let patch = cache.diff(&make_state(tabs.clone())).expect("single tab patch");
+        let StatePush::Patch(patch_json) = patch else { panic!("expected Patch") };
+        let parsed_patch: serde_json::Value = serde_json::from_str(&patch_json).unwrap();
+        assert!(parsed_patch.get("history").is_none());
+        assert!(parsed_patch.get("settings").is_none());
+        assert!(parsed_patch.get("tabs").is_none());
+        let updates = parsed_patch["tabUpdates"].as_array().unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["id"], 5);
+        assert_eq!(updates[0]["title"], "Updated 5");
+
+        // Removing a tab sends tabs array, still omitting history/settings
+        tabs.remove(4);
+        let close_patch = cache.diff(&make_state(tabs.clone())).expect("close patch");
+        let StatePush::Patch(close_json) = close_patch else { panic!("expected Patch") };
+        let parsed_close: serde_json::Value = serde_json::from_str(&close_json).unwrap();
+        assert_eq!(parsed_close["tabs"].as_array().unwrap().len(), 19);
+        assert!(parsed_close.get("history").is_none());
+
+        // Reset forces next push to be Full
+        cache.reset();
+        assert!(matches!(cache.diff(&make_state(tabs)), Some(StatePush::Full(_))));
     }
 }

@@ -45,6 +45,8 @@
     return row;
   }
 
+  let lastSig = null;
+
   function render() {
     const bar = el();
     if (!bar) return;
@@ -56,11 +58,19 @@
       // Same question: keep the bar as it is, so a ticked "Lembrar" survives routine state pushes.
       if (shownPrompt !== st.permissionPrompt.id) mount(bar, ...permissionRow(st.permissionPrompt));
       shownPrompt = st.permissionPrompt.id;
+      lastSig = null;
       return;
     }
     shownPrompt = null;
     bar.classList.remove("perm");
     const waiting = waitingTab(agentTabs);
+    const sig = st.agent.enabled && !st.agent.active
+      ? "stopped"
+      : waiting
+        ? ["wait", waiting.id, waiting.active, waiting.agentWaitingBy, waiting.agentWaiting, st.agent.active].join("|")
+        : (st.agent.enabled && agentTabs.length ? "idle|" + agentTabs.length : "none");
+    if (sig === lastSig) return;
+    lastSig = sig;
     let rows = null;
     if (st.agent.enabled && !st.agent.active) rows = stoppedRow();
     else if (waiting) rows = waitingRow(waiting);
