@@ -131,6 +131,7 @@ impl SitePrefs {
         (wanted != current).then_some(wanted)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.sites.len()
     }
