@@ -266,7 +266,8 @@ mod zorder {
 }
 
 fn use_native_ui() -> bool {
-    std::env::var_os("GODRI_NATIVE_UI").is_some() || std::env::args().any(|a| a == "--native-ui")
+    std::env::var_os("GODRI_WEBVIEW_UI").is_none()
+        && !std::env::args().any(|a| a == "--webview-ui")
 }
 
 fn build_legacy_ui(
@@ -1092,7 +1093,10 @@ fn build_model(
         tabs.restore(&session::load(), &settings);
     }
     startup_trace::mark("session restored");
-    for arg in std::env::args().skip(1).filter(|a| a != "--native-ui") {
+    for arg in std::env::args()
+        .skip(1)
+        .filter(|a| a != "--native-ui" && a != "--webview-ui")
+    {
         tabs.open(&arg, &settings);
     }
     if tabs.is_empty() {
