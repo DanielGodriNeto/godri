@@ -50,10 +50,16 @@ pub fn set_aside(file: &Path) {
 
 /// Serializes `value` and writes it to `name` atomically.
 pub fn save<T: Serialize>(name: &str, value: &T) {
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        save_bytes(name, &bytes);
+    }
+}
+
+/// Writes already-serialized JSON to `name` atomically.
+pub fn save_bytes(name: &str, bytes: &[u8]) {
     let Some(dir) = data_dir() else { return };
-    let Ok(text) = serde_json::to_vec(value) else { return };
     let _ = std::fs::create_dir_all(&dir);
-    let _ = write_atomic(&dir.join(name), &text);
+    let _ = write_atomic(&dir.join(name), bytes);
 }
 
 /// Writes to a sibling temp file, then renames over `path`, so a crash

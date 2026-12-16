@@ -268,6 +268,9 @@ struct Browser {
     state_cache: state::StateCache,
     /// Last session JSON written, to skip identical writes.
     saved_session: String,
+    /// Background writer for `session.json`: the event loop never waits on disk.
+    session_writer: Option<std::sync::mpsc::Sender<String>>,
+    session_thread: Option<std::thread::JoinHandle<()>>,
     /// The exit-time clear began: the session is never written again.
     exiting: bool,
     /// Rate limit for gesture-opened tabs.
@@ -280,6 +283,15 @@ struct Browser {
     /// The translation in progress: request, start time, language tag.
     translating: Option<(u64, i64, String)>,
     proxy: EventLoopProxy<UserEvent>,
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.session_writer.take();
+        if let Some(handle) = self.session_thread.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// The real steps of the exit-time clear on the running browser.
@@ -354,7 +366,17 @@ impl Browser {
         popup_layer::spawn_press_poller(move || {
             let _ = poll_proxy.send_event(UserEvent::PopupPress);
         });
-        let mut browser = Self { window, ui, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
+        let mut browser = Self { window, ui, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        browser.session_writer = Some(tx);
+        browser.session_thread = Some(std::thread::spawn(move || {
+            while let Ok(mut json) = rx.recv() {
+                while let Ok(next) = rx.try_recv() {
+                    json = next;
+                }
+                crate::session::save_json(&json);
+            }
+        }));
         browser.lower_ui();
         startup_trace::mark("browser ready");
         browser
@@ -434,15 +456,19 @@ impl Browser {
         let session = self.model.tabs.session();
         let Ok(json) = serde_json::to_string(&session) else { return };
         if json != self.saved_session {
-            session::save(&session);
+            if let Some(writer) = &self.session_writer {
+                let _ = writer.send(json.clone());
+            } else {
+                crate::session::save_json(&json);
+            }
             self.saved_session = json;
         }
     }
 
     fn push_state(&mut self) {
         self.lower_ui();
-        self.save_session();
         let Some(push) = self.model.state_push(&mut self.state_cache) else { return };
+        self.save_session();
         let script = match push {
             state::StatePush::Full(json) => format!("window.godri && window.godri.onState && window.godri.onState({json})"),
             state::StatePush::Patch(json) => format!("window.godri && window.godri.onStatePatch && window.godri.onStatePatch({json})"),
