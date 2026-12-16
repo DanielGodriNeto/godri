@@ -47,7 +47,7 @@
   function reconcileWorkspace() {
     const list = allWorkspaces();
     const a = activeTab();
-    const fresh = ui.known.size ? state.tabs.filter((t) => !ui.known.has(t.id)) : [];
+    const fresh = state.tabs.filter((t) => !ui.known.has(t.id));
     if (ui.pendingWs && fresh.length) {
       const target = fresh.find((t) => t.active) || fresh[0];
       if (tabWs(target) !== ui.pendingWs) T.ipc.send("set_workspace", { id: target.id, workspace: ui.pendingWs });
