@@ -54,6 +54,9 @@ impl Upgrader {
 
 /// `next` with its scheme changed to `https`, when it is an `http://` address on the open web.
 pub fn https_for(next: &str) -> Option<String> {
+    if !(next.len() >= 7 && next.as_bytes()[..7].eq_ignore_ascii_case(b"http://")) {
+        return None;
+    }
     let mut url = Url::parse(next).ok()?;
     if url.scheme() != "http" || url.port().is_some() || is_local(url.host()?) {
         return None;
