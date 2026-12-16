@@ -154,5 +154,5 @@
   function onAiTest(res) { if (current && current.root.isConnected) current.result(res); }
   S.subscribe(() => { if (current && current.root.isConnected) current.sync(); });
 
-  T.aiSettings = { build, onAiTest, urlProblem, modelProblem, keyProblem };
+  T.aiSettings = { build, onAiTest, modelProblem, keyProblem };
 })((window.T = window.T || {}));
