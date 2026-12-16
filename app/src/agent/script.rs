@@ -123,7 +123,7 @@ pub fn type_find(selector: &str, nonce: u64) -> String {
          e.setAttribute('data-godri-t',n);\
          return {{found:true,tag:tag,type:String(r.type||''),\
          autocomplete:r.autocomplete||'',name:r.name||'',\
-         id:r.id||'',editable:ed}};}}catch(x){{return {{found:false,error:'bad_selector'}};}}}})({},{},{})",
+         id:r.id||'',ariaLabel:r.ariaLabel||'',placeholder:r.placeholder||'',editable:ed}};}}catch(x){{return {{found:false,error:'bad_selector'}};}}}})({},{},{})",
         lit(selector),
         lit(&nonce.to_string()),
         native_fields_fn()
@@ -411,6 +411,25 @@ mod tests {
         }
         assert!(!js.contains("__"), "unfilled placeholder");
         assert!(js.contains(native_fields_fn()) && js.ends_with(")"), "{js}");
+    }
+
+    #[test]
+    fn type_find_reports_aria_label_and_placeholder_and_rules_refuse_them() {
+        let js = type_find("#q", 9);
+        assert!(js.contains("ariaLabel:r.ariaLabel||''"), "{js}");
+        assert!(js.contains("placeholder:r.placeholder||''"), "{js}");
+        let facts: rules::ElementFacts = serde_json::from_value(json!({
+            "found": true, "tag": "input", "type": "text", "editable": true,
+            "ariaLabel": "Número do cartão", "placeholder": ""
+        }))
+        .unwrap();
+        assert_eq!(rules::refuse_type(&facts), Some("refused_card_field"));
+        let facts: rules::ElementFacts = serde_json::from_value(json!({
+            "found": true, "tag": "input", "type": "text", "editable": true,
+            "ariaLabel": "", "placeholder": "Sua senha"
+        }))
+        .unwrap();
+        assert_eq!(rules::refuse_type(&facts), Some("refused_password_field"));
     }
 
     #[test]
