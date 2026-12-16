@@ -15,13 +15,18 @@ const DEFAULT_MEMORY_CEILING_MB: u64 = 2048;
 const DEFAULT_AGENT_MAX_TABS: usize = 8;
 const MAX_ADBLOCK_ALLOW: usize = 500;
 
-/// A plausible DNS name: letters, digits, dots and hyphens, 253 characters at most.
+/// A plausible DNS name: dot-separated labels of letters, digits and inner hyphens,
+/// 253 characters at most. No empty labels (consecutive dots) and no label may start
+/// or end with a hyphen.
 pub(crate) fn is_host_name(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 253
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// A host the user may exempt from blocking: a plausible DNS name with a registrable domain.
@@ -271,6 +276,20 @@ mod tests {
 
     fn settings(v: Value) -> Settings {
         Settings::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn host_names_reject_edge_hyphens_and_consecutive_dots() {
+        for good in ["a", "example.com", "a.b-c.org", "sub.example.co.uk", "10.0.0.5", "a-b.c-d.example"] {
+            assert!(is_host_name(good), "{good:?}");
+        }
+        for bad in [
+            "", "-example.com", "example-.com", "example.-com", "example.com-", "-",
+            "a..b", "a...b", ".example.com", "example.com.", "exa_mple.com", "exa mple.com",
+        ] {
+            assert!(!is_host_name(bad), "{bad:?}");
+        }
+        assert!(!is_host_name(&"a".repeat(254)));
     }
 
     #[test]

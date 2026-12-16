@@ -171,9 +171,10 @@ mod tests {
 
     #[test]
     fn a_valid_value_can_only_become_one_argument() {
-        let arg = NetProxy::from_settings(Some("manual"), Some("--no-sandbox:80")).chromium_arg().expect("arg");
-        assert_eq!(arg, "--proxy-server=http://--no-sandbox:80");
+        let arg = NetProxy::from_settings(Some("manual"), Some("no--sandbox.example:80")).chromium_arg().expect("arg");
+        assert_eq!(arg, "--proxy-server=http://no--sandbox.example:80");
         assert!(!arg.contains(char::is_whitespace));
+        assert_eq!(NetProxy::from_settings(Some("manual"), Some("--no-sandbox:80")), NetProxy::System);
     }
 
     #[test]
