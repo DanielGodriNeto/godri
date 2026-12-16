@@ -534,8 +534,86 @@ impl Browser {
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
             native.state.sync_tabs(&views, self.window.is_maximized(), self.native_toast.clone());
+            native.state.snap.bookmarks = self
+                .model
+                .library
+                .bookmarks
+                .iter()
+                .take(30)
+                .map(|b| (b.title.clone(), b.url.clone()))
+                .collect();
+            native.state.snap.history = self
+                .model
+                .library
+                .history
+                .iter()
+                .take(30)
+                .map(|h| (h.title.clone(), h.url.clone()))
+                .collect();
+            native.state.snap.downloads = self
+                .model
+                .downloads
+                .borrow()
+                .items()
+                .iter()
+                .take(30)
+                .map(|d| (d.file.clone(), format!("{:?}", d.state)))
+                .collect();
+            native.state.snap.notes = self
+                .model
+                .library
+                .notes
+                .iter()
+                .take(30)
+                .map(|n| (n.text.clone(), n.url.clone().unwrap_or_default()))
+                .collect();
+            native.state.snap.reading = self
+                .model
+                .library
+                .reading
+                .iter()
+                .take(30)
+                .map(|r| (r.title.clone(), r.url.clone()))
+                .collect();
             self.window.request_redraw();
         }
+    }
+
+    fn apply_native_setting(&mut self, idx: usize) {
+        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+        match idx {
+            0 => {
+                let next = if obj.get("style").and_then(|v| v.as_str()) == Some("warm") { "vivaldi" } else { "warm" };
+                obj.insert("style".into(), serde_json::json!(next));
+            }
+            1 => {
+                let next = if obj.get("density").and_then(|v| v.as_str()) == Some("compact") { "default" } else { "compact" };
+                obj.insert("density".into(), serde_json::json!(next));
+            }
+            3 => {
+                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("ads") {
+                    "ads" => "trackers",
+                    "trackers" => "off",
+                    _ => "ads",
+                };
+                obj.insert("adblock".into(), serde_json::json!(next));
+            }
+            5 => {
+                let cur = obj.get("httpsOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+                obj.insert("httpsOnly".into(), serde_json::json!(!cur));
+            }
+            _ => return,
+        }
+        let _ = self.model.dispatch(UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) }, unix_now());
+        if let Some(native) = &mut self.native {
+            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+            native.state.blocker_mode = match self.model.settings.adblock_mode() {
+                crate::blocker::Mode::Ads => "ads",
+                crate::blocker::Mode::Trackers => "trackers",
+                crate::blocker::Mode::Off => "off",
+            };
+        }
+        self.push_state();
     }
 
     fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
@@ -543,12 +621,14 @@ impl Browser {
         let cmd = match act {
             A::None => return false,
             A::Redraw | A::FocusOmnibox => {
-                if matches!(act, A::FocusOmnibox) {
-                    self.window.focus_window();
-                }
                 self.window.request_redraw();
                 return false;
             }
+            A::ToggleSetting(idx) => {
+                self.apply_native_setting(idx);
+                return false;
+            }
+            A::OpenPanelUrl(text) => UiCommand::Navigate { text },
             A::LayoutChanged => {
                 if let Some(n) = &self.native {
                     self.model.tabs.set_layout(n.content_bounds());
@@ -776,6 +856,7 @@ impl Browser {
     /// Hands the keyboard to the UI and replays the shortcut there.
     fn page_key(&mut self, press: &shortcut_keys::KeyPress) {
         if let Some(native) = &mut self.native {
+            self.window.focus_window();
             let act = native.state.on_shortcut(press);
             let _ = self.handle_native_action(act);
             return;

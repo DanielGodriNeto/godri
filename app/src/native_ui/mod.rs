@@ -63,19 +63,6 @@ impl PanelKind {
             PanelKind::Settings => "Configurações",
         }
     }
-
-    pub fn glyph(self) -> &'static str {
-        match self {
-            PanelKind::Bookmarks => "★",
-            PanelKind::History => "⏱",
-            PanelKind::Downloads => "↓",
-            PanelKind::Notes => "✎",
-            PanelKind::Reading => "📖",
-            PanelKind::Feeds => "◉",
-            PanelKind::Ai => "✦",
-            PanelKind::Settings => "⚙",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,12 +103,59 @@ pub struct ChromeSnapshot {
     pub zoom_pct: u32,
     pub tiled: bool,
     pub blocked: u32,
+    pub bookmarks: Vec<(String, String)>,
+    pub history: Vec<(String, String)>,
+    pub downloads: Vec<(String, String)>,
+    pub notes: Vec<(String, String)>,
+    pub reading: Vec<(String, String)>,
+    pub clock_hm: String,
+    pub clock_date: String,
+}
+
+pub fn local_clock_strings() -> (String, String) {
+    // SAFETY: GetLocalTime writes to a local SYSTEMTIME struct cleanly on Windows.
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let hm = format!("{:02}:{:02}", st.wHour, st.wMinute);
+    let weekday = match st.wDayOfWeek {
+        0 => "domingo",
+        1 => "segunda-feira",
+        2 => "terça-feira",
+        3 => "quarta-feira",
+        4 => "quinta-feira",
+        5 => "sexta-feira",
+        _ => "sábado",
+    };
+    let month = match st.wMonth {
+        1 => "janeiro",
+        2 => "fevereiro",
+        3 => "março",
+        4 => "abril",
+        5 => "maio",
+        6 => "junho",
+        7 => "julho",
+        8 => "agosto",
+        9 => "setembro",
+        10 => "outubro",
+        11 => "novembro",
+        _ => "dezembro",
+    };
+    let date = format!("{weekday}, {} de {month} de {}", st.wDay, st.wYear);
+    (hm, date)
 }
 
 impl ChromeSnapshot {
     pub fn from_tabs(tabs: &[TabView], maximized: bool, toast: Option<String>) -> Self {
         let mut out = Vec::with_capacity(tabs.len());
-        let mut s = Self { maximized, toast, zoom_pct: 100, engine_label: "Nativo", ..Self::default() };
+        let (clock_hm, clock_date) = local_clock_strings();
+        let mut s = Self {
+            maximized,
+            toast,
+            zoom_pct: 100,
+            engine_label: "Nativo",
+            clock_hm,
+            clock_date,
+            ..Self::default()
+        };
         for t in tabs {
             if t.active {
                 s.active_id = Some(t.id);
@@ -221,6 +255,8 @@ pub enum NativeAction {
     FocusOmnibox,
     SelectIndex(usize),
     CycleTab(bool),
+    OpenPanelUrl(String),
+    ToggleSetting(usize),
     LayoutChanged,
     Redraw,
     None,
@@ -341,6 +377,13 @@ impl ChromeState {
                 _ => NativeAction::None,
             };
         }
+        if button == MouseButton::Right {
+            if let HitTarget::Tab(id) = target {
+                self.open_menu = Some(menus::tab_context_menu(id));
+                return NativeAction::Redraw;
+            }
+            return NativeAction::None;
+        }
         if button != MouseButton::Left {
             return NativeAction::None;
         }
@@ -375,6 +418,19 @@ impl ChromeState {
             HitTarget::PanelClose => {
                 self.active_panel = None;
                 NativeAction::LayoutChanged
+            }
+            HitTarget::PanelItem(idx) => {
+                if self.active_panel == Some(PanelKind::Settings) {
+                    NativeAction::ToggleSetting(idx)
+                } else if let Some(url) = sidebar::panel_item_url(self, idx) {
+                    NativeAction::OpenPanelUrl(url)
+                } else {
+                    NativeAction::Redraw
+                }
+            }
+            HitTarget::WorkspaceBtn => {
+                self.open_menu = Some(menus::workspace_menu(&["Geral".into(), "Trabalho".into(), "Estudos".into()], &self.snap.workspace));
+                NativeAction::Redraw
             }
             HitTarget::LogoMenu => {
                 self.open_menu = if self.open_menu.is_some() { None } else { Some(menus::main_menu()) };
