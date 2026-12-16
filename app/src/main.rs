@@ -63,6 +63,8 @@ mod page_menu;
 mod permissions;
 mod popup_layer;
 mod print;
+#[cfg(test)]
+mod proptest;
 mod protocol;
 mod reader;
 mod risky_download;
