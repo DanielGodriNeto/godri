@@ -401,7 +401,11 @@ impl Browser {
         let waiting = self.model.permissions.borrow_mut().drain();
         permissions::deny_all(waiting);
         use clear_on_close::{marker_path, may_clear, run_exit_in};
-        let Some(plan) = self.model.settings.clear_on_close() else { return };
+        let plan = self.model.settings.clear_on_close();
+        if plan.as_ref().is_none_or(|p| !p.history) {
+            self.model.flush_history();
+        }
+        let Some(plan) = plan else { return };
         let Some(marker) = marker_path() else { return };
         if !may_clear(instance::is_first()) {
             return;
@@ -424,8 +428,12 @@ impl Browser {
     }
 
     fn push_state(&mut self) {
-        self.lower_ui();
         self.save_session();
+        self.push_state_only();
+    }
+
+    fn push_state_only(&mut self) {
+        self.lower_ui();
         let json = self.model.state_json();
         let script = format!("window.godri && window.godri.onState && window.godri.onState({json})");
         let _ = self.ui.evaluate_script(&script);
@@ -835,7 +843,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.push_state();
                 }
             }
-            UserEvent::StateChanged => b.push_state(),
+            UserEvent::StateChanged => b.push_state_only(),
             UserEvent::Tick => {
                 b.feeds_tick();
                 b.model.tick();
