@@ -397,6 +397,7 @@
       cur = null;
       if (was && slideWidth(box, false)) { T.layout.sync(); return; }
       if (slide) slide.cancel();
+      if (!box.classList.contains("on") && !box.childElementCount) return;
       finishClose(box);
     } else {
       box.classList.add("on");

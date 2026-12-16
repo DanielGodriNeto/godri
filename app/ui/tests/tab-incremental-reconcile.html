@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function writeMetrics(obj) {
+  const pre = document.createElement('pre');
+  pre.id = 'metrics';
+  pre.textContent = JSON.stringify(obj);
+  document.body.appendChild(pre);
+}
+
+function makeTabs(n) {
+  const tabs = [];
+  for (let i = 1; i <= n; i++) {
+    tabs.push({
+      id: i,
+      url: 'https://site' + i + '.example.com/path/' + i,
+      title: 'Tab ' + i,
+      engine: i % 3 === 0 ? 'chromium' : 'servo',
+      active: i === 1,
+      pinned: i <= 3,
+      hibernated: false,
+      loading: false,
+      group: i >= 10 && i <= 14 ? 'Docs' : null,
+      groupSuggested: false,
+      groupWhy: [],
+      workspace: 'Geral',
+      zoom: 1,
+      agent: false,
+      private: false,
+      reader: false,
+      tiled: false,
+      hoverUrl: null,
+      canBack: true,
+      canForward: false,
+      audible: false,
+      muted: false,
+      blocked: 0,
+      agentWaiting: null,
+      agentWaitingBy: null,
+    });
+  }
+  return tabs;
+}
+
+function countMutations(target, fn) {
+  let added = 0, removed = 0, childListRecords = 0, attrRecords = 0;
+  const obs = new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'childList') {
+        childListRecords++;
+        added += m.addedNodes.length;
+        removed += m.removedNodes.length;
+      } else if (m.type === 'attributes') {
+        attrRecords++;
+      }
+    }
+  });
+  obs.observe(target, { childList: true, subtree: true, attributes: true });
+  const t0 = performance.now();
+  fn();
+  const ms = performance.now() - t0;
+  const extra = obs.takeRecords();
+  for (const m of extra) {
+    if (m.type === 'childList') {
+      childListRecords++;
+      added += m.addedNodes.length;
+      removed += m.removedNodes.length;
+    } else if (m.type === 'attributes') {
+      attrRecords++;
+    }
+  }
+  obs.disconnect();
+  return { ms: Math.round(ms * 100) / 100, added, removed, childListRecords, attrRecords };
+}
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(800);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  T.util.reducedMotion = () => true;
+
+  const base = T.store.get();
+  const tabs50 = makeTabs(50);
+  const state = Object.assign({}, base, {
+    tabs: tabs50,
+    workspaces: ['Geral'],
+    groups: [{ name: 'Docs', color: '#4d7cfe' }],
+    site: { host: 'site1.example.com', zoom: null, images: true, scripts: true, scriptsSupported: false },
+  });
+
+  // Initial top render
+  T.store.setState(state);
+  T.tabs.render();
+  T.addressbar.render();
+
+  const bar = d.getElementById('tabbar');
+  const topNodesInitial = new Map();
+  bar.querySelectorAll('.tab[data-id]').forEach((n) => topNodesInitial.set(n.dataset.id, n));
+  assert(topNodesInitial.size === 50, '50 tabs rendered in top bar, got ' + topNodesInitial.size);
+
+  let topRecreated = 0;
+  const topStats = countMutations(bar, () => {
+    for (let u = 0; u < 100; u++) {
+      // Simulate realistic loop updates: active switches, loading toggles, title updates, hoverUrl changes
+      const prevActive = state.tabs.findIndex((t) => t.active);
+      const nextActive = u % 10 === 0 ? (u / 10) % 50 : prevActive;
+      state.tabs.forEach((t, idx) => { t.active = idx === nextActive; });
+      const target = state.tabs[(u * 7) % 50];
+      target.title = 'Tab ' + target.id + ' · ' + u;
+      target.loading = u % 2 === 1;
+      state.tabs[nextActive].hoverUrl = u % 3 === 0 ? 'https://link.test/' + u : null;
+      T.tabs.render();
+      bar.querySelectorAll('.tab[data-id]').forEach((n) => {
+        if (topNodesInitial.get(n.dataset.id) !== n) {
+          topRecreated++;
+          topNodesInitial.set(n.dataset.id, n);
+        }
+      });
+    }
+  });
+
+  // Measure addressbar.render() for 100 background-tab updates (active tab unchanged, background tabs updating)
+  state.tabs.forEach((t, idx) => { t.active = idx === 0; });
+  state.tabs[0].loading = false;
+  T.addressbar.render();
+  const tb = d.getElementById('toolbar');
+  const addrStats = countMutations(tb, () => {
+    for (let u = 0; u < 100; u++) {
+      state.tabs[5].title = 'Bg ' + u;
+      state.tabs[5].loading = u % 2 === 1;
+      T.addressbar.render();
+    }
+  });
+
+  // Measure vertical tab bar (renderSide) for 50 tabs + 100 updates
+  const sideState = Object.assign({}, state, { settings: Object.assign({}, T.store.settings(), { tabPosition: 'left' }) });
+  T.store.setState(sideState);
+  T.theme.apply(T.store.settings());
+  T.tabs.render();
+  const vtabs = d.getElementById('vtabs');
+  const sideNodesInitial = new Map();
+  vtabs.querySelectorAll('.tab[data-id]').forEach((n) => sideNodesInitial.set(n.dataset.id, n));
+  assert(sideNodesInitial.size === 50, '50 tabs rendered in vertical bar, got ' + sideNodesInitial.size);
+
+  let sideRecreated = 0;
+  const sideStats = countMutations(vtabs, () => {
+    for (let u = 0; u < 100; u++) {
+      const tabs = T.store.get().tabs;
+      const prevActive = tabs.findIndex((t) => t.active);
+      const nextActive = u % 10 === 0 ? (u / 10) % 50 : prevActive;
+      tabs.forEach((t, idx) => { t.active = idx === nextActive; });
+      const target = tabs[(u * 7) % 50];
+      target.title = 'Tab ' + target.id + ' · v' + u;
+      target.loading = u % 2 === 0;
+      T.tabs.render();
+      vtabs.querySelectorAll('.tab[data-id]').forEach((n) => {
+        if (sideNodesInitial.get(n.dataset.id) !== n) {
+          sideRecreated++;
+          sideNodesInitial.set(n.dataset.id, n);
+        }
+      });
+    }
+  });
+
+  writeMetrics({
+    top: Object.assign({ recreated: topRecreated }, topStats),
+    side: Object.assign({ recreated: sideRecreated }, sideStats),
+    addressbar: addrStats,
+  });
+
+  assert(topRecreated === 0, 'top tabbar recreated 0 .tab nodes across 100 updates, got ' + topRecreated);
+  assert(sideRecreated === 0, 'vertical tabbar recreated 0 .tab nodes across 100 updates, got ' + sideRecreated);
+  assert(addrStats.added === 0 && addrStats.removed === 0, 'addressbar had 0 DOM node insertions/removals when active tab unchanged, got +' + addrStats.added + '/-' + addrStats.removed);
+});
+</script>
+</body></html>

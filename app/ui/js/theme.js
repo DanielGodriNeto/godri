@@ -65,21 +65,33 @@
     return s.themeStyle !== "warm" && s.accent === WARM_ACCENT ? VIVALDI_ACCENT : s.accent;
   }
 
+  let lastApplyKey = null;
+
   function apply(s) {
-    const root = document.documentElement;
     const dark = isDark(s, new Date());
     const accent = accentFor(s);
+    const style = s.themeStyle === "warm" ? "warm" : "vivaldi";
+    const density = s.density === "compact" ? "compact" : "comfortable";
+    const zoom = String(s.uiZoom || 1);
+    const tabpos = ["top", "bottom", "left", "right"].includes(s.tabPosition) ? s.tabPosition : "top";
+    const panelside = s.panelSide === "right" ? "right" : "left";
+    const noStatus = !s.showStatusBar;
+    const autohide = s.autoHideUi === true;
+    const key = [dark, style, density, accent, zoom, tabpos, panelside, noStatus, autohide].join("|");
+    if (key === lastApplyKey) return;
+    lastApplyKey = key;
+    const root = document.documentElement;
     root.dataset.theme = dark ? "dark" : "light";
-    root.dataset.style = s.themeStyle === "warm" ? "warm" : "vivaldi";
-    root.dataset.density = s.density === "compact" ? "compact" : "comfortable";
+    root.dataset.style = style;
+    root.dataset.density = density;
     root.style.setProperty("--accent", accent);
     root.style.setProperty("--accent-ink", inkFor(accent));
-    root.style.setProperty("--ui-zoom", String(s.uiZoom || 1));
+    root.style.setProperty("--ui-zoom", zoom);
     const app = document.getElementById("app");
-    app.dataset.tabpos = ["top", "bottom", "left", "right"].includes(s.tabPosition) ? s.tabPosition : "top";
-    app.dataset.panelside = s.panelSide === "right" ? "right" : "left";
-    app.classList.toggle("no-status", !s.showStatusBar);
-    app.classList.toggle("autohide", s.autoHideUi === true);
+    app.dataset.tabpos = tabpos;
+    app.dataset.panelside = panelside;
+    app.classList.toggle("no-status", noStatus);
+    app.classList.toggle("autohide", autohide);
   }
 
   function watchSystem() {
