@@ -953,11 +953,6 @@ impl Tabs {
         self.overlay || (!self.popups.is_empty() && self.active_engine() == Some(EngineKind::Servo))
     }
 
-    /// Re-applies the last known layout after the window changed size.
-    pub fn reapply_layout(&mut self) {
-        self.sync_views();
-    }
-
     /// Manual swap of the active tab; the choice is remembered for the site.
     pub fn swap_engine(&mut self) {
         let current = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
