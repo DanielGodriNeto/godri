@@ -212,7 +212,7 @@ fn fetch_target(mut target: Target) -> Result<feed_parse::Feed, Failure> {
 
 /// Where a redirect from `current` to `location` goes, only if the new address passes `check_url`
 /// (so a feed cannot bounce the browser to an IP, a local name or plain http).
-fn next_hop(current: &str, location: &str) -> Option<Target> {
+pub(crate) fn next_hop(current: &str, location: &str) -> Option<Target> {
     let joined = Url::parse(current).ok()?.join(location.trim()).ok()?;
     check_url(joined.as_str()).ok()
 }

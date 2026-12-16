@@ -353,3 +353,159 @@ fn prop_feed_parse_sanitizes_and_caps_untrusted_item_fields() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Bug ee61a51: redirects are checked like subscriptions before being followed.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prop_feeds_redirect_hops_stay_public_https_only() {
+    use crate::feeds::next_hop;
+
+    let base = "https://feeds.example.com/rss.xml";
+    let mut rng = Rng::new(SEED ^ 0x106);
+    for i in 0..CASES {
+        match rng.index(3) {
+            0 => {
+                let path = format!("posts/{i}.xml?x={}", rng.below(10_000));
+                let target = next_hop(base, &path).unwrap_or_else(|| panic!("relative {path} must be allowed"));
+                assert_eq!(target.host, "feeds.example.com");
+                assert!(target.url.starts_with("https://feeds.example.com/posts/"), "url={}", target.url);
+                assert!(target.url.contains(&format!("?x={}", path.rsplit("x=").next().unwrap())));
+                assert!(!target.url.contains('#'));
+            }
+            1 => {
+                let host = format!("feed{}.example.org", rng.below(100_000));
+                let location = format!("https://{host}/atom.xml");
+                let target = next_hop(base, &location).unwrap_or_else(|| panic!("{location} must be allowed"));
+                assert_eq!(target.host, host);
+                assert!(target.url.starts_with(&format!("https://{host}/atom.xml")));
+            }
+            _ => {
+                let ok_host = format!("public{}.example.org", rng.below(10_000));
+                let bad = match rng.index(13) {
+                    0 => format!("http://{ok_host}/f"),
+                    1 => format!("https://192.168.{}.{}/f", rng.below(256), rng.below(256)),
+                    2 => format!("https://10.{}.{}.{}/f", rng.below(256), rng.below(256), rng.below(256)),
+                    3 => "https://localhost/f".to_string(),
+                    4 => "https://x.localhost/f".to_string(),
+                    5 => "https://nas.local/f".to_string(),
+                    6 => "https://intranet/f".to_string(),
+                    7 => format!("https://u:p@{ok_host}/f"),
+                    8 => format!("https://{ok_host}:8443/f"),
+                    9 => format!("//127.0.0.1/f?i={i}"),
+                    10 => "file:///c:/x".to_string(),
+                    11 => "https://[::1]/f".to_string(),
+                    _ => "data:text/plain,hello".to_string(),
+                };
+                assert!(next_hop(base, &bad).is_none(), "case {i} location={bad} must be refused");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bug b1a6f2b: plain HTTP only to a loopback IP or the exact name localhost.
+// ---------------------------------------------------------------------------
+
+fn loopback_host_name(host: &str) -> bool {
+    let trimmed = host.trim_matches(['[', ']']);
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[test]
+fn prop_ai_provider_endpoint_allows_http_only_on_loopback() {
+    use crate::ai_provider::{parse_endpoint, Kind};
+
+    const KINDS: [Kind; 4] = [Kind::Ollama, Kind::LmStudio, Kind::OpenAi, Kind::Anthropic];
+    const SCHEMES: [&str; 6] = ["https", "http", "ftp", "ws", "file", "javascript"];
+    const PATHS: [&str; 5] = ["", "/", "/v1", "/v1/", "/api/v1/"];
+    const PORTS: [u16; 5] = [80, 443, 11434, 8080, 8443];
+
+    let mut rng = Rng::new(SEED ^ 0x107);
+    for i in 0..CASES {
+        let kind = *rng.pick(&KINDS);
+        let host = match rng.index(10) {
+            0 => "localhost".to_string(),
+            1 => "LOCALHOST".to_string(),
+            2 => "LocalHost".to_string(),
+            3 => "127.0.0.1".to_string(),
+            4 => format!("127.{}.{}.{}", rng.below(255), rng.below(255), rng.below(255) + 1),
+            5 => "[::1]".to_string(),
+            6 => format!("api{}.example.com", rng.below(1000)),
+            7 => "localhost.evil.com".to_string(),
+            8 => "x.localhost".to_string(),
+            _ => format!("[::ffff:8.8.8.{}]", rng.below(200) + 1),
+        };
+        let scheme = *rng.pick(&SCHEMES);
+        let userinfo = match rng.index(6) {
+            0 => "user@",
+            1 => "u:p@",
+            _ => "",
+        };
+        let port = if rng.bool() { Some(*rng.pick(&PORTS)) } else { None };
+        let path = *rng.pick(&PATHS);
+        let query = if rng.index(5) == 0 { "?k=v" } else { "" };
+        let fragment = if rng.index(6) == 0 { "#frag" } else { "" };
+        let port_text = port.map(|p| format!(":{p}")).unwrap_or_default();
+        let text = format!("{scheme}://{userinfo}{host}{port_text}{path}{query}{fragment}");
+        let is_loop = loopback_host_name(&host);
+        let local_kind = matches!(kind, Kind::Ollama | Kind::LmStudio);
+        let clean = userinfo.is_empty() && query.is_empty() && fragment.is_empty();
+        let expected_ok = match scheme {
+            "http" => clean && is_loop,
+            "https" => clean && !(local_kind && !is_loop),
+            _ => false,
+        };
+        let got = parse_endpoint(&text, kind);
+        assert_eq!(got.is_ok(), expected_ok, "case {i} url={text} kind={kind:?}");
+        if let Ok(endpoint) = got {
+            assert_eq!(endpoint.https, scheme == "https", "case {i} url={text}");
+            assert!(endpoint.https || is_loop, "case {i} plain http must be loopback: {text}");
+            if local_kind {
+                assert!(is_loop, "case {i} local kind must stay loopback: {text}");
+            }
+            assert!(!endpoint.host.contains('[') && !endpoint.host.contains(']'), "case {i} host={}", endpoint.host);
+            assert!(!endpoint.base_path.ends_with('/'), "case {i} base_path={}", endpoint.base_path);
+            assert!(endpoint.port > 0, "case {i}");
+        }
+    }
+}
+
+#[test]
+fn prop_ai_provider_pick_loopback_requires_all_answers_loopback() {
+    use crate::ai_provider::pick_loopback;
+
+    let mut rng = Rng::new(SEED ^ 0x108);
+    for _ in 0..CASES {
+        let count = rng.index(6);
+        let mut addrs: Vec<IpAddr> = Vec::new();
+        for _ in 0..count {
+            let ip: IpAddr = match rng.index(7) {
+                0 => "127.0.0.1".parse().unwrap(),
+                1 => format!("127.{}.{}.{}", rng.below(255), rng.below(255), rng.below(255)).parse().unwrap(),
+                2 => "::1".parse().unwrap(),
+                3 => format!("10.{}.{}.{}", rng.below(255), rng.below(255), rng.below(255)).parse().unwrap(),
+                4 => format!("192.168.{}.{}", rng.below(255), rng.below(255)).parse().unwrap(),
+                5 => format!("2001:db8::{:x}", rng.below(0xffff)).parse().unwrap(),
+                _ => "8.8.8.8".parse().unwrap(),
+            };
+            addrs.push(ip);
+        }
+        let all_loopback = !addrs.is_empty() && addrs.iter().all(|ip| ip.is_loopback());
+        let expected = if all_loopback {
+            Some(addrs.iter().find(|ip| ip.is_ipv4()).copied().unwrap_or(addrs[0]))
+        } else {
+            None
+        };
+        let got = pick_loopback(&addrs);
+        assert_eq!(got, expected, "addrs={addrs:?}");
+        if let Some(ip) = got {
+            assert!(ip.is_loopback());
+            if addrs.iter().any(|a| a.is_ipv4()) {
+                assert!(ip.is_ipv4(), "IPv4 is preferred when present");
+            }
+        }
+    }
+}
+
