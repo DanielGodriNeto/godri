@@ -25,7 +25,7 @@
   const persist = (k, v) => { try { store.setItem("tandem." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
 
   const ui = {
-    workspace: null, lastActiveId: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
+    workspace: null, lastActiveId: null, lastActiveWs: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
     panel: saved("panel", null), panelW: saved("panelW", 300),
     collapsed: new Set(saved("collapsed", [])), typed: saved("typed", {}), suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
   };
@@ -53,11 +53,12 @@
       if (tabWs(target) !== ui.pendingWs) T.ipc.send("set_workspace", { id: target.id, workspace: ui.pendingWs });
       ui.workspace = ui.pendingWs;
       ui.pendingWs = null;
-      if (a) ui.lastActiveId = a.id;
+      if (a) { ui.lastActiveId = a.id; ui.lastActiveWs = tabWs(a); }
     }
     if (!ui.workspace || !list.includes(ui.workspace)) ui.workspace = list[0] || "Geral";
-    if (a && a.id !== ui.lastActiveId) {
+    if (a && (a.id !== ui.lastActiveId || tabWs(a) !== ui.lastActiveWs)) {
       ui.lastActiveId = a.id;
+      ui.lastActiveWs = tabWs(a);
       if (list.includes(tabWs(a))) ui.workspace = tabWs(a);
     }
     if (a) ui.lastActiveByWs[tabWs(a)] = a.id;
