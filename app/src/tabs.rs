@@ -259,8 +259,20 @@ impl Tabs {
         self.factory.prewarm();
     }
 
+    pub fn request_chromium_prewarm(&self) {
+        self.factory.request_prewarm();
+    }
+
+    pub fn prewarm_servo(&self) -> bool {
+        self.factory.prewarm_servo()
+    }
+
     pub fn needs_prewarm(&self) -> bool {
         !self.factory.has_warm()
+    }
+
+    pub fn needs_servo_prewarm(&self) -> bool {
+        !self.factory.has_servo()
     }
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
@@ -509,17 +521,24 @@ impl Tabs {
     // ---- engines ----
 
     /// Makes `index` the active tab, reviving it if needed.
+    /// Switching between already-live tabs is pure-Rust and only toggles the two changing views.
     fn activate(&mut self, index: usize, settings: &Settings) {
-        self.touch_shown();
+        if index >= self.tabs.len() {
+            return;
+        }
+        let now = Instant::now();
+        self.touch_shown_at(now);
         self.active = index;
         if let Some(tab) = self.tabs.get_mut(index) {
-            tab.last_active = Instant::now();
-            tab.used_at = Some(tab.last_active);
+            tab.last_active = now;
+            tab.used_at = Some(now);
         }
         self.ensure_engine(index, settings);
         self.sync_views();
-        if let Some(tab) = self.tabs.get(index).filter(|t| t.engine.is_some() && may_thumbnail(t)) {
-            if !tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP) {
+        if let Some(tab) = self.tabs.get(index).filter(|t| {
+            t.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) && may_thumbnail(t)
+        }) {
+            if !tab.last_thumb.is_some_and(|t| now.saturating_duration_since(t) < THUMB_GAP) {
                 self.schedule_thumb(tab.id);
             }
         }
@@ -620,7 +639,10 @@ impl Tabs {
 
     /// Marks every tab on screen as used now, so idle time counts from when it leaves the screen.
     fn touch_shown(&mut self) {
-        let now = Instant::now();
+        self.touch_shown_at(Instant::now());
+    }
+
+    fn touch_shown_at(&mut self, now: Instant) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.last_active = now;
         }
@@ -635,12 +657,18 @@ impl Tabs {
         }
     }
 
+    fn single_shown(&self) -> Option<(usize, Bounds)> {
+        let area = self.layout.filter(|_| !self.page_hidden())?;
+        self.tabs
+            .get(self.active)
+            .filter(|t| t.reader.is_none() && t.engine.is_some())
+            .map(|_| (self.active, area))
+    }
+
     /// Tabs on screen now with the rect each one fills.
     fn shown_views(&self) -> Vec<(usize, Bounds)> {
         if self.tile.ids().is_empty() {
-            let Some(area) = self.layout.filter(|_| !self.page_hidden()) else { return Vec::new() };
-            let page = self.tabs.get(self.active).filter(|t| t.reader.is_none() && t.engine.is_some());
-            return page.map(|_| vec![(self.active, area)]).unwrap_or_default();
+            return self.single_shown().into_iter().collect();
         }
         let Some(area) = self.layout.filter(|_| !self.page_hidden()) else { return Vec::new() };
         let members = self.tile_members();
@@ -648,20 +676,25 @@ impl Tabs {
             let rects = tile::layout(area, members.len(), &self.tile.split_for(members.len()));
             return members.into_iter().zip(rects).collect();
         }
-        let page = self.tabs.get(self.active).filter(|t| t.reader.is_none() && t.engine.is_some());
-        page.map(|_| vec![(self.active, area)]).unwrap_or_default()
+        self.single_shown().into_iter().collect()
     }
 
     /// Shows the engines of the tabs on screen inside the UI's layout rect and
     /// hides everything else, including the Servo window. Only changed views are touched.
     fn sync_views(&mut self) {
         self.sync_panel();
-        let shown = self.shown_views();
+        let tiled = if self.tile.ids().is_empty() { Vec::new() } else { self.shown_views() };
+        let single = if self.tile.ids().is_empty() { self.single_shown() } else { None };
         let mut servo_shown = false;
+        let mut hidden_any = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(engine) = &tab.engine else { continue };
             let kind = engine.kind();
-            let bounds = shown.iter().find(|(j, _)| *j == i).map(|(_, b)| *b);
+            let bounds = if let Some((active, area)) = single {
+                (i == active).then_some(area)
+            } else {
+                tiled.iter().find(|(j, _)| *j == i).map(|(_, b)| *b)
+            };
             let change = self.views.tab_change(tab.id, kind, bounds);
             if change.bounds {
                 if let Some(bounds) = bounds {
@@ -670,10 +703,16 @@ impl Tabs {
             }
             if change.visible {
                 engine.set_visible(change.show);
+                if !change.show {
+                    hidden_any = true;
+                }
             }
             if bounds.is_some() && kind == EngineKind::Servo {
                 servo_shown = true;
             }
+        }
+        if hidden_any {
+            self.trim_background_memory();
         }
         if servo_shown {
             self.views.servo_shown = true;
@@ -1261,18 +1300,39 @@ impl Tabs {
             return 0;
         }
         let ids: Vec<u32> = self.candidates().iter().filter(|c| c.unloadable()).map(|c| c.id).collect();
-        ids.into_iter().filter(|&id| self.hibernate(id)).count()
+        let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
+        if unloaded > 0 {
+            self.trim_background_memory();
+        }
+        unloaded
+    }
+
+    /// Unloads background tabs idle for at least `max_idle` while respecting all protections
+    /// (active, pinned, tiled, private, agent, audible, dirty forms, active downloads).
+    pub fn drop_inactive(&mut self, max_idle: Duration, downloading: bool) -> usize {
+        if downloading {
+            return 0;
+        }
+        let candidates = self.candidates();
+        let ids = hibernate::inactive_due(&candidates, Instant::now(), max_idle);
+        let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
+        if unloaded > 0 {
+            self.trim_background_memory();
+        }
+        unloaded
     }
 
     /// Pauses hidden tabs and unloads the ones `hibernate::plan` picks: idle longer than
-    /// `minutes`, or the longest idle when `used_mb` is over `ceiling_mb`. Tabs with sound or
-    /// unsent form text stay, and so does everything while a download runs. True when any
-    /// engine was unloaded.
+    /// `minutes`, over `SOFT_LIVE_TAB_CAP`, or under memory pressure (`used_mb` vs `ceiling_mb`).
+    /// Tabs with sound or unsent form text stay, and so does everything while a download runs.
+    /// True when any engine was unloaded.
     pub fn hibernate_idle(&mut self, minutes: u64, used_mb: u64, ceiling_mb: u64, downloading: bool) -> bool {
         // Idle time counts from when a tab left the screen, not from when it was opened.
-        self.touch_shown();
+        let now = Instant::now();
+        self.touch_shown_at(now);
         let candidates = self.candidates();
-        let plan = hibernate::plan(&candidates, Instant::now(), minutes, used_mb, ceiling_mb, downloading);
+        let plan = hibernate::plan(&candidates, now, minutes, used_mb, ceiling_mb, downloading);
+        let suspended_any = !plan.suspend.is_empty();
         for id in plan.suspend {
             if let Some(engine) = self.position(id).and_then(|i| self.tabs[i].engine.as_ref()) {
                 engine.suspend();
@@ -1282,7 +1342,22 @@ impl Tabs {
         for id in plan.unload {
             any |= self.hibernate(id);
         }
+        if ceiling_mb > 0 && used_mb > ceiling_mb {
+            self.factory.clear_warm();
+        }
+        if hibernate::should_trim(&candidates, used_mb, ceiling_mb, suspended_any, any) {
+            self.trim_background_memory();
+        }
         any
+    }
+
+    /// Integration hook for trimming background process working sets after reclamation or
+    /// under memory/tab-count pressure.
+    fn trim_background_memory(&self) {
+        if let Some(host) = self.factory.servo.get() {
+            host.trim_memory();
+        }
+        let _ = crate::memory::trim_tree_working_set();
     }
 
     /// (tabs with a live engine, hibernated tabs).
@@ -1858,6 +1933,59 @@ mod tests {
         assert!(!hidden.visible);
         let reshow = views.panel_change(5, Some(panel));
         assert!(!reshow.bounds && reshow.visible && reshow.show);
+    }
+
+    #[test]
+    fn switching_between_live_chromium_and_servo_tabs_only_touches_changing_views() {
+        let area = bounds(0.0, 900.0);
+        let mut views = ViewStates::default();
+        views.tab_spawned(1, EngineKind::Chromium, area);
+        views.tab_spawned(2, EngineKind::Servo, area);
+        views.tab_spawned(3, EngineKind::Chromium, area);
+
+        // Show tab 1 (Chromium) first; background Chromium tab 3 hides once.
+        let _ = views.tab_change(1, EngineKind::Chromium, Some(area));
+        let _ = views.tab_change(2, EngineKind::Servo, None);
+        let _ = views.tab_change(3, EngineKind::Chromium, None);
+
+        // Switch 1 -> 2 (Chromium -> Servo): tab 1 hides, tab 2 shows with bounds, tab 3 untouched.
+        let c1 = views.tab_change(1, EngineKind::Chromium, None);
+        let c2 = views.tab_change(2, EngineKind::Servo, Some(area));
+        let c3 = views.tab_change(3, EngineKind::Chromium, None);
+        assert!(c1.visible && !c1.show && !c1.bounds);
+        assert!(c2.visible && c2.show && c2.bounds);
+        assert!(!c3.visible && !c3.bounds);
+
+        // Switch 2 -> 1 (Servo -> Chromium): tab 2 hides, tab 1 shows without re-applying bounds.
+        let c1 = views.tab_change(1, EngineKind::Chromium, Some(area));
+        let c2 = views.tab_change(2, EngineKind::Servo, None);
+        assert!(c1.visible && c1.show && !c1.bounds);
+        assert!(c2.visible && !c2.show && !c2.bounds);
+    }
+
+    #[test]
+    fn inactive_reclaim_candidates_spare_protected_tabs_and_respect_idle_threshold() {
+        let now = Instant::now();
+        let make = |id: u32, idle_secs: u64, private: bool| {
+            let mut t = crate::tabs::private::tests::blank(id, &format!("https://t{id}.example/"), private);
+            t.last_active = now - Duration::from_secs(idle_secs);
+            t.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://x.example/", title: "X" }));
+            t
+        };
+        let active = make(1, 600, false);
+        let mut pinned = make(2, 600, false);
+        pinned.pinned = true;
+        let private = make(3, 600, true);
+        let recent = make(4, 30, false);
+        let stale = make(5, 300, false);
+        let cands = [
+            candidate_of(&active, true, false, crate::reuse::NEUTRAL),
+            candidate_of(&pinned, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&private, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&recent, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&stale, false, false, crate::reuse::NEUTRAL),
+        ];
+        assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
     }
 }
 

@@ -38,6 +38,23 @@ impl ServoSlot {
         self.host.get()
     }
 
+    /// True once the Servo host has been initialized.
+    pub fn is_warm(&self) -> bool {
+        self.host.get().is_some()
+    }
+
+    /// Pre-warms the hidden Servo host on idle without stealing focus or delaying startup.
+    /// Returns `true` if a new host was initialized, `false` if already warm or outside an event callback.
+    pub fn prewarm(&self, bounds: Bounds) -> bool {
+        if let Some(host) = self.host.get() {
+            host.prewarm_blank();
+            return false;
+        }
+        let Some(host) = self.ensure(bounds) else { return false };
+        host.prewarm_blank();
+        true
+    }
+
     /// The host, built now if needed. `None` when it must be built outside an event callback.
     pub fn ensure(&self, bounds: Bounds) -> Option<Rc<ServoHost>> {
         if let Some(host) = self.host.get() {
@@ -70,21 +87,57 @@ pub struct EngineFactory {
     pub sites: Rc<RefCell<SitePrefs>>,
     /// Remembered site permissions and the prompts waiting for the user.
     pub permissions: crate::permissions::Shared,
-    /// Shared WebView2 environment from the UI layer (skips re-creating the environment per tab).
-    pub env: Option<ICoreWebView2Environment>,
+    /// Shared WebView2 environment (skips re-creating the environment per tab).
+    pub env: RefCell<Option<ICoreWebView2Environment>>,
     /// Strictly isolated warm view for `ViewRole::Tab` only; Private and Agent tabs never touch it.
     pub warm: RefCell<Option<WarmView>>,
+    /// Deduplicates queued `UserEvent::PrewarmWebView` requests while one is already in flight.
+    pub prewarm_queued: Cell<bool>,
 }
 
 impl EngineFactory {
+    /// Stores the shared WebView2 environment if none has been cached yet.
+    pub fn set_shared_env(&self, env: Option<ICoreWebView2Environment>) {
+        if let Some(env) = env {
+            let mut slot = self.env.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(env);
+            }
+        }
+    }
+
+    pub fn has_shared_env(&self) -> bool {
+        self.env.borrow().is_some()
+    }
+
+    pub fn prewarm_servo(&self) -> bool {
+        self.servo.prewarm(self.bounds.get())
+    }
+
+    pub fn has_servo(&self) -> bool {
+        self.servo.is_warm()
+    }
+
+    /// Queues `UserEvent::PrewarmWebView` on idle unless a warm view is already
+    /// waiting or a prewarm request is already queued.
+    pub fn request_prewarm(&self) {
+        if self.warm.borrow().is_some() || self.prewarm_queued.get() {
+            return;
+        }
+        self.prewarm_queued.set(true);
+        let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+    }
+
     /// Pre-warms one hidden `ViewRole::Tab` WebView2 if none is waiting yet.
     pub fn prewarm(&self) {
+        self.prewarm_queued.set(false);
         if self.warm.borrow().is_some() {
             return;
         }
+        let env = self.env.borrow().clone();
         if let Ok(view) = ChromiumEngine::prewarm(
             &self.window,
-            self.env.as_ref(),
+            env.as_ref(),
             self.bounds.get(),
             self.proxy.clone(),
             self.downloads.clone(),
@@ -94,6 +147,9 @@ impl EngineFactory {
             self.https_only.clone(),
             self.permissions.clone(),
         ) {
+            if self.env.borrow().is_none() {
+                self.set_shared_env(crate::chromium_engine::shared_environment(None));
+            }
             *self.warm.borrow_mut() = Some(view);
         }
     }
@@ -103,6 +159,7 @@ impl EngineFactory {
     }
 
     pub fn clear_warm(&self) {
+        self.prewarm_queued.set(false);
         if let Some(warm) = self.warm.borrow_mut().take() {
             warm.destroy();
         }
@@ -123,14 +180,18 @@ impl EngineFactory {
                 if allows_warm(role) {
                     if let Some(warm) = self.warm.borrow_mut().take() {
                         if let Ok(engine) = ChromiumEngine::claim_warm(warm, url, cookies, self.bounds.get(), self.passwords.get()) {
-                            let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+                            self.request_prewarm();
                             return Ok(Box::new(engine));
                         }
                     }
                 }
+                if self.env.borrow().is_none() {
+                    self.set_shared_env(crate::chromium_engine::shared_environment(None));
+                }
+                let env = self.env.borrow().clone();
                 let engine = ChromiumEngine::new(
                     &self.window,
-                    self.env.as_ref(),
+                    env.as_ref(),
                     url,
                     cookies,
                     self.bounds.get(),
@@ -144,7 +205,7 @@ impl EngineFactory {
                     self.permissions.clone(),
                 )?;
                 if allows_warm(role) {
-                    let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+                    self.request_prewarm();
                 }
                 Ok(Box::new(engine))
             }

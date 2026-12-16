@@ -217,6 +217,8 @@ pub enum UserEvent {
     ExtMessage(String),
     /// Pre-warms a hidden WebView2 for future normal user tabs.
     PrewarmWebView,
+    /// Pre-warms the hidden Servo host on idle after first paint.
+    PrewarmServo,
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -332,6 +334,8 @@ struct Browser {
     feeds: feeds::Hub,
     /// The translation in progress: request, start time, language tag.
     translating: Option<(u64, i64, String)>,
+    /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
+    first_paint_done: bool,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -426,7 +430,7 @@ impl Browser {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -441,6 +445,41 @@ impl Browser {
         browser.sync_native();
         startup_trace::mark("browser ready");
         browser
+    }
+
+    /// Triggers idle engine prewarming once the first frame has painted so startup
+    /// `first paint done` is never delayed by WebView2 or Servo initialization.
+    fn on_first_paint(&mut self) {
+        if self.first_paint_done {
+            return;
+        }
+        self.first_paint_done = true;
+        self.schedule_idle_prewarm();
+    }
+
+    /// Queues asynchronous prewarming for any engine not already initialized by CLI or restored
+    /// tabs, matching the active engine policy without bloating StartPage-only launches.
+    fn schedule_idle_prewarm(&self) {
+        use crate::settings::EnginePolicy;
+        let has_live_web = self.model.tabs.counts().0 > 0;
+        match self.model.settings.engine_policy() {
+            EnginePolicy::Servo => {
+                let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+            }
+            EnginePolicy::Chromium => {
+                if self.model.tabs.needs_prewarm() {
+                    self.model.tabs.request_chromium_prewarm();
+                }
+            }
+            EnginePolicy::Auto => {
+                if has_live_web && self.model.tabs.needs_servo_prewarm() {
+                    let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+                }
+                if has_live_web && self.model.tabs.needs_prewarm() {
+                    self.model.tabs.request_chromium_prewarm();
+                }
+            }
+        }
     }
 
     /// UI layer below the pages, or raised and clipped to the open popups so they show above the page.
@@ -621,7 +660,16 @@ impl Browser {
         use native_ui::NativeAction as A;
         let cmd = match act {
             A::None => return false,
-            A::Redraw | A::FocusOmnibox => {
+            A::Redraw => {
+                self.window.request_redraw();
+                return false;
+            }
+            A::FocusOmnibox => {
+                if self.model.settings.engine_policy() != crate::settings::EnginePolicy::Servo {
+                    self.model.tabs.request_chromium_prewarm();
+                } else if self.model.tabs.needs_servo_prewarm() {
+                    let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+                }
                 self.window.request_redraw();
                 return false;
             }
@@ -969,10 +1017,17 @@ impl Browser {
         let Some(cmd) = UiCommand::parse(body) else { return };
         if matches!(cmd, UiCommand::Ready) {
             self.state_cache.reset();
+            self.on_first_paint();
         }
         if let UiCommand::OmniboxQuery { text, seq } = &cmd {
-            if !text.is_empty() && self.model.tabs.needs_prewarm() {
-                let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+            if !text.is_empty() {
+                if self.model.settings.engine_policy() == crate::settings::EnginePolicy::Servo {
+                    if self.model.tabs.needs_servo_prewarm() {
+                        let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+                    }
+                } else if self.model.tabs.needs_prewarm() {
+                    self.model.tabs.request_chromium_prewarm();
+                }
             }
             if let Some(ui) = &self.ui {
                 let _ = ui.evaluate_script(&self.model.omnibox_script(text, *seq, unix_now()));
@@ -1084,8 +1139,9 @@ fn build_model(
         blocker: blocker.clone(),
         sites: sites.clone(),
         permissions: permissions.clone(),
-        env,
+        env: RefCell::new(env),
         warm: RefCell::new(None),
+        prewarm_queued: Cell::new(false),
     };
     let mut tabs = Tabs::new(factory);
     startup_trace::mark("tabs created");
@@ -1230,6 +1286,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::ExtMessage(message) => b.toast(&message),
             UserEvent::PrewarmWebView => b.model.tabs.prewarm_chromium(),
+            UserEvent::PrewarmServo => {
+                b.model.tabs.prewarm_servo();
+            }
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
             UserEvent::Agent(job) => {
                 let effects = agent::execute(&mut b.model.tabs, &mut b.model.settings, job, unix_now());
@@ -1266,6 +1325,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(native) = &mut b.native {
                     native.paint();
                 }
+                b.on_first_paint();
             }
             WindowEvent::ModifiersChanged(m) => {
                 if let Some(native) = &mut b.native {
