@@ -86,21 +86,30 @@ pub fn curl_args(url: &str, out: &Path) -> Vec<String> {
     args
 }
 
-/// Downloads `source` with the system's own `curl.exe` (Windows 10 and later;
-/// TLS through Schannel, no console window) and keeps it only if it is a valid list.
+/// Downloads the parallel way first (WinHTTP, segmented + resume); if that fails, the
+/// system's own `curl.exe` is the fallback. Returns whether `part` holds the file.
+fn fetch(source: Source, part: &Path) -> bool {
+    if crate::download_accel::download(source.url, part).is_ok() {
+        return true;
+    }
+    let system32 = Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
+    // Fixed working directory: curl must not pick up a certificate bundle from wherever Godri was started.
+    let status = Command::new(system32.join("curl.exe")).current_dir(&system32).args(curl_args(source.url, part)).creation_flags(CREATE_NO_WINDOW).status();
+    matches!(status, Ok(s) if s.success())
+}
+
+/// Downloads `source` (parallel segmented when the server supports ranges and the
+/// file is large enough, simple otherwise) and keeps it only if it is a valid list.
 pub fn download(source: Source) -> Result<(), &'static str> {
     let target = store::path(&format!("filters/{}", source.file)).ok_or("no_data_dir")?;
     let dir = target.parent().ok_or("no_data_dir")?;
     std::fs::create_dir_all(dir).map_err(|_| "no_data_dir")?;
     let part = target.with_extension("txt.part");
-    let system32 = Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
-    // Fixed working directory: curl must not pick up a certificate bundle from wherever Godri was started.
-    let status = Command::new(system32.join("curl.exe")).current_dir(&system32).args(curl_args(source.url, &part)).creation_flags(CREATE_NO_WINDOW).status();
-    let outcome = match status {
-        Ok(s) if s.success() => accept(&part, &target),
-        _ => Err("download_failed"),
-    };
+    let outcome = if fetch(source, &part) { accept(&part, &target) } else { Err("download_failed") };
     let _ = std::fs::remove_file(&part);
+    let mut state = part.as_os_str().to_owned();
+    state.push(".godri-dl.json");
+    let _ = std::fs::remove_file(std::path::PathBuf::from(state));
     outcome
 }
 
