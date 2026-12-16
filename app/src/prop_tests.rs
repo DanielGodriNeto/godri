@@ -509,3 +509,257 @@ fn prop_ai_provider_pick_loopback_requires_all_answers_loopback() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Bug 45fc958: invisible characters written out in the agent eval box.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prop_agent_eval_question_writes_out_invisible_characters() {
+    use crate::agent::guard::eval_question;
+
+    const BAD: &[char] = &[
+        '\u{0001}', '\u{0007}', '\u{001b}', '\u{007f}', '\u{00ad}', '\u{034f}', '\u{061c}', '\u{115f}', '\u{1160}',
+        '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}',
+        '\u{2062}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{2800}', '\u{3164}', '\u{fe0f}', '\u{feff}', '\u{ffa0}',
+        '\u{e0041}',
+    ];
+    const ALNUM: &[char] = &['a', 'k', 'q', 'x', 'z', '0', '3', '7', '9'];
+    let mut rng = Rng::new(SEED ^ 0x109);
+    for case in 0..CASES {
+        let mut js = String::new();
+        let mut hidden = Vec::new();
+        let mut plain = Vec::new();
+        for _ in 0..1 + rng.index(5) {
+            if rng.index(2) == 0 {
+                let c = *rng.pick(BAD);
+                if !c.is_whitespace() {
+                    js.push(c);
+                    hidden.push(c);
+                }
+            } else {
+                let token: String = (0..3).map(|_| *rng.pick(ALNUM)).collect();
+                js.push_str(&token);
+                plain.push(token);
+            }
+        }
+        let out = eval_question("a.example", &js);
+        for c in hidden {
+            assert!(!out.contains(c), "case {case} raw U+{:X} leaked: {js:?}", c as u32);
+            assert!(out.contains(&format!("\\u{{{:x}}}", c as u32)), "case {case} U+{:X} not written out", c as u32);
+        }
+        for token in plain {
+            assert!(out.contains(&token), "case {case} plain token {token} lost");
+        }
+    }
+}
+
+#[test]
+fn prop_agent_clean_title_strips_controls_and_is_idempotent() {
+    use crate::agent::guard::clean_title;
+
+    const BAD: &[char] = &['\u{0000}', '\u{0007}', '\u{001b}', '\u{007f}', '\u{200e}', '\u{202e}', '\u{2066}', '\u{2069}'];
+    let mut rng = Rng::new(SEED ^ 0x10a);
+    for _ in 0..CASES {
+        let mut title = String::new();
+        for _ in 0..rng.index(40) + 1 {
+            match rng.index(4) {
+                0 => title.push(*rng.pick(BAD)),
+                1 => title.push(*rng.pick(&['a', 'Z', '9', ' ', '.'])),
+                2 => title.push(*rng.pick(&['\u{e1}', '\u{1F600}', '\u{202e}'])),
+                _ => title.push_str(&"x".repeat(rng.index(30) + 1)),
+            }
+        }
+        let once = clean_title(&title);
+        assert!(once.chars().count() <= 200, "title too long");
+        assert!(once.chars().all(|c| !c.is_control()), "control leaked in {once:?}");
+        assert!(!once.chars().any(|c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')));
+        assert_eq!(once.trim(), once, "must be trimmed");
+        assert_eq!(clean_title(&once), once, "must be idempotent");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bugs 24d20e7 and 5343d89: clear-on-close history takes session, rules and agent logs.
+// ---------------------------------------------------------------------------
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("godri-prop-clear-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn prop_clear_on_close_erases_exactly_the_planned_files_and_copies() {
+    use crate::clear_on_close::{erase_files_in, Plan};
+
+    const HISTORY: &[&str] = &[
+        "history.json",
+        "feed-items.json",
+        "site-reuse.json",
+        "session.json",
+        "engine-rules.json",
+        "agent.log",
+        "agent.log.1",
+        "obscura-audit.log",
+        "obscura-audit.log.1",
+    ];
+    const PERMISSIONS: &[&str] = &["permissions.json"];
+    const KEPT: &[&str] = &[
+        "feeds.json",
+        "bookmarks.json",
+        "notes.json",
+        "reading.json",
+        "sessions.json",
+        "tilelayouts.json",
+        "webpanels.json",
+        "site_prefs.json",
+        "groups.json",
+        "settings.json",
+    ];
+    const SUFFIXES: &[&str] = &["", ".corrupt", ".tmp"];
+
+    let mut rng = Rng::new(SEED ^ 0x10b);
+    for case in 0..CASES {
+        let plan = Plan { cookies: rng.bool(), cache: rng.bool(), history: rng.bool(), site_data: rng.bool(), permissions: rng.bool() };
+        let dir = TempDir::new(&case.to_string());
+        let mut written: Vec<(String, bool)> = Vec::new();
+        for base in HISTORY.iter().chain(PERMISSIONS).chain(KEPT) {
+            for suffix in SUFFIXES {
+                if rng.index(4) == 0 {
+                    continue;
+                }
+                let name = format!("{base}{suffix}");
+                std::fs::write(dir.path().join(&name), b"https://secret.example/").unwrap();
+                let gone = (plan.history && HISTORY.contains(base)) || (plan.permissions && PERMISSIONS.contains(base));
+                written.push((name, gone));
+            }
+        }
+        let ok = erase_files_in(dir.path(), &plan);
+        assert!(ok, "case {case} plan={plan:?} should erase every planned file");
+        for (name, gone) in &written {
+            let exists = dir.path().join(name).exists();
+            assert_eq!(!exists, *gone, "case {case} plan={plan:?} file={name}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bug 0464ef4: IPC accepts messages from the embedded UI origin only.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prop_ipc_ui_origin_gate_accepts_only_tandem_localhost_http() {
+    use crate::protocol::ui_origin_ok;
+    use wry::http::Uri;
+
+    const SCHEMES: &[&str] = &["http", "https", "ftp", "ws", "tandem"];
+    const GOOD_HOSTS: &[&str] = &["tandem.localhost", "TANDEM.LOCALHOST", "Tandem.LocalHost"];
+    const BAD_HOSTS: &[&str] = &[
+        "tandem.localhost.evil.com",
+        "evil.tandem.localhost",
+        "tandem.localhost.",
+        "tandem.localhostx",
+        "xtandem.localhost",
+        "evil.com",
+        "localhost",
+    ];
+    const PATHS: &[&str] = &["", "/", "/index.html", "/css/app.css?x=1"];
+    let mut rng = Rng::new(SEED ^ 0x10c);
+    for case in 0..CASES {
+        let scheme = *rng.pick(SCHEMES);
+        let host = if rng.bool() {
+            (*rng.pick(GOOD_HOSTS)).to_string()
+        } else {
+            match rng.index(4) {
+                0 => format!("host{}.example.com", rng.below(10_000)),
+                1 => format!("tandem.localhost{}", rng.index(9) + 1),
+                _ => (*rng.pick(BAD_HOSTS)).to_string(),
+            }
+        };
+        let userinfo = if rng.index(6) == 0 {
+            if rng.bool() { "user@" } else { "user:pass@" }
+        } else {
+            ""
+        };
+        let port = match rng.index(4) {
+            0 => Some(80u16),
+            1 => Some(443),
+            2 => Some(8080),
+            3 => Some((rng.below(60_000) + 1) as u16),
+            _ => None,
+        };
+        let path = *rng.pick(PATHS);
+        let port_text = port.map(|p| format!(":{p}")).unwrap_or_default();
+        let text = format!("{scheme}://{userinfo}{host}{port_text}{path}");
+        let uri: Uri = text.parse().unwrap_or_else(|_| panic!("case {case} invalid URI {text}"));
+        let expected = scheme == "http"
+            && userinfo.is_empty()
+            && host.eq_ignore_ascii_case("tandem.localhost")
+            && matches!(port, None | Some(80));
+        assert_eq!(ui_origin_ok(&uri), expected, "case {case} uri={text}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bug c16fb15: scrub keeps only the three provider fields and drops keys.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prop_ai_provider_scrub_keeps_only_allowlisted_fields() {
+    use crate::ai_provider::scrub;
+    use serde_json::{json, Map, Value};
+
+    const ALLOWED: &[&str] = &["kind", "baseUrl", "model"];
+    const EXTRA: &[&str] = &["apiKey", "Authorization", "token", "secret", "nested"];
+    let mut rng = Rng::new(SEED ^ 0x10d);
+    for case in 0..CASES {
+        let mut settings = Map::new();
+        settings.insert("theme".to_string(), json!("dark"));
+        let mode = rng.index(4);
+        if mode == 0 {
+            // no aiProvider block at all
+        } else if mode == 1 {
+            settings.insert("aiProvider".to_string(), json!(format!("sk-secret-{case}")));
+        } else {
+            let mut block = Map::new();
+            for field in ALLOWED.iter().chain(EXTRA) {
+                if rng.index(3) != 0 {
+                    block.insert((*field).to_string(), json!(format!("{field}-value-{case}")));
+                }
+            }
+            settings.insert("aiProvider".to_string(), Value::Object(block));
+        }
+        let mut value = Value::Object(settings.clone());
+        scrub(&mut value);
+        assert_eq!(value.get("theme"), Some(&json!("dark")), "unrelated setting must survive");
+        if !settings.contains_key("aiProvider") {
+            assert!(value.get("aiProvider").is_none());
+        } else if !settings.get("aiProvider").is_some_and(Value::is_object) {
+            assert!(value.get("aiProvider").is_none(), "non-object aiProvider removed");
+        } else {
+            let before = settings.get("aiProvider").unwrap().as_object().unwrap();
+            let after = value["aiProvider"].as_object().unwrap();
+            let keys: BTreeSet<&str> = after.keys().map(String::as_str).collect();
+            assert!(keys.iter().all(|k| ALLOWED.contains(k)), "case {case} keys={keys:?}");
+            for field in ALLOWED {
+                assert_eq!(after.get(*field), before.get(*field), "case {case} field {field}");
+            }
+            assert!(!value.to_string().contains("sk-secret"), "case {case}");
+        }
+    }
+}
