@@ -61,18 +61,26 @@ fn list(items: &[&str]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
 }
 
+/// JS function `(element) => fields`, reading type/name/id/autocomplete/placeholder
+/// from a fresh same-origin iframe's prototypes, so tampering with the page's
+/// Element/HTMLInputElement prototypes cannot hide or fake a field.
+fn native_fields_fn() -> &'static str {
+    r#"function(e){var c=null;try{c=document.createElement('iframe');c.style.display='none';(document.body||document.documentElement).appendChild(c);var R=c.contentWindow||window,ep=R.Element.prototype,ip=R.HTMLInputElement.prototype,tp=R.HTMLTextAreaElement.prototype,gd=Object.getOwnPropertyDescriptor(ep,'getAttribute'),G=gd&&gd.value?gd.value:null,pg=function(P,k){try{var d=Object.getOwnPropertyDescriptor(P,k);if(d&&d.get)return String(d.get.call(e)||'');}catch(x){}return null;},at=function(n){if(!G)return '';try{return String(G.call(e,n)||'');}catch(x){return '';}},pk=function(k,fb){var v=pg(ip,k);if(v===null)v=pg(tp,k);if(v===null)v=pg(ep,k);return v===null?fb():v;};return {tag:(pg(ep,'tagName')||'').toLowerCase(),type:pk('type',function(){return at('type');}),autocomplete:pk('autocomplete',function(){return at('autocomplete');}),name:pk('name',function(){return at('name');}),id:pk('id',function(){return at('id');}),placeholder:pk('placeholder',function(){return at('placeholder');}),ariaLabel:pk('ariaLabel',function(){return at('aria-label');})};}catch(x){return {tag:'',type:'',autocomplete:'',name:'',id:'',placeholder:'',ariaLabel:''};}finally{try{if(c&&c.parentNode)c.parentNode.removeChild(c);}catch(x){}}}"#
+}
+
 /// JS function `(element) => 'password' | 'card' | ''`, built from the same
 /// hint lists `rules::sensitive_kind` uses.
 fn sensitive_fn() -> String {
-    r#"function(e){try{var f=function(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'')};
-if(String(e.type||'').toLowerCase()==='password')return 'password';
-var t=String(e.getAttribute('autocomplete')||'').toLowerCase().split(/\s+/),i,j;
+    r#"function(e){try{var R=__FIELD__,r=R(e),f=function(s){return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'')};
+if(String(r.type||'').toLowerCase()==='password')return 'password';
+var t=String(r.autocomplete||'').toLowerCase().split(/\s+/),i,j;
 for(i=0;i<t.length;i++){if(__PWAC__.indexOf(t[i])>=0)return 'password';if(t[i].indexOf('cc-')===0)return 'card';}
-var v=[e.getAttribute('name'),e.id,e.getAttribute('aria-label'),e.getAttribute('placeholder')].map(f);
+var v=[r.name,r.id,r.ariaLabel,r.placeholder].map(f);
 var pw=__PW__,cc=__CC__;
 for(i=0;i<v.length;i++)for(j=0;j<pw.length;j++)if(v[i].indexOf(pw[j])>=0)return 'password';
 for(i=0;i<v.length;i++)for(j=0;j<cc.length;j++)if(v[i].indexOf(cc[j])>=0)return 'card';
 return '';}catch(x){return '';}}"#
+        .replace("__FIELD__", native_fields_fn())
         .replace("__PWAC__", &list(rules::PASSWORD_AUTOCOMPLETE))
         .replace("__PW__", &list(rules::PASSWORD_HINTS))
         .replace("__CC__", &list(rules::CARD_HINTS))
@@ -109,15 +117,16 @@ finally{G.forEach(function(g){Object.defineProperty(g[0],g[1],g[2]);});}})(__ARG
 /// Marks the element `type` will write to and reports what it is.
 pub fn type_find(selector: &str, nonce: u64) -> String {
     format!(
-        "(function(s,n){{try{{var e=document.querySelector(s);if(!e)return {{found:false}};\
-         var tag=e.tagName.toLowerCase();\
+        "(function(s,n,F){{try{{var e=document.querySelector(s);if(!e)return {{found:false}};\
+         var r=F(e),tag=r.tag;\
          var ed=(tag==='input'||tag==='textarea')?!e.readOnly&&!e.disabled:!!e.isContentEditable;\
          e.setAttribute('data-godri-t',n);\
-         return {{found:true,tag:tag,type:String(e.type||e.getAttribute('type')||''),\
-         autocomplete:e.getAttribute('autocomplete')||'',name:e.getAttribute('name')||'',\
-         id:e.id||'',editable:ed}};}}catch(x){{return {{found:false,error:'bad_selector'}};}}}})({},{})",
+         return {{found:true,tag:tag,type:String(r.type||''),\
+         autocomplete:r.autocomplete||'',name:r.name||'',\
+         id:r.id||'',editable:ed}};}}catch(x){{return {{found:false,error:'bad_selector'}};}}}})({},{},{})",
         lit(selector),
-        lit(&nonce.to_string())
+        lit(&nonce.to_string()),
+        native_fields_fn()
     )
 }
 
@@ -363,6 +372,45 @@ mod tests {
         assert!(js.contains("refused_password_field") && js.contains("refused_card_field"));
         assert!(js.contains("current-password") && js.contains("cartao"));
         assert!(!js.contains("__"), "unfilled placeholder");
+    }
+
+    #[test]
+    fn sensitive_field_detection_uses_native_descriptors_from_a_fresh_realm() {
+        let scripts = [eval("1", "a.com", false), type_apply(3, "x"), detect()];
+        for js in &scripts {
+            for needle in [
+                "document.createElement('iframe')",
+                "c.contentWindow||window",
+                "Object.getOwnPropertyDescriptor(ep,'getAttribute')",
+                "Object.getOwnPropertyDescriptor(P,k)",
+                "d.get.call(e)",
+                "G.call(e,n)",
+            ] {
+                assert!(js.contains(needle), "{needle}");
+            }
+            for needle in ["e.getAttribute(", "e.type", "e.id", "e.autocomplete"] {
+                assert!(!js.contains(needle), "reads tamperable property {needle}");
+            }
+            assert!(!js.contains("__"), "unfilled placeholder");
+        }
+    }
+
+    #[test]
+    fn type_find_reports_fields_through_the_native_readers() {
+        let js = type_find("#q", 9);
+        for needle in [
+            "Object.getOwnPropertyDescriptor(ep,'getAttribute')",
+            "Object.getOwnPropertyDescriptor(P,k)",
+            "d.get.call(e)",
+            "c.contentWindow||window",
+        ] {
+            assert!(js.contains(needle), "{needle}");
+        }
+        for needle in ["e.getAttribute(", "e.type", "e.id", "e.tagName"] {
+            assert!(!js.contains(needle), "reads tamperable property {needle}");
+        }
+        assert!(!js.contains("__"), "unfilled placeholder");
+        assert!(js.contains(native_fields_fn()) && js.ends_with(")"), "{js}");
     }
 
     #[test]
