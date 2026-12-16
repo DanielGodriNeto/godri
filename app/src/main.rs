@@ -97,6 +97,9 @@ mod webview2_ext;
 mod winhttp;
 mod zip_check;
 
+#[cfg(test)]
+mod prop_tests;
+
 use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::rc::Rc;
