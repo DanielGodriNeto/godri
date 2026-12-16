@@ -147,7 +147,7 @@ fn layout(rect: Rect, _state: &ChromeState) -> Layout {
     let btn_h = 30.0;
     let row_x = weather.x + 14.0;
     let row_w = (weather.w - 28.0).max(0.0);
-    let row_y = weather.y + weather.h - 44.0;
+    let row_y = weather.y + weather.h - 58.0;
     let input_w = (row_w - btn_w - 8.0).max(0.0);
     let weather_input = Rect::new(row_x, row_y, input_w, btn_h);
     let weather_button = Rect::new(row_x + row_w - btn_w, row_y, btn_w, btn_h);
@@ -174,15 +174,27 @@ fn draw_card(c: &Canvas<'_>, r: Rect, theme: &Theme) {
     c.round_rect(r, 10.0, theme.bg2, Some(theme.line));
 }
 
-fn draw_header(c: &Canvas<'_>, card: Rect, icon: Option<Icon>, title: &str, theme: &Theme) {
+fn draw_header(
+    c: &Canvas<'_>,
+    card: Rect,
+    icon: Option<Icon>,
+    title: &str,
+    chevron: bool,
+    theme: &Theme,
+) {
     let mut x = card.x + 14.0;
     if let Some(ic) = icon {
         let ir = Rect::new(x, card.y + 13.0, 16.0, 16.0);
         icons::draw(c, ic, ir, theme.text3);
         x += 22.0;
     }
-    let tr = Rect::new(x, card.y + 10.0, (card.x + card.w - x - 12.0).max(0.0), 20.0);
+    let right_pad = if chevron { 30.0 } else { 12.0 };
+    let tr = Rect::new(x, card.y + 10.0, (card.x + card.w - x - right_pad).max(0.0), 20.0);
     c.text(c.fonts.small, title, tr, theme.text3, Align::Left);
+    if chevron {
+        let cr = Rect::new(card.right() - 26.0, card.y + 13.0, 14.0, 14.0);
+        icons::draw(c, Icon::ChevronRight, cr, theme.text3);
+    }
 }
 
 fn draw_list_card(
@@ -195,7 +207,7 @@ fn draw_list_card(
     theme: &Theme,
 ) {
     draw_card(c, card, theme);
-    draw_header(c, card, Some(icon), title, theme);
+    draw_header(c, card, Some(icon), title, true, theme);
     let list_w = (card.w - 28.0).max(0.0);
     if items.is_empty() {
         let r = Rect::new(card.x + 14.0, card.y + 40.0, list_w, 20.0);
@@ -231,10 +243,12 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let search_fill = if search_hover { theme.bg3 } else { theme.bg2 };
     let search_stroke = if search_hover { theme.accent } else { theme.line };
     c.round_rect(l.search, 14.0, search_fill, Some(search_stroke));
+    let search_icon = Rect::new(l.search.x + 14.0, l.search.y + (l.search.h - 18.0) / 2.0, 18.0, 18.0);
+    icons::draw(c, Icon::Search, search_icon, theme.text3);
     let search_inner = Rect::new(
-        l.search.x + 20.0,
+        l.search.x + 38.0,
         l.search.y,
-        (l.search.w - 40.0).max(0.0),
+        (l.search.w - 52.0).max(0.0),
         l.search.h,
     );
     c.text(c.fonts.ui, SEARCH_PLACEHOLDER, search_inner, theme.text3, Align::Left);
@@ -280,7 +294,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     // Clock card.
     let clock_card = l.cards[2];
     draw_card(c, clock_card, theme);
-    draw_header(c, clock_card, Some(Icon::History), "Relógio", theme);
+    draw_header(c, clock_card, Some(Icon::History), "Relógio", false, theme);
     let hm = if state.snap.clock_hm.trim().is_empty() {
         CLOCK_DEFAULT
     } else {
@@ -306,7 +320,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     // Weather card.
     let weather_card = l.cards[3];
     draw_card(c, weather_card, theme);
-    draw_header(c, weather_card, None, "Clima", theme);
+    draw_header(c, weather_card, Some(Icon::Cloud), "Clima", false, theme);
     let sub = Rect::new(
         weather_card.x + 14.0,
         weather_card.y + 36.0,

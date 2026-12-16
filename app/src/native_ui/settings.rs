@@ -13,8 +13,8 @@ const GAP: f64 = 4.0;
 const TOGGLE_W: f64 = 30.0;
 const TOGGLE_H: f64 = 16.0;
 const CHOICE_W: f64 = 96.0;
-const SWATCH: f64 = 14.0;
-const SWATCH_GAP: f64 = 4.0;
+const SWATCH: f64 = 11.5;
+const SWATCH_GAP: f64 = 3.5;
 
 pub const ACCENTS: &[&str] = &[
     "#e8743b", "#d9a441", "#8fb36a", "#4fa3a5", "#6f9fd8", "#c9788a", "#c27a5a", "#4d7cfe",

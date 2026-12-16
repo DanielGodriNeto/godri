@@ -17,6 +17,8 @@ const TAB_MAX: f64 = 180.0;
 const STACK_COMPACT: f64 = 44.0;
 const GROUP_DOT_W: f64 = 24.0;
 const PLUS_W: f64 = 28.0;
+const TAB_LIST_W: f64 = 24.0;
+const TAB_LIST_PAD: f64 = 8.0;
 const WIN_W: f64 = 46.0;
 const GAP: f64 = 4.0;
 const CLOSE_W: f64 = 18.0;
@@ -44,6 +46,7 @@ struct Layout {
     stack_lines: Vec<StackLine>,
     group_note: Option<(Rect, String)>,
     new_tab: Rect,
+    tab_list: Rect,
     drag: Rect,
     win_min: Rect,
     win_max: Rect,
@@ -74,6 +77,12 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     let win_min = Rect::new(win_x, rect.y, WIN_W, rect.h);
     let win_max = Rect::new(win_x + WIN_W, rect.y, WIN_W, rect.h);
     let win_close = Rect::new(win_x + WIN_W * 2.0, rect.y, WIN_W, rect.h);
+    let tab_list = Rect::new(
+        win_min.x - TAB_LIST_PAD - TAB_LIST_W,
+        rect.y + (rect.h - TAB_LIST_W) * 0.5,
+        TAB_LIST_W,
+        TAB_LIST_W,
+    );
 
     let mut x = rect.x + PAD_L;
     let logo = Rect::new(x, cy, LOGO_W, h);
@@ -88,7 +97,7 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
         tabs.iter().enumerate().filter(|(_, t)| !t.pinned).map(|(i, _)| i).collect();
 
     let pin_y = rect.y + (rect.h - PIN_SIZE) / 2.0;
-    let pin_limit = win_min.x - GAP;
+    let pin_limit = tab_list.x - GAP;
     let mut pinned = Vec::new();
     for &idx in &pinned_indices {
         if x + PIN_SIZE > pin_limit {
@@ -134,7 +143,7 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
         .find(|t| t.group_suggested)
         .map(|t| t.group.clone().unwrap_or_default());
     let dot_space = if suggestion.is_some() { GROUP_DOT_W + GAP } else { 0.0 };
-    let tabs_end_x = (win_min.x - GAP - PLUS_W - dot_space).max(normal_start_x);
+    let tabs_end_x = (tab_list.x - GAP * 2.0 - PLUS_W - dot_space).max(normal_start_x);
 
     // Measure normal tabs: compact fixed width inside multi-tab stacks for inactive tabs,
     // flexible 72..180 for active stack tabs and single tabs.
@@ -225,7 +234,7 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
 
     let new_tab = Rect::new(cursor, cy, PLUS_W, h);
     cursor = new_tab.right();
-    let drag = Rect::new(cursor, rect.y, (win_min.x - cursor).max(0.0), rect.h);
+    let drag = Rect::new(cursor, rect.y, (tab_list.x - GAP - cursor).max(0.0), rect.h);
 
     Layout {
         logo,
@@ -235,11 +244,35 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
         stack_lines,
         group_note,
         new_tab,
+        tab_list,
         drag,
         win_min,
         win_max,
         win_close,
     }
+}
+
+fn draw_godri_emblem(c: &Canvas<'_>, box_rect: Rect, side: f64, theme: &Theme) {
+    let x = box_rect.x + (box_rect.w - side) * 0.5;
+    let y = box_rect.y + (box_rect.h - side) * 0.5;
+    let outer = Rect::new(x, y, side, side);
+    let r = (side * 0.24).max(2.5);
+    c.round_rect(outer, r, theme.bg2, Some(theme.line_strong));
+
+    let pad = side * 0.14;
+    let gap = (side * 0.08).max(1.0);
+    let q = ((side - pad * 2.0 - gap) * 0.5).max(2.0);
+    let qr = (q * 0.35).max(1.0);
+    let qx = x + pad;
+    let qy = y + pad;
+    c.round_rect(Rect::new(qx, qy, q, q), qr, theme::rgb(0xe8, 0x5d, 0x75), None);
+    c.round_rect(Rect::new(qx + q + gap, qy, q, q), qr, theme::rgb(0xf5, 0xb8, 0x41), None);
+    c.round_rect(Rect::new(qx, qy + q + gap, q, q), qr, theme::rgb(0x3e, 0xcf, 0x8e), None);
+    c.round_rect(Rect::new(qx + q + gap, qy + q + gap, q, q), qr, theme::rgb(0x4d, 0x7c, 0xfe), None);
+
+    let cx = x + side * 0.5;
+    let cy = y + side * 0.5;
+    c.circle(cx, cy, (side * 0.2).max(2.0), Some(theme.bg0), Some((theme.text, 1.0)));
 }
 
 fn tab_glyph(tab: &ChromeTab) -> String {
@@ -268,16 +301,18 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     if state.hovered == HitTarget::LogoMenu {
         c.round_rect(l.logo, 6.0, theme.bg3, None);
     }
-    c.text(c.fonts.bold, "G", l.logo, theme.accent, Align::Center);
+    draw_godri_emblem(c, l.logo, 18.0, theme);
 
     // Workspace button.
     if state.hovered == HitTarget::WorkspaceBtn {
         c.round_rect(l.workspace, 6.0, theme.bg3, None);
     }
     let ws = if state.snap.workspace.is_empty() { "Geral" } else { state.snap.workspace.as_str() };
-    let ws_text = Rect::new(l.workspace.x + 8.0, l.workspace.y, l.workspace.w - 24.0, l.workspace.h);
+    let ws_icon = Rect::new(l.workspace.x + 6.0, l.workspace.y + (l.workspace.h - 14.0) * 0.5, 14.0, 14.0);
+    super::icons::draw(c, super::icons::Icon::Layers, ws_icon, theme.text2);
+    let ws_text = Rect::new(l.workspace.x + 22.0, l.workspace.y, (l.workspace.w - 38.0).max(0.0), l.workspace.h);
     c.text(c.fonts.small, ws, ws_text, theme.text2, Align::Left);
-    let ws_arrow = Rect::new(l.workspace.right() - 18.0, l.workspace.y + (l.workspace.h - 16.0) * 0.5, 16.0, 16.0);
+    let ws_arrow = Rect::new(l.workspace.right() - 16.0, l.workspace.y + (l.workspace.h - 14.0) * 0.5, 14.0, 14.0);
     super::icons::draw(c, super::icons::Icon::ChevronDown, ws_arrow, theme.text3);
 
     // Stack color lines.
@@ -341,6 +376,10 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
             let color = if tab.muted { theme.text3 } else { theme.accent };
             c.text(c.fonts.small, "♪", snd, color, Align::Left);
             left += 14.0;
+        } else if tab.url.starts_with("godri://start") {
+            let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
+            draw_godri_emblem(c, fav, 14.0, theme);
+            left += 19.0;
         }
 
         let show_close = close_visible(state, tab, slot);
@@ -374,6 +413,12 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         c.round_rect(l.new_tab, 6.0, theme.bg3, None);
     }
     super::icons::draw(c, super::icons::Icon::Plus, l.new_tab, theme.text2);
+
+    // Subtle circular open-tabs dropdown ('v') before window controls.
+    let tl_fill = if state.hovered == HitTarget::TabListBtn { theme.bg3 } else { theme.bg1 };
+    c.round_rect(l.tab_list, l.tab_list.w * 0.5, tl_fill, Some(theme.line));
+    let tl_icon = Rect::new(l.tab_list.x + 4.0, l.tab_list.y + 4.0, (l.tab_list.w - 8.0).max(8.0), (l.tab_list.h - 8.0).max(8.0));
+    super::icons::draw(c, super::icons::Icon::ChevronDown, tl_icon, theme.text2);
 
     // Window controls.
     let controls = [
@@ -440,6 +485,9 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
     }
     if l.new_tab.contains(x, y) {
         return HitTarget::NewTab;
+    }
+    if l.tab_list.contains(x, y) {
+        return HitTarget::TabListBtn;
     }
     HitTarget::DragStrip
 }
