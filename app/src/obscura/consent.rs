@@ -167,4 +167,34 @@ mod tests {
         assert!(!serde_json::from_str::<StealthState>(r#"{"enabled":true}"#).unwrap().effective());
         assert!(serde_json::from_str::<StealthState>("garbage").is_err());
     }
+
+    #[test]
+    fn prop_stealth_state_requires_current_notice_version() {
+        crate::proptest::check("obscura_consent_invariants", 0x119_0013, 300, |rng| {
+            let mut state = StealthState::default();
+            for _ in 0..8 {
+                let on = rng.gen_bool();
+                let ver = match rng.gen_range(4) {
+                    0 => None,
+                    1 => Some(0),
+                    2 => Some(NOTICE_VERSION),
+                    _ => Some(NOTICE_VERSION + 1 + rng.next_u32() % 10),
+                };
+                let prev_accepted = !state.needs_notice();
+                let res = state.set(on, ver, rng.next_u32() as i64);
+                if on && !prev_accepted && ver != Some(NOTICE_VERSION) {
+                    if res != Err(ConsentError::NeedsNotice) || state.effective() {
+                        return Err("stealth turned on without current notice acceptance".into());
+                    }
+                }
+            }
+            let forged_ver = NOTICE_VERSION.wrapping_add(1 + (rng.next_u32() % 100));
+            let forged = serde_json::json!({"noticeVersion": forged_ver, "enabled": true}).to_string();
+            let parsed: StealthState = serde_json::from_str(&forged).unwrap();
+            if parsed.effective() {
+                return Err("forged noticeVersion became effective".into());
+            }
+            Ok(())
+        });
+    }
 }

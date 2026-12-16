@@ -25,6 +25,8 @@ use crate::tab_policy::{self, Remaining};
 use crate::tab_meta::{group_color, initial_title, is_internal};
 
 mod agent;
+#[cfg(test)]
+mod invariants;
 mod private;
 
 pub use agent::{AgentInfo, AgentTab};
@@ -1239,7 +1241,7 @@ impl Tabs {
 
     fn unload(&mut self, index: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
-        if tab.engine.is_none() || !tab.persists() {
+        if !may_unload(tab) {
             return false;
         }
         tab.engine = None;
@@ -1524,6 +1526,10 @@ impl Tabs {
             tab.group_locked = saved.group_locked;
         }
     }
+}
+
+fn may_unload(tab: &Tab) -> bool {
+    tab.engine.is_some() && tab.persists() && tab.agent.is_none()
 }
 
 /// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to

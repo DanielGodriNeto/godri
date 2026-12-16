@@ -101,8 +101,11 @@ pub fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
 /// True for names that point inside the user's machine or network.
 fn is_local_name(name: &str) -> bool {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
+    if name.parse::<std::net::IpAddr>().is_ok_and(is_blocked_ip) {
+        return true;
+    }
     const SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain", ".intranet"];
-    !name.contains('.') || name == "localhost" || SUFFIXES.iter().any(|s| name.ends_with(s))
+    name.is_empty() || !name.contains('.') || name == "localhost" || SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
 /// True when `url` is a web address the agent may not open: IP literals in
@@ -123,12 +126,20 @@ pub fn is_blocked_url(url: &str) -> bool {
 
 /// Called by the browser engine on every navigation of an agent tab, redirects
 /// included (WebView2 NavigationStarting): private, loopback and link-local
-/// places are cancelled whatever the page or a server asks for. It only sees
-/// the URL, so a public name that resolves inside the network is left to the
-/// DNS check before `open`/`goto`; rebinding between that check and the
+/// places, as well as dangerous or internal schemes (`file:`, `javascript:`,
+/// `data:`, `godri:`, etc.), are cancelled whatever the page or a server asks
+/// for. Only public `http(s)`, `about:blank` and `chrome-error:` pass. It only
+/// sees the URL, so a public name that resolves inside the network is left to
+/// the DNS check before `open`/`goto`; rebinding between that check and the
 /// connection, and subresource or `fetch` requests, are not covered.
 pub fn allows_navigation(url: &str) -> bool {
-    !is_blocked_url(url)
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    match parsed.scheme() {
+        "http" | "https" => !is_blocked_url(url),
+        "about" => parsed.as_str() == "about:blank",
+        "chrome-error" => true,
+        _ => false,
+    }
 }
 
 // ---- sensitive fields ----
@@ -390,11 +401,24 @@ mod tests {
 
     #[test]
     fn agent_tabs_may_not_navigate_into_the_local_network() {
-        for url in ["http://127.0.0.1/", "http://192.168.0.1/admin", "https://localhost:8080/", "http://[::1]/", "http://169.254.169.254/"] {
+        for url in [
+            "http://127.0.0.1/", "http://127.0.0.1./", "http://192.168.0.1/admin", "http://192.168.0.1./",
+            "https://localhost:8080/", "http://[::1]/", "http://169.254.169.254/",
+            "file:///C:/Windows/win.ini", "javascript:alert(1)", "data:text/html,hi",
+            "blob:https://example.com/1", "godri://settings", "tandem://settings",
+            "edge://settings", "chrome://settings", "ftp://example.com/", "about:srcdoc", "not a url",
+        ] {
             assert!(!allows_navigation(url), "{url}");
         }
         for url in ["https://example.com/", "about:blank", "chrome-error://chromewebdata/"] {
             assert!(allows_navigation(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn trailing_dot_ip_literals_are_blocked() {
+        for url in ["http://127.0.0.1./", "http://10.0.0.1./", "http://192.168.1.1./", "http://169.254.169.254./"] {
+            assert!(is_blocked_url(url), "{url}");
         }
     }
 }

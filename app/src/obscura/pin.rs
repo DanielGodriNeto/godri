@@ -241,4 +241,33 @@ mod tests {
         }
         assert_eq!(resolve_binary(None, None).unwrap_err(), PinError::NoBinary);
     }
+
+    #[test]
+    fn prop_pin_and_resolve_binary_reject_hostile_names_and_paths() {
+        crate::proptest::check("obscura_pin_paths", 0x119_0012, 300, |rng| {
+            let s = rng.gen_adversarial_str(64);
+            let bad_name = format!("..\\{s}");
+            let text = serde_json::json!({
+                "version": "1",
+                "archive": "a.zip",
+                "archiveSha256": ABC,
+                "files": { bad_name: ABC }
+            })
+            .to_string();
+            if !matches!(Pin::parse(&text), Err(PinError::Malformed)) {
+                return Err("Pin::parse accepted traversal filename".into());
+            }
+            for candidate in [
+                format!("\\\\server\\share\\{EXE_NAME}"),
+                format!("\\\\?\\C:\\{s}\\{EXE_NAME}"),
+                format!("C:\\a\\..\\b\\{EXE_NAME}"),
+                format!("C:\\tools\\{s}.bat"),
+            ] {
+                if resolve_binary(Some(&candidate), None) != Err(PinError::NoBinary) {
+                    return Err(format!("resolve_binary accepted hostile path {candidate:?}"));
+                }
+            }
+            Ok(())
+        });
+    }
 }

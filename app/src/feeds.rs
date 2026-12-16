@@ -123,6 +123,9 @@ pub fn check_url(raw: &str) -> Result<Target, &'static str> {
 /// A DNS name that is not a local one (`localhost`, `.local`, `.lan`, ...). A name with no dot is local.
 fn is_public_name(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
     const LOCAL: &[&str] = &["localhost", "local", "lan", "home", "home.arpa", "internal", "intranet", "corp", "private", "localdomain", "test", "invalid"];
     host.contains('.') && !LOCAL.iter().any(|tld| host == *tld || host.ends_with(&format!(".{tld}")))
 }
@@ -491,7 +494,7 @@ mod tests {
         assert!(check_url("https://blog.example.org/feed.xml?x=1#top").is_ok_and(|t| t.url == "https://blog.example.org/feed.xml?x=1" && t.path_and_query == "/feed.xml?x=1"));
         for bad in [
             "http://blog.example.org/feed", "ftp://a.org/", "file:///C:/x", "javascript:alert(1)", "https://user:pw@a.org/f", "https://a.org:8443/f", "https://127.0.0.1/f",
-            "https://[::1]/f", "https://192.168.0.10/f", "https://localhost/f", "https://printer.local/f", "https://nas/f", "https://x.internal/f", "", "   ",
+            "https://127.0.0.1./f", "https://192.168.1.1./f", "https://[::1]/f", "https://192.168.0.10/f", "https://localhost/f", "https://printer.local/f", "https://nas/f", "https://x.internal/f", "", "   ",
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }

@@ -172,4 +172,26 @@ mod tests {
         assert!(response.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/css"));
         assert_eq!(response.body().as_ref(), b"a{}");
     }
+
+    #[test]
+    fn prop_lookup_only_returns_exact_embedded_files() {
+        crate::proptest::check("protocol_lookup_no_traversal", 0x119_0016, 400, |rng| {
+            let fuzz = rng.gen_adversarial_str(64);
+            let trav = format!("/../{fuzz}");
+            if lookup(FILES, &trav).is_some() || lookup(FILES, &format!("/css\\..\\{fuzz}")).is_some() {
+                return Err(format!("traversal succeeded for {trav:?}"));
+            }
+            if let Some(bytes) = lookup(FILES, &fuzz) {
+                let matched = FILES.iter().any(|(name, data)| {
+                    let trimmed = fuzz.strip_prefix('/').unwrap_or(&fuzz);
+                    let expected = if trimmed.is_empty() { "index.html" } else { trimmed };
+                    *name == expected && *data == bytes
+                });
+                if !matched {
+                    return Err(format!("lookup returned unexpected file for {fuzz:?}"));
+                }
+            }
+            Ok(())
+        });
+    }
 }
