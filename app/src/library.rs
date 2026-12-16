@@ -206,8 +206,8 @@ impl Library {
     }
 
     /// The address of history entry `id`, if it exists.
-    pub fn history_url(&self, id: u64) -> Option<String> {
-        self.history.iter().find(|h| h.id == id).map(|h| h.url.clone())
+    pub fn history_url(&self, id: u64) -> Option<&str> {
+        self.history.iter().find(|h| h.id == id).map(|h| h.url.as_str())
     }
 
     /// Forgets every visit of `url` (the address bar's ×).
@@ -243,7 +243,7 @@ impl Library {
 
 /// Points one visit adds to its address at `now` (Unix seconds).
 pub(crate) fn visit_points(h: &HistoryEntry, now: i64) -> u32 {
-    visit_weight(now - h.time) + h.typed_count.saturating_mul(TYPED_BONUS)
+    visit_weight(now.saturating_sub(h.time)) + h.typed_count.saturating_mul(TYPED_BONUS)
 }
 
 fn remove_by<T>(items: &mut Vec<T>, matches: impl Fn(&T) -> bool) -> bool {
@@ -350,6 +350,22 @@ mod tests {
         let weights: Vec<u32> = [0, 4, 5, 14, 15, 31, 32, 90, 91, 400].iter().map(|d| visit_weight(d * DAY)).collect();
         assert_eq!(weights, [100, 100, 70, 70, 50, 50, 30, 30, 10, 10]);
         assert_eq!(visit_weight(-5), 100);
+    }
+
+    #[test]
+    fn visit_points_tolerates_clock_behind_entry() {
+        let h = HistoryEntry {
+            id: 1,
+            url: "https://a.com/".into(),
+            title: "A".into(),
+            time: NOW + DAY,
+            typed_count: 1,
+        };
+        // Entry is in the future relative to `now`: age saturates at 0, full weight.
+        assert_eq!(visit_points(&h, NOW), 100 + TYPED_BONUS);
+        // Extreme values used to overflow the raw `now - h.time` subtraction.
+        let extreme = HistoryEntry { time: i64::MAX, ..h };
+        assert_eq!(visit_points(&extreme, i64::MIN), 100 + TYPED_BONUS);
     }
 
     #[test]
