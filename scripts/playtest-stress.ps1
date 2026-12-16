@@ -290,20 +290,18 @@ for (let i = 0; i < 300; i++) {
 }
 if (!initial) throw new Error('UI did not become ready');
 
-// In-page helpers: state waits hook window.godri.onState, so no timer polling is needed.
+// In-page helpers: state waits subscribe to T.store (receives both onState and onStatePatch).
 const setupExpr = `JSON.stringify((()=>{
   if (window.__pt) return true;
   const S = T.store;
   const waiters = [];
-  const orig = window.godri.onState;
-  window.godri.onState = function(s) {
-    try { orig(s); } catch (e) {}
+  S.subscribe((s) => {
     for (let i = waiters.length - 1; i >= 0; i--) {
       let hit = null;
       try { hit = waiters[i].pred(s); } catch (e) {}
       if (hit) { const w = waiters.splice(i, 1)[0]; clearTimeout(w.timer); w.resolve(hit); }
     }
-  };
+  });
   function wait(pred, timeoutMs) {
     return new Promise((resolve) => {
       const w = { pred, resolve, timer: null };
