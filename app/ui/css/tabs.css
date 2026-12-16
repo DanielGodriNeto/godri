@@ -122,7 +122,7 @@
 
 /* Frameless window: the controls sit over the right end of the top bar; edges resize. */
 #app[data-tabpos=top] #tabbar,#app:not([data-tabpos=top]) #toolbar{padding-right:calc(138px + .25rem)}
-#winctl{position:fixed;top:0;right:0;z-index:200;display:flex;height:var(--tabbar-h)}
+#winctl{position:fixed;top:0;right:0;z-index:400;display:flex;height:var(--tabbar-h)}
 #app:not([data-tabpos=top]) ~ #winctl{height:var(--toolbar-h)}
 .winbtn{width:46px;height:100%;display:grid;place-items:center;color:var(--text-2);background:none}
 .winbtn:hover{background:var(--bg3);color:var(--text)}
