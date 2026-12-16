@@ -15,13 +15,19 @@ use windows::Win32::Networking::WinHttp::{
 const TIMEOUT: Duration = Duration::from_secs(1);
 const TIMEOUT_MS: i32 = 1000;
 const MAX_BODY: usize = 64 * 1024;
+const CHUNK: usize = 64 * 1024;
 const HTTPS_PORT: u16 = 443;
 
+pub(crate) enum ReadError {
+    Network,
+    TooBig,
+}
+
 /// A WinHTTP handle that closes itself.
-struct Handle(*mut c_void);
+pub(crate) struct Handle(pub(crate) *mut c_void);
 
 impl Handle {
-    fn open(raw: *mut c_void) -> Option<Self> {
+    pub(crate) fn open(raw: *mut c_void) -> Option<Self> {
         (!raw.is_null()).then_some(Self(raw))
     }
 }
@@ -46,36 +52,34 @@ pub fn get(host: &str, path: &str) -> Option<Vec<u8>> {
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).ok()?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
-        (status(&request) == Some(200)).then_some(())?;
-        read_body(&request, deadline)
+        (status_code(&request) == Some(200)).then_some(())?;
+        read_body(&request, MAX_BODY, Some(deadline)).ok()
     }
 }
 
 /// SAFETY: `request` must be a request handle whose response has arrived.
-unsafe fn status(request: &Handle) -> Option<u32> {
-    let mut code = 0u32;
-    let mut size = size_of::<u32>() as u32;
+pub(crate) unsafe fn status_code(request: &Handle) -> Option<u32> {
+    let (mut code, mut size) = (0u32, size_of::<u32>() as u32);
     let flags = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
-    WinHttpQueryHeaders(request.0, flags, PCWSTR::null(), Some(&mut code as *mut u32 as *mut c_void), &mut size, std::ptr::null_mut()).ok()?;
+    WinHttpQueryHeaders(request.0, flags, PCWSTR::null(), Some(std::ptr::from_mut(&mut code).cast()), &mut size, std::ptr::null_mut()).ok()?;
     Some(code)
 }
 
 /// SAFETY: `request` must be a request handle whose response has arrived.
-unsafe fn read_body(request: &Handle, deadline: Instant) -> Option<Vec<u8>> {
-    let mut body = Vec::new();
-    let mut chunk = [0u8; 4096];
+pub(crate) unsafe fn read_body(request: &Handle, max: usize, deadline: Option<Instant>) -> Result<Vec<u8>, ReadError> {
+    let (mut body, mut chunk) = (Vec::new(), vec![0u8; CHUNK]);
     loop {
-        if Instant::now() > deadline {
-            return None;
+        if deadline.is_some_and(|d| Instant::now() > d) {
+            return Err(ReadError::Network);
         }
         let mut read = 0u32;
-        WinHttpReadData(request.0, chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, &mut read).ok()?;
+        WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), CHUNK as u32, &mut read).map_err(|_| ReadError::Network)?;
         if read == 0 {
-            return Some(body);
+            return Ok(body);
+        }
+        if body.len() + read as usize > max {
+            return Err(ReadError::TooBig);
         }
         body.extend_from_slice(&chunk[..read as usize]);
-        if body.len() > MAX_BODY {
-            return None;
-        }
     }
 }

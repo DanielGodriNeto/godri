@@ -3,22 +3,20 @@
 //! redirects (a key must never follow one), capped body. Call it from a worker thread.
 //! Nothing here logs or returns the request or response text in an error.
 
-use std::ffi::c_void;
 use std::net::{IpAddr, ToSocketAddrs};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
-    WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE,
 };
 
 use crate::ai_provider::{pick_loopback, Endpoint};
+use crate::winhttp::{read_body, status_code, Handle, ReadError};
 
 /// Wait for each WinHTTP phase (resolve, connect, send, receive) in a normal model call.
 pub const TIMEOUT_MS: i32 = 120_000;
-const CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpError {
@@ -33,46 +31,8 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
-/// A WinHTTP handle that closes itself.
-struct Handle(*mut c_void);
-
-impl Handle {
-    fn open(raw: *mut c_void) -> Result<Self, HttpError> {
-        if raw.is_null() { Err(HttpError::Network) } else { Ok(Self(raw)) }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from WinHTTP and is closed exactly once, here.
-        let _ = unsafe { WinHttpCloseHandle(self.0) };
-    }
-}
-
-fn status_of(request: &Handle) -> Result<u32, HttpError> {
-    let (mut status, mut size) = (0u32, 4u32);
-    // SAFETY: `status` is 4 writable bytes and `size` says so.
-    unsafe {
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(std::ptr::from_mut(&mut status).cast()), &mut size, std::ptr::null_mut())
-    }
-    .map_err(|_| HttpError::Network)?;
-    Ok(status)
-}
-
-fn read_body(request: &Handle, max: usize) -> Result<Vec<u8>, HttpError> {
-    let (mut body, mut chunk) = (Vec::new(), vec![0u8; CHUNK]);
-    loop {
-        let mut read = 0u32;
-        // SAFETY: `chunk` is CHUNK writable bytes.
-        unsafe { WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), CHUNK as u32, &mut read) }.map_err(|_| HttpError::Network)?;
-        if read == 0 {
-            return Ok(body);
-        }
-        if body.len() + read as usize > max {
-            return Err(HttpError::TooBig);
-        }
-        body.extend_from_slice(&chunk[..read as usize]);
-    }
+fn open_handle(raw: *mut std::ffi::c_void) -> Result<Handle, HttpError> {
+    Handle::open(raw).ok_or(HttpError::Network)
 }
 
 /// The host to connect to. HTTPS: the name as given. Plain HTTP: a loopback IP, never a name
@@ -99,10 +59,10 @@ pub fn post(endpoint: &Endpoint, path: &str, headers: &[(String, String)], body:
     let flags = if endpoint.https { WINHTTP_FLAG_SECURE } else { Default::default() };
     // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle`, every pointer outlives its call.
     let request = unsafe {
-        let session = Handle::open(WinHttpOpen(&HSTRING::from("Godri"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = open_handle(WinHttpOpen(&HSTRING::from("Godri"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
         let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-        let connection = Handle::open(WinHttpConnect(session.0, &HSTRING::from(host.as_str()), endpoint.port, 0))?;
-        let request = Handle::open(WinHttpOpenRequest(connection.0, &HSTRING::from("POST"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
+        let connection = open_handle(WinHttpConnect(session.0, &HSTRING::from(host.as_str()), endpoint.port, 0))?;
+        let request = open_handle(WinHttpOpenRequest(connection.0, &HSTRING::from("POST"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS).to_ne_bytes();
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).map_err(|_| HttpError::Network)?;
         let length = body.len() as u32;
@@ -110,7 +70,12 @@ pub fn post(endpoint: &Endpoint, path: &str, headers: &[(String, String)], body:
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|_| HttpError::Network)?;
         (session, connection, request)
     };
-    let (status, body) = (status_of(&request.2)?, read_body(&request.2, max_response)?);
+    // SAFETY: `request.2` has received its response above.
+    let status = unsafe { status_code(&request.2) }.ok_or(HttpError::Network)?;
+    let body = unsafe { read_body(&request.2, max_response, None) }.map_err(|e| match e {
+        ReadError::Network => HttpError::Network,
+        ReadError::TooBig => HttpError::TooBig,
+    })?;
     Ok(Response { status, body })
 }
 

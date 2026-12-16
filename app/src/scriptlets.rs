@@ -322,30 +322,14 @@ const NO_XHR: &str = r#"function godriNoXhr(needle) {
   };
 }"#;
 
-/// Standard base64, as `Resource` wants its content.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-        let letters = chunk.len() + 1;
-        for i in 0..4 {
-            if i < letters {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 fn resource(name: &str, aliases: &[&str], kind: MimeType, source: &str, dependencies: &[&str]) -> Resource {
+    let mut content = String::new();
+    crate::capture::push_base64(&mut content, source.as_bytes());
     Resource {
         name: name.to_string(),
         aliases: aliases.iter().map(|a| (*a).to_string()).collect(),
         kind: ResourceType::Mime(kind),
-        content: base64(source.as_bytes()),
+        content,
         dependencies: dependencies.iter().map(|d| (*d).to_string()).collect(),
         permission: PermissionMask::default(),
     }
@@ -383,6 +367,11 @@ mod tests {
 
     #[test]
     fn base64_matches_the_standard_examples() {
+        let base64 = |bytes: &[u8]| {
+            let mut out = String::new();
+            crate::capture::push_base64(&mut out, bytes);
+            out
+        };
         assert_eq!(base64(b""), "");
         assert_eq!(base64(b"f"), "Zg==");
         assert_eq!(base64(b"fo"), "Zm8=");
