@@ -16,6 +16,8 @@
   const twoLevel = () => S.settings().stackStyle === "two";
   const openStacks = new Set(); /* accordion: stacks the user opened by hand */
   const lastInStack = new Map(); /* stack name -> last active tab id */
+  const makePool = () => ({ tabs: new Map(), stacks: new Map(), heads: new Map() });
+  const pools = { top: makePool(), side: makePool(), sub: makePool() };
 
   /* ---------- tab element ---------- */
   function favFor(t) {
@@ -23,35 +25,103 @@
     return T.favicon.make(t.url, t.title, 16);
   }
 
-  /* Sound indicator; a click mutes or unmutes the tab. */
-  function soundButton(t) {
-    if (!t.audible && !t.muted) return null;
-    const label = t.muted ? "Reativar o som da aba" : "Silenciar aba";
-    return h("button", { class: "snd" + (t.muted ? " off" : ""), tabindex: -1, title: label, "aria-label": label, onClick: (e) => { e.stopPropagation(); send("mute", { id: t.id, muted: !t.muted }); } }, T.icon(t.muted ? "muted" : "sound", 12));
-  }
-
-  function tabEl(t, vertical) {
-    const cls = ["tab", t.engine, t.active && "active", t.pinned && "pinned", t.hibernated && "hib", t.agent && "agent", t.agentWaiting && "waiting", t.tiled && "tiled", T.tiling.isPicked(t.id) && "picked"].filter(Boolean).join(" ");
-    const state = t.hibernated ? " (hibernada)" : "";
-    const el = h("div", { class: cls, draggable: true, role: "tab", tabindex: -1, "aria-selected": String(!!t.active), "aria-label": (t.title || t.url) + state, dataset: { id: t.id } },
-      favFor(t),
-      h("span", { class: "tt" }, t.title || t.url),
-      soundButton(t),
-      t.agent ? h("span", { class: "ai-badge", title: t.agentWaiting ? "IA aguardando você" : "Aba da IA" }, "IA") : null,
-      h("button", { class: "x", tabindex: -1, title: "Fechar aba (Ctrl+W)", "aria-label": "Fechar aba", onClick: (e) => { e.stopPropagation(); T.actions.closeTab(t.id); } }, T.icon("close", 12)));
-    wireTab(el, t, vertical);
+  function createTabNode(t, vertical) {
+    const fav = favFor(t);
+    const tt = h("span", { class: "tt" });
+    const x = h("button", { class: "x", tabindex: -1, title: "Fechar aba (Ctrl+W)", "aria-label": "Fechar aba", onClick: (e) => { e.stopPropagation(); T.actions.closeTab(el._r.tab.id); } }, T.icon("close", 12));
+    const el = h("div", { class: "tab", draggable: true, role: "tab", tabindex: -1, dataset: { id: t.id } }, fav, tt, x);
+    el._r = { tab: t, vertical, cls: "", sel: "", label: "", title: null, favKey: "", fav, tt, sndKey: "", snd: null, aiKey: "", ai: null, x };
+    wireTab(el);
+    syncTabNode(el, t, vertical);
     return el;
   }
 
-  function wireTab(el, t, vertical) {
-    el.addEventListener("click", (e) => { if (e.ctrlKey && !t.agent && t.engine !== "internal") T.tiling.toggle(t.id); else T.actions.selectTab(t.id); });
-    el.addEventListener("keydown", (e) => onTabKey(e, el, t));
+  function syncTabNode(el, t, vertical) {
+    const r = el._r;
+    r.tab = t;
+    r.vertical = vertical;
+    const isClosing = el.classList.contains("closing");
+    const isAnim = el.classList.contains("anim");
+    const isDrag = el.classList.contains("dragging");
+    const picked = T.tiling.isPicked(t.id);
+    const cls = ["tab", t.engine, t.active && !isClosing && "active", t.pinned && "pinned", t.hibernated && "hib", t.agent && "agent", t.agentWaiting && "waiting", t.tiled && "tiled", picked && "picked", isClosing && "closing", isAnim && "anim", isDrag && "dragging"].filter(Boolean).join(" ");
+    if (cls !== r.cls) { el.className = cls; r.cls = cls; }
+    const sel = String(!!t.active && !isClosing);
+    if (sel !== r.sel) { el.setAttribute("aria-selected", sel); r.sel = sel; }
+    const titleText = t.title || t.url;
+    const label = titleText + (t.hibernated ? " (hibernada)" : "");
+    if (label !== r.label) { el.setAttribute("aria-label", label); r.label = label; }
+    if (titleText !== r.title) { r.tt.textContent = titleText; r.title = titleText; }
+
+    const remoteFav = (S.settings() || {}).remoteFavicons === true ? "1" : "0";
+    const host = U.host(t.url);
+    const favKey = t.loading ? "load" : ("fav|" + t.url + "|" + (host ? "" : t.title) + "|" + remoteFav);
+    if (favKey !== r.favKey) {
+      const nextFav = favFor(t);
+      r.fav.replaceWith(nextFav);
+      r.fav = nextFav;
+      r.favKey = favKey;
+    }
+
+    const sndKey = !t.audible && !t.muted ? "" : (t.muted ? "muted" : "sound");
+    if (sndKey !== r.sndKey) {
+      if (!sndKey) {
+        if (r.snd) { r.snd.remove(); r.snd = null; }
+      } else {
+        const sndLabel = t.muted ? "Reativar o som da aba" : "Silenciar aba";
+        if (!r.snd) {
+          r.snd = h("button", { class: "snd", tabindex: -1, onClick: (e) => { e.stopPropagation(); const cur = el._r.tab; send("mute", { id: cur.id, muted: !cur.muted }); } });
+          el.insertBefore(r.snd, r.ai || r.x);
+        }
+        r.snd.className = "snd" + (t.muted ? " off" : "");
+        r.snd.title = sndLabel;
+        r.snd.setAttribute("aria-label", sndLabel);
+        r.snd.replaceChildren(T.icon(t.muted ? "muted" : "sound", 12));
+      }
+      r.sndKey = sndKey;
+    }
+
+    const aiKey = t.agent ? (t.agentWaiting ? "wait" : "ai") : "";
+    if (aiKey !== r.aiKey) {
+      if (!aiKey) {
+        if (r.ai) { r.ai.remove(); r.ai = null; }
+      } else {
+        if (!r.ai) {
+          r.ai = h("span", { class: "ai-badge" }, "IA");
+          el.insertBefore(r.ai, r.x);
+        }
+        r.ai.title = t.agentWaiting ? "IA aguardando você" : "Aba da IA";
+      }
+      r.aiKey = aiKey;
+    }
+  }
+
+  function tabEl(t, vertical, pool) {
+    if (!pool) return createTabNode(t, vertical);
+    let el = pool.tabs.get(t.id);
+    if (!el) {
+      el = createTabNode(t, vertical);
+      pool.tabs.set(t.id, el);
+    } else {
+      syncTabNode(el, t, vertical);
+    }
+    return el;
+  }
+
+  function wireTab(el) {
+    el.addEventListener("click", (e) => {
+      const t = el._r.tab;
+      if (e.ctrlKey && !t.agent && t.engine !== "internal") T.tiling.toggle(t.id);
+      else T.actions.selectTab(t.id);
+    });
+    el.addEventListener("keydown", (e) => onTabKey(e, el, el._r.tab));
     el.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
-    el.addEventListener("auxclick", (e) => { if (e.button === 1) { e.preventDefault(); T.actions.closeTab(t.id); } });
-    el.addEventListener("contextmenu", (e) => { e.preventDefault(); tabMenu(t, e.clientX, e.clientY); });
-    el.addEventListener("dragstart", (e) => { drag = { id: t.id }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(t.id)); requestAnimationFrame(() => el.classList.add("dragging")); });
+    el.addEventListener("auxclick", (e) => { if (e.button === 1) { e.preventDefault(); T.actions.closeTab(el._r.tab.id); } });
+    el.addEventListener("contextmenu", (e) => { e.preventDefault(); tabMenu(el._r.tab, e.clientX, e.clientY); });
+    el.addEventListener("dragstart", (e) => { const t = el._r.tab; drag = { id: t.id }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(t.id)); requestAnimationFrame(() => el.classList.add("dragging")); });
     el.addEventListener("dragend", () => { drag = null; clearMarks(); el.classList.remove("dragging"); });
     el.addEventListener("dragover", (e) => {
+      const t = el._r.tab, vertical = el._r.vertical;
       if (!drag || drag.id === t.id) return;
       e.preventDefault();
       const r = el.getBoundingClientRect();
@@ -62,6 +132,7 @@
     });
     el.addEventListener("dragleave", () => el.classList.remove("drop-before", "drop-after", "drop-stack"));
     el.addEventListener("drop", (e) => {
+      const t = el._r.tab;
       if (!drag) return;
       e.preventDefault();
       if (el.classList.contains("drop-stack")) makeStack(t);
@@ -79,11 +150,11 @@
   const STEP = new Map([["ArrowRight", 1], ["ArrowDown", 1], ["ArrowLeft", -1], ["ArrowUp", -1]]);
   let focusAfter = null; /* id of the tab to focus after the next render (neighbour of a closed tab) */
 
-  const tabsIn = (list) => Array.from(list.querySelectorAll('[role="tab"]'));
+  const tabsIn = (list) => Array.from(list.querySelectorAll('[role="tab"]:not(.closing)'));
   const tablistOf = (el) => el.closest('[role="tablist"]');
 
   function setStop(list, stop) {
-    if (list) tabsIn(list).forEach((n) => { n.tabIndex = n === stop ? 0 : -1; });
+    if (list) tabsIn(list).forEach((n) => { const v = n === stop ? 0 : -1; if (n.tabIndex !== v) n.tabIndex = v; });
   }
 
   function rove(list) {
@@ -207,40 +278,127 @@
     render();
   }
 
+  function reconcileChildren(parent, desired, keepClosing) {
+    let cur = parent.firstElementChild;
+    for (const node of desired) {
+      while (keepClosing && cur && cur.classList && cur.classList.contains("closing")) cur = cur.nextElementSibling;
+      if (cur === node) { cur = cur.nextElementSibling; continue; }
+      parent.insertBefore(node, cur);
+    }
+    while (cur) {
+      const next = cur.nextElementSibling;
+      if (!(keepClosing && cur.classList && cur.classList.contains("closing"))) cur.remove();
+      cur = next;
+    }
+  }
+
+  function prunePool(pool, tabs, items) {
+    const liveIds = new Set(tabs.map((t) => t.id));
+    pool.tabs.forEach((el, id) => { if (!liveIds.has(id) && !el.classList.contains("closing")) pool.tabs.delete(id); });
+    const liveGroups = new Set();
+    for (const it of items) if (it.group) liveGroups.add(it.group.name);
+    pool.stacks.forEach((_, name) => { if (!liveGroups.has(name)) pool.stacks.delete(name); });
+    pool.heads.forEach((_, name) => { if (!liveGroups.has(name)) pool.heads.delete(name); });
+  }
+
   /* Side bar: a name chip heads the stack. Top strip: the stack is one tab slot under a colour line; the
      active tab shows its title, the others shrink to their icon. Rename, collapse and ungroup live in the tab menu. */
-  function stackEl(g, vertical) {
-    if (twoLevel() && !vertical) return stackHead(g);
+  function stackEl(g, vertical, pool) {
+    if (twoLevel() && !vertical) return stackHead(g, pool);
     const color = S.groupInfo(g.name).color;
     const collapsed = stackCollapsed(g, vertical);
-    const tabs = h("div", { class: "stack-tabs" }, g.tabs.map((t) => tabEl(t, vertical)));
-    const box = h("div", { class: "stack" + (collapsed ? " collapsed" : "") + (hasActive(g) ? " has-active" : ""), style: { "--gc": color }, title: vertical ? null : "Grupo: " + g.name, dataset: { group: g.name } });
-    if (!vertical) {
-      box.addEventListener("contextmenu", (e) => { if (e.target === box) { e.preventDefault(); groupMenu(g.name, e.clientX, e.clientY); } });
-      return mount(box, tabs);
+    const active = hasActive(g);
+    let box = pool ? pool.stacks.get(g.name) : null;
+    if (!box || box._vertical !== vertical) {
+      const tabsWrap = h("div", { class: "stack-tabs" });
+      box = h("div", { class: "stack", dataset: { group: g.name } });
+      box._vertical = vertical;
+      box._tabs = tabsWrap;
+      box._state = {};
+      if (!vertical) {
+        box.addEventListener("contextmenu", (e) => { if (e.target === box) { e.preventDefault(); groupMenu(box._gName, e.clientX, e.clientY); } });
+        mount(box, tabsWrap);
+      } else {
+        const chipName = h("span", { class: "ellipsis" }, g.name);
+        const chip = h("button", { class: "gchip",
+          onClick: () => toggleStack({ name: box._gName }, true),
+          onContextMenu: (e) => { e.preventDefault(); groupMenu(box._gName, e.clientX, e.clientY); } },
+          chipName);
+        wireChipDrop(chip, g.name);
+        box._chip = chip;
+        box._chipName = chipName;
+        box._chipN = null;
+        mount(box, chip, tabsWrap);
+      }
+      if (pool) pool.stacks.set(g.name, box);
     }
-    const chip = h("button", { class: "gchip", "aria-expanded": String(!collapsed), title: "Grupo: " + g.name + " · clique para " + (collapsed ? "expandir" : "recolher"),
-      onClick: () => toggleStack(g, vertical),
-      onContextMenu: (e) => { e.preventDefault(); groupMenu(g.name, e.clientX, e.clientY); } },
-      h("span", { class: "ellipsis" }, g.name), collapsed ? h("span", { class: "n" }, g.tabs.length) : null);
-    wireChipDrop(chip, g.name);
-    return mount(box, chip, tabs);
+    box._gName = g.name;
+    const st = box._state;
+    const cls = "stack" + (collapsed ? " collapsed" : "") + (active ? " has-active" : "");
+    if (st.cls !== cls) { box.className = cls; st.cls = cls; }
+    if (st.gc !== color) { box.style.setProperty("--gc", color); st.gc = color; }
+    const title = vertical ? null : "Grupo: " + g.name;
+    if (st.title !== title) {
+      if (title == null) box.removeAttribute("title");
+      else box.title = title;
+      st.title = title;
+    }
+    if (vertical && box._chip) {
+      const exp = String(!collapsed);
+      if (st.exp !== exp) { box._chip.setAttribute("aria-expanded", exp); st.exp = exp; }
+      const cTitle = "Grupo: " + g.name + " · clique para " + (collapsed ? "expandir" : "recolher");
+      if (st.cTitle !== cTitle) { box._chip.title = cTitle; st.cTitle = cTitle; }
+      if (st.cName !== g.name) { box._chipName.textContent = g.name; st.cName = g.name; }
+      if (collapsed) {
+        if (!box._chipN) { box._chipN = h("span", { class: "n" }); box._chip.appendChild(box._chipN); }
+        const cnt = String(g.tabs.length);
+        if (st.cnt !== cnt) { box._chipN.textContent = cnt; st.cnt = cnt; }
+      } else if (box._chipN) {
+        box._chipN.remove();
+        box._chipN = null;
+        st.cnt = null;
+      }
+    }
+    reconcileChildren(box._tabs, g.tabs.map((t) => tabEl(t, vertical, pool)), true);
+    return box;
   }
 
   /* Two-level bar, level 1: one tab stands for the whole stack; its tabs show in the second row. */
-  function stackHead(g) {
+  function stackHead(g, pool) {
     const color = S.groupInfo(g.name).color;
     const on = hasActive(g);
-    const el = h("div", { class: "tab stack-head" + (on ? " active" : ""), role: "tab", tabindex: 0, "aria-selected": String(on), "aria-label": "Grupo " + g.name + ", " + g.tabs.length + " abas", style: { "--gc": color }, dataset: { group: g.name } },
-      h("span", { class: "sh-dot" }), h("span", { class: "tt" }, g.name), h("span", { class: "n" }, g.tabs.length));
-    const open = () => {
-      const last = g.tabs.find((t) => t.id === lastInStack.get(g.name)) || g.tabs[0];
-      if (!on) T.actions.selectTab(last.id);
-    };
-    el.addEventListener("click", open);
-    el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } else moveFocus(e, el); });
-    el.addEventListener("contextmenu", (e) => { e.preventDefault(); groupMenu(g.name, e.clientX, e.clientY); });
-    wireChipDrop(el, g.name);
+    let el = pool ? pool.heads.get(g.name) : null;
+    if (!el) {
+      const tt = h("span", { class: "tt" }, g.name);
+      const cnt = h("span", { class: "n" }, g.tabs.length);
+      el = h("div", { class: "tab stack-head", role: "tab", tabindex: 0, dataset: { group: g.name } },
+        h("span", { class: "sh-dot" }), tt, cnt);
+      el._tt = tt;
+      el._cnt = cnt;
+      el._st = {};
+      const open = () => {
+        const cur = el._g;
+        const last = cur.tabs.find((t) => t.id === lastInStack.get(cur.name)) || cur.tabs[0];
+        if (!hasActive(cur) && last) T.actions.selectTab(last.id);
+      };
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } else moveFocus(e, el); });
+      el.addEventListener("contextmenu", (e) => { e.preventDefault(); groupMenu(el._g.name, e.clientX, e.clientY); });
+      wireChipDrop(el, g.name);
+      if (pool) pool.heads.set(g.name, el);
+    }
+    el._g = g;
+    const st = el._st;
+    const cls = "tab stack-head" + (on ? " active" : "");
+    if (st.cls !== cls) { el.className = cls; st.cls = cls; }
+    const sel = String(on);
+    if (st.sel !== sel) { el.setAttribute("aria-selected", sel); st.sel = sel; }
+    const lbl = "Grupo " + g.name + ", " + g.tabs.length + " abas";
+    if (st.lbl !== lbl) { el.setAttribute("aria-label", lbl); st.lbl = lbl; }
+    if (st.gc !== color) { el.style.setProperty("--gc", color); st.gc = color; }
+    if (st.name !== g.name) { el._tt.textContent = g.name; st.name = g.name; }
+    const cnt = String(g.tabs.length);
+    if (st.cnt !== cnt) { el._cnt.textContent = cnt; st.cnt = cnt; }
     return el;
   }
 
@@ -253,14 +411,46 @@
     if (g) lastInStack.set(name, act.id);
     const open = !!g;
     if (g) {
-      const chip = h("button", { class: "gchip", title: "Grupo: " + g.name + ". Clique para renomear", onClick: () => T.actions.renameGroup(g.name), onContextMenu: (e) => { e.preventDefault(); groupMenu(g.name, e.clientX, e.clientY); } }, h("span", { class: "ellipsis" }, g.name), h("span", { class: "cnt" }, g.tabs.length));
-      wireChipDrop(chip, g.name);
-      const inner = h("div", { class: "sb-in" }, h("div", { class: "sb-row", style: { "--gc": S.groupInfo(g.name).color } }, chip, h("div", { class: "stack-tabs sb-tabs", role: "tablist", "aria-label": "Abas da pilha" }, g.tabs.map((t) => tabEl(t, false)))));
-      mount(bar, inner);
+      let sh = bar._shell;
+      if (!sh || !bar.contains(sh.tabs)) {
+        const chipName = h("span", { class: "ellipsis" });
+        const chipCnt = h("span", { class: "cnt" });
+        const chip = h("button", { class: "gchip", onClick: () => T.actions.renameGroup(sh.gName), onContextMenu: (e) => { e.preventDefault(); groupMenu(sh.gName, e.clientX, e.clientY); } }, chipName, chipCnt);
+        chip.addEventListener("dragover", (e) => { if (!drag) return; e.preventDefault(); clearMarks(); chip.classList.add("dropt"); });
+        chip.addEventListener("dragleave", () => chip.classList.remove("dropt"));
+        chip.addEventListener("drop", (e) => { e.preventDefault(); if (drag) send("set_group", { id: drag.id, group: sh.gName }); clearMarks(); });
+        const sbTabs = h("div", { class: "stack-tabs sb-tabs", role: "tablist", "aria-label": "Abas da pilha" });
+        const sbRow = h("div", { class: "sb-row" }, chip, sbTabs);
+        const sbIn = h("div", { class: "sb-in" }, sbRow);
+        sh = { in: sbIn, row: sbRow, chip, chipName, chipCnt, tabs: sbTabs, gName: "", color: "", count: -1 };
+        bar._shell = sh;
+        mount(bar, sbIn);
+      }
+      if (sh.gName !== g.name) {
+        sh.gName = g.name;
+        sh.chipName.textContent = g.name;
+        sh.chip.title = "Grupo: " + g.name + ". Clique para renomear";
+      }
+      if (sh.count !== g.tabs.length) {
+        sh.count = g.tabs.length;
+        sh.chipCnt.textContent = g.tabs.length;
+      }
+      const color = S.groupInfo(g.name).color;
+      if (sh.color !== color) {
+        sh.color = color;
+        sh.row.style.setProperty("--gc", color);
+      }
+      reconcileChildren(sh.tabs, g.tabs.map((t) => tabEl(t, false, pools.sub)), true);
+      prunePool(pools.sub, g.tabs, []);
     }
-    bar.classList.toggle("open", open);
-    bar.setAttribute("aria-hidden", String(!open));
-    if (!open && !bar.classList.contains("closing")) { bar.classList.add("closing"); setTimeout(() => { if (!bar.classList.contains("open")) { bar.classList.remove("closing"); bar.textContent = ""; } }, 80); }
+    if (bar.classList.contains("open") !== open) {
+      bar.classList.toggle("open", open);
+      bar.setAttribute("aria-hidden", String(!open));
+    }
+    if (!open && bar.childElementCount && !bar.classList.contains("closing")) {
+      bar.classList.add("closing");
+      setTimeout(() => { if (!bar.classList.contains("open")) { bar.classList.remove("closing"); bar.textContent = ""; bar._shell = null; pools.sub.tabs.clear(); } }, 80);
+    }
   }
   function wireChipDrop(chip, name) {
     chip.addEventListener("dragover", (e) => { if (!drag) return; e.preventDefault(); clearMarks(); chip.classList.add("dropt"); });
@@ -280,7 +470,7 @@
     return out;
   }
 
-  const itemNodes = (items, v) => items.map((it) => (it.group ? stackEl(it.group, v) : tabEl(it.tab, v)));
+  const itemNodes = (items, v, pool) => items.map((it) => (it.group ? stackEl(it.group, v, pool) : tabEl(it.tab, v, pool)));
 
   /* Stack actions for a tab inside a stack (the strip shows no name chip, so they live here). */
   function stackItems(t) {
@@ -347,9 +537,23 @@
   }
 
   function workspaceButton() {
+    const nameSpan = h("span", { class: "ws-name" });
+    const btn = h("button", { class: "ws-btn", "aria-haspopup": "menu", onClick: (e) => workspaceMenu(e.currentTarget) },
+      T.icon("layers", 18), nameSpan, T.icon("chevD", 10));
+    btn._name = nameSpan;
+    btn._ws = null;
+    syncWorkspaceButton(btn);
+    return btn;
+  }
+
+  function syncWorkspaceButton(btn) {
     const ws = S.ui.workspace || "Geral";
-    return h("button", { class: "ws-btn" + (ws === "Agentes" ? " agent" : ""), title: "Espaço de trabalho: " + ws, "aria-label": "Espaços de trabalho, atual " + ws, "aria-haspopup": "menu", onClick: (e) => workspaceMenu(e.currentTarget) },
-      T.icon("layers", 18), h("span", { class: "ws-name" }, ws), T.icon("chevD", 10));
+    if (btn._ws === ws) return;
+    btn._ws = ws;
+    btn.className = "ws-btn" + (ws === "Agentes" ? " agent" : "");
+    btn.title = "Espaço de trabalho: " + ws;
+    btn.setAttribute("aria-label", "Espaços de trabalho, atual " + ws);
+    btn._name.textContent = ws;
   }
 
   /* Godri logo at the far left; the only way into the main menu. */
@@ -402,6 +606,7 @@
     const a = el.animate(frames, { duration: growMs(), delay: -elapsed, easing: tokenText("--ease-out"), fill: closingTab ? "forwards" : "none" });
     a.onfinish = () => el.classList.remove("anim");
     a.oncancel = () => el.classList.remove("anim");
+    return a;
   }
 
   function animateStrip(scroll, vertical) {
@@ -411,14 +616,20 @@
     const fresh = known.size ? ids.filter((id) => !known.has(id)) : [];
     known = new Set(ids);
     if (fresh.length <= 2) fresh.forEach((id) => entering.set(id, now));
-    if (U.reducedMotion()) return;
+    if (U.reducedMotion() || (!entering.size && !closing.size)) return;
+    entering.forEach((t, id) => { if (now - t >= dur) entering.delete(id); });
+    if (!entering.size && !closing.size) return;
     scroll.querySelectorAll(".tab:not(.pinned)").forEach((el) => {
       const id = Number(el.dataset.id);
       const c = closing.get(id), e = entering.get(id);
-      if (c != null) runWidth(el, true, Math.min(now - c, dur), vertical);
-      else if (e != null && now - e < dur) runWidth(el, false, now - e, vertical);
+      if (c != null && el._closeAt !== c) {
+        el._closeAt = c;
+        runWidth(el, true, Math.min(now - c, dur), vertical);
+      } else if (e != null && now - e < dur && el._enterAt !== e) {
+        el._enterAt = e;
+        runWidth(el, false, now - e, vertical);
+      }
     });
-    entering.forEach((t, id) => { if (now - t >= dur) entering.delete(id); });
   }
 
   /* Shrink the tab, then resolve true so the caller can close it. Resolves false for a close already underway. */
@@ -427,21 +638,34 @@
     const vertical = isVertical();
     const el = document.querySelector((vertical ? "#vtabs .vt-list" : "#tabbar .tabs-scroll") + ' .tab[data-id="' + id + '"]:not(.pinned)');
     if (!el || U.reducedMotion()) return Promise.resolve(true);
-    closing.set(id, performance.now());
+    const started = performance.now();
+    closing.set(id, started);
+    el._closeAt = started;
+    el.classList.add("closing");
+    el.classList.remove("active");
+    el.setAttribute("aria-selected", "false");
     runWidth(el, true, 0, vertical);
-    return new Promise((res) => setTimeout(() => { closing.delete(id); res(true); }, growMs()));
+    return new Promise((res) => setTimeout(() => {
+      closing.delete(id);
+      if (el.isConnected && !S.get().tabs.some((t) => t.id === id)) {
+        el.remove();
+        pools.top.tabs.delete(id);
+        pools.side.tabs.delete(id);
+      }
+      res(true);
+    }, growMs()));
   }
 
   /* ---------- bars ---------- */
   const newBtn = () => h("button", { class: "ibtn", title: "Nova aba (Ctrl+T)", "aria-label": "Nova aba", onClick: () => T.actions.newTab() }, T.icon("plus", 16));
 
-  function renderTop() {
-    const bar = document.getElementById("tabbar");
-    const tabs = S.wsTabs();
-    const prev = bar.querySelector(".tabs-scroll");
-    const keep = prev ? prev.scrollLeft : 0;
-    const pins = h("div", { class: "tabs-pins", role: "tablist", "aria-label": "Abas fixadas" }, tabs.filter((t) => t.pinned).map((t) => tabEl(t, false)));
-    const scroll = h("div", { class: "tabs-scroll", role: "tablist", "aria-label": "Abas" }, itemNodes(layoutItems(tabs), false));
+  function ensureTopShell(bar) {
+    let sh = bar._shell;
+    if (sh && bar.contains(sh.scroll)) return sh;
+    pools.top = makePool();
+    const wsBtn = workspaceButton();
+    const pins = h("div", { class: "tabs-pins", role: "tablist", "aria-label": "Abas fixadas" });
+    const scroll = h("div", { class: "tabs-scroll", role: "tablist", "aria-label": "Abas" });
     const wrap = h("div", { class: "tabs-wrap" },
       h("button", { class: "ibtn sm scroll-btn l", title: "Rolar abas para a esquerda", "aria-label": "Rolar abas para a esquerda", onClick: () => scroll.scrollBy({ left: -260, behavior: "smooth" }) }, T.icon("chevL", 14)),
       scroll,
@@ -449,14 +673,42 @@
     const spacer = h("div", { class: "tabs-spacer" });
     wireStripDrop(spacer);
     const listBtn = h("button", { class: "ibtn tab-search", title: "Todas as abas", "aria-label": "Todas as abas", onClick: () => T.palette.open({ scope: "tabs" }) }, T.icon("chevD", 20));
-    renderSubstrip(tabs);
-    mount(bar, logoButton(), workspaceButton(), pins, wrap, h("div", { class: "tabs-end" }, newBtn()), spacer, h("div", { class: "tabs-end" }, suggestNote(tabs), listBtn));
-    scroll.scrollLeft = keep;
+    const endRight = h("div", { class: "tabs-end" }, listBtn);
+    mount(bar, logoButton(), wsBtn, pins, wrap, h("div", { class: "tabs-end" }, newBtn()), spacer, endRight);
     scroll.addEventListener("scroll", () => updateOverflow(wrap, scroll), { passive: true });
     scroll.addEventListener("wheel", (e) => { if (e.deltaY && !e.shiftKey) { scroll.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
-    revealActive(scroll);
-    updateOverflow(wrap, scroll);
-    animateStrip(scroll, false);
+    sh = { wsBtn, pins, scroll, wrap, endRight, listBtn, suggestKey: "", suggestEl: null };
+    bar._shell = sh;
+    return sh;
+  }
+
+  function syncSuggestNote(sh, tabs) {
+    const by = suggestions(tabs);
+    const key = by.size ? [...by.entries()].map(([n, l]) => n + ":" + l.map((t) => t.id).join(",")).join("|") : "";
+    if (key === sh.suggestKey) return;
+    sh.suggestKey = key;
+    if (sh.suggestEl) { sh.suggestEl.remove(); sh.suggestEl = null; }
+    if (by.size) {
+      sh.suggestEl = suggestNote(tabs);
+      if (sh.suggestEl) sh.endRight.insertBefore(sh.suggestEl, sh.listBtn);
+    }
+  }
+
+  function renderTop() {
+    const bar = document.getElementById("tabbar");
+    const tabs = S.wsTabs();
+    const sh = ensureTopShell(bar);
+    syncWorkspaceButton(sh.wsBtn);
+    const pinnedTabs = tabs.filter((t) => t.pinned);
+    const items = layoutItems(tabs);
+    reconcileChildren(sh.pins, pinnedTabs.map((t) => tabEl(t, false, pools.top)), true);
+    reconcileChildren(sh.scroll, itemNodes(items, false, pools.top), true);
+    prunePool(pools.top, tabs, items);
+    syncSuggestNote(sh, tabs);
+    renderSubstrip(tabs);
+    revealActive(sh.scroll);
+    updateOverflow(sh.wrap, sh.scroll);
+    animateStrip(sh.scroll, false);
   }
 
   function wireStripDrop(node) {
@@ -468,7 +720,8 @@
     const f = [];
     if (scroll.scrollLeft > 2) f.push("l");
     if (scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 2) f.push("r");
-    wrap.dataset.ovl = f.join(" ");
+    const next = f.join(" ");
+    if (wrap.dataset.ovl !== next) wrap.dataset.ovl = next;
   }
 
   function revealActive(scroll) {
@@ -483,25 +736,43 @@
     else if (er.right > sr.right) scroll.scrollLeft += er.right - sr.right + 8;
   }
 
+  function ensureSideShell(box) {
+    let sh = box._shell;
+    if (sh && box.contains(sh.list)) return sh;
+    pools.side = makePool();
+    const wsBtn = workspaceButton();
+    const head = h("div", { class: "vt-head" }, logoButton(), wsBtn, h("span", { class: "grow", style: { flex: 1 } }),
+      h("button", { class: "ibtn", title: "Todas as abas", "aria-label": "Todas as abas", onClick: () => T.palette.open({ scope: "tabs" }) }, T.icon("chevD", 16)));
+    const pins = h("div", { class: "vt-pins", role: "tablist", "aria-label": "Abas fixadas", hidden: true });
+    const list = h("div", { class: "vt-list", role: "tablist", "aria-label": "Abas" });
+    wireStripDrop(list);
+    list.addEventListener("dblclick", (e) => { if (e.target === list) T.actions.newTab(); });
+    const foot = h("div", { class: "vt-foot" }, h("button", { class: "btn ghost", onClick: () => T.actions.newTab() }, T.icon("plus", 14), "Nova aba"));
+    mount(box, head, pins, list, foot);
+    sh = { wsBtn, pins, list };
+    box._shell = sh;
+    return sh;
+  }
+
   function renderSide() {
     const box = document.getElementById("vtabs");
     const tabs = S.wsTabs();
-    const prev = box.querySelector(".vt-list");
-    const keep = prev ? prev.scrollTop : 0;
+    const sh = ensureSideShell(box);
+    syncWorkspaceButton(sh.wsBtn);
     const pinned = tabs.filter((t) => t.pinned);
-    const list = h("div", { class: "vt-list", role: "tablist", "aria-label": "Abas" }, itemNodes(layoutItems(tabs), true));
-    wireStripDrop(list);
-    mount(box,
-      h("div", { class: "vt-head" }, logoButton(), workspaceButton(), h("span", { class: "grow", style: { flex: 1 } }),
-        h("button", { class: "ibtn", title: "Todas as abas", "aria-label": "Todas as abas", onClick: () => T.palette.open({ scope: "tabs" }) }, T.icon("chevD", 16))),
-      pinned.length ? h("div", { class: "vt-pins", role: "tablist", "aria-label": "Abas fixadas" }, pinned.map((t) => tabEl(t, true))) : null,
-      list,
-      h("div", { class: "vt-foot" }, h("button", { class: "btn ghost", onClick: () => T.actions.newTab() }, T.icon("plus", 14), "Nova aba")));
-    list.scrollTop = keep;
-    list.addEventListener("dblclick", (e) => { if (e.target === list) T.actions.newTab(); });
-    const a = list.querySelector(".tab.active");
-    if (a && S.activeTab() && S.activeTab().id !== lastActive) { lastActive = S.activeTab().id; a.scrollIntoView({ block: "nearest" }); }
-    animateStrip(list, true);
+    const hasPins = pinned.length > 0;
+    if (sh.pins.hidden === hasPins) sh.pins.hidden = !hasPins;
+    reconcileChildren(sh.pins, pinned.map((t) => tabEl(t, true, pools.side)), true);
+    const items = layoutItems(tabs);
+    reconcileChildren(sh.list, itemNodes(items, true, pools.side), true);
+    prunePool(pools.side, tabs, items);
+    const aTab = S.activeTab();
+    if (aTab && aTab.id !== lastActive) {
+      lastActive = aTab.id;
+      const a = sh.list.querySelector(".tab.active");
+      if (a) a.scrollIntoView({ block: "nearest" });
+    }
+    animateStrip(sh.list, true);
   }
 
   function render() {
@@ -514,5 +785,5 @@
     restoreFocus(keep);
   }
 
-  T.tabs = { render, animateClose };
+  T.tabs = { render, animateClose, isClosing: (id) => closing.has(id) };
 })((window.T = window.T || {}));
