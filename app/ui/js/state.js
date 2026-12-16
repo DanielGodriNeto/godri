@@ -68,7 +68,7 @@
 
   function setState(raw) {
     const s = Object.assign(emptyState(), raw);
-    s.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
+    s.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
     state = s;
     reconcileWorkspace();
     subs.forEach((fn) => fn(state));
