@@ -66,6 +66,8 @@ mod print;
 #[cfg(test)]
 mod proptest;
 #[cfg(test)]
+mod proptest_agent;
+#[cfg(test)]
 mod proptest_net;
 mod protocol;
 mod reader;
