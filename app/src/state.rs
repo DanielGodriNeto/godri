@@ -124,7 +124,7 @@ pub struct State<'a> {
     pub workspaces: &'a [String],
     pub groups: Vec<GroupView>,
     pub bookmarks: &'a [Bookmark],
-    pub history: &'a [HistoryEntry],
+    pub history: Vec<&'a HistoryEntry>,
     pub notes: &'a [Note],
     pub reading: &'a [ReadingItem],
     pub downloads: &'a [Download],

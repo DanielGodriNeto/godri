@@ -4,9 +4,8 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use url::Url;
 
-use crate::library::Library;
+use crate::library::{self, Library};
 
 const MAX_ITEMS: usize = 6;
 
@@ -43,16 +42,16 @@ pub fn query(lib: &Library, text: &str, now: i64) -> Answer {
 }
 
 fn known_addresses(lib: &Library, now: i64) -> Vec<Known<'_>> {
-    let scores = lib.frecency_scores(now);
-    let mut by_url: HashMap<&str, Known> = HashMap::new();
+    let mut by_url: HashMap<&str, Known> = HashMap::with_capacity(lib.history.len() + lib.bookmarks.len());
     for h in &lib.history {
         let entry = by_url.entry(h.url.as_str()).or_insert_with(|| Known {
             url: &h.url,
             title: &h.title,
             bookmark: false,
             history_id: Some(h.id),
-            score: scores[h.url.as_str()],
+            score: 0,
         });
+        entry.score += library::visit_points(h, now);
         if entry.title.is_empty() {
             entry.title = &h.title;
         }
@@ -63,9 +62,10 @@ fn known_addresses(lib: &Library, now: i64) -> Vec<Known<'_>> {
             title: &b.title,
             bookmark: true,
             history_id: None,
-            score: scores[b.url.as_str()],
+            score: 0,
         });
         entry.bookmark = true;
+        entry.score += library::BOOKMARK_BONUS;
         if !b.title.is_empty() {
             entry.title = &b.title;
         }
@@ -73,10 +73,19 @@ fn known_addresses(lib: &Library, now: i64) -> Vec<Known<'_>> {
     by_url.into_values().collect()
 }
 
-/// Text a search looks in: the title and the address without its scheme.
-fn haystack(k: &Known) -> String {
+/// Case-insensitive substring search without allocating on the ASCII fast path.
+fn contains_fold(hay: &str, needle: &str) -> bool {
+    if hay.is_ascii() && needle.is_ascii() {
+        let (hay, needle) = (hay.as_bytes(), needle.as_bytes());
+        needle.len() <= hay.len() && hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    } else {
+        hay.to_lowercase().contains(needle)
+    }
+}
+
+fn matches(k: &Known, terms: &[String]) -> bool {
     let url = k.url.split_once("://").map_or(k.url, |(_, rest)| rest);
-    format!("{} {}", k.title, url).to_lowercase()
+    terms.iter().all(|t| contains_fold(k.title, t) || contains_fold(url, t))
 }
 
 fn matching_items(known: Vec<Known>, text: &str) -> Vec<Item> {
@@ -84,13 +93,7 @@ fn matching_items(known: Vec<Known>, text: &str) -> Vec<Item> {
     if terms.is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<Known> = known
-        .into_iter()
-        .filter(|k| {
-            let hay = haystack(k);
-            terms.iter().all(|t| hay.contains(t.as_str()))
-        })
-        .collect();
+    let mut hits: Vec<Known> = known.into_iter().filter(|k| matches(k, &terms)).collect();
     hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.url.cmp(b.url)));
     hits.truncate(MAX_ITEMS);
     hits.into_iter().map(into_item).collect()
@@ -117,22 +120,43 @@ fn inline_completion(known: &[Known], text: &str) -> Option<String> {
     let keep_www = needle.starts_with("www.");
     let mut weight: HashMap<String, u32> = HashMap::new();
     for k in known {
-        let Some(host) = host_of(k.url, keep_www) else { continue };
-        if host.len() > needle.len() && host.starts_with(&needle) {
-            *weight.entry(host).or_default() += k.score;
+        let Some(host) = host_of(k.url) else { continue };
+        let host = if keep_www { host } else { strip_www(host) };
+        if host.len() > needle.len() && starts_with_fold(host, &needle) {
+            *weight.entry(host.to_lowercase()).or_default() += k.score;
         }
     }
     let best = weight.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))?;
     Some(format!("{}{}", text, &best.0[needle.len()..]))
 }
 
-fn host_of(url: &str, keep_www: bool) -> Option<String> {
-    let parsed = Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+/// Host of an http(s) URL without parsing it or allocating.
+fn host_of(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let host = parsed.host_str()?;
-    Some(if keep_www { host } else { host.strip_prefix("www.").unwrap_or(host) }.to_string())
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let end = after_bracket.find(']')?;
+        &authority[..end + 2]
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    (!host.is_empty() && !host.bytes().any(|b| b <= b' ' || b == 0x7f)).then_some(host)
+}
+
+fn strip_www(host: &str) -> &str {
+    if host.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("www.")) {
+        &host[4..]
+    } else {
+        host
+    }
+}
+
+fn starts_with_fold(hay: &str, prefix: &str) -> bool {
+    hay.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix))
 }
 
 #[cfg(test)]
@@ -221,6 +245,13 @@ mod tests {
             ("https://alps.org/", "x", NOW),
         ]);
         assert_eq!(query(&lib, "al", NOW).inline.as_deref(), Some("alpha.com"));
+    }
+
+    #[test]
+    fn inline_completion_handles_port_userinfo_and_host_case() {
+        let lib = lib_with(&[("https://user:pw@YouTube.com:8443/watch?v=1", "Video", NOW)]);
+        assert_eq!(query(&lib, "yo", NOW).inline.as_deref(), Some("youtube.com"));
+        assert_eq!(query(&lib, "YOUTU", NOW).inline.as_deref(), Some("YOUTUbe.com"));
     }
 
     #[cfg(not(debug_assertions))]
