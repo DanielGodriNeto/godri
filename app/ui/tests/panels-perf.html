@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function writeMetrics(obj) {
+  const pre = document.createElement('pre');
+  pre.id = 'metrics';
+  pre.textContent = JSON.stringify(obj);
+  document.body.appendChild(pre);
+}
+
+function countMutations(target, fn) {
+  let added = 0, removed = 0, childListRecords = 0, attrRecords = 0;
+  const attrSeen = new Set();
+  const obs = new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'childList') {
+        childListRecords++;
+        added += m.addedNodes.length;
+        removed += m.removedNodes.length;
+      } else if (m.type === 'attributes') {
+        attrRecords++;
+        attrSeen.add((m.target.className || m.target.id || m.target.nodeName) + '@' + m.attributeName);
+      }
+    }
+  });
+  obs.observe(target, { childList: true, subtree: true, attributes: true });
+  const t0 = performance.now();
+  fn();
+  const ms = performance.now() - t0;
+  for (const m of obs.takeRecords()) {
+    if (m.type === 'childList') {
+      childListRecords++;
+      added += m.addedNodes.length;
+      removed += m.removedNodes.length;
+    } else if (m.type === 'attributes') {
+      attrRecords++;
+      attrSeen.add((m.target.className || m.target.id || m.target.nodeName) + '@' + m.attributeName);
+    }
+  }
+  obs.disconnect();
+  const out = { ms: Math.round(ms * 100) / 100, added, removed, childListRecords, attrRecords };
+  if (attrSeen.size) out.attrSeen = Array.from(attrSeen).slice(0, 5);
+  return out;
+}
+
+function makeTabs(n) {
+  const tabs = [];
+  for (let i = 1; i <= n; i++) {
+    tabs.push({
+      id: i, url: 'https://site' + i + '.example.com/path/' + i, title: 'Tab ' + i,
+      engine: i % 3 === 0 ? 'chromium' : 'servo', active: i === 1, pinned: false, hibernated: false,
+      loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: 'Geral', zoom: 1,
+      agent: false, private: false, reader: false, tiled: false, hoverUrl: null, canBack: true,
+      canForward: false, audible: false, muted: false, blocked: 0, agentWaiting: null, agentWaitingBy: null,
+    });
+  }
+  return tabs;
+}
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(800);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  T.util.reducedMotion = () => true;
+
+  const now = Math.floor(Date.now() / 1000);
+  const history = [];
+  for (let i = 1; i <= 50; i++) {
+    history.push({ id: i, url: 'https://history' + i + '.example.com/page/' + i, title: 'History ' + i, time: now - i * 60 });
+  }
+  const base = T.store.get();
+  const tabs = makeTabs(50);
+  const state = Object.assign({}, base, {
+    tabs,
+    workspaces: ['Geral'],
+    groups: [],
+    history,
+    bookmarks: [],
+    downloads: [],
+    notes: [],
+    reading: [],
+    memory: { appMB: 128, liveTabs: 50, hibernatedTabs: 0 },
+    settings: Object.assign({}, base.settings, { panels: T.store.PANEL_IDS.slice(), tabPosition: 'top' }),
+  });
+  T.store.setState(state);
+  T.store.setUi({ panel: 'history' }, 'panel');
+  T.panels.render();
+
+  const box = d.getElementById('panel');
+  const body = box.querySelector('.p-body');
+  const rows = Array.from(body.querySelectorAll('.li'));
+  assert(rows.length === 50, '50 history rows rendered, got ' + rows.length);
+  const initial = new Map();
+  rows.forEach((n) => initial.set(n.querySelector('.li-t').textContent, n));
+
+  // Baseline: what the old update() did on every state tick (full mount of a freshly built list).
+  const legacy = document.createElement('div');
+  legacy.style.display = 'none';
+  document.body.appendChild(legacy);
+  const templates = Array.from(body.childNodes).map((n) => n.cloneNode(true));
+  const before = countMutations(legacy, () => {
+    for (let u = 0; u < 100; u++) {
+      T.dom.mount(legacy, templates.map((n) => n.cloneNode(true)));
+    }
+  });
+
+  // After: 100 state ticks irrelevant to the history panel (tabs/memory change, history does not).
+  const after = countMutations(body, () => {
+    for (let u = 0; u < 100; u++) {
+      state.tabs[u % 50].title = 'Tab ' + (u % 50 + 1) + ' · ' + u;
+      state.tabs[u % 50].hoverUrl = u % 3 === 0 ? 'https://link.test/' + u : null;
+      state.memory.appMB = 128 + (u % 5);
+      T.panels.render();
+    }
+  });
+  let recreated = 0;
+  body.querySelectorAll('.li').forEach((n) => {
+    if (initial.get(n.querySelector('.li-t').textContent) !== n) recreated++;
+  });
+  assert(recreated === 0, 'history rows preserved across 100 unrelated state ticks, recreated ' + recreated);
+  assert(after.added === 0 && after.removed === 0 && after.attrRecords === 0, 'no DOM mutations on unrelated ticks, got ' + JSON.stringify(after));
+
+  // Relevant change: one history title changes; only that row is replaced.
+  const changed = countMutations(body, () => {
+    state.history[10].title = 'History 11 edited';
+    T.panels.render();
+  });
+  const edited = body.querySelectorAll('.li')[10];
+  assert(edited.querySelector('.li-t').textContent === 'History 11 edited', 'edited row updated');
+  let kept = 0;
+  body.querySelectorAll('.li').forEach((n) => {
+    const t = n.querySelector('.li-t').textContent;
+    if (t !== 'History 11 edited' && initial.get(t) === n) kept++;
+  });
+  assert(kept === 49, 'other 49 history rows kept, got ' + kept);
+  assert(changed.added === 1 && changed.removed === 1, 'one row replaced, got ' + JSON.stringify(changed));
+
+  // Window panel: 50 tab rows; editing one tab keeps the rest; switching active changes only two.
+  T.store.setUi({ panel: 'window' }, 'panel');
+  T.panels.render();
+  const winBody = box.querySelector('.p-body');
+  const rowOf = (id) => winBody.querySelector('[title="https://site' + id + '.example.com/path/' + id + '"]');
+  const winInitial = new Map();
+  for (let i = 1; i <= 50; i++) winInitial.set(i, rowOf(i));
+  assert(rowOf(1) && winInitial.get(1) === rowOf(1), 'window rows rendered');
+  const winEdit = countMutations(winBody, () => {
+    state.tabs[4].title = 'Tab 5 edited';
+    T.panels.render();
+  });
+  assert(rowOf(5).querySelector('.li-t').textContent === 'Tab 5 edited', 'window row title updated');
+  winInitial.set(5, rowOf(5));
+  let winKept = 0;
+  for (let i = 1; i <= 50; i++) if (i !== 5 && winInitial.get(i) === rowOf(i)) winKept++;
+  assert(winKept === 49, 'window kept 49 of 50 rows, got ' + winKept);
+  assert(winEdit.added === 1 && winEdit.removed === 1, 'window replaced one row, got ' + JSON.stringify(winEdit));
+  state.tabs[0].active = false;
+  state.tabs[1].active = true;
+  T.panels.render();
+  let winKeptActive = 0;
+  for (let i = 1; i <= 50; i++) if (i > 2 && winInitial.get(i) === rowOf(i)) winKeptActive++;
+  assert(winKeptActive === 48, 'window kept 48 untouched rows on active switch, got ' + winKeptActive);
+
+  // Memory panel: unrelated ticks do not touch the list or the painted memory box.
+  T.store.setUi({ panel: 'memory' }, 'panel');
+  T.panels.render();
+  const memBody = box.querySelector('.p-body');
+  const memBox = d.getElementById('mem-box');
+  const memRows = Array.from(memBody.querySelectorAll('.li'));
+  const memAfter = countMutations(box, () => {
+    for (let u = 0; u < 50; u++) {
+      state.tabs[u % 50].hoverUrl = 'https://hover.test/' + u;
+      T.panels.render();
+    }
+  });
+  assert(memAfter.added === 0 && memAfter.removed === 0 && memAfter.attrRecords === 0, 'memory panel untouched on unrelated ticks, got ' + JSON.stringify(memAfter));
+  assert(Array.from(memBody.querySelectorAll('.li')).every((n, i) => n === memRows[i]), 'memory rows preserved');
+  assert(d.getElementById('mem-box') === memBox, 'memory box preserved');
+
+  writeMetrics({
+    history: { before, after, recreated, relevantChange: changed },
+    window: { edit: winEdit, keptOnEdit: winKept, keptOnActiveSwitch: winKeptActive },
+    memory: { after: memAfter },
+  });
+});
+</script>
+</body></html>
