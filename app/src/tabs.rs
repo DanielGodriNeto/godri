@@ -16,7 +16,7 @@ use crate::router::{pick_engine, to_url};
 use crate::rules::{self, Rules};
 use crate::servo_engine::ServoHost;
 use crate::session::{Session, SessionTab};
-use crate::settings::Settings;
+use crate::settings::{EnginePolicy, Settings};
 use crate::state::{GroupView, TabView, TileView};
 use crate::tile::{self, Tile};
 use crate::grouping::{self, GroupModel};
@@ -157,6 +157,14 @@ impl Tabs {
     /// The Servo host; `None` until the first Servo tab builds it.
     pub fn servo_host(&self) -> Option<&ServoHost> {
         self.factory.servo.get().map(|h| &**h)
+    }
+
+    pub fn prewarm_chromium(&self) {
+        self.factory.prewarm();
+    }
+
+    pub fn needs_prewarm(&self) -> bool {
+        !self.factory.has_warm()
     }
 
     fn hide_servo(&self) {
@@ -470,6 +478,7 @@ impl Tabs {
     /// Replaces the engine of tab `index` with a new one of `kind` on its URL.
     /// False when the view could not be created; the tab then keeps what it had.
     fn spawn_engine(&mut self, index: usize, kind: EngineKind, cookies: &[String]) -> bool {
+        let _span = crate::startup_trace::span("tabs::spawn_engine");
         let Some(tab) = self.tabs.get_mut(index) else { return false };
         let kind = engine_for(tab, kind);
         let cookies = carried_cookies(tab, cookies);
@@ -609,6 +618,7 @@ impl Tabs {
     /// Destroys every page view: tab engines, web panels and agent tabs. The tab list stays (the
     /// session was saved before). True only when every engine confirmed it ended its page.
     pub fn destroy_views(&mut self) -> bool {
+        self.factory.clear_warm();
         self.panel_open = None;
         self.panel_rect = None;
         let mut all = true;
@@ -1247,18 +1257,37 @@ impl Tabs {
 
     // ---- page changes ----
 
-    /// Pulls URL, title and loading state from every engine.
-    pub fn refresh(&mut self) -> Refresh {
+    /// Pulls URL, title and loading state from every engine. If a Servo tab navigates or
+    /// redirects to a site routed to Chromium under `policy`, moves it immediately instead
+    /// of waiting for Servo to finish failing.
+    pub fn refresh(&mut self, policy: EnginePolicy) -> Refresh {
         let mut out = Refresh::default();
         let in_reader = self.tabs.iter().filter(|t| t.reader.is_some()).count();
         let sites = self.factory.sites.borrow();
-        for tab in &mut self.tabs {
+        let mut handoffs: Vec<usize> = Vec::new();
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
             let from = tab.url.clone();
             refresh_tab(tab, &mut out);
             apply_site_zoom(tab, &from, &sites);
+            if tab.url != from
+                && tab.kind == EngineKind::Servo
+                && tab.agent.is_none()
+                && tab.persists()
+                && pick_engine(&tab.url, &self.rules, policy) == EngineKind::Chromium
+            {
+                handoffs.push(i);
+            }
         }
         drop(sites);
-        if self.tabs.iter().filter(|t| t.reader.is_some()).count() != in_reader {
+        let handed_off = !handoffs.is_empty();
+        for i in handoffs {
+            if let Some(tab) = self.tabs.get(i) {
+                let cookies = tab.engine.as_ref().map(|e| crate::cookie_transfer::scoped_for(&tab.url, &e.cookies(&tab.url))).unwrap_or_default();
+                self.spawn_engine(i, EngineKind::Chromium, &cookies);
+            }
+            out.changed = true;
+        }
+        if self.tabs.iter().filter(|t| t.reader.is_some()).count() != in_reader || handed_off {
             self.sync_views();
         }
         for id in out.loaded.clone() {
@@ -1293,8 +1322,8 @@ impl Tabs {
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
                 hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),
-                can_back: t.engine.as_ref().is_none_or(|e| e.can_go_back()),
-                can_forward: t.engine.as_ref().is_none_or(|e| e.can_go_forward()),
+                can_back: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_back()),
+                can_forward: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_forward()),
                 audible: t.engine.as_ref().is_some_and(|e| e.audible()),
                 muted: t.engine.as_ref().is_some_and(|e| e.muted()),
                 blocked: t.engine.as_ref().map_or(0, |e| e.blocked()),

@@ -61,6 +61,8 @@ mod net_proxy;
 mod obscura;
 mod page_menu;
 mod permissions;
+#[cfg(test)]
+mod perf_bench;
 mod popup_layer;
 mod print;
 mod protocol;
@@ -202,6 +204,8 @@ pub enum UserEvent {
     ExtRefresh,
     /// A line about an extension action, for a toast.
     ExtMessage(String),
+    /// Pre-warms a hidden WebView2 for future normal user tabs.
+    PrewarmWebView,
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -337,8 +341,12 @@ impl Browser {
             .expect("ui webview");
         startup_trace::mark("ui webview built");
         let ui_hwnd = zorder::first_webview(&window);
+        let shared_env = {
+            use wry::WebViewExtWindows;
+            ui.environment()
+        };
         let restore = clear_left_over(&ui);
-        let model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()), restore);
+        let model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()), restore, Some(shared_env));
         startup_trace::mark("model built");
         hibernate::spawn_ticker(proxy.clone());
         let poll_proxy = proxy.clone();
@@ -393,7 +401,11 @@ impl Browser {
         let waiting = self.model.permissions.borrow_mut().drain();
         permissions::deny_all(waiting);
         use clear_on_close::{marker_path, may_clear, run_exit_in};
-        let Some(plan) = self.model.settings.clear_on_close() else { return };
+        let plan = self.model.settings.clear_on_close();
+        if plan.as_ref().is_none_or(|p| !p.history) {
+            self.model.flush_history();
+        }
+        let Some(plan) = plan else { return };
         let Some(marker) = marker_path() else { return };
         if !may_clear(instance::is_first()) {
             return;
@@ -416,8 +428,12 @@ impl Browser {
     }
 
     fn push_state(&mut self) {
-        self.lower_ui();
         self.save_session();
+        self.push_state_only();
+    }
+
+    fn push_state_only(&mut self) {
+        self.lower_ui();
         let json = self.model.state_json();
         let script = format!("window.godri && window.godri.onState && window.godri.onState({json})");
         let _ = self.ui.evaluate_script(&script);
@@ -659,6 +675,9 @@ impl Browser {
     fn on_model_command(&mut self, body: &str) {
         let Some(cmd) = UiCommand::parse(body) else { return };
         if let UiCommand::OmniboxQuery { text, seq } = &cmd {
+            if !text.is_empty() && self.model.tabs.needs_prewarm() {
+                let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
+            }
             let _ = self.ui.evaluate_script(&self.model.omnibox_script(text, *seq, unix_now()));
             return;
         }
@@ -734,6 +753,7 @@ fn build_model(
     proxy: EventLoopProxy<UserEvent>,
     agent: Option<Arc<agent::Gateway>>,
     restore: bool,
+    env: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
 ) -> Model {
     let settings = settings::load();
     let model_proxy = proxy.clone();
@@ -757,6 +777,8 @@ fn build_model(
         blocker: blocker.clone(),
         sites: sites.clone(),
         permissions: permissions.clone(),
+        env,
+        warm: RefCell::new(None),
     };
     let mut tabs = Tabs::new(factory);
     startup_trace::mark("tabs created");
@@ -821,7 +843,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.push_state();
                 }
             }
-            UserEvent::StateChanged => b.push_state(),
+            UserEvent::StateChanged => b.push_state_only(),
             UserEvent::Tick => {
                 b.feeds_tick();
                 b.model.tick();
@@ -883,6 +905,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::ExtRefresh => extensions::refresh(&b.ui, &b.proxy),
             UserEvent::ExtMessage(message) => b.toast(&message),
+            UserEvent::PrewarmWebView => b.model.tabs.prewarm_chromium(),
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
             UserEvent::Agent(job) => {
                 let effects = agent::execute(&mut b.model.tabs, &mut b.model.settings, job, unix_now());

@@ -586,6 +586,9 @@ impl Model {
             _ => None,
         };
         if let Some(dirty) = dirty {
+            if dirty == Dirty::History {
+                self.history_dirty = false;
+            }
             library::save(&self.library, dirty);
         }
     }

@@ -4,9 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
+use wry::WebViewBuilderExtWindows;
 
 use crate::blocker::{Blocker, Notifier, PageGuard};
 use crate::downloads::{claim_fails, Downloads};
@@ -117,9 +119,12 @@ fn with_gestures(
 
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
 /// with "only HTTPS" on hand an `http://` address back to the core as its `https://` twin.
-fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>) -> impl Fn(String) -> bool + 'static {
+fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> impl Fn(String) -> bool + 'static {
     let upgrader = RefCell::new(Upgrader::default());
     move |next| {
+        if !active.get() {
+            return true;
+        }
         if role == ViewRole::Agent {
             return crate::agent::rules::allows_navigation(&next);
         }
@@ -142,35 +147,81 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
 
 /// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
 /// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
-fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>) {
+#[allow(clippy::too_many_arguments)]
+fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) {
     if !role.is_user_tab() {
         return;
     }
     // Weak: WebView2 owns this handler, so a strong reference would make the view live forever.
-    let (script_view, script_sites) = (Rc::downgrade(view), sites.clone());
+    let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites.clone(), guard.clone(), active.clone());
+    let scripts_enabled = Cell::new(true);
     crate::webview2_ext::on_navigation_start(view, move |uri| {
-        if let Some(view) = script_view.upgrade() {
-            crate::webview2_ext::set_scripts_enabled(&view, !script_sites.borrow().for_url(uri).no_scripts);
+        if !nav_active.get() {
+            return;
+        }
+        nav_guard.navigating(uri);
+        let prefs = script_sites.borrow();
+        let wanted = if !prefs.has_no_scripts() && scripts_enabled.get() {
+            true
+        } else {
+            !prefs.for_url(uri).no_scripts
+        };
+        drop(prefs);
+        if scripts_enabled.replace(wanted) != wanted {
+            if let Some(view) = script_view.upgrade() {
+                crate::webview2_ext::set_scripts_enabled(&view, wanted);
+            }
         }
     });
-    let nav_guard = guard.clone();
-    crate::webview2_ext::on_navigation_start(view, move |uri| nav_guard.navigating(uri));
     let notifier = Notifier::new(proxy);
-    let cosmetic = blocker.clone();
-    crate::webview2_ext::on_cosmetics(view, move |uri, found| cosmetic.cosmetic_css(uri, found));
-    let scriptlets = blocker.clone();
-    crate::webview2_ext::on_page_script(view, move |uri| scriptlets.scriptlet_js(uri));
-    crate::webview2_ext::on_requests(view, move |uri, load| {
-        let page = info.borrow().url.clone();
-        if crate::site_actions::drops_for_site(&sites.borrow(), page.as_deref(), load) {
-            return true;
-        }
-        let dropped = guard.should_drop(&blocker, uri, page.as_deref(), load);
-        if dropped {
-            notifier.wake();
-        }
-        dropped
-    });
+    let (cosmetic, cosmetic_active, cos_on) = (blocker.clone(), blocker.clone(), active.clone());
+    crate::webview2_ext::on_cosmetics(
+        view,
+        move || cos_on.get() && cosmetic_active.mode() == crate::blocker::Mode::Ads && cosmetic_active.ready(),
+        move |uri, found| cosmetic.cosmetic_css(uri, found),
+    );
+    let (scriptlets, scriptlets_active, scr_on) = (blocker.clone(), blocker.clone(), active.clone());
+    crate::webview2_ext::on_page_script(
+        view,
+        move || scr_on.get() && scriptlets_active.mode() == crate::blocker::Mode::Ads && scriptlets_active.ready(),
+        move |uri| scriptlets.scriptlet_js(uri),
+    );
+    let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active);
+    crate::webview2_ext::on_requests(
+        view,
+        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
+        move |uri, load| {
+            let info_ref = info.borrow();
+            let page = info_ref.url.as_deref();
+            if crate::site_actions::drops_for_site(&sites.borrow(), page, load) {
+                return true;
+            }
+            let dropped = guard.should_drop(&blocker, uri, page, load);
+            if dropped {
+                notifier.wake();
+            }
+            dropped
+        },
+    );
+}
+
+/// Only normal user tabs (`ViewRole::Tab`) may claim or populate a pre-warmed WebView2.
+/// Private tabs (`InPrivate`) and AI agent tabs MUST remain strictly isolated and never
+/// share or reuse a pre-warmed view with the default profile.
+pub fn allows_warm(role: ViewRole) -> bool {
+    role == ViewRole::Tab
+}
+
+/// Pre-warmed hidden WebView2 bound strictly to `ViewRole::Tab` (default profile).
+pub struct WarmView {
+    engine: ChromiumEngine,
+    active: Rc<Cell<bool>>,
+}
+
+impl WarmView {
+    pub fn destroy(self) {
+        let _ = self.engine.destroy();
+    }
 }
 
 pub struct ChromiumEngine {
@@ -191,10 +242,76 @@ pub struct ChromiumEngine {
 }
 
 impl ChromiumEngine {
+    /// Pre-warms a hidden `about:blank` WebView2 for a future `ViewRole::Tab`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prewarm(
+        window: &Window,
+        env: Option<&ICoreWebView2Environment>,
+        bounds: Bounds,
+        proxy: EventLoopProxy<UserEvent>,
+        downloads: Rc<RefCell<Downloads>>,
+        blocker: Arc<Blocker>,
+        sites: Rc<RefCell<SitePrefs>>,
+        autofill: bool,
+        https_only: Rc<Cell<bool>>,
+        permissions: crate::permissions::Shared,
+    ) -> wry::Result<WarmView> {
+        let _span = crate::startup_trace::span("ChromiumEngine::prewarm");
+        let active = Rc::new(Cell::new(false));
+        let engine = Self::build_inner(
+            window,
+            env,
+            "about:blank",
+            &[],
+            bounds,
+            proxy,
+            downloads,
+            ViewRole::Tab,
+            blocker,
+            sites,
+            autofill,
+            https_only,
+            permissions,
+            false,
+            active.clone(),
+        )?;
+        Ok(WarmView { engine, active })
+    }
+
+    /// Claims a pre-warmed `WarmView` for a `ViewRole::Tab` navigation.
+    pub fn claim_warm(
+        warm: WarmView,
+        url: &str,
+        cookies: &[String],
+        bounds: Bounds,
+        autofill: bool,
+    ) -> wry::Result<Self> {
+        let _span = crate::startup_trace::span("ChromiumEngine::claim_warm");
+        let WarmView { engine, active } = warm;
+        *engine.info.borrow_mut() = PageInfo { url: None, title: None, loading: true, hover: None };
+        engine.form_dirty.set(false);
+        engine.guard.reset();
+        engine.bounds.set(bounds);
+        let _ = engine.view.set_bounds(to_rect(bounds));
+        crate::webview2_ext::set_password_autofill(&engine.view, ViewRole::Tab.autofill(autofill));
+        active.set(true);
+        if !cookies.is_empty() {
+            for raw in cookies {
+                if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
+                    let _ = engine.view.set_cookie(&cookie);
+                }
+            }
+        }
+        engine.view.load_url(url)?;
+        Ok(engine)
+    }
+
     /// `cookies` (Set-Cookie strings) are installed before the page loads,
     /// so a login carried over from Servo is in place on the first request.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         window: &Window,
+        env: Option<&ICoreWebView2Environment>,
         url: &str,
         cookies: &[String],
         bounds: Bounds,
@@ -207,30 +324,82 @@ impl ChromiumEngine {
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
     ) -> wry::Result<Self> {
+        let _span = crate::startup_trace::span("ChromiumEngine::new");
+        let active = Rc::new(Cell::new(true));
+        Self::build_inner(
+            window,
+            env,
+            url,
+            cookies,
+            bounds,
+            proxy,
+            downloads,
+            role,
+            blocker,
+            sites,
+            autofill,
+            https_only,
+            permissions,
+            true,
+            active,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_inner(
+        window: &Window,
+        env: Option<&ICoreWebView2Environment>,
+        url: &str,
+        cookies: &[String],
+        bounds: Bounds,
+        proxy: EventLoopProxy<UserEvent>,
+        downloads: Rc<RefCell<Downloads>>,
+        role: ViewRole,
+        blocker: Arc<Blocker>,
+        sites: Rc<RefCell<SitePrefs>>,
+        autofill: bool,
+        https_only: Rc<Cell<bool>>,
+        permissions: crate::permissions::Shared,
+        visible: bool,
+        active: Rc<Cell<bool>>,
+    ) -> wry::Result<Self> {
         let for_agent = role == ViewRole::Agent;
         let first_url = if cookies.is_empty() { url } else { "about:blank" };
         let info = Rc::new(RefCell::new(PageInfo::default()));
-        let (title_info, title_proxy) = (info.clone(), proxy.clone());
-        let (load_info, load_proxy) = (info.clone(), proxy.clone());
-        let audio_proxy = proxy.clone();
-        let key_proxy = proxy.clone();
+        let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
+        let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
+        let (audio_proxy, audio_active) = (proxy.clone(), active.clone());
+        let (key_proxy, key_active) = (proxy.clone(), active.clone());
         let gesture_proxy = proxy.clone();
         let guard_proxy = proxy.clone();
         let upgrade_proxy = proxy.clone();
         let view_id = crate::gesture::new_view_id();
-        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(wry::WebViewBuilder::new().with_incognito(role.in_private_profile()))), downloads, proxy, for_agent, window_hwnd(window));
+        let mut builder = wry::WebViewBuilder::new()
+            .with_incognito(role.in_private_profile())
+            .with_visible(visible);
+        if let Some(env) = env {
+            builder = builder.with_environment(env.clone());
+        }
+        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(builder)), downloads, proxy, for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
-        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy);
+        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
         let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone())
             .with_navigation_handler(navigation)
             .with_url(first_url)
             .with_bounds(to_rect(bounds))
             .with_document_title_changed_handler(move |title| {
+                if !title_active.get() {
+                    return;
+                }
                 title_info.borrow_mut().title = Some(title);
                 let _ = title_proxy.send_event(UserEvent::PageChanged);
             })
             .with_on_page_load_handler(move |event, url| {
+                if !load_active.get() {
+                    return;
+                }
                 if matches!(event, wry::PageLoadEvent::Started) {
                     load_dirty.set(false);
                 }
@@ -241,8 +410,12 @@ impl ChromiumEngine {
                 let _ = load_proxy.send_event(UserEvent::PageChanged);
             })
             .build_as_child(window)?;
-        let (hover_info, hover_proxy) = (info.clone(), guard_proxy.clone());
+        drop(build_span);
+        let (hover_info, hover_proxy, hover_active) = (info.clone(), guard_proxy.clone(), active.clone());
         crate::webview2_ext::on_status_text(&view, move |text| {
+            if !hover_active.get() {
+                return;
+            }
             hover_info.borrow_mut().hover = crate::hover::clean(&text);
             let _ = hover_proxy.send_event(UserEvent::StateChanged);
         });
@@ -263,9 +436,14 @@ impl ChromiumEngine {
             }
         });
         crate::webview2_ext::on_audio_change(&view, move || {
-            let _ = audio_proxy.send_event(UserEvent::StateChanged);
+            if audio_active.get() {
+                let _ = audio_proxy.send_event(UserEvent::StateChanged);
+            }
         });
         crate::webview2_ext::on_key_down(&view, move |vk, ctrl, shift, alt| {
+            if !key_active.get() {
+                return false;
+            }
             let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(crate::shortcut_keys::swallow) else {
                 return false;
             };
@@ -281,7 +459,7 @@ impl ChromiumEngine {
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
         let view = Rc::new(view);
-        with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy);
+        with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active);
         if !cookies.is_empty() {
             for raw in cookies {
                 if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
@@ -290,7 +468,7 @@ impl ChromiumEngine {
             }
             view.load_url(url)?;
         }
-        Ok(Self { view, view_id, visible: Cell::new(true), bounds: Rc::new(Cell::new(bounds)), info, guard, form_dirty, permissions })
+        Ok(Self { view, view_id, visible: Cell::new(visible), bounds: Rc::new(Cell::new(bounds)), info, guard, form_dirty, permissions })
     }
 
     fn run(&self, js: &str) {
