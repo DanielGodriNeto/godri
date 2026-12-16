@@ -4,8 +4,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use winit::event_loop::EventLoopProxy;
@@ -42,6 +42,14 @@ impl Mode {
             Self::Off => "off",
             Self::Trackers => "trackers",
             Self::Ads => "ads",
+        }
+    }
+
+    fn from_byte(b: u8) -> Self {
+        match b {
+            1 => Self::Trackers,
+            2 => Self::Ads,
+            _ => Self::Off,
         }
     }
 }
@@ -168,33 +176,291 @@ struct Inner {
     engine: Option<(Mode, Engine)>,
 }
 
+struct CachedPageCosmetics {
+    url: String,
+    site_css: Option<String>,
+    scriptlet_js: Option<String>,
+    exceptions: Arc<HashSet<String>>,
+    generichide: bool,
+}
+
+#[derive(Default)]
+struct CosmeticPageCache {
+    generation: u64,
+    entries: Vec<CachedPageCosmetics>,
+}
+
+impl CosmeticPageCache {
+    fn get_or_build(
+        &mut self,
+        generation: u64,
+        url: &str,
+        engine: &Engine,
+    ) -> &CachedPageCosmetics {
+        if self.generation != generation {
+            self.generation = generation;
+            self.entries.clear();
+        }
+        if let Some(pos) = self.entries.iter().position(|e| e.url == url) {
+            // Move-to-back as MRU for tiny cache.
+            let last = self.entries.len() - 1;
+            if pos != last {
+                self.entries.swap(pos, last);
+            }
+            return &self.entries[last];
+        }
+        let resources = engine.url_cosmetic_resources(url);
+        let site_css = {
+            let css = hiding_css(resources.hide_selectors);
+            (!css.is_empty()).then_some(css)
+        };
+        let body = resources.injected_script;
+        let scriptlet_js = if body.trim().is_empty() || body.len() > MAX_SCRIPT_LEN {
+            None
+        } else {
+            Some(format!("(function(){{\nif(window!==window.top)return;\n{body}\n}})();"))
+        };
+        if self.entries.len() >= 8 {
+            self.entries.remove(0);
+        }
+        self.entries.push(CachedPageCosmetics {
+            url: url.to_string(),
+            site_css,
+            scriptlet_js,
+            exceptions: Arc::new(resources.exceptions),
+            generichide: resources.generichide,
+        });
+        self.entries.last().expect("just pushed")
+    }
+}
+
 /// Shared decision point. Until rules for the current mode are loaded it blocks nothing.
 pub struct Blocker {
+    mode_raw: AtomicU8,
+    ready_flag: AtomicBool,
+    generation: AtomicU64,
     inner: RwLock<Inner>,
+    cosmetic_cache: Mutex<CosmeticPageCache>,
 }
 
 impl Default for Blocker {
     fn default() -> Self {
-        Self { inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new(), engine: None }) }
+        Self {
+            mode_raw: AtomicU8::new(0),
+            ready_flag: AtomicBool::new(false),
+            generation: AtomicU64::new(1),
+            inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new(), engine: None }),
+            cosmetic_cache: Mutex::new(CosmeticPageCache::default()),
+        }
+    }
+}
+
+/// Runs `f` with the lowercase host of an http or https URL without allocating for ASCII hosts.
+fn with_http_host_lower<R>(url: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
+    if let Some(raw_host) = crate::rules::ascii_http_host(url) {
+        if !raw_host.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Some(f(raw_host));
+        }
+        if raw_host.len() <= 253 {
+            let mut buf = [0u8; 253];
+            for (dst, &src) in buf[..raw_host.len()].iter_mut().zip(raw_host.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            // SAFETY: `raw_host` is valid ASCII.
+            let lower = unsafe { std::str::from_utf8_unchecked(&buf[..raw_host.len()]) };
+            return Some(f(lower));
+        }
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_ascii() && host.len() <= 253 {
+        let mut buf = [0u8; 253];
+        for (dst, &src) in buf[..host.len()].iter_mut().zip(host.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        // SAFETY: `host.is_ascii()` guarantees valid ASCII bytes.
+        let lower = unsafe { std::str::from_utf8_unchecked(&buf[..host.len()]) };
+        Some(f(lower))
+    } else {
+        Some(f(&host.to_ascii_lowercase()))
     }
 }
 
 /// Lowercase host of an http or https URL.
 pub fn host_of(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    parsed.host_str().map(str::to_ascii_lowercase)
+    with_http_host_lower(url, str::to_string)
 }
 
 fn is_allowed(allow: &HashSet<String>, host: &str) -> bool {
-    host.split('.').enumerate().any(|(i, _)| allow.contains(&host.split('.').skip(i).collect::<Vec<_>>().join(".")))
+    if allow.is_empty() {
+        return false;
+    }
+    let mut cur = host;
+    loop {
+        if allow.contains(cur) {
+            return true;
+        }
+        let Some((_, rest)) = cur.split_once('.') else { return false };
+        cur = rest;
+    }
+}
+
+const NET_CACHE_SLOTS: usize = 128;
+
+#[derive(Default, Clone)]
+struct NetCacheSlot {
+    generation: u64,
+    kind: u8,
+    url: String,
+    page: String,
+    blocked: bool,
+}
+
+#[derive(Default)]
+struct PageDomainSlot {
+    page: String,
+    host: String,
+    etld1: String,
+    has_etld1: bool,
+}
+
+struct NetCache {
+    generation: u64,
+    slots: Vec<NetCacheSlot>,
+    page_slot: PageDomainSlot,
+}
+
+impl Default for NetCache {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            slots: vec![NetCacheSlot::default(); NET_CACHE_SLOTS],
+            page_slot: PageDomainSlot::default(),
+        }
+    }
+}
+
+impl NetCache {
+    fn clear_for(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.generation = generation;
+            for s in &mut self.slots {
+                s.generation = 0;
+                s.url.clear();
+                s.page.clear();
+            }
+        }
+    }
+
+    fn slot_index(url: &str, page: &str, kind: Kind) -> usize {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for b in url.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        h ^= u64::from(kind as u8);
+        h = h.wrapping_mul(0x100_0000_01b3);
+        for b in page.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        (h as usize) & (NET_CACHE_SLOTS - 1)
+    }
+
+    fn get(&self, generation: u64, url: &str, page: &str, kind: Kind) -> Option<bool> {
+        let slot = &self.slots[Self::slot_index(url, page, kind)];
+        (slot.generation == generation
+            && slot.kind == kind as u8
+            && slot.url == url
+            && slot.page == page)
+            .then_some(slot.blocked)
+    }
+
+    fn insert(&mut self, generation: u64, url: &str, page: &str, kind: Kind, blocked: bool) {
+        self.clear_for(generation);
+        let idx = Self::slot_index(url, page, kind);
+        let slot = &mut self.slots[idx];
+        slot.generation = generation;
+        slot.kind = kind as u8;
+        slot.url.clear();
+        slot.url.push_str(url);
+        slot.page.clear();
+        slot.page.push_str(page);
+        slot.blocked = blocked;
+    }
+
+    fn page_info(&mut self, page: &str) -> (&str, &str, bool) {
+        if self.page_slot.page != page {
+            self.page_slot.page.clear();
+            self.page_slot.page.push_str(page);
+            self.page_slot.host.clear();
+            self.page_slot.etld1.clear();
+            self.page_slot.has_etld1 = false;
+            if let Some((host, etld1, has_etld1)) = parse_page_domain(page) {
+                self.page_slot.host = host;
+                self.page_slot.etld1 = etld1;
+                self.page_slot.has_etld1 = has_etld1;
+            }
+        }
+        (&self.page_slot.host, &self.page_slot.etld1, self.page_slot.has_etld1)
+    }
+}
+
+fn parse_page_domain(page: &str) -> Option<(String, String, bool)> {
+    let host = with_http_host_lower(page, str::to_string)?;
+    let (etld1, has_etld1) = match psl::domain(host.as_bytes()) {
+        Some(d) => {
+            let dom = std::str::from_utf8(d.as_bytes()).ok()?;
+            let is_reg = d.suffix().as_bytes() != d.as_bytes();
+            (dom.to_string(), is_reg)
+        }
+        None => (host.clone(), false),
+    };
+    Some((host, etld1, has_etld1))
+}
+
+#[inline]
+fn host_is_same_site(host: &str, etld1: &str) -> bool {
+    host == etld1
+        || (host.len() > etld1.len()
+            && host.as_bytes()[host.len() - etld1.len() - 1] == b'.'
+            && host.ends_with(etld1))
+}
+
+fn build_fast_request(
+    url: &str,
+    page: &str,
+    kind: Kind,
+    page_host: &str,
+    page_etld1: &str,
+    page_has_etld1: bool,
+) -> Option<Request> {
+    if page_has_etld1 {
+        if let Some(raw_host) = crate::rules::ascii_http_host(url) {
+            let prefix_len = if url.as_bytes().get(4).is_some_and(|&b| b == b's' || b == b'S') { 8 } else { 7 };
+            let url_head_lower = !url.as_bytes()[..prefix_len + raw_host.len()].iter().any(u8::is_ascii_uppercase);
+            let url_clean = url_head_lower
+                && url.is_ascii()
+                && !url.as_bytes().iter().any(|&b| b <= b' ' || matches!(b, b'<' | b'>' | b'"' | b'`' | b'{' | b'}' | b'\\'));
+            if url_clean && !raw_host.is_empty() {
+                let third_party = !host_is_same_site(raw_host, page_etld1);
+                return Some(Request::preparsed(url, raw_host, page_host, kind.rule_type(), third_party, "GET"));
+            }
+        }
+    }
+    Request::new(url, page, kind.rule_type(), "GET").ok()
+}
+
+thread_local! {
+    static TLS_NET_CACHE: RefCell<NetCache> = RefCell::new(NetCache::default());
 }
 
 impl Blocker {
     pub fn mode(&self) -> Mode {
-        self.inner.read().map_or(Mode::Off, |i| i.mode)
+        Mode::from_byte(self.mode_raw.load(Ordering::Relaxed))
     }
 
     /// Applies the user's mode and exception hosts. Returns true when the
@@ -203,6 +469,10 @@ impl Blocker {
         let Ok(mut inner) = self.inner.write() else { return false };
         inner.mode = mode;
         inner.allow = allow;
+        let ready = mode != Mode::Off && inner.engine.as_ref().is_some_and(|(built, _)| *built == mode);
+        self.mode_raw.store(mode_byte(mode), Ordering::Relaxed);
+        self.ready_flag.store(ready, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Relaxed);
         mode != Mode::Off && inner.engine.as_ref().map(|(built, _)| *built) != Some(mode)
     }
 
@@ -211,28 +481,50 @@ impl Blocker {
         if let Ok(mut inner) = self.inner.write() {
             if inner.mode == mode {
                 inner.engine = Some((mode, engine));
+                self.ready_flag.store(mode != Mode::Off, Ordering::Relaxed);
+                self.generation.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
     /// Whether the rules for the current mode are loaded.
     pub fn ready(&self) -> bool {
-        self.inner.read().is_ok_and(|i| i.mode != Mode::Off && i.engine.as_ref().is_some_and(|(m, _)| *m == i.mode))
+        self.ready_flag.load(Ordering::Relaxed)
     }
 
-    /// True when the request for `url`, made by the page at `page`, must be dropped.
-    /// Never true for the page's own navigation: callers skip main-frame loads.
-    pub fn blocks(&self, url: &str, page: &str, kind: Kind) -> bool {
+    fn blocks_with_cache(&self, url: &str, page: &str, kind: Kind, cache: &mut NetCache) -> bool {
+        if !self.ready_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        let gen = self.generation.load(Ordering::Relaxed);
+        if let Some(hit) = cache.get(gen, url, page, kind) {
+            return hit;
+        }
         let Ok(inner) = self.inner.read() else { return false };
         let Some((built, engine)) = inner.engine.as_ref() else { return false };
         if inner.mode == Mode::Off || *built != inner.mode {
             return false;
         }
-        if host_of(page).is_some_and(|host| is_allowed(&inner.allow, &host)) {
+        if !inner.allow.is_empty() && with_http_host_lower(page, |host| is_allowed(&inner.allow, host)).unwrap_or(false) {
+            cache.insert(gen, url, page, kind, false);
             return false;
         }
-        let Ok(request) = Request::new(url, page, kind.rule_type(), "GET") else { return false };
-        engine.check_network_request(&request).should_block()
+        let (page_host, page_etld1, page_has_etld1) = cache.page_info(page);
+        let Some(request) = build_fast_request(url, page, kind, page_host, page_etld1, page_has_etld1) else {
+            return false;
+        };
+        let blocked = engine.check_network_request(&request).should_block();
+        cache.insert(gen, url, page, kind, blocked);
+        blocked
+    }
+
+    /// True when the request for `url`, made by the page at `page`, must be dropped.
+    /// Never true for the page's own navigation: callers skip main-frame loads.
+    pub fn blocks(&self, url: &str, page: &str, kind: Kind) -> bool {
+        if !self.ready_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        TLS_NET_CACHE.with(|cache| self.blocks_with_cache(url, page, kind, &mut cache.borrow_mut()))
     }
 }
 
@@ -242,22 +534,35 @@ impl Blocker {
     /// `found` is `None` for the rules of the site itself; with the classes and ids the page
     /// uses it returns the generic rules for those instead.
     pub fn cosmetic_css(&self, url: &str, found: Option<(&[String], &[String])>) -> Option<String> {
+        if self.mode() != Mode::Ads || !self.ready() {
+            return None;
+        }
         let inner = self.inner.read().ok()?;
         let (built, engine) = inner.engine.as_ref()?;
         if inner.mode != Mode::Ads || *built != Mode::Ads {
             return None;
         }
-        let host = host_of(url)?;
-        if is_allowed(&inner.allow, &host) {
+        let allowed = with_http_host_lower(url, |host| is_allowed(&inner.allow, host))?;
+        if allowed {
             return None;
         }
-        let resources = engine.url_cosmetic_resources(url);
-        let selectors: Vec<String> = match found {
-            None => resources.hide_selectors.into_iter().collect(),
-            Some((classes, ids)) => engine.hidden_class_id_selectors(classes, ids, &resources.exceptions),
-        };
-        let css = hiding_css(selectors);
-        (!css.is_empty()).then_some(css)
+        let gen = self.generation.load(Ordering::Relaxed);
+        let mut cache = self.cosmetic_cache.lock().ok()?;
+        let cached = cache.get_or_build(gen, url, engine);
+        match found {
+            None => cached.site_css.clone(),
+            Some((classes, ids)) => {
+                if cached.generichide {
+                    return None;
+                }
+                let selectors = engine.hidden_class_id_selectors(classes, ids, &cached.exceptions);
+                if selectors.is_empty() {
+                    return None;
+                }
+                let css = hiding_css(selectors);
+                (!css.is_empty()).then_some(css)
+            }
+        }
     }
 }
 
@@ -271,23 +576,21 @@ impl Blocker {
     /// functions never become page globals, and only in the top frame; it must run before the
     /// page's own scripts.
     pub fn scriptlet_js(&self, url: &str) -> Option<String> {
+        if self.mode() != Mode::Ads || !self.ready() {
+            return None;
+        }
         let inner = self.inner.read().ok()?;
         let (built, engine) = inner.engine.as_ref()?;
         if inner.mode != Mode::Ads || *built != Mode::Ads {
             return None;
         }
-        let host = host_of(url)?;
-        if is_allowed(&inner.allow, &host) {
+        let allowed = with_http_host_lower(url, |host| is_allowed(&inner.allow, host))?;
+        if allowed {
             return None;
         }
-        let body = engine.url_cosmetic_resources(url).injected_script;
-        if body.trim().is_empty() || body.len() > MAX_SCRIPT_LEN {
-            return None;
-        }
-        Some(format!("(function(){{
-if(window!==window.top)return;
-{body}
-}})();"))
+        let gen = self.generation.load(Ordering::Relaxed);
+        let mut cache = self.cosmetic_cache.lock().ok()?;
+        cache.get_or_build(gen, url, engine).scriptlet_js.clone()
     }
 }
 
@@ -295,25 +598,66 @@ if(window!==window.top)return;
 const MAX_SELECTORS: usize = 30_000;
 const MAX_SELECTOR_LEN: usize = 500;
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// A selector from a list is data from the network: it must stay one plain selector. A block,
 /// a second statement, markup or a CSS function that loads something would make it more.
 fn is_plain_selector(selector: &str) -> bool {
-    let lower = selector.to_ascii_lowercase();
-    !selector.is_empty()
-        && selector.len() <= MAX_SELECTOR_LEN
-        && !selector.starts_with('@')
-        && !selector.chars().any(|c| matches!(c, '{' | '}' | ';' | '<') || c.is_control())
-        && !["url(", "image-set(", "src(", "expression(", "/*"].iter().any(|bad| lower.contains(bad))
+    if selector.is_empty()
+        || selector.len() > MAX_SELECTOR_LEN
+        || selector.starts_with('@')
+        || selector.bytes().any(|b| matches!(b, b'{' | b'}' | b';' | b'<') || (b < 0x20 || b == 0x7f))
+        || selector.contains("/*")
+    {
+        return false;
+    }
+    if selector.as_bytes().contains(&b'(')
+        && (contains_ascii_ci(selector, b"url(")
+            || contains_ascii_ci(selector, b"image-set(")
+            || contains_ascii_ci(selector, b"src(")
+            || contains_ascii_ci(selector, b"expression("))
+    {
+        return false;
+    }
+    true
 }
 
 /// One `display: none` rule per selector (one bad selector then cannot cancel the others),
 /// sorted so the result does not depend on hash order. Unsafe selectors are left out.
 pub fn hiding_css(selectors: impl IntoIterator<Item = String>) -> String {
-    let mut plain: Vec<String> = selectors.into_iter().map(|s| s.trim().to_string()).filter(|s| is_plain_selector(s)).collect();
-    plain.sort();
+    let mut plain: Vec<String> = selectors
+        .into_iter()
+        .filter_map(|mut s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || !is_plain_selector(trimmed) {
+                return None;
+            }
+            if trimmed.len() != s.len() {
+                s = trimmed.to_string();
+            }
+            Some(s)
+        })
+        .collect();
+    if plain.is_empty() {
+        return String::new();
+    }
+    plain.sort_unstable();
     plain.dedup();
     plain.truncate(MAX_SELECTORS);
-    plain.iter().map(|s| format!("{s}{{display:none!important}}")).collect::<Vec<_>>().join("\n")
+    const SUFFIX: &str = "{display:none!important}";
+    let total = plain.iter().map(|s| s.len() + SUFFIX.len() + 1).sum();
+    let mut out = String::with_capacity(total);
+    for (i, s) in plain.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(s);
+        out.push_str(SUFFIX);
+    }
+    out
 }
 
 /// Fewest time between two UI updates caused by blocked requests.
@@ -364,13 +708,16 @@ pub fn servo_kind(destination: &str) -> Kind {
 /// missing trailing slash on a bare host and default ports do not matter, and the fragment is
 /// ignored (it is never sent in a request). Unparsable addresses compare as plain text.
 fn same_document(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
     match (url::Url::parse(a), url::Url::parse(b)) {
         (Ok(mut x), Ok(mut y)) => {
             x.set_fragment(None);
             y.set_fragment(None);
             x == y
         }
-        _ => a == b,
+        _ => false,
     }
 }
 
@@ -380,6 +727,7 @@ fn same_document(a: &str, b: &str) -> bool {
 pub struct PageGuard {
     pending: RefCell<Option<String>>,
     blocked: Cell<u32>,
+    cache: RefCell<NetCache>,
 }
 
 impl PageGuard {
@@ -413,7 +761,10 @@ impl PageGuard {
             }
         };
         let Some(page) = page else { return false };
-        let drop = blocker.blocks(uri, page, kind);
+        if !blocker.ready() {
+            return false;
+        }
+        let drop = blocker.blocks_with_cache(uri, page, kind, &mut self.cache.borrow_mut());
         if drop {
             self.blocked.set(self.blocked.get().saturating_add(1));
         }
@@ -790,5 +1141,31 @@ e.example##+js(addEventListener-defuser, load)
         assert!(!guard.should_drop(&Blocker::default(), "https://ads.example.com/a.js", Some("https://site.com/"), Load::Resource(Kind::Script)));
         assert!(!guard.should_drop(&ads_blocker(), "https://ads.example.com/a.js", None, Load::Resource(Kind::Script)));
         assert_eq!(guard.blocked(), 0);
+    }
+
+    #[test]
+    fn fast_request_matches_adblock_request_new_across_cases() {
+        let cases = [
+            ("https://track.example.org/a.js", "https://www.track.example.org/page", Kind::Script),
+            ("https://track.example.org/a.js", "https://other.example.com/page", Kind::Script),
+            ("https://ads.example.com/a.js", "https://sub.news.example.co.uk/", Kind::Script),
+            ("https://CDN.EXAMPLE.NET/banner.js", "https://example.com/", Kind::Script),
+            ("https://127.0.0.1:8080/a.js", "https://127.0.0.1:8080/", Kind::Script),
+            ("https://example.com/path?x=1", "https://example.com/", Kind::Xhr),
+        ];
+        let b = blocker(Mode::Ads, &[]);
+        let guard = PageGuard::default();
+        let expected: Vec<bool> = {
+            let inner = b.inner.read().unwrap();
+            let (_, engine) = inner.engine.as_ref().unwrap();
+            cases
+                .iter()
+                .map(|(u, p, k)| engine.check_network_request(&Request::new(u, p, k.rule_type(), "GET").unwrap()).should_block())
+                .collect()
+        };
+        for ((u, p, k), want) in cases.into_iter().zip(expected) {
+            assert_eq!(b.blocks(u, p, k), want, "{u} on {p}");
+            assert_eq!(guard.should_drop(&b, u, Some(p), Load::Resource(k)), want, "guard {u} on {p}");
+        }
     }
 }
