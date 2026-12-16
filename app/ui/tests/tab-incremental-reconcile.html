@@ -176,6 +176,15 @@ T_TEST(async () => {
   assert(topRecreated === 0, 'top tabbar recreated 0 .tab nodes across 100 updates, got ' + topRecreated);
   assert(sideRecreated === 0, 'vertical tabbar recreated 0 .tab nodes across 100 updates, got ' + sideRecreated);
   assert(addrStats.added === 0 && addrStats.removed === 0, 'addressbar had 0 DOM node insertions/removals when active tab unchanged, got +' + addrStats.added + '/-' + addrStats.removed);
+
+  // Verify onStatePatch (tabUpdates) merges incrementally without recreating tab nodes
+  const patchedTab = Object.assign({}, T.store.get().tabs[4], { title: 'Patched Tab 5' });
+  const beforePatchNode = vtabs.querySelector('.tab[data-id="' + patchedTab.id + '"]');
+  w.godri.onStatePatch({ tabUpdates: [patchedTab] });
+  await wait(40);
+  const afterPatchNode = vtabs.querySelector('.tab[data-id="' + patchedTab.id + '"]');
+  assert(beforePatchNode === afterPatchNode, 'onStatePatch preserves tab DOM node');
+  assert(afterPatchNode.querySelector('.tt').textContent === 'Patched Tab 5', 'onStatePatch updates tab title');
 });
 </script>
 </body></html>

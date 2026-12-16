@@ -30,7 +30,7 @@
     collapsed: new Set(saved("collapsed", [])), typed: saved("typed", {}), suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
   };
 
-  let state = emptyState();
+  let state = emptyState(), hasState = false;
   const subs = new Set();
   const closingIds = new Map(); // id -> expiry timestamp (ms) to ignore stale in-flight snapshots
 
@@ -82,8 +82,34 @@
     s.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
     s.tabs = filterClosing(s.tabs);
     state = s;
+    hasState = true;
     reconcileWorkspace();
     subs.forEach((fn) => fn(state, null));
+  }
+
+  function patchState(raw) {
+    if (!hasState) return setState(raw);
+    const next = Object.assign({}, state);
+    const changed = {};
+    for (const k in raw) {
+      if (k === "tabUpdates") {
+        const byId = new Map(raw.tabUpdates.map((t) => [t.id, t]));
+        next.tabs = filterClosing(state.tabs.map((t) => byId.get(t.id) || t));
+        changed.tabs = true;
+      } else if (k === "tabs") {
+        next.tabs = filterClosing(raw.tabs);
+        changed.tabs = true;
+      } else if (k === "settings") {
+        next.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
+        changed.settings = true;
+      } else {
+        next[k] = raw[k];
+        changed[k] = true;
+      }
+    }
+    state = next;
+    reconcileWorkspace();
+    subs.forEach((fn) => fn(state, changed));
   }
 
   function optimisticClose(id) {
@@ -149,7 +175,7 @@
     get: () => state,
     settings: () => state.settings,
     subscribe: (fn) => { subs.add(fn); },
-    setState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
+    setState, patchState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
     allWorkspaces, defaultWs, tabWs, activeTab, wsTabs, groupInfo,
   };
 })((window.T = window.T || {}));

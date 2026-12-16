@@ -257,6 +257,8 @@ struct Browser {
     /// Popup rects (physical pixels) the raised UI layer is clipped to; empty when it sits below.
     popup_px: Vec<popup_layer::PxRect>,
     model: Model,
+    /// Cached JSON slices for delta state pushes (`onStatePatch`).
+    state_cache: state::StateCache,
     /// Last session JSON written, to skip identical writes.
     saved_session: String,
     /// The exit-time clear began: the session is never written again.
@@ -345,7 +347,7 @@ impl Browser {
         popup_layer::spawn_press_poller(move || {
             let _ = poll_proxy.send_event(UserEvent::PopupPress);
         });
-        let mut browser = Self { window, ui, ui_hwnd, popup_px: Vec::new(), model, saved_session: String::new(), exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
+        let mut browser = Self { window, ui, ui_hwnd, popup_px: Vec::new(), model, state_cache: state::StateCache::default(), saved_session: String::new(), exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, proxy };
         browser.lower_ui();
         startup_trace::mark("browser ready");
         browser
@@ -418,8 +420,11 @@ impl Browser {
     fn push_state(&mut self) {
         self.lower_ui();
         self.save_session();
-        let json = self.model.state_json();
-        let script = format!("window.godri && window.godri.onState && window.godri.onState({json})");
+        let Some(push) = self.model.state_push(&mut self.state_cache) else { return };
+        let script = match push {
+            state::StatePush::Full(json) => format!("window.godri && window.godri.onState && window.godri.onState({json})"),
+            state::StatePush::Patch(json) => format!("window.godri && window.godri.onStatePatch && window.godri.onStatePatch({json})"),
+        };
         let _ = self.ui.evaluate_script(&script);
     }
 
@@ -658,6 +663,9 @@ impl Browser {
 
     fn on_model_command(&mut self, body: &str) {
         let Some(cmd) = UiCommand::parse(body) else { return };
+        if matches!(cmd, UiCommand::Ready) {
+            self.state_cache.reset();
+        }
         if let UiCommand::OmniboxQuery { text, seq } = &cmd {
             let _ = self.ui.evaluate_script(&self.model.omnibox_script(text, *seq, unix_now()));
             return;

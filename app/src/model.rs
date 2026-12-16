@@ -17,7 +17,7 @@ use crate::saved_sessions::SavedSessions;
 use crate::settings::Settings;
 use crate::suggest;
 use crate::winhttp;
-use crate::state::{AgentView, BlockerView, Memory, State};
+use crate::state::{AgentView, BlockerView, Memory, State, StateCache, StatePush};
 use crate::tabs::{PageEvent, Tabs};
 use crate::tile_layouts::TileLayouts;
 use crate::site_prefs::SitePrefs;
@@ -185,8 +185,8 @@ impl Model {
         format!("window.godri && window.godri.onOmnibox && window.godri.onOmnibox({seq},{json})")
     }
 
-    /// The full state as the JSON the UI expects.
-    pub fn state_json(&self) -> String {
+    /// Builds `State` once for either full snapshot serialization or delta diffing.
+    fn with_state<R>(&self, f: impl FnOnce(&State<'_>) -> R) -> R {
         let downloads = self.downloads.borrow();
         let (live_tabs, hibernated_tabs) = self.tabs.counts();
         let hub = self.permissions.borrow();
@@ -216,6 +216,17 @@ impl Model {
             obscura: crate::obscura::view(self.settings.obscura_path()),
             agent: AgentView { enabled: self.settings.agent_mode() && self.agent.is_some(), active: self.agent.as_ref().is_some_and(|a| a.active()) },
         };
-        serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+        f(&state)
+    }
+
+    /// The full state as the JSON the UI expects.
+    #[allow(dead_code)]
+    pub fn state_json(&self) -> String {
+        self.with_state(|state| serde_json::to_string(state).unwrap_or_else(|_| "{}".into()))
+    }
+
+    /// Diffs the current state against `cache`, returning only the changed sections (or `None` if identical).
+    pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
+        self.with_state(|state| cache.diff(state))
     }
 }
