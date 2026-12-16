@@ -135,7 +135,7 @@ pub fn classify_click(facts: &ClickFacts, page_host: &str) -> Verdict {
     }
     let words = words_of(&facts.label);
     let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
-    if facts.href.to_ascii_lowercase().starts_with("mailto:") || (has(SEND_WORDS) && !has(PURCHASE_WORDS)) {
+    if cleaned_href(&facts.href).to_ascii_lowercase().starts_with("mailto:") || (has(SEND_WORDS) && !has(PURCHASE_WORDS)) {
         return Verdict::Ask(SideEffect::SendMessage);
     }
     if has(PURCHASE_WORDS) {
@@ -157,13 +157,24 @@ pub fn reads_secrets(js: &str) -> bool {
     ["cookie", "localstorage", "sessionstorage", "indexeddb"].iter().any(|w| lower.contains(w))
 }
 
-/// Links that run code or reach browser-internal pages are never followed by the agent.
+fn cleaned_href(href: &str) -> String {
+    href.chars().filter(|c| !c.is_ascii_control()).collect::<String>().trim().to_string()
+}
+
+/// Links that run code, open local/internal pages or invoke external handlers are never followed by the agent.
 fn refused_link(href: &str) -> Option<&'static str> {
-    let scheme = href.split(':').next().unwrap_or("").to_ascii_lowercase();
-    match scheme.as_str() {
-        "javascript" | "data" | "blob" | "file" | "godri" | "tandem" | "about" | "chrome" | "edge" | "vbscript" | "invalid" => Some("refused_link"),
-        _ => None,
+    let clean = cleaned_href(href);
+    if clean.is_empty() {
+        return None;
     }
+    let before_sep = clean.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some((scheme, _)) = before_sep.split_once(':') {
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https" | "mailto") {
+            return Some("refused_link");
+        }
+    }
+    None
 }
 
 /// Lowercase words of a label, accents removed.
@@ -172,7 +183,7 @@ fn words_of(text: &str) -> Vec<String> {
 }
 
 /// Do `url` and `page_host` belong to the same site? Hosts compare by their registrable
-/// part (last two labels, three under `com.br`-style suffixes); IP addresses must match fully.
+/// domain via the Public Suffix List; IP addresses must match fully.
 pub fn same_site(url: &str, page_host: &str) -> bool {
     let host = super::log::host_of(url);
     registrable(&host) == registrable(page_host)
@@ -180,14 +191,12 @@ pub fn same_site(url: &str, page_host: &str) -> bool {
 
 fn registrable(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let labels: Vec<&str> = host.split('.').collect();
-    let numeric = labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit()));
-    if labels.len() <= 2 || numeric || host.contains(':') {
+    if host.is_empty() || host.contains(':') || host.parse::<std::net::IpAddr>().is_ok() {
         return host;
     }
-    let second_level = labels[labels.len() - 1].len() == 2 && matches!(labels[labels.len() - 2], "com" | "co" | "org" | "net" | "gov" | "edu" | "ac");
-    let keep = if second_level { 3 } else { 2 };
-    labels[labels.len() - keep..].join(".")
+    psl::domain(host.as_bytes())
+        .and_then(|d| std::str::from_utf8(d.as_bytes()).ok().map(str::to_string))
+        .unwrap_or(host)
 }
 
 /// Sites the task is allowed to reach in this run: the first one the agent opens, and each one
@@ -475,6 +484,29 @@ mod tests {
         assert!(same_site("https://loja.exemplo.com.br/", "www.exemplo.com.br"));
         assert!(!same_site("https://outra.com.br/", "exemplo.com.br"));
         assert!(!same_site("http://93.184.216.35/", "93.184.216.34"));
+        assert!(!same_site("https://evil.github.io/", "victim.github.io"));
+        assert!(!same_site("https://evil.pages.dev/", "victim.pages.dev"));
+        assert!(!same_site("https://evil.jus.br/", "stf.jus.br"));
+        assert!(!same_site("https://evil.ne.jp/", "victim.ne.jp"));
+    }
+
+    #[test]
+    fn obfuscated_whitespace_and_external_scheme_links_are_refused() {
+        for href in [
+            " javascript:alert(1)",
+            "\tjavascript:alert(1)",
+            "java\tscript:alert(1)",
+            "\u{0001}data:text/html,hi",
+            "ms-msdt:/id",
+            "search-ms:query=x",
+            "ftp://example.com/file",
+            "smb://server/share",
+        ] {
+            assert_eq!(classify_click(&facts("Go", href, false), "a.example"), Verdict::Refuse("refused_link"), "{href:?}");
+        }
+        assert_eq!(classify_click(&facts("Mail", " mailto:a@b.test", false), "a.example"), Verdict::Ask(SideEffect::SendMessage));
+        assert_eq!(classify_click(&facts("Docs", "https://a.example/docs/page:1", false), "a.example"), Verdict::Allow);
+        assert_eq!(refused_link("/docs/page:1"), None);
     }
 
     #[test]
