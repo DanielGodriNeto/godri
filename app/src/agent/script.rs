@@ -1,11 +1,21 @@
 //! The JavaScript the core runs inside agent tabs, and how results are shaped.
 //! Every value from the agent is embedded as a JSON string literal.
+//!
+//! The light actionability checks (computed visibility, positive bounding box,
+//! disabled/interactive state and center-point occlusion via `elementFromPoint`)
+//! are inspired by microsoft/playwright (Apache-2.0). The compact interactive
+//! element index is inspired by browser-use/browser-use (MIT).
 
 use serde_json::{json, Value};
 
 use super::guard;
 use super::proto::{truncate_utf8, Response, WaitTarget, MAX_TEXT};
 use super::rules;
+
+/// Largest number of interactive elements `elements` returns in one call.
+pub const MAX_ELEMENTS: usize = 100;
+/// Longest label kept for one element of the compact index.
+pub const MAX_ELEMENT_LABEL: usize = 120;
 
 fn lit(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
@@ -33,11 +43,39 @@ sub=!!f&&((tag==='button'&&(t===''||t==='submit'))||(tag==='input'&&(t==='submit
 return {found:true,label:label,href:href,submit:sub,formAction:fa,fp:JSON.stringify([tag,t,label,href,fa,sub])};}"#
 }
 
-/// First click step: marks the element and reports what it is.
+/// JS function `(element) => actionability`, shared by `click_find` and
+/// `type_find`. Checks only computed style and geometry: the element must have
+/// a positive bounding box and not be `display:none`, `visibility:hidden` or
+/// fully transparent; it must not be disabled/aria-disabled; it must match an
+/// interactive selector; and its center must hit itself or a descendant (not an
+/// overlay on top of it). A `null` hit outside the viewport is not treated as
+/// occlusion because `click_apply` scrolls the element into view first.
+fn actionability_fn() -> &'static str {
+    r#"function(e){if(!e)return {visible:false,enabled:false,interactive:false,occluded:false};
+var r=null,cs=null,w=0,h=0,vis=false,en=false,intr=false,occ=false;
+try{r=e.getBoundingClientRect();}catch(x){}
+try{cs=getComputedStyle(e);}catch(x){}
+var disp=cs?String(cs.display||''):'',visi=cs?String(cs.visibility||''):'',
+op=cs?parseFloat(cs.opacity||'1'):0,pe=cs?String(cs.pointerEvents||''):'';
+if(r){w=Number(r.width)||0;h=Number(r.height)||0;}
+vis=!!r&&w>0&&h>0&&disp!=='none'&&visi!=='hidden'&&visi!=='collapse'&&!(op<=0);
+en=!(e.disabled===true||(e.matches&&e.matches('[aria-disabled="true"]')));
+intr=!!(e.matches&&e.matches('a[href],area[href],button,input,select,textarea,summary,label,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[contenteditable=""],[contenteditable="true"],[tabindex]:not([tabindex="-1"])'));
+if(vis&&pe!=='none'){try{var hit=document.elementFromPoint(r.left+w/2,r.top+h/2);
+if(hit&&hit!==e&&!(e.contains&&e.contains(hit)))occ=true;}catch(x){}}
+return {visible:vis,enabled:en,interactive:intr,occluded:occ,width:w,height:h};}"#
+}
+
+/// First click step: marks the element and reports what it is, plus light
+/// actionability facts (`visible`, `enabled`, `interactive`, `occluded`).
 pub fn click_find(selector: &str, nonce: u64) -> String {
-    r#"(function(s,n,F){try{var e=document.querySelector(s);if(!e)return {found:false};
-var r=F(e);e.setAttribute('data-godri-c',n);return r;}catch(x){return {found:false,error:'bad_selector'};}})(__ARGS__)"#
-        .replace("__ARGS__", &format!("{},{},{}", lit(selector), lit(&nonce.to_string()), click_facts_fn()))
+    r#"(function(s,n,F,A){try{var e=document.querySelector(s);if(!e)return {found:false};
+var r=F(e),a=A(e);e.setAttribute('data-godri-c',n);
+r.visible=a.visible;r.enabled=a.enabled;r.interactive=a.interactive;r.occluded=a.occluded;return r;}catch(x){return {found:false,error:'bad_selector'};}})(__ARGS__)"#
+        .replace(
+            "__ARGS__",
+            &format!("{},{},{},{}", lit(selector), lit(&nonce.to_string()), click_facts_fn(), actionability_fn()),
+        )
 }
 
 /// Second step: clicks the marked element only if it still matches the approved fingerprint.
@@ -114,19 +152,22 @@ finally{G.forEach(function(g){Object.defineProperty(g[0],g[1],g[2]);});}})(__ARG
         .replace("__ARGS__", &format!("{},{},{secrets}", lit(js), lit(&host.to_lowercase())))
 }
 
-/// Marks the element `type` will write to and reports what it is.
+/// Marks the element `type` will write to and reports what it is, plus light
+/// actionability facts (`visible`, `enabled`, `interactive`, `occluded`).
 pub fn type_find(selector: &str, nonce: u64) -> String {
     format!(
-        "(function(s,n,F){{try{{var e=document.querySelector(s);if(!e)return {{found:false}};\
-         var r=F(e),tag=r.tag;\
+        "(function(s,n,F,A){{try{{var e=document.querySelector(s);if(!e)return {{found:false}};\
+         var r=F(e),tag=r.tag,a=A(e);\
          var ed=(tag==='input'||tag==='textarea')?!e.readOnly&&!e.disabled:!!e.isContentEditable;\
          e.setAttribute('data-godri-t',n);\
          return {{found:true,tag:tag,type:String(r.type||''),\
          autocomplete:r.autocomplete||'',name:r.name||'',\
-         id:r.id||'',ariaLabel:r.ariaLabel||'',placeholder:r.placeholder||'',editable:ed}};}}catch(x){{return {{found:false,error:'bad_selector'}};}}}})({},{},{})",
+         id:r.id||'',ariaLabel:r.ariaLabel||'',placeholder:r.placeholder||'',editable:ed,\
+         visible:a.visible,enabled:a.enabled,interactive:a.interactive,occluded:a.occluded}};}}catch(x){{return {{found:false,error:'bad_selector'}};}}}})({},{},{},{})",
         lit(selector),
         lit(&nonce.to_string()),
-        native_fields_fn()
+        native_fields_fn(),
+        actionability_fn()
     )
 }
 
@@ -176,6 +217,35 @@ return {codes:codes,href:location.href};})()"#
         .replace("__SENS__", &sensitive_fn())
         .replace("__CAP__", &list(rules::CAPTCHA_FRAMES))
         .replace("__PAY__", &list(rules::PAYMENT_FRAME_HOSTS))
+}
+
+/// Compact index of interactive elements, capped at `MAX_ELEMENTS` and a short
+/// label per item. Password and card fields are skipped through the same native
+/// sensitive-field detector used by `type`/`detect`, and no field value is read.
+pub fn elements(limit: usize) -> String {
+    let max = limit.clamp(1, MAX_ELEMENTS);
+    r#"(function(max,L,S){try{
+var SEL='a[href],area[href],button,input,select,textarea,summary,label,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[role="switch"],[role="option"],[contenteditable=""],[contenteditable="true"],[tabindex]:not([tabindex="-1"]),[onclick]';
+var nodes=document.querySelectorAll(SEL),out=[],i,e,tag,k,h,type,role,text,href;
+var clean=function(v){return String(v||'').replace(/\s+/g,' ').trim().slice(0,L);};
+var label=function(x){var t=clean(x.innerText||x.textContent);
+if(!t)t=clean(x.getAttribute('aria-label')||x.getAttribute('title')||x.getAttribute('placeholder')||x.getAttribute('name'));
+return t;};
+for(i=0;i<nodes.length&&out.length<max;i++){e=nodes[i];
+tag=String(e.localName||'').toLowerCase();
+if(tag==='input'||tag==='textarea'){k=S(e);if(k==='password'||k==='card')continue;}
+type=tag==='input'?clean(e.getAttribute('type')||'text'):'';
+role=clean(e.getAttribute('role'));
+text=label(e);
+href='';if(tag==='a'||tag==='area'){h=e.getAttribute('href');
+if(h){try{href=new URL(h,document.baseURI).href;}catch(x){href='';}}}
+out.push({i:out.length,tag:tag,type:type,role:role,label:text,href:href,disabled:e.disabled===true});
+}
+return {items:out,count:out.length,limited:nodes.length>max};
+}catch(x){return {items:[],count:0,error:'elements_failed'};}})(__MAX__,__LABEL__,__SENS__)"#
+        .replace("__MAX__", &max.to_string())
+        .replace("__LABEL__", &MAX_ELEMENT_LABEL.to_string())
+        .replace("__SENS__", &sensitive_fn())
 }
 
 /// Selector probe for `wait`; `load` is answered from the engine's own state first.
@@ -471,5 +541,72 @@ mod tests {
         assert_eq!(shape_probe("true").data.unwrap()["ready"], true);
         assert_eq!(shape_probe("false").data.unwrap()["ready"], false);
         assert_eq!(shape_probe("null").error.as_deref(), Some("bad_selector"));
+    }
+
+    #[test]
+    fn click_find_and_type_find_include_light_actionability_checks() {
+        let find = click_find("#go", 5);
+        let typed = type_find("#q", 6);
+        for js in [&find, &typed] {
+            for needle in [
+                "function(e){if(!e)return {visible:false,enabled:false,interactive:false,occluded:false};",
+                "e.getBoundingClientRect()",
+                "getComputedStyle(e)",
+                "w>0&&h>0",
+                "disp!=='none'",
+                "visi!=='hidden'",
+                "op<=0",
+                "e.disabled===true",
+                "e.matches('[aria-disabled=\"true\"]')",
+                "document.elementFromPoint(r.left+w/2,r.top+h/2)",
+                "hit!==e&&!(e.contains&&e.contains(hit))",
+                "a.visible",
+                "a.enabled",
+                "a.interactive",
+                "a.occluded",
+            ] {
+                assert!(js.contains(needle), "{needle}");
+            }
+            assert!(!js.contains("__"), "unfilled placeholder");
+        }
+        assert!(find.contains("var r=F(e),a=A(e);"), "{find}");
+        assert!(find.contains("r.visible=a.visible;r.enabled=a.enabled;r.interactive=a.interactive;r.occluded=a.occluded;"), "{find}");
+        assert!(find.contains("JSON.stringify([tag"), "fingerprint stays shared");
+        assert!(typed.contains("visible:a.visible,enabled:a.enabled,interactive:a.interactive,occluded:a.occluded"), "{typed}");
+    }
+
+    #[test]
+    fn actionability_facts_are_valid_fact_fields() {
+        let raw = r#"{"found":true,"label":"Go","href":"","submit":false,"formAction":"","fp":"x","visible":true,"enabled":true,"interactive":true,"occluded":false}"#;
+        let data = shape_facts(raw).data.unwrap();
+        assert_eq!(data["visible"], true);
+        assert_eq!(data["enabled"], true);
+        assert_eq!(data["interactive"], true);
+        assert_eq!(data["occluded"], false);
+        let facts: guard::ClickFacts = serde_json::from_value(data).unwrap();
+        assert!(facts.found && facts.fp == "x");
+    }
+
+    #[test]
+    fn elements_index_is_bounded_compact_and_never_reads_sensitive_values() {
+        let js = elements(100_000);
+        assert!(js.starts_with("(function(max,L,S){"), "{js}");
+        assert!(js.contains("(100,120,function(e){"), "cap applies before embedding the limit");
+        assert!(!js.contains("100000"));
+        for needle in [
+            "document.querySelectorAll(SEL)",
+            "out.length<max",
+            "k=S(e);if(k==='password'||k==='card')continue;",
+            "type:type,role:role,label:text,href:href,disabled:e.disabled===true",
+            "return {items:out,count:out.length,limited:nodes.length>max};",
+            "current-password",
+            "cartao",
+        ] {
+            assert!(js.contains(needle), "{needle}");
+        }
+        assert!(!js.contains("e.value") && !js.contains("x.value"), "the index must not read field values");
+        assert!(!js.contains("__"), "unfilled placeholder");
+        assert!(elements(5).contains("})(5,120,function(e){"));
+        assert!(elements(0).contains("})(1,120,function(e){"), "limit below one becomes one");
     }
 }
