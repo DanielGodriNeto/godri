@@ -1,5 +1,28 @@
-//! Automatic parallel segmented downloader (up to 32 connections), with work-stealing
+//! Automatic parallel segmented downloader with adaptive connection scaling, work-stealing
 //! and persistent resume state. Built only on WinHTTP, std and serde.
+//!
+//! The segmentation, ramp-up and connection-limit backoff patterns are inspired by Prism
+//! Download Manager (`https://github.com/FortoGraphy/prism-download-manager`), especially
+//! `crates/prism-engine/src/segmented/supervisor.rs` and
+//! `crates/prism-core/src/manager/jobs.rs`.
+//!
+//! Prism Download Manager is Copyright (c) 2026 Jan Sechovec and Prism contributors and is
+//! licensed under the MIT License:
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+//! and associated documentation files (the "Software"), to deal in the Software without
+//! restriction, including without limitation the rights to use, copy, modify, merge, publish,
+//! distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+//! Software is furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all copies or
+//! substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+//! BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+//! NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+//! DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+//! FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 use std::cmp::min;
 use std::fs::{File, OpenOptions};
@@ -19,11 +42,23 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
 
-pub const MAX_CONNECTIONS: usize = 32;
+/// Connections a parallel download starts with; scaling grows from here when throughput improves.
+pub const INITIAL_CONNECTIONS: usize = 6;
+/// Hard safety ceiling. Adaptive scaling may pass the old 32-connection cap on large files.
+pub const MAX_CONNECTIONS: usize = 128;
 /// Files smaller than this always use one plain GET, even when the server supports ranges.
 pub const MIN_PARALLEL: u64 = 1024 * 1024;
 /// A worker only steals half of a segment when the victim still has more than this left.
 pub const STEAL_THRESHOLD: u64 = 256 * 1024;
+/// Never open more connections than there are meaningful bytes left to split between them.
+const MIN_BYTES_PER_CONNECTION: u64 = 256 * 1024;
+/// Throughput must improve by at least this percentage after opening more connections, or the
+/// scaler rolls back and stabilizes.
+const GAIN_PERCENT: f64 = 125.0;
+/// Consecutive improved samples needed before keeping a connection increase (filters noise).
+const GAIN_CONFIRMATIONS: u32 = 2;
+/// Consecutive samples without improvement that mark a plateau and trigger rollback.
+const PLATEAU_MISSES: u32 = 3;
 const INITIAL_SEGMENTS: u64 = 4;
 const CHUNK: usize = 64 * 1024;
 const SAVE_EVERY: u64 = 1024 * 1024;
@@ -65,6 +100,115 @@ pub struct Outcome {
     pub parallel: bool,
     pub connections: usize,
     pub steals: usize,
+}
+
+/// Decides how many concurrent connections to use. Starts moderate, grows while the file is
+/// large enough and each increase has produced a real aggregate throughput gain, and rolls back
+/// (then stabilizes) on a plateau or when the server refuses extra connections (429/503).
+#[derive(Debug)]
+struct AdaptiveScaler {
+    target: usize,
+    best_rate: f64,
+    pending_from: Option<usize>,
+    gain_samples: u32,
+    miss_samples: u32,
+    plateaued: bool,
+    learned_limit: Option<usize>,
+}
+
+impl AdaptiveScaler {
+    fn new(initial: usize) -> Self {
+        Self {
+            target: initial.clamp(1, MAX_CONNECTIONS),
+            best_rate: 0.0,
+            pending_from: None,
+            gain_samples: 0,
+            miss_samples: 0,
+            plateaued: false,
+            learned_limit: None,
+        }
+    }
+
+    fn target(&self) -> usize {
+        self.target
+    }
+
+    fn cap(&self, remaining: u64) -> usize {
+        let by_size = ((remaining / MIN_BYTES_PER_CONNECTION).max(1) as usize).min(MAX_CONNECTIONS);
+        by_size.min(self.learned_limit.unwrap_or(usize::MAX)).max(1)
+    }
+
+    /// Feeds one sample window and returns the new target.
+    fn sample(&mut self, bytes: u64, elapsed: Duration, remaining: u64) -> usize {
+        if bytes == 0 {
+            return self.target;
+        }
+        let rate = bytes as f64 / elapsed.as_secs_f64().max(0.001);
+        let cap = self.cap(remaining);
+        if self.target > cap {
+            self.target = cap;
+            if self.pending_from.is_some_and(|old| old >= self.target) {
+                self.pending_from = None;
+            }
+        }
+        if let Some(old) = self.pending_from {
+            let gained = self.best_rate > 0.0 && rate >= self.best_rate * (GAIN_PERCENT / 100.0);
+            if gained {
+                self.gain_samples += 1;
+                self.miss_samples = 0;
+                if self.gain_samples < GAIN_CONFIRMATIONS {
+                    return self.target;
+                }
+                self.best_rate = rate.max(self.best_rate);
+                self.pending_from = None;
+                self.gain_samples = 0;
+            } else {
+                self.miss_samples += 1;
+                if self.miss_samples < PLATEAU_MISSES {
+                    return self.target;
+                }
+                self.target = old.min(cap).max(1);
+                self.pending_from = None;
+                self.gain_samples = 0;
+                self.miss_samples = 0;
+                self.plateaued = true;
+                self.best_rate = self.best_rate.max(rate);
+                return self.target;
+            }
+        }
+        if self.plateaued {
+            self.target = self.target.min(cap).max(1);
+            return self.target;
+        }
+        self.best_rate = self.best_rate.max(rate);
+        if rate > 0.0 && self.target < cap {
+            let next = self.target.saturating_mul(2).max(self.target + 2).min(cap);
+            if next > self.target {
+                self.pending_from = Some(self.target);
+                self.target = next;
+            }
+        }
+        self.target
+    }
+
+    /// The server refused an extra connection (429/503): fall back to the connections that were
+    /// working and stop growing for this download.
+    fn refused(&mut self, connected: usize) -> usize {
+        let working = connected.max(1);
+        let limit = working.min(self.target.max(1));
+        self.learned_limit = Some(self.learned_limit.map_or(limit, |l| l.min(limit)).max(1));
+        self.target = self.target.min(limit).max(1);
+        self.pending_from = None;
+        self.gain_samples = 0;
+        self.miss_samples = 0;
+        self.plateaued = true;
+        self.target
+    }
+
+    #[cfg(test)]
+    fn plateaued(&self) -> bool {
+        self.plateaued
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -872,5 +1016,56 @@ mod tests {
         assert_same(&std::fs::read(&dest).unwrap(), &new);
         assert!(!state_path(&dest).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scaler_grows_past_32_while_throughput_keeps_rising() {
+        let mut scaler = AdaptiveScaler::new(INITIAL_CONNECTIONS);
+        assert_eq!(scaler.target(), INITIAL_CONNECTIONS);
+        let remaining = 64 * 1024 * 1024;
+        let mut rate = 1_000_000.0f64;
+        for _ in 0..16 {
+            let bytes = (rate * 0.12) as u64;
+            let before = scaler.target();
+            let after = scaler.sample(bytes, Duration::from_millis(120), remaining);
+            assert!(after >= before);
+            if after > before {
+                rate *= 2.0;
+            }
+        }
+        assert!(scaler.target() > 32, "should pass 32 when throughput keeps improving: {}", scaler.target());
+        assert_eq!(scaler.target(), MAX_CONNECTIONS);
+    }
+
+    #[test]
+    fn scaler_rolls_back_and_stabilizes_on_plateau() {
+        let mut scaler = AdaptiveScaler::new(INITIAL_CONNECTIONS);
+        let remaining = 64 * 1024 * 1024;
+        let bytes = 1_000_000;
+        let scaled = scaler.sample(bytes, Duration::from_millis(120), remaining);
+        assert_eq!(scaled, INITIAL_CONNECTIONS * 2);
+        let mut rolled_back = scaled;
+        for _ in 0..PLATEAU_MISSES {
+            rolled_back = scaler.sample(bytes, Duration::from_millis(120), remaining);
+            if rolled_back == INITIAL_CONNECTIONS {
+                break;
+            }
+        }
+        assert_eq!(rolled_back, INITIAL_CONNECTIONS, "plateau must roll back the over-provisioned connections");
+        assert!(scaler.plateaued());
+        let later = scaler.sample(bytes * 4, Duration::from_millis(120), remaining);
+        assert_eq!(later, INITIAL_CONNECTIONS, "after a plateau it stays stable");
+    }
+
+    #[test]
+    fn scaler_backs_off_on_429_or_503() {
+        let mut scaler = AdaptiveScaler::new(INITIAL_CONNECTIONS);
+        let remaining = 64 * 1024 * 1024;
+        let _ = scaler.sample(1_000_000, Duration::from_millis(120), remaining);
+        let target = scaler.refused(3);
+        assert_eq!(target, 3, "falls back to the connections that were working");
+        assert!(scaler.plateaued());
+        let later = scaler.sample(10_000_000, Duration::from_millis(120), remaining);
+        assert!(later <= 3, "never grows again after a refusal: {later}");
     }
 }
