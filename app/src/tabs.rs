@@ -262,12 +262,6 @@ impl Tabs {
     pub fn needs_prewarm(&self) -> bool {
         !self.factory.has_warm()
     }
-
-    fn hide_servo(&self) {
-        if let Some(host) = self.servo_host() {
-            host.window.set_visible(false);
-        }
-    }
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }

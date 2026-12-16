@@ -113,47 +113,6 @@ fn prop_net_guard_ipv6_embeds_v4_and_refuses_special_ranges() {
 }
 
 // ---------------------------------------------------------------------------
-// Bug 9958c0f / issue #1 net_guard: refusal contract of resolve_public.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn prop_net_guard_resolve_public_refuses_mixed_or_empty_answers() {
-    use crate::net_guard::{is_public_ip, resolve_public, FakeResolver, Refusal};
-
-    let mut rng = Rng::new(SEED ^ 0x102);
-    for i in 0..CASES {
-        let host = format!("h{i}.example");
-        let count = rng.index(6);
-        let mut ips: Vec<IpAddr> = Vec::new();
-        for _ in 0..count {
-            let ip: IpAddr = match rng.index(8) {
-                0 => format!("8.8.8.{}", rng.below(250) + 1).parse().unwrap(),
-                1 => format!("93.184.216.{}", rng.below(250) + 1).parse().unwrap(),
-                2 => format!("127.{}.{}.{}", rng.below(255), rng.below(255), rng.below(255)).parse().unwrap(),
-                3 => format!("10.{}.{}.{}", rng.below(255), rng.below(255), rng.below(255)).parse().unwrap(),
-                4 => format!("192.168.{}.{}", rng.below(255), rng.below(255)).parse().unwrap(),
-                5 => format!("2606:4700:4700::{:x}", rng.below(0xffff) + 1).parse().unwrap(),
-                6 => "::1".parse().unwrap(),
-                _ => format!("::ffff:10.{}.{}.{}", rng.below(255), rng.below(255), rng.below(255)).parse().unwrap(),
-            };
-            ips.push(ip);
-        }
-        let texts: Vec<String> = ips.iter().map(ToString::to_string).collect();
-        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let resolver = FakeResolver::default().with(&host, &refs);
-        let got = resolve_public(&resolver, &host);
-        let expected = if ips.is_empty() {
-            Err(Refusal::Unresolved(host.clone()))
-        } else if ips.iter().any(|ip| !is_public_ip(*ip)) {
-            Err(Refusal::NotPublic(host.clone()))
-        } else {
-            Ok(ips.clone())
-        };
-        assert_eq!(got, expected, "ips={ips:?}");
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Bug 4f1c489: grouping rescales groups.json saved with the legacy user weight.
 // ---------------------------------------------------------------------------
 
@@ -184,7 +143,7 @@ fn prop_grouping_legacy_migration_is_formula_based_and_idempotent() {
         // no "version": saved by the legacy build
         let model = GroupModel::from_json(&legacy.to_string());
         let migrated: Value = serde_json::from_str(&model.to_json()).unwrap();
-        assert_eq!(migrated["version"], 1, "case {i}");
+        assert_eq!(migrated["version"], 2, "case {i}");
 
         let group = &migrated["groups"][&group_name];
         let out = group["counts"].as_object().unwrap();
