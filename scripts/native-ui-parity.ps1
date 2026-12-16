@@ -328,18 +328,28 @@ function Post-CtrlL([IntPtr]$h) {
 function Post-TypeText([IntPtr]$h, [string]$Text) {
   foreach ($ch in $Text.ToCharArray()) {
     $code = [int]$ch
+    $scan = -1
     $vk = 0
+    $shifted = $false
     try {
       $scan = [ParityWin]::VkKeyScan($ch)
-      if ($scan -ne -1) { $vk = $scan -band 0xFF }
+      if ($scan -ne -1) {
+        $vk = $scan -band 0xFF
+        $shifted = (($scan -band 0x100) -ne 0)
+      }
     } catch {}
-    if ($vk -eq 0) { $vk = $code }
+    if ($shifted -or $vk -eq 0) {
+      # Shifted punctuation (e.g. ':') cannot rely on unshifted WM_KEYDOWN+ToUnicode over PostMessage.
+      [void][ParityWin]::PostMessage($h, 0x0102, [IntPtr]$code, [IntPtr]1)
+      Start-Sleep -Milliseconds 18
+      continue
+    }
     $sc = [int][ParityWin]::MapVirtualKey([uint32]$vk, 0)
     $down = [IntPtr]([int64](1 -bor ($sc -shl 16)))
     $up = [IntPtr]([int64](1 -bor ($sc -shl 16) -bor 0xC0000000))
     [void][ParityWin]::PostMessage($h, 0x0100, [IntPtr]$vk, $down)
     Start-Sleep -Milliseconds 12
-    [void][ParityWin]::PostMessage($h, 0x0102, [IntPtr]$code, $down) # WM_CHAR = text
+    [void][ParityWin]::PostMessage($h, 0x0102, [IntPtr]$code, $down)
     Start-Sleep -Milliseconds 12
     [void][ParityWin]::PostMessage($h, 0x0101, [IntPtr]$vk, $up)
     Start-Sleep -Milliseconds 12
@@ -433,8 +443,76 @@ $procIds = @()
 $hitCount = 0
 $isolation = $null
 
+$beforeLaunchMs = 0
+$beforePrivateMB = 0
+$beforeProcs = 0
+$beforeLog = Join-Path $Scratch 'before-app.log'
+$beforeProfile = Join-Path $Scratch 'before-profile'
+New-Item -ItemType Directory -Force (Join-Path $beforeProfile 'appdata\Godri'), (Join-Path $beforeProfile 'localappdata'), (Join-Path $beforeProfile 'wv2') | Out-Null
+Set-Content -Path (Join-Path $beforeProfile 'appdata\Godri\settings.json') -Value '{"enginePolicy":"auto","restoreSession":false,"hibernateMinutes":0,"autoGroup":false,"adblock":"off"}' -Encoding utf8
+
 try {
   [void][ParityWin]::SetProcessDPIAware()
+
+  # --- 00 BEFORE: capture existing WebView2 UI baseline (no GODRI_NATIVE_UI) ---
+  $beforePid = 0
+  $beforeHwnd = [IntPtr]::Zero
+  $beforeOut = Join-Path $Out 'before-01-startpage.png'
+  if (Test-Path $beforeOut) { Remove-Item $beforeOut -Force -ErrorAction SilentlyContinue }
+  $savedB = @{}
+  $ovB = @{
+    APPDATA = (Join-Path $beforeProfile 'appdata')
+    LOCALAPPDATA = (Join-Path $beforeProfile 'localappdata')
+    WEBVIEW2_USER_DATA_FOLDER = (Join-Path $beforeProfile 'wv2')
+    GODRI_TRACE_STARTUP = '1'
+    GODRI_NATIVE_UI = $null
+  }
+  foreach ($k in $ovB.Keys) {
+    $savedB[$k] = [Environment]::GetEnvironmentVariable($k)
+    if ($null -eq $ovB[$k]) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
+    else { Set-Item -Path "Env:$k" -Value $ovB[$k] }
+  }
+  try {
+    $tB0 = Get-Date
+    $fsB = [IO.File]::Open($beforeLog, 'Append', 'Write', 'ReadWrite')
+    try {
+      $hb = $fsB.SafeFileHandle.DangerousGetHandle()
+      [void][ParityWin]::SetHandleInformation($hb, 1, 1)
+      $siB = New-Object ParityWin+SI
+      $siB.cb = [Runtime.InteropServices.Marshal]::SizeOf($siB)
+      $siB.flags = 0x1 -bor 0x100
+      $siB.show = 7
+      $siB.hout = $hb; $siB.herr = $hb
+      $piB = New-Object ParityWin+PI
+      if (-not [ParityWin]::CreateProcess($exe, "`"$exe`"", [IntPtr]::Zero, [IntPtr]::Zero, $true, 0x08000000, [IntPtr]::Zero, (Split-Path $exe), [ref]$siB, [ref]$piB)) {
+        throw "Before CreateProcess failed"
+      }
+      $beforePid = [int]$piB.pid
+    } finally { $fsB.Close() }
+    $dlB = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $dlB) {
+      $pB = Get-Process -Id $beforePid -ErrorAction SilentlyContinue
+      if (-not $pB) { break }
+      try { $pB.Refresh() } catch {}
+      if ($pB.MainWindowHandle -ne [IntPtr]::Zero) { $beforeHwnd = [IntPtr]$pB.MainWindowHandle; break }
+      Start-Sleep -Milliseconds 150
+    }
+    $beforeLaunchMs = [math]::Round(((Get-Date) - $tB0).TotalMilliseconds, 0)
+    if ($beforeHwnd -ne [IntPtr]::Zero) {
+      Start-Sleep -Milliseconds 3500
+      $bIds = @(Get-RunProcessIdsFast $beforePid)
+      $beforeProcs = $bIds.Count
+      $beforePrivateMB = [int](Get-PrivateMBIds $bIds)
+      $null = Start-Process -FilePath $helperExe -ArgumentList ("capture $($beforeHwnd.ToInt64()) " + (Quote-Arg $beforeOut)) -WindowStyle Hidden -PassThru -Wait
+      Write-Host "captured before-01-startpage.png (WebView2 procs=$beforeProcs RAM=${beforePrivateMB}MB)"
+    }
+  } finally {
+    if ($beforePid -gt 0) { Stop-Run $beforePid $beforeProfile }
+    foreach ($k in $savedB.Keys) {
+      if ($null -eq $savedB[$k]) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
+      else { Set-Item -Path "Env:$k" -Value $savedB[$k] }
+    }
+  }
 
   Start-ParityHttp $port $html
   $serverStarted = $true
@@ -586,6 +664,8 @@ try {
   Start-Sleep -Milliseconds 150
   Post-Click $hwnd $omniX $omniY
   Start-Sleep -Milliseconds 200
+  $bsScan = [int][ParityWin]::MapVirtualKey(0x08, 0)
+  for ($i = 0; $i -lt 8; $i++) { Post-KeyDownUp $hwnd 0x08 $bsScan }
   Post-TypeText $hwnd $url
   Start-Sleep -Milliseconds 150
   Post-Enter $hwnd
@@ -662,7 +742,7 @@ $isolation = [ordered]@{
 
 # Validate screenshots.
 $allShotsValid = $true
-foreach ($name in @('01-startpage.png', '02-menu.png', '03-sidebar.png', '04-new-tab.png', '05-navigated.png')) {
+foreach ($name in @('before-01-startpage.png', '01-startpage.png', '02-menu.png', '03-sidebar.png', '04-new-tab.png', '05-navigated.png')) {
   $path = Join-Path $Out $name
   $info = [ordered]@{ file = $path; exists = (Test-Path $path); bytes = 0; width = 0; height = 0; distinctColors = 0; samples = 0; nonBlank = $false; valid = $false }
   if ($info.exists) {
@@ -710,6 +790,9 @@ $result = [ordered]@{
     log = $appLogText
   }
   resources = [ordered]@{
+    beforePrivateMB = $beforePrivateMB
+    beforeProcesses = $beforeProcs
+    beforeLaunchMs = $beforeLaunchMs
     privateMB = $privateMB
     processes = @($procIds).Count
     processIds = @($procIds)
