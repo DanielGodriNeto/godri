@@ -1,0 +1,876 @@
+//! Automatic parallel segmented downloader (up to 32 connections), with work-stealing
+//! and persistent resume state. Built only on WinHTTP, std and serde.
+
+use std::cmp::min;
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_QUERY_ACCEPT_RANGES, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+};
+
+pub const MAX_CONNECTIONS: usize = 32;
+/// Files smaller than this always use one plain GET, even when the server supports ranges.
+pub const MIN_PARALLEL: u64 = 1024 * 1024;
+/// A worker only steals half of a segment when the victim still has more than this left.
+pub const STEAL_THRESHOLD: u64 = 256 * 1024;
+const INITIAL_SEGMENTS: u64 = 4;
+const CHUNK: usize = 64 * 1024;
+const SAVE_EVERY: u64 = 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
+const TIMEOUT_MS: i32 = 30_000;
+
+#[derive(Debug)]
+pub enum Error {
+    BadUrl,
+    Io,
+    Network,
+    Status(u32),
+    TooManyRedirects,
+    Downgrade,
+    RangeIgnored,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadUrl => write!(f, "invalid url"),
+            Error::Io => write!(f, "disk error"),
+            Error::Network => write!(f, "network error"),
+            Error::Status(code) => write!(f, "http status {code}"),
+            Error::TooManyRedirects => write!(f, "too many redirects"),
+            Error::Downgrade => write!(f, "https downgrade refused"),
+            Error::RangeIgnored => write!(f, "server ignored range"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub bytes: u64,
+    /// True when a valid `<dest>.godri-dl.json` was continued instead of restarting.
+    pub resumed: bool,
+    pub parallel: bool,
+    pub connections: usize,
+    pub steals: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct DlState {
+    url: String,
+    size: u64,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    #[serde(default)]
+    completed: Vec<(u64, u64)>,
+}
+
+/// Handle that closes itself on drop.
+struct Handle(*mut std::ffi::c_void);
+
+impl Handle {
+    fn open(raw: *mut std::ffi::c_void) -> Result<Self, Error> {
+        if raw.is_null() { Err(Error::Network) } else { Ok(Self(raw)) }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: handle came from WinHTTP and is closed exactly once here.
+        let _ = unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+struct Resp {
+    req: Handle,
+    _conn: Handle,
+    _session: Handle,
+    status: u32,
+}
+
+fn status_of(req: &Handle) -> Result<u32, Error> {
+    let (mut status, mut size) = (0u32, 4u32);
+    // SAFETY: `status` is 4 writable bytes.
+    unsafe {
+        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(std::ptr::from_mut(&mut status).cast()), &mut size, std::ptr::null_mut())
+    }
+    .map_err(|_| Error::Network)?;
+    Ok(status)
+}
+
+fn header(req: &Handle, level: u32) -> Option<String> {
+    let mut size = 0u32;
+    // SAFETY: asks for the required buffer size first.
+    let _ = unsafe { WinHttpQueryHeaders(req.0, level, PCWSTR::null(), None, &mut size, std::ptr::null_mut()) };
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize + 1) / 2 + 1];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: `buf` is `len` writable bytes.
+    unsafe { WinHttpQueryHeaders(req.0, level, PCWSTR::null(), Some(buf.as_mut_ptr().cast()), &mut len, std::ptr::null_mut()) }.ok()?;
+    let n = (len as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..n]).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+}
+
+fn path_and_query(url: &Url) -> String {
+    let mut pq = url.path().to_string();
+    if pq.is_empty() {
+        pq.push('/');
+    }
+    if let Some(q) = url.query() {
+        pq.push('?');
+        pq.push_str(q);
+    }
+    pq
+}
+
+fn connect_once(url: &Url, headers: &str) -> Result<Resp, Error> {
+    let host = url.host_str().ok_or(Error::BadUrl)?;
+    let https = url.scheme() == "https";
+    let port = url.port_or_known_default().ok_or(Error::BadUrl)?;
+    let pq = path_and_query(url);
+    let wide: Vec<u16> = headers.encode_utf16().collect();
+    // SAFETY: plain WinHTTP calls; every raw handle is owned by a `Handle`.
+    unsafe {
+        let session = if is_loopback(host) {
+            Handle::open(WinHttpOpen(&HSTRING::from("Godri"), WINHTTP_ACCESS_TYPE_NO_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?
+        } else {
+            Handle::open(crate::net_proxy::open_winhttp_session(&HSTRING::from("Godri")))?
+        };
+        let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
+        let conn = Handle::open(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
+        let flags = if https { WINHTTP_FLAG_SECURE } else { Default::default() };
+        let req = Handle::open(WinHttpOpenRequest(conn.0, &HSTRING::from("GET"), &HSTRING::from(pq.as_str()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
+        let off = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+        WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).map_err(|_| Error::Network)?;
+        let extra = if wide.is_empty() { None } else { Some(wide.as_slice()) };
+        WinHttpSendRequest(req.0, extra, None, 0, 0, 0).map_err(|_| Error::Network)?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|_| Error::Network)?;
+        let status = status_of(&req)?;
+        Ok(Resp { req, _conn: conn, _session: session, status })
+    }
+}
+
+fn open_get(url: &Url, headers: &str) -> Result<Resp, Error> {
+    let mut current = url.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        let resp = connect_once(&current, headers)?;
+        match resp.status {
+            301 | 302 | 303 | 307 | 308 => {
+                let location = header(&resp.req, WINHTTP_QUERY_LOCATION).ok_or(Error::BadUrl)?;
+                let next = current.join(&location).map_err(|_| Error::BadUrl)?;
+                if !matches!(next.scheme(), "http" | "https") {
+                    return Err(Error::BadUrl);
+                }
+                if current.scheme() == "https" && next.scheme() != "https" {
+                    return Err(Error::Downgrade);
+                }
+                current = next;
+            }
+            _ => return Ok(resp),
+        }
+    }
+    Err(Error::TooManyRedirects)
+}
+
+fn read_chunk(req: &Handle, buf: &mut [u8]) -> Result<usize, Error> {
+    let mut read = 0u32;
+    // SAFETY: `buf` is writable for its whole length.
+    unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read) }.map_err(|_| Error::Network)?;
+    Ok(read as usize)
+}
+
+fn parse_total(value: &str) -> Option<u64> {
+    let (_, total) = value.split_once('/')?;
+    total.trim().parse::<u64>().ok()
+}
+
+struct Probe {
+    size: Option<u64>,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    ranges: bool,
+}
+
+fn probe(url: &Url) -> Result<Probe, Error> {
+    let resp = open_get(url, "Range: bytes=0-0\r\n")?;
+    let etag = header(&resp.req, WINHTTP_QUERY_ETAG);
+    let last_modified = header(&resp.req, WINHTTP_QUERY_LAST_MODIFIED);
+    match resp.status {
+        206 => {
+            let total = header(&resp.req, WINHTTP_QUERY_CONTENT_RANGE).and_then(|v| parse_total(&v));
+            let accept = header(&resp.req, WINHTTP_QUERY_ACCEPT_RANGES).map(|v| v.to_ascii_lowercase().contains("bytes")).unwrap_or(false);
+            Ok(Probe { size: total, etag, last_modified, ranges: total.is_some() && accept })
+        }
+        200 => {
+            let len = header(&resp.req, WINHTTP_QUERY_CONTENT_LENGTH).and_then(|v| v.trim().parse::<u64>().ok());
+            Ok(Probe { size: len, etag, last_modified, ranges: false })
+        }
+        other => Err(Error::Status(other)),
+    }
+}
+
+fn state_path(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(".godri-dl.json");
+    PathBuf::from(name)
+}
+
+fn load_state(path: &Path) -> Option<DlState> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn merge_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    ranges.retain(|(a, b)| b > a);
+    ranges.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (a, b) in ranges {
+        if let Some(last) = out.last_mut() {
+            if a <= last.1 {
+                last.1 = last.1.max(b);
+                continue;
+            }
+        }
+        out.push((a, b));
+    }
+    out
+}
+
+fn missing_ranges(size: u64, done: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut cur = 0u64;
+    for &(a, b) in done {
+        let a = a.min(size);
+        let b = b.min(size);
+        if a > cur {
+            out.push((cur, a));
+        }
+        cur = cur.max(b);
+    }
+    if cur < size {
+        out.push((cur, size));
+    }
+    out.retain(|(a, b)| b > a);
+    out
+}
+
+struct Seg {
+    start: u64,
+    end: u64,
+    pos: u64,
+    owner: Option<usize>,
+    done: bool,
+}
+
+fn build_segments(missing: &[(u64, u64)]) -> Vec<Seg> {
+    let total: u64 = missing.iter().map(|(a, b)| b - a).sum();
+    let target = (total / INITIAL_SEGMENTS).max(512 * 1024);
+    let mut segs = Vec::new();
+    for &(a, b) in missing {
+        let mut s = a;
+        while s < b {
+            let e = min(s.saturating_add(target), b);
+            segs.push(Seg { start: s, end: e, pos: s, owner: None, done: false });
+            s = e;
+        }
+    }
+    segs
+}
+
+struct Shared {
+    orig: String,
+    url: Url,
+    size: u64,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    base_done: Vec<(u64, u64)>,
+    dest: PathBuf,
+    state_file: PathBuf,
+    segs: Mutex<Vec<Seg>>,
+    cv: Condvar,
+    failed: AtomicBool,
+    error: Mutex<Option<Error>>,
+    steals: AtomicUsize,
+    requests: AtomicUsize,
+    progress: AtomicU64,
+    last_save: AtomicU64,
+}
+
+impl Shared {
+    fn fail(&self, err: Error) {
+        if !self.failed.swap(true, Ordering::SeqCst) {
+            if let Ok(mut slot) = self.error.lock() {
+                *slot = Some(err);
+            }
+        }
+        self.cv.notify_all();
+    }
+
+    fn save_state(&self, segs: &[Seg]) {
+        let mut all = self.base_done.clone();
+        for s in segs {
+            if s.pos > s.start {
+                all.push((s.start, s.pos.min(s.end).max(s.start)));
+            }
+        }
+        let state = DlState {
+            url: self.orig.clone(),
+            size: self.size,
+            etag: self.etag.clone(),
+            last_modified: self.last_modified.clone(),
+            completed: merge_ranges(all),
+        };
+        if let Ok(json) = serde_json::to_vec(&state) {
+            let _ = crate::store::write_atomic(&self.state_file, &json);
+        }
+    }
+}
+
+fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Option<File>) -> Result<(), Error> {
+    let headers = format!("Range: bytes={}-{}\r\n", start, end - 1);
+    let resp = open_get(&shared.url, &headers)?;
+    shared.requests.fetch_add(1, Ordering::SeqCst);
+    if resp.status == 200 {
+        return Err(Error::RangeIgnored);
+    }
+    if resp.status != 206 {
+        return Err(Error::Status(resp.status));
+    }
+    if file.is_none() {
+        *file = Some(OpenOptions::new().write(true).open(&shared.dest).map_err(|_| Error::Io)?);
+    }
+    let f = file.as_mut().expect("opened");
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        if shared.failed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let n = read_chunk(&resp.req, &mut buf).map_err(|_| Error::Network)?;
+        if n == 0 {
+            return Err(Error::Network);
+        }
+        // Reserve the bytes under the lock before writing, so a concurrent steal can never
+        // shrink the segment below bytes already handed to the disk.
+        let (offset, take) = {
+            let mut segs = shared.segs.lock().unwrap();
+            let seg = &mut segs[idx];
+            if seg.pos >= seg.end {
+                seg.done = true;
+                drop(segs);
+                shared.cv.notify_all();
+                return Ok(());
+            }
+            let room = (seg.end - seg.pos) as usize;
+            let take = min(n, room);
+            let offset = seg.pos;
+            seg.pos += take as u64;
+            (offset, take)
+        };
+        f.seek(SeekFrom::Start(offset)).map_err(|_| Error::Io)?;
+        f.write_all(&buf[..take]).map_err(|_| Error::Io)?;
+        let finished = {
+            let mut segs = shared.segs.lock().unwrap();
+            let seg = &mut segs[idx];
+            if seg.pos >= seg.end {
+                seg.done = true;
+                true
+            } else {
+                false
+            }
+        };
+        let done = shared.progress.fetch_add(take as u64, Ordering::SeqCst) + take as u64;
+        let last = shared.last_save.load(Ordering::SeqCst);
+        if done - last >= SAVE_EVERY {
+            shared.last_save.store(done, Ordering::SeqCst);
+            let segs = shared.segs.lock().unwrap();
+            shared.save_state(&segs);
+        }
+        if finished {
+            shared.cv.notify_all();
+            return Ok(());
+        }
+    }
+}
+
+fn worker(id: usize, shared: &Shared) {
+    let mut file: Option<File> = None;
+    loop {
+        if shared.failed.load(Ordering::SeqCst) {
+            break;
+        }
+        let claimed = {
+            let mut segs = shared.segs.lock().unwrap();
+            loop {
+                if shared.failed.load(Ordering::SeqCst) {
+                    break None;
+                }
+                if let Some(i) = segs.iter().position(|s| s.owner.is_none() && !s.done && s.pos < s.end) {
+                    segs[i].owner = Some(id);
+                    let (start, end) = (segs[i].pos, segs[i].end);
+                    break Some((i, start, end));
+                }
+                // Work-stealing: halve the largest remaining segment above the threshold.
+                let victim = segs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.owner.is_some() && s.owner != Some(id) && !s.done && s.end.saturating_sub(s.pos) > STEAL_THRESHOLD)
+                    .max_by_key(|(_, s)| s.end.saturating_sub(s.pos))
+                    .map(|(i, s)| (i, s.end.saturating_sub(s.pos)));
+                if let Some((vi, remaining)) = victim {
+                    let split = segs[vi].pos + remaining / 2;
+                    let old_end = segs[vi].end;
+                    segs[vi].end = split;
+                    let idx = segs.len();
+                    segs.push(Seg { start: split, end: old_end, pos: split, owner: Some(id), done: false });
+                    shared.steals.fetch_add(1, Ordering::SeqCst);
+                    break Some((idx, split, old_end));
+                }
+                if segs.iter().all(|s| s.done) {
+                    break None;
+                }
+                let (guard, _) = shared.cv.wait_timeout(segs, Duration::from_millis(20)).unwrap();
+                segs = guard;
+            }
+        };
+        let Some((idx, start, end)) = claimed else { break };
+        if let Err(err) = run_segment(idx, start, end, shared, &mut file) {
+            shared.fail(err);
+            break;
+        }
+    }
+}
+
+fn simple_download(url: &Url, dest: &Path) -> Result<u64, Error> {
+    let resp = open_get(url, "")?;
+    if resp.status != 200 {
+        return Err(Error::Status(resp.status));
+    }
+    let mut out = File::create(dest).map_err(|_| Error::Io)?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        let n = read_chunk(&resp.req, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|_| Error::Io)?;
+        total += n as u64;
+    }
+    out.flush().map_err(|_| Error::Io)?;
+    Ok(total)
+}
+
+/// Downloads `url` into `dest`, automatically using parallel ranges, work-stealing and
+/// persistent resume when the server supports them.
+pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
+    let url = Url::parse(url_text).map_err(|_| Error::BadUrl)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Error::BadUrl);
+    }
+    let state_file = state_path(dest);
+    let probe = probe(&url)?;
+    let parallel = probe.ranges && probe.size.is_some_and(|s| s >= MIN_PARALLEL);
+    if !parallel {
+        let _ = std::fs::remove_file(&state_file);
+        let bytes = simple_download(&url, dest)?;
+        return Ok(Outcome { bytes, resumed: false, parallel: false, connections: 1, steals: 0 });
+    }
+    let size = probe.size.expect("checked");
+    let mut resumed = false;
+    let mut base_done: Vec<(u64, u64)> = Vec::new();
+    let existing = load_state(&state_file);
+    let valid = existing.is_some_and(|st| {
+        st.url == url_text
+            && st.size == size
+            && st.etag == probe.etag
+            && st.last_modified == probe.last_modified
+            && std::fs::metadata(dest).map(|m| m.len() == size).unwrap_or(false)
+    });
+    if valid {
+        if let Some(st) = load_state(&state_file) {
+            base_done = merge_ranges(st.completed);
+            resumed = true;
+        }
+    } else {
+        let _ = std::fs::remove_file(&state_file);
+    }
+    if resumed {
+        OpenOptions::new().write(true).open(dest).map_err(|_| Error::Io)?.set_len(size).map_err(|_| Error::Io)?;
+    } else {
+        let file = File::create(dest).map_err(|_| Error::Io)?;
+        file.set_len(size).map_err(|_| Error::Io)?;
+    }
+    let missing = missing_ranges(size, &base_done);
+    if missing.is_empty() {
+        let _ = std::fs::remove_file(&state_file);
+        return Ok(Outcome { bytes: size, resumed, parallel: true, connections: 0, steals: 0 });
+    }
+    let segs = build_segments(&missing);
+    let total_missing: u64 = missing.iter().map(|(a, b)| b - a).sum();
+    let workers = ((total_missing / (256 * 1024)) as usize).clamp(1, MAX_CONNECTIONS);
+    let shared = Shared {
+        orig: url_text.to_string(),
+        url,
+        size,
+        etag: probe.etag,
+        last_modified: probe.last_modified,
+        base_done,
+        dest: dest.to_path_buf(),
+        state_file: state_file.clone(),
+        segs: Mutex::new(segs),
+        cv: Condvar::new(),
+        failed: AtomicBool::new(false),
+        error: Mutex::new(None),
+        steals: AtomicUsize::new(0),
+        requests: AtomicUsize::new(0),
+        progress: AtomicU64::new(0),
+        last_save: AtomicU64::new(0),
+    };
+    {
+        let guard = shared.segs.lock().unwrap();
+        shared.save_state(&guard);
+    }
+    let shared_ref = &shared;
+    std::thread::scope(|scope| {
+        for id in 0..workers {
+            scope.spawn(move || worker(id, shared_ref));
+        }
+    });
+    let connections = shared.requests.load(Ordering::SeqCst);
+    let steals = shared.steals.load(Ordering::SeqCst);
+    if shared.failed.load(Ordering::SeqCst) {
+        let guard = shared.segs.lock().unwrap();
+        shared.save_state(&guard);
+        drop(guard);
+        return Err(shared.error.lock().ok().and_then(|mut e| e.take()).unwrap_or(Error::Network));
+    }
+    // Every byte must be covered before dropping the state file.
+    let guard = shared.segs.lock().unwrap();
+    let all_done = guard.iter().all(|s| s.done && s.pos >= s.end);
+    let covered = merge_ranges(shared.base_done.iter().copied().chain(guard.iter().map(|s| (s.start, s.pos))).collect());
+    drop(guard);
+    let complete = all_done && covered.len() == 1 && covered[0].0 == 0 && covered[0].1 >= size;
+    if !complete {
+        let guard = shared.segs.lock().unwrap();
+        shared.save_state(&guard);
+        return Err(Error::Network);
+    }
+    let _ = std::fs::remove_file(&state_file);
+    Ok(Outcome { bytes: size, resumed, parallel: true, connections, steals })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicU64 as TestAtomic;
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct ServerCfg {
+        data: Vec<u8>,
+        etag: String,
+        accept_ranges: bool,
+        /// Bytes the server will send before cutting connections; u64::MAX means never.
+        cut_after: u64,
+        chunk: usize,
+        delay_ms: u64,
+    }
+
+    struct Server {
+        port: u16,
+        data: Arc<Mutex<Vec<u8>>>,
+        etag: Arc<Mutex<String>>,
+        served: Arc<TestAtomic>,
+        cut_after: Arc<TestAtomic>,
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Server {
+        fn start(cfg: ServerCfg) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let data = Arc::new(Mutex::new(cfg.data));
+            let etag = Arc::new(Mutex::new(cfg.etag));
+            let served = Arc::new(TestAtomic::new(0));
+            let cut_after = Arc::new(TestAtomic::new(cfg.cut_after));
+            let active = Arc::new(AtomicUsize::new(0));
+            let max_active = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let chunk = if cfg.chunk == 0 { 64 * 1024 } else { cfg.chunk };
+            let delay = Duration::from_millis(cfg.delay_ms);
+            let accept = cfg.accept_ranges;
+            let (d, e, s, ca, ac, ma, st) = (data.clone(), etag.clone(), served.clone(), cut_after.clone(), active.clone(), max_active.clone(), stop.clone());
+            std::thread::spawn(move || loop {
+                if st.load(Ordering::SeqCst) {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let (d, e, s, ca, ac, ma) = (d.clone(), e.clone(), s.clone(), ca.clone(), ac.clone(), ma.clone());
+                        std::thread::spawn(move || handle(stream, &d, &e, accept, &s, &ca, &ac, &ma, chunk, delay));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                    Err(_) => break,
+                }
+            });
+            Self { port, data, etag, served, cut_after, active, max_active, stop }
+        }
+
+        fn url(&self) -> String {
+            format!("http://127.0.0.1:{}/file.bin", self.port)
+        }
+
+        fn set_cut_after(&self, value: u64) {
+            self.cut_after.store(value, Ordering::SeqCst);
+        }
+
+        fn served(&self) -> u64 {
+            self.served.load(Ordering::SeqCst)
+        }
+
+        fn reset_served(&self) {
+            self.served.store(0, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = self.active.load(Ordering::SeqCst);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle(
+        mut stream: TcpStream,
+        data: &Arc<Mutex<Vec<u8>>>,
+        etag: &Arc<Mutex<String>>,
+        accept_ranges: bool,
+        served: &Arc<TestAtomic>,
+        cut_after: &Arc<TestAtomic>,
+        active: &Arc<AtomicUsize>,
+        max_active: &Arc<AtomicUsize>,
+        chunk: usize,
+        delay: Duration,
+    ) {
+        use std::time::Duration;
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut head = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => head.extend_from_slice(&buf[..n]),
+            }
+            if head.len() > 64 * 1024 {
+                return;
+            }
+        }
+        let text = String::from_utf8_lossy(&head);
+        let mut lines = text.split("\r\n");
+        let req_line = lines.next().unwrap_or("");
+        if !req_line.starts_with("GET ") {
+            let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
+        let range = lines.find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("range").then(|| v.trim().to_string())
+        });
+        let body = data.lock().unwrap().clone();
+        let tag = etag.lock().unwrap().clone();
+        let total = body.len() as u64;
+        let parsed = range.and_then(|r| {
+            let spec = r.strip_prefix("bytes=")?;
+            let (a, b) = spec.split_once('-')?;
+            let start: u64 = a.parse().ok()?;
+            let end: u64 = if b.is_empty() { total.saturating_sub(1) } else { b.parse().ok()? };
+            Some((start, end.min(total.saturating_sub(1))))
+        });
+        let use_range = accept_ranges && parsed.is_some();
+        let (start, end, status, extra) = if use_range {
+            let (a, b) = parsed.unwrap();
+            if a > b || a >= total {
+                let _ = stream.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+                return;
+            }
+            (a, b, 206, format!("Content-Range: bytes {a}-{b}/{total}\r\nAccept-Ranges: bytes\r\n"))
+        } else {
+            (0, total.saturating_sub(1), 200, if accept_ranges { "Accept-Ranges: bytes\r\n".to_string() } else { String::new() })
+        };
+        let len = if total == 0 { 0 } else { end - start + 1 };
+        let head = format!(
+            "HTTP/1.1 {status} X\r\nContent-Length: {len}\r\nETag: \"{tag}\"\r\nLast-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\n{extra}Connection: close\r\n\r\n"
+        );
+        if stream.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+        max_active.fetch_max(now_active, Ordering::SeqCst);
+        let limit = cut_after.load(Ordering::SeqCst);
+        let mut sent = 0u64;
+        while sent < len {
+            let room = (len - sent) as usize;
+            let this = room.min(chunk);
+            let already = served.load(Ordering::SeqCst);
+            if already >= limit {
+                break;
+            }
+            let allowed = ((limit - already) as usize).min(this);
+            let offset = (start as usize) + sent as usize;
+            if stream.write_all(&body[offset..offset + allowed]).is_err() {
+                break;
+            }
+            served.fetch_add(allowed as u64, Ordering::SeqCst);
+            sent += allowed as u64;
+            if allowed < this {
+                break;
+            }
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+        }
+        active.fetch_sub(1, Ordering::SeqCst);
+        let _ = stream.flush();
+    }
+
+    fn assert_same(got: &[u8], want: &[u8]) {
+        assert_eq!(got.len(), want.len(), "length mismatch");
+        if let Some(pos) = got.iter().zip(want).position(|(a, b)| a != b) {
+            panic!("byte mismatch at {pos}: got {} want {}", got[pos], want[pos]);
+        }
+    }
+
+    fn payload(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            out.push((state >> 33) as u8);
+        }
+        out
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-dl-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parallel_work_stealing_is_byte_identical() {
+        let data = payload(4 * 1024 * 1024, 7);
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: u64::MAX, chunk: 32 * 1024, delay_ms: 2 });
+        let dir = temp_dir("parallel");
+        let dest = dir.join("file.bin");
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(outcome.parallel, "large ranged file must use parallel path");
+        assert!(outcome.steals > 0, "idle workers should steal halves: {outcome:?}");
+        assert!(outcome.connections >= 4, "expected several range requests: {outcome:?}");
+        assert!(server.max_active.load(Ordering::SeqCst) >= 2, "expected concurrent connections");
+        assert!(outcome.bytes == data.len() as u64);
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists(), "state file must be removed on success");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interruption_between_half_and_ninety_percent_resumes_only_missing_bytes() {
+        let data = payload(4 * 1024 * 1024, 11);
+        let cut = data.len() as u64 * 65 / 100;
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: cut, chunk: 32 * 1024, delay_ms: 2 });
+        let dir = temp_dir("resume");
+        let dest = dir.join("file.bin");
+        let first = download(&server.url(), &dest);
+        assert!(first.is_err(), "interruption must fail the first run");
+        assert!(server.served() >= cut, "server should stop around 65%");
+        let st = load_state(&state_path(&dest)).expect("state saved on failure");
+        let covered: u64 = st.completed.iter().map(|(a, b)| b - a).sum();
+        assert!(covered > 0 && covered < data.len() as u64, "partial progress saved: {covered}");
+        let pct = covered * 100 / data.len() as u64;
+        assert!((20..=90).contains(&pct), "saved progress in a sane range: {pct}%");
+        server.set_cut_after(u64::MAX);
+        server.reset_served();
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(outcome.resumed && outcome.parallel);
+        let missing = data.len() as u64 - covered;
+        assert!(server.served() >= missing, "resume must fetch the missing bytes");
+        assert!(server.served() <= missing + 512 * 1024, "resume must not fetch the whole file again: served {} missing {missing}", server.served());
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_without_ranges_falls_back_to_simple_download() {
+        let data = payload(2 * 1024 * 1024, 23);
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: false, cut_after: u64::MAX, chunk: 64 * 1024, delay_ms: 0 });
+        let dir = temp_dir("norange");
+        let dest = dir.join("file.bin");
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(!outcome.parallel && !outcome.resumed);
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn small_file_uses_simple_download_even_with_ranges() {
+        let data = payload(200 * 1024, 31);
+        let server = Server::start(ServerCfg { data: data.clone(), etag: "v1".into(), accept_ranges: true, cut_after: u64::MAX, chunk: 32 * 1024, delay_ms: 0 });
+        let dir = temp_dir("small");
+        let dest = dir.join("file.bin");
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(!outcome.parallel);
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changed_etag_restarts_safely_instead_of_mixing_bytes() {
+        let old = payload(4 * 1024 * 1024, 41);
+        let new = payload(4 * 1024 * 1024, 99);
+        let cut = old.len() as u64 * 60 / 100;
+        let server = Server::start(ServerCfg { data: old.clone(), etag: "v1".into(), accept_ranges: true, cut_after: cut, chunk: 32 * 1024, delay_ms: 2 });
+        let dir = temp_dir("etag");
+        let dest = dir.join("file.bin");
+        assert!(download(&server.url(), &dest).is_err());
+        assert!(load_state(&state_path(&dest)).unwrap().completed.iter().any(|(a, b)| b > a));
+        *server.data.lock().unwrap() = new.clone();
+        *server.etag.lock().unwrap() = "v2".into();
+        server.set_cut_after(u64::MAX);
+        server.reset_served();
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(!outcome.resumed, "changed ETag must restart, not resume");
+        assert!(server.served() >= new.len() as u64, "restart downloads the full new file");
+        assert_same(&std::fs::read(&dest).unwrap(), &new);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
