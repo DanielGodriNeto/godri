@@ -418,7 +418,7 @@ mod tests {
             workspaces: &workspaces,
             groups: Vec::new(),
             bookmarks: &[],
-            history: &history,
+            history: history.iter().collect(),
             notes: &[],
             reading: &[],
             downloads: &[],

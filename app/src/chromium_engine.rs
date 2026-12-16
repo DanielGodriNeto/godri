@@ -294,7 +294,7 @@ impl ChromiumEngine {
     ) -> wry::Result<Self> {
         let _span = crate::startup_trace::span("ChromiumEngine::claim_warm");
         let WarmView { engine, active } = warm;
-        *engine.info.borrow_mut() = PageInfo { url: None, title: None, loading: true, hover: None };
+        *engine.info.borrow_mut() = PageInfo { loading: true, ..PageInfo::default() };
         engine.form_dirty.set(false);
         engine.guard.reset();
         engine.bounds.set(bounds);
@@ -374,7 +374,7 @@ impl ChromiumEngine {
         let info = Rc::new(RefCell::new(PageInfo::default()));
         let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
         let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
-        let (audio_proxy, audio_active) = (proxy.clone(), active.clone());
+        let audio_active = active.clone();
         let (key_proxy, key_active) = (proxy.clone(), active.clone());
         let gesture_proxy = proxy.clone();
         let guard_proxy = proxy.clone();
@@ -386,7 +386,7 @@ impl ChromiumEngine {
         if let Some(env) = env {
             builder = builder.with_environment(env.clone());
         }
-        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(builder)), downloads, proxy, for_agent, window_hwnd(window));
+        let builder = with_downloads(crate::extensions::enable(crate::devtools::apply(builder)), downloads, proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());

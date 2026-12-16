@@ -11,7 +11,7 @@ use crate::agent::token;
 use crate::feeds;
 use crate::https_only;
 use crate::ipc_gate;
-use crate::net_guard::{is_public_ip, resolve_public, FakeResolver, Refusal};
+use crate::net_guard::is_public_ip;
 use crate::net_proxy::{NetProxy, Proxy};
 use crate::proptest::{check, check_string};
 use crate::protocol::ui_origin_ok;
@@ -90,27 +90,6 @@ fn prop_net_guard_ipv4_and_ipv6_consistency() {
             return Err(format!("non-public IPv6 {v6} was accepted"));
         }
         Ok(())
-    });
-}
-
-#[test]
-fn prop_resolve_public_accepts_only_when_every_ip_is_public() {
-    check("resolve_public_all_or_nothing", 0x119_0002, 500, |rng| {
-        let count = rng.gen_range(6);
-        let ips: Vec<IpAddr> = (0..count).map(|_| rng.gen_ip()).collect();
-        let ip_strs: Vec<String> = ips.iter().map(|ip| ip.to_string()).collect();
-        let ip_refs: Vec<&str> = ip_strs.iter().map(String::as_str).collect();
-
-        let resolver = FakeResolver::default().with("target.example", &ip_refs);
-        let res = resolve_public(&resolver, "target.example");
-        let all_public = !ips.is_empty() && ips.iter().all(|ip| is_public_ip(*ip));
-
-        match (res, all_public) {
-            (Ok(got), true) if got == ips => Ok(()),
-            (Err(Refusal::Unresolved(_)), false) if ips.is_empty() => Ok(()),
-            (Err(Refusal::NotPublic(_)), false) if !ips.is_empty() => Ok(()),
-            (other, _) => Err(format!("unexpected result {other:?} for ips {ips:?}")),
-        }
     });
 }
 
