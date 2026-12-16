@@ -331,4 +331,22 @@ mod tests {
         let huge = format!("{:x}\r\n", MAX_REPLY_BYTES + 1);
         assert_eq!(read_chunked(&mut BufReader::new(huge.as_bytes())).unwrap_err(), McpError::BadReply);
     }
+
+    #[test]
+    fn prop_mcp_wire_caps_reject_oversized_or_wrapping_chunks() {
+        crate::proptest::check("obscura_mcp_caps", 0x119_0014, 300, |rng| {
+            let over = MAX_REPLY_BYTES + 1 + rng.gen_range(10_000);
+            if read_sized(&mut &b""[..], Some(over)) != Err(McpError::BadReply) {
+                return Err(format!("read_sized accepted {over}"));
+            }
+            let huge_chunk = format!("{:x}\r\n", over);
+            if read_chunked(&mut BufReader::new(huge_chunk.as_bytes())) != Err(McpError::BadReply) {
+                return Err("read_chunked accepted oversized chunk".into());
+            }
+            let fuzz = rng.gen_adversarial_str(100);
+            let _ = parse_reply_body(fuzz.as_bytes());
+            let _ = read_reply(fuzz.as_bytes(), true);
+            Ok(())
+        });
+    }
 }
