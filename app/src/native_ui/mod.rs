@@ -42,8 +42,8 @@ pub enum PanelKind {
 impl PanelKind {
     pub const ALL: &'static [PanelKind] = &[
         PanelKind::Bookmarks,
-        PanelKind::History,
         PanelKind::Downloads,
+        PanelKind::History,
         PanelKind::Notes,
         PanelKind::Reading,
         PanelKind::Feeds,
@@ -211,6 +211,7 @@ pub enum HitTarget {
     TabClose(u32),
     GroupNote(String),
     NewTab,
+    TabListBtn,
     DragStrip,
     WinMin,
     WinMax,
@@ -430,6 +431,15 @@ impl ChromeState {
             }
             HitTarget::WorkspaceBtn => {
                 self.open_menu = Some(menus::workspace_menu(&["Geral".into(), "Trabalho".into(), "Estudos".into()], &self.snap.workspace));
+                NativeAction::Redraw
+            }
+            HitTarget::TabListBtn => {
+                let x = (w - 250.0).max(8.0);
+                self.open_menu = if self.open_menu.is_some() {
+                    None
+                } else {
+                    Some(menus::tabs_menu(&self.snap.tabs, x))
+                };
                 NativeAction::Redraw
             }
             HitTarget::LogoMenu => {

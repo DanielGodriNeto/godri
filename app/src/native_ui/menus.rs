@@ -85,6 +85,19 @@ pub fn tab_context_menu(tab_id: u32) -> OpenMenu {
     )
 }
 
+pub fn tabs_menu(tabs: &[super::ChromeTab], x: f64) -> OpenMenu {
+    let mut entries = Vec::with_capacity(tabs.len().max(1));
+    for tab in tabs {
+        let raw = if tab.title.trim().is_empty() { tab.url.as_str() } else { tab.title.as_str() };
+        let label = if tab.active { format!("● {}", raw) } else { raw.to_string() };
+        entries.push(MenuEntry::item(label, "", NativeAction::SelectTab(tab.id)));
+    }
+    if entries.is_empty() {
+        entries.push(MenuEntry::item("Nova aba", "Ctrl+T", NativeAction::NewTab(None)));
+    }
+    OpenMenu::new(Rect::new(x, 44.0, 240.0, 0.0), entries)
+}
+
 pub fn workspace_menu(workspaces: &[String], current: &str) -> OpenMenu {
     let mut entries = Vec::with_capacity(workspaces.len() + 2);
     if workspaces.is_empty() {

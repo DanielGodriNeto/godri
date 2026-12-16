@@ -23,10 +23,14 @@ pub enum Icon {
     Feed,
     Ai,
     Tile,
+    Search,
+    Cloud,
+    Layers,
     Minimize,
     Maximize,
     Restore,
     ChevronDown,
+    ChevronRight,
 }
 
 impl Icon {
@@ -75,7 +79,7 @@ impl BoxMap {
 /// Draws a resolution-independent vector icon centered inside `bounds`.
 pub fn draw(c: &Canvas<'_>, icon: Icon, bounds: Rect, color: COLORREF) {
     let m = BoxMap::fit(bounds, 4.0);
-    let sw = (1.75 * m.s / 0.75).clamp(1.2, 2.6);
+    let sw = (1.35 * m.s / 0.75).clamp(1.05, 1.85);
 
     match icon {
         Icon::Back => {
@@ -125,7 +129,7 @@ pub fn draw(c: &Canvas<'_>, icon: Icon, bounds: Rect, color: COLORREF) {
             }
         }
         Icon::Bookmark => {
-            let pts = m.pts(&[(12.0, 3.0), (14.8, 8.8), (21.2, 9.7), (16.5, 14.2), (17.7, 20.6), (12.0, 17.5), (6.3, 20.6), (7.5, 14.2), (2.8, 9.7), (9.2, 8.8), (12.0, 3.0)]);
+            let pts = m.pts(&[(6.5, 4.0), (17.5, 4.0), (17.5, 20.5), (12.0, 16.0), (6.5, 20.5), (6.5, 4.0)]);
             c.polyline(&pts, color, sw);
         }
         Icon::History => {
@@ -164,6 +168,36 @@ pub fn draw(c: &Canvas<'_>, icon: Icon, bounds: Rect, color: COLORREF) {
             c.line(h0.0, h0.1, h1.0, h1.1, color, sw);
             c.line(v0.0, v0.1, v1.0, v1.1, color, sw);
         }
+        Icon::Search => {
+            let (cx, cy) = m.pt(10.5, 10.5);
+            c.circle(cx, cy, 5.8 * m.s, None, Some((color, sw)));
+            let (a, b) = (m.pt(14.8, 14.8), m.pt(19.5, 19.5));
+            c.line(a.0, a.1, b.0, b.1, color, sw);
+        }
+        Icon::Cloud => {
+            c.polyline(
+                &m.pts(&[
+                    (6.5, 17.5),
+                    (17.5, 17.5),
+                    (20.0, 15.5),
+                    (19.8, 12.5),
+                    (17.2, 11.2),
+                    (15.2, 8.0),
+                    (11.0, 7.5),
+                    (8.5, 10.2),
+                    (5.5, 11.5),
+                    (4.5, 14.5),
+                    (6.5, 17.5),
+                ]),
+                color,
+                sw,
+            );
+        }
+        Icon::Layers => {
+            c.polyline(&m.pts(&[(12.0, 4.0), (20.0, 8.5), (12.0, 13.0), (4.0, 8.5), (12.0, 4.0)]), color, sw);
+            c.polyline(&m.pts(&[(4.5, 12.5), (12.0, 16.8), (19.5, 12.5)]), color, sw);
+            c.polyline(&m.pts(&[(4.5, 16.5), (12.0, 20.5), (19.5, 16.5)]), color, sw);
+        }
         Icon::Minimize => {
             let (a, b) = (m.pt(6.0, 12.0), m.pt(18.0, 12.0));
             c.line(a.0, a.1, b.0, b.1, color, sw);
@@ -177,6 +211,9 @@ pub fn draw(c: &Canvas<'_>, icon: Icon, bounds: Rect, color: COLORREF) {
         }
         Icon::ChevronDown => {
             c.polyline(&m.pts(&[(7.0, 9.5), (12.0, 14.5), (17.0, 9.5)]), color, sw);
+        }
+        Icon::ChevronRight => {
+            c.polyline(&m.pts(&[(9.5, 7.0), (14.5, 12.0), (9.5, 17.0)]), color, sw);
         }
     }
 }
