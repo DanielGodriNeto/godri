@@ -1740,6 +1740,52 @@ mod tests {
     }
 
     #[test]
+    fn fifty_tab_switch_and_resize_stay_constant_after_first_show() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        for id in 1..=50 {
+            views.tab_spawned(id, EngineKind::Chromium, area);
+        }
+        // First sync: only the 49 background Chromium views need their first hide.
+        let mut calls = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 1).then_some(area));
+            calls += c.visible as usize + c.bounds as usize;
+        }
+        assert_eq!(calls, 49);
+
+        // One tab switch with 50 open tabs: hide old + show new = 2 engine calls, no bounds.
+        let mut visible = 0usize;
+        let mut bounds_changed = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 2).then_some(area));
+            visible += c.visible as usize;
+            bounds_changed += c.bounds as usize;
+        }
+        assert_eq!((visible, bounds_changed), (2, 0));
+
+        // A resize after the switch: only the visible view gets set_bounds; hidden views
+        // are not hidden again and are not resized.
+        let resized = bounds(0.0, 1000.0);
+        let mut visible = 0usize;
+        let mut bounds_changed = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 2).then_some(resized));
+            visible += c.visible as usize;
+            bounds_changed += c.bounds as usize;
+        }
+        assert_eq!((visible, bounds_changed), (0, 1));
+
+        // A repeated sync (e.g. duplicate resize path) is a no-op.
+        let mut repeat = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 2).then_some(resized));
+            repeat += c.visible as usize + c.bounds as usize;
+        }
+        assert_eq!(repeat, 0);
+    }
+
+    #[test]
     fn servo_view_starts_hidden_and_is_shown_with_its_bounds() {
         let area = bounds(0.0, 800.0);
         let mut views = ViewStates::default();
