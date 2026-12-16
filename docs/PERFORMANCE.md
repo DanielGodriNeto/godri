@@ -94,3 +94,7 @@ Opções: `-Only godri-auto,chrome`, `-Settle 20`, `-IdleSecs 30`, `-GodriExe <c
 `scripts/bench-gate.ps1` (~2 min): 2 páginas (example, wikipedia), 3 execuções cada, mediana. Compara tamanho do exe, tempo até a primeira janela e memória privada com `bench-baseline.json`; falha (saída 1) se algo piorar mais de 10 % (início tem folga extra de 75 ms, porque oscila dezenas de ms). `-Update` regrava a linha de base (use um exe que já rodou uma vez, senão a varredura do antivírus infla o início); `-SelfTest` testa só a lógica de comparação; `-GodriExe` aponta outro exe.
 
 Linha de base de 2026-12-10: exe 116,2 MB; example 283 ms e 200 MB; wikipedia 261 ms e 296 MB.
+
+## Avaliacao do agrupamento (M1b)
+
+Fixture publica (306 linhas): somente sementes P 0,958 / R 0,936 / acuracia 0,922; 5 dobras treinadas P 0,904 / R 0,968 / acuracia 0,895; 5 dobras por host P 0,903 / R 0,891 / acuracia 0,840. Perfil local em 2026-12-16: 0 linhas manuais rotuladas, nada medido. Comando: `scripts/grouping-eval.ps1` (TSV temporario fora do repositorio, apagado ao fim; saida so com numeros e grupos por indice).
