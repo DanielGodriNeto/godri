@@ -79,10 +79,7 @@ impl Model {
         let refresh = self.tabs.refresh(self.settings.engine_policy());
         let mut history_changed = false;
         for event in refresh.events {
-            history_changed |= match event {
-                PageEvent::Committed { url, title } => self.library.record_visit(&url, &title, now),
-                PageEvent::Retitled { url, title } => self.library.retitle(&url, &title),
-            };
+            history_changed |= apply_page_event(&mut self.library, event, now);
         }
         if history_changed {
             self.history_dirty = true;
@@ -238,5 +235,50 @@ impl Model {
     /// Diffs the current state against `cache`, returning only the changed sections (or `None` if identical).
     pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
         self.with_state(|state| cache.diff(state))
+    }
+}
+
+/// Applies one engine page event to the history; true when history changed.
+/// A title-only event for a URL not yet in history (the tab URL was set before
+/// the engine reported) records the visit instead of being dropped.
+fn apply_page_event(library: &mut Library, event: PageEvent, now: i64) -> bool {
+    match event {
+        PageEvent::Committed { url, title } => library.record_visit(&url, &title, now),
+        PageEvent::Retitled { url, title } => library.retitle(&url, &title) || library.record_visit(&url, &title, now),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retitled_for_unknown_url_records_the_visit() {
+        let mut library = Library::default();
+        let changed = apply_page_event(&mut library, PageEvent::Retitled { url: "https://a.com/".into(), title: "A".into() }, 1);
+        assert!(changed);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].url, "https://a.com/");
+        assert_eq!(library.history[0].title, "A");
+    }
+
+    #[test]
+    fn retitled_for_existing_url_only_retitles() {
+        let mut library = Library::default();
+        assert!(library.record_visit("https://a.com/", "Old", 1));
+        let changed = apply_page_event(&mut library, PageEvent::Retitled { url: "https://a.com/".into(), title: "New".into() }, 2);
+        assert!(changed);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].title, "New");
+    }
+
+    #[test]
+    fn committed_records_the_visit() {
+        let mut library = Library::default();
+        let changed = apply_page_event(&mut library, PageEvent::Committed { url: "https://a.com/".into(), title: "A".into() }, 1);
+        assert!(changed);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].url, "https://a.com/");
+        assert_eq!(library.history[0].title, "A");
     }
 }
