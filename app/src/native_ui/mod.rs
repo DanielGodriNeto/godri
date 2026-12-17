@@ -677,11 +677,11 @@ impl NativeChrome {
         let (lw, lh) = self.logical_size();
         let cb = self.state.content_bounds(lw, lh, &self.theme);
         let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
-        let Some(card) = startpage::clock_card_rect(cr, &self.state) else { return false };
+        let Some(region) = startpage::clock_refresh_region(cr, &self.state) else { return false };
         let px = (self.px_size.0.max(1) as i32, self.px_size.1.max(1) as i32);
         let (fonts, theme, state, backbuffer) = (&self.fonts, &self.theme, &self.state, &mut self.backbuffer);
-        canvas::redraw_region(self.hwnd, px, self.scale, fonts, backbuffer, card, |c| {
-            startpage::draw_clock_card(c, cr, state, theme);
+        canvas::redraw_region(self.hwnd, px, self.scale, fonts, backbuffer, region, |c| {
+            startpage::refresh_clock_text(c, cr, state, theme);
         })
     }
 
