@@ -470,6 +470,7 @@ impl Browser {
             return;
         }
         self.first_paint_done = true;
+        startup_trace::mark("first paint done");
         self.window.set_visible(true);
         self.window.focus_window();
         self.window.request_redraw();
@@ -1051,9 +1052,6 @@ impl Browser {
         let Some(cmd) = UiCommand::parse(body) else { return };
         if matches!(cmd, UiCommand::Ready) {
             self.state_cache.reset();
-            if !self.first_paint_done {
-                startup_trace::mark("first paint done");
-            }
             self.on_first_paint();
         }
         if let UiCommand::OmniboxQuery { text, seq } = &cmd {

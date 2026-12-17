@@ -594,7 +594,6 @@ pub struct NativeChrome {
     pub state: ChromeState,
     fonts: Fonts,
     backbuffer: Option<GdiBackbuffer>,
-    painted_once: bool,
 }
 
 impl Drop for NativeChrome {
@@ -622,7 +621,6 @@ impl NativeChrome {
             state: ChromeState::default(),
             fonts: Fonts::create(scale),
             backbuffer: None,
-            painted_once: false,
         })
     }
 
@@ -685,10 +683,6 @@ impl NativeChrome {
                 menus::draw(c, menu, state, theme);
             }
         });
-        if !self.painted_once {
-            self.painted_once = true;
-            crate::startup_trace::mark("first paint done");
-        }
     }
 }
 
