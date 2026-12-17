@@ -32,6 +32,11 @@ pub enum PinError {
     Unreadable(String),
     /// A pinned file's hash differs; holds its name.
     Mismatch(String),
+    /// The install folder holds code the pin does not list (`.exe`, `.dll`, `.node`...); holds
+    /// its name. The Windows loader looks beside the executable first, so it would run.
+    Unexpected(String),
+    /// The verified copy could not be made or does not match; holds the file name, if any.
+    CopyFailed(String),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -111,17 +116,71 @@ impl Verified {
     }
 }
 
-/// Checks every file of `pin` in the folder of `exe` against its hash.
+/// Extensions of files the loader (or the helper) may run or load.
+const CODE_EXTENSIONS: &[&str] = &["exe", "dll", "node", "sys", "ocx", "cpl", "scr", "com", "bat", "cmd", "ps1", "vbs", "js", "msi", "lnk"];
+
+/// The first file in `dir` that may run code and that the pin does not list.
+fn unexpected_code(pin: &Pin, dir: &Path) -> Result<Option<String>, PinError> {
+    let entries = std::fs::read_dir(dir).map_err(|_| PinError::NoBinary)?;
+    let mut names: Vec<String> = entries.flatten().filter(|e| !e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    Ok(names.into_iter().find(|name| {
+        let code = Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| CODE_EXTENSIONS.iter().any(|c| e.eq_ignore_ascii_case(c)));
+        code && !pin.files.keys().any(|pinned| pinned.eq_ignore_ascii_case(name))
+    }))
+}
+
+/// Checks every file of `pin` in the folder of `exe` against its hash, and that the folder
+/// holds no other program or library.
 pub fn verify(pin: &Pin, exe: &Path) -> Result<Verified, PinError> {
     if !pin.is_pinned() {
         return Err(PinError::NotPinned);
     }
     let dir = exe.parent().ok_or(PinError::NoBinary)?;
+    if let Some(extra) = unexpected_code(pin, dir)? {
+        return Err(PinError::Unexpected(extra));
+    }
     let mut held = Vec::with_capacity(pin.files.len());
     for (name, want) in &pin.files {
         held.push(check_file(&dir.join(name), name, want)?);
     }
     Ok(Verified { exe: dir.join(pin_exe_name(pin)), _held: held })
+}
+
+/// A fresh copy of the verified files in a folder of its own, so nothing beside the user's
+/// install folder is ever on the helper's DLL search path. Its files stay open (no write
+/// sharing) and the folder goes away on drop.
+#[derive(Debug)]
+pub struct Installed {
+    exe: PathBuf,
+    // Fields drop in order: the files are released before the folder is removed.
+    _held: Vec<File>,
+    _dir: super::process::Profile,
+}
+
+impl Installed {
+    pub fn exe(&self) -> &Path {
+        &self.exe
+    }
+}
+
+impl Verified {
+    /// Copies the pinned files into a new folder under `base` (the user's temp folder, which
+    /// only they can write) and checks the copy against the pin again. The source files are
+    /// still held, so what is copied is what was verified.
+    pub fn install_copy(&self, pin: &Pin, base: &Path) -> Result<Installed, PinError> {
+        let src = self.exe.parent().ok_or(PinError::NoBinary)?;
+        let dir = super::process::Profile::create_in(base).map_err(|_| PinError::CopyFailed(String::new()))?;
+        let failed = |name: &str| PinError::CopyFailed(name.to_string());
+        for name in pin.files.keys() {
+            std::fs::copy(src.join(name), dir.path().join(name)).map_err(|_| failed(name))?;
+        }
+        let mut held = Vec::with_capacity(pin.files.len());
+        for (name, want) in &pin.files {
+            held.push(check_file(&dir.path().join(name), name, want).map_err(|_| failed(name))?);
+        }
+        Ok(Installed { exe: dir.path().join(pin_exe_name(pin)), _held: held, _dir: dir })
+    }
 }
 
 /// The pinned spelling of the executable's name.
@@ -206,6 +265,52 @@ mod tests {
         std::fs::write(dir.join(EXE_NAME), b"changed").unwrap();
         assert_eq!(verify(&pin, &dir.join(EXE_NAME)).unwrap_err(), PinError::Mismatch(EXE_NAME.into()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extra_code_beside_the_exe_stops_the_start() {
+        let pin = pin_with(&[(EXE_NAME, ABC)]);
+        for extra in ["evil.dll", "EVIL.DLL", "helper.exe", "addon.node", "run.bat"] {
+            let dir = temp_dir(&format!("extra-{extra}"));
+            std::fs::write(dir.join(EXE_NAME), b"abc").unwrap();
+            std::fs::write(dir.join(extra), b"x").unwrap();
+            assert_eq!(verify(&pin, &dir.join(EXE_NAME)).unwrap_err(), PinError::Unexpected(extra.into()), "{extra}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn files_that_hold_no_code_and_pinned_files_in_any_case_do_not_block() {
+        let dir = temp_dir("harmless");
+        std::fs::write(dir.join("OBSCURA.EXE"), b"abc").unwrap();
+        std::fs::write(dir.join("README.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.join("sub.dll")).unwrap();
+        let pin = pin_with(&[(EXE_NAME, ABC)]);
+        assert!(verify(&pin, &dir.join(EXE_NAME)).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_copy_has_the_pinned_hashes_nothing_else_and_goes_away_on_drop() {
+        let (src, base) = (temp_dir("copy-src"), temp_dir("copy-base"));
+        std::fs::write(src.join(EXE_NAME), b"abc").unwrap();
+        std::fs::write(src.join("v8.dll"), b"abc").unwrap();
+        std::fs::write(src.join("notes.txt"), b"x").unwrap();
+        let pin = pin_with(&[(EXE_NAME, ABC), ("v8.dll", ABC)]);
+        let verified = verify(&pin, &src.join(EXE_NAME)).unwrap();
+        let copy = verified.install_copy(&pin, &base).expect("copy");
+        let folder = copy.exe().parent().unwrap().to_path_buf();
+        assert_ne!(folder, src);
+        assert_eq!(std::fs::read(copy.exe()).unwrap(), b"abc");
+        let mut names: Vec<String> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["obscura.exe", "v8.dll"]);
+        assert!(std::fs::write(copy.exe(), b"evil").is_err(), "the copy is held against writes");
+        drop(copy);
+        assert!(!folder.exists(), "the copy folder is removed");
+        drop(verified);
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

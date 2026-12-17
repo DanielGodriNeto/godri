@@ -284,3 +284,10 @@ Em série, por disputarem `tabs.rs`, `settings.js` ou `webview2_ext.rs`: M2, P4.
 - Isolamento (pedido da revisão): `ViewRole::Private` usa `with_incognito` do wry (perfil WebView2 InPrivate em memória), sempre Chromium, sem autofill nem cookies entre perfis; `Asker::Private` pergunta sempre e não grava permissão. Servo não isola cookies: aba privada nunca usa Servo (documentado em `docs/ARCHITECTURE.md`).
 - Revisão independente (contexto limpo, Sonnet, lente de privacidade): nenhum achado médio na versão final; dois baixos corrigidos (reconstrução do view a cada navegação e reuso de aba privada em tile). 835 passam no main, 0 falham, 3 ignorados. Varredura de segredos: nada. O app não foi aberto.
 - Riscos: não verifiquei no app real que o InPrivate do WebView2 apaga os dados ao fechar a última aba privada nem como extensões e downloads se comportam nele; a lista de downloads em memória ainda mostra o arquivo; nenhum botão da UI abre aba privada até a issue 27; a issue 26 (perfil/Servo) fica parcialmente coberta por este isolamento e deve ser reavaliada.
+
+## Issue #6: Obscura, arquivos extras e cópia verificada
+
+- `pin.rs`: a pasta do `obscura.exe` com outro programa ou biblioteca além dos fixados barra a partida (`Unexpected`). Subpastas e arquivos sem código não contam; maiúsculas e minúsculas não enganam.
+- O auxiliar roda de uma cópia verificada em pasta nova só do usuário (`install_copy`), mantida aberta sem troca e apagada ao fim. Falha na cópia: nada executa.
+- Testes: 3 novos em `pin.rs`; suíte do crate com 838 passando.
+- Docs: `docs/OBSCURA-STEALTH.md`, seção "Como funciona".
