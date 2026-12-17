@@ -703,6 +703,7 @@ impl ChromiumEngine {
         self.visible.set(true);
         set_memory_usage_target(&self.view, true);
         let _ = self.view.set_visible(true);
+        self.sync_request_filter();
     }
 
     fn try_suspend_view(&self) {
