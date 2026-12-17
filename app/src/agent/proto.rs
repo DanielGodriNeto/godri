@@ -258,7 +258,8 @@ impl RateLimiter {
     }
 }
 
-pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// Fallback wait between probes when no page-change event arrives.
+pub const PROBE_FALLBACK: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests {

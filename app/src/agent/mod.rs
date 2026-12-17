@@ -15,7 +15,7 @@ pub mod winsec;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::net::ToSocketAddrs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -53,6 +53,9 @@ pub struct Gateway {
     task: Mutex<guard::TaskSites>,
     /// When a `denied` line was last logged (at most one per second).
     last_denied_log: Mutex<Option<Instant>>,
+    /// Page-change generation; `wait` sleeps on the condvar instead of polling.
+    wait_gen: Mutex<u64>,
+    wait_cv: Condvar,
 }
 
 /// Starts the pipe. It exists from launch but refuses every request with
@@ -72,6 +75,8 @@ pub fn start(proxy: EventLoopProxy<UserEvent>, enabled: bool) -> Option<Arc<Gate
         approved: Mutex::new(Approvals::default()),
         task: Mutex::new(guard::TaskSites::default()),
         last_denied_log: Mutex::new(None),
+        wait_gen: Mutex::new(0),
+        wait_cv: Condvar::new(),
     });
     gateway.set_enabled(enabled);
     let handler = gateway.clone();
@@ -426,10 +431,23 @@ impl Gateway {
         yes
     }
 
-    /// `wait`: polls from this thread so the event loop stays free.
+    /// Wakes every `wait` blocked on this gateway after a page changed.
+    pub fn notify_change(&self) {
+        if let Ok(mut generation) = self.wait_gen.lock() {
+            *generation = generation.wrapping_add(1);
+            self.wait_cv.notify_all();
+        }
+    }
+
+    fn wait_generation(&self) -> u64 {
+        self.wait_gen.lock().map(|g| *g).unwrap_or(0)
+    }
+
+    /// `wait`: sleeps on the page-change event, with a fallback probe every half second.
     fn wait(&self, id: u32, target: &str, budget_ms: u64) -> Response {
         let deadline = Instant::now() + Duration::from_millis(budget_ms);
         let wanted = WaitTarget::parse(target);
+        let mut seen = self.wait_generation();
         let mut answer = self.step(Op::Cmd(Cmd::Wait { id, target: target.to_string(), timeout_ms: None }));
         loop {
             if !answer.ok || is_ready(answer.data.as_ref()) {
@@ -438,7 +456,22 @@ impl Gateway {
             if Instant::now() >= deadline {
                 return Response::err("timeout");
             }
-            std::thread::sleep(proto::POLL_INTERVAL);
+            let mut generation = self.wait_gen.lock().unwrap_or_else(|e| e.into_inner());
+            if *generation == seen {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let wait = remaining.min(proto::PROBE_FALLBACK);
+                let (guard, status) = self.wait_cv.wait_timeout(generation, wait).unwrap_or_else(|e| e.into_inner());
+                generation = guard;
+                if *generation == seen && !status.timed_out() {
+                    drop(generation);
+                    continue;
+                }
+            }
+            seen = *generation;
+            drop(generation);
+            if Instant::now() >= deadline {
+                return Response::err("timeout");
+            }
             answer = self.step(Op::Probe { id, target: wanted.clone() });
         }
     }

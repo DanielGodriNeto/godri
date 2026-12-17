@@ -2,7 +2,10 @@
 //! type holds nothing else, so typed text, script code, cookies and page
 //! content cannot end up in the file.
 
+use std::collections::HashMap;
 use std::io::Write;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::OnceLock;
 
 const FILE_NAME: &str = "agent.log";
 /// Past this size the file is moved to `agent.log.1`.
@@ -68,20 +71,72 @@ pub fn append(entry: &Entry) {
 }
 
 /// Appends `line` to the data file `file_name`, rotating it past 1 MiB. The caller builds the
-/// line from clean parts only. Failures are ignored.
+/// line from clean parts only. Failures are ignored. Writes happen on a background thread so a
+/// command never waits on disk; the queue is bounded and a full queue drops the line.
 pub fn append_line(file_name: &str, line: &str) {
-    let Some(path) = crate::store::path(file_name) else { return };
+    let _ = sender().try_send((file_name.to_string(), line.to_string()));
+}
+
+fn sender() -> &'static SyncSender<(String, String)> {
+    static SENDER: OnceLock<SyncSender<(String, String)>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(256);
+        let _ = std::thread::Builder::new().name("agent-log".into()).spawn(move || writer_loop(rx));
+        tx
+    })
+}
+
+struct OpenLog {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+    bytes: u64,
+}
+
+fn open_log(file_name: &str) -> Option<OpenLog> {
+    let path = crate::store::path(file_name)?;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".1");
-        let _ = std::fs::rename(&path, old);
+    let mut bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if bytes > MAX_BYTES {
+        rotate(&path);
+        bytes = 0;
     }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
-    if let Ok(mut file) = file {
-        let _ = writeln!(file, "{line}");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+    Some(OpenLog { file, path, bytes })
+}
+
+fn rotate(path: &std::path::Path) {
+    let mut old = path.as_os_str().to_owned();
+    old.push(".1");
+    let _ = std::fs::rename(path, old);
+}
+
+fn writer_loop(rx: Receiver<(String, String)>) {
+    let mut open: HashMap<String, OpenLog> = HashMap::new();
+    while let Ok((file_name, line)) = rx.recv() {
+        if !open.contains_key(&file_name) {
+            let Some(log) = open_log(&file_name) else { continue };
+            open.insert(file_name.clone(), log);
+        }
+        let line_len = line.len() as u64 + 1;
+        if open.get(&file_name).is_some_and(|log| log.bytes + line_len > MAX_BYTES) {
+            if let Some(mut log) = open.remove(&file_name) {
+                drop(log.file);
+                rotate(&log.path);
+                if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&log.path) {
+                    log.file = file;
+                    log.bytes = 0;
+                    open.insert(file_name.clone(), log);
+                }
+            }
+        }
+        if let Some(log) = open.get_mut(&file_name) {
+            if writeln!(log.file, "{line}").is_ok() {
+                let _ = log.file.flush();
+                log.bytes += line_len;
+            }
+        }
     }
 }
 
