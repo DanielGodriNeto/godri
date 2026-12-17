@@ -44,8 +44,8 @@ use windows::Win32::Networking::WinHttp::{
 
 /// Connections a parallel download starts with; scaling grows from here when throughput improves.
 pub const INITIAL_CONNECTIONS: usize = 6;
-/// Hard safety ceiling. Adaptive scaling may pass the old 32-connection cap on large files.
-pub const MAX_CONNECTIONS: usize = 128;
+/// Fixed worker pool ceiling. Adaptive scaling still decides how many of these may run at once.
+pub const MAX_CONNECTIONS: usize = 16;
 /// Files smaller than this always use one plain GET, even when the server supports ranges.
 pub const MIN_PARALLEL: u64 = 1024 * 1024;
 /// A worker only steals half of a segment when the victim still has more than this left.
@@ -65,8 +65,9 @@ const REFUSAL_BACKOFF_BASE: Duration = Duration::from_millis(50);
 const REFUSAL_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const MAX_REFUSALS_WITHOUT_PROGRESS: u32 = 10;
 const INITIAL_SEGMENTS: u64 = 4;
-const CHUNK: usize = 64 * 1024;
-const SAVE_EVERY: u64 = 1024 * 1024;
+const CHUNK: usize = 256 * 1024;
+/// Save resume state much less often; writes also happen outside the segments lock.
+const SAVE_EVERY: u64 = 16 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT_MS: i32 = 30_000;
 
@@ -247,7 +248,7 @@ impl Drop for Handle {
 struct Resp {
     req: Handle,
     _conn: Handle,
-    _session: Handle,
+    _session: Option<Handle>,
     status: u32,
 }
 
@@ -293,13 +294,9 @@ fn path_and_query(url: &Url) -> String {
     pq
 }
 
-fn connect_once(url: &Url, headers: &str) -> Result<Resp, Error> {
+fn begin_session(url: &Url) -> Result<Handle, Error> {
     let host = url.host_str().ok_or(Error::BadUrl)?;
-    let https = url.scheme() == "https";
-    let port = url.port_or_known_default().ok_or(Error::BadUrl)?;
-    let pq = path_and_query(url);
-    let wide: Vec<u16> = headers.encode_utf16().collect();
-    // SAFETY: plain WinHTTP calls; every raw handle is owned by a `Handle`.
+    // SAFETY: plain WinHTTP calls; the raw handle is owned by a `Handle`.
     unsafe {
         let session = if is_loopback(host) {
             Handle::open(WinHttpOpen(&HSTRING::from("Godri"), WINHTTP_ACCESS_TYPE_NO_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?
@@ -307,6 +304,18 @@ fn connect_once(url: &Url, headers: &str) -> Result<Resp, Error> {
             Handle::open(crate::net_proxy::open_winhttp_session(&HSTRING::from("Godri")))?
         };
         let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
+        Ok(session)
+    }
+}
+
+fn connect_once(url: &Url, headers: &str, session: &Handle) -> Result<Resp, Error> {
+    let host = url.host_str().ok_or(Error::BadUrl)?;
+    let https = url.scheme() == "https";
+    let port = url.port_or_known_default().ok_or(Error::BadUrl)?;
+    let pq = path_and_query(url);
+    let wide: Vec<u16> = headers.encode_utf16().collect();
+    // SAFETY: plain WinHTTP calls; every raw handle is owned by a `Handle`.
+    unsafe {
         let conn = Handle::open(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
         let flags = if https { WINHTTP_FLAG_SECURE } else { Default::default() };
         let req = Handle::open(WinHttpOpenRequest(conn.0, &HSTRING::from("GET"), &HSTRING::from(pq.as_str()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
@@ -316,14 +325,17 @@ fn connect_once(url: &Url, headers: &str) -> Result<Resp, Error> {
         WinHttpSendRequest(req.0, extra, None, 0, 0, 0).map_err(|_| Error::Network)?;
         WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|_| Error::Network)?;
         let status = status_of(&req)?;
-        Ok(Resp { req, _conn: conn, _session: session, status })
+        Ok(Resp { req, _conn: conn, _session: None, status })
     }
 }
 
-fn open_get(url: &Url, headers: &str) -> Result<Resp, Error> {
+fn open_get_with(url: &Url, headers: &str, session: &mut Option<Handle>) -> Result<Resp, Error> {
     let mut current = url.clone();
     for _ in 0..=MAX_REDIRECTS {
-        let resp = connect_once(&current, headers)?;
+        if session.is_none() {
+            *session = Some(begin_session(&current)?);
+        }
+        let resp = connect_once(&current, headers, session.as_ref().expect("opened"))?;
         match resp.status {
             301 | 302 | 303 | 307 | 308 => {
                 let location = header(&resp.req, WINHTTP_QUERY_LOCATION).ok_or(Error::BadUrl)?;
@@ -334,12 +346,24 @@ fn open_get(url: &Url, headers: &str) -> Result<Resp, Error> {
                 if current.scheme() == "https" && next.scheme() != "https" {
                     return Err(Error::Downgrade);
                 }
+                let before_loopback = current.host_str().is_some_and(is_loopback);
+                let after_loopback = next.host_str().is_some_and(is_loopback);
+                if before_loopback != after_loopback {
+                    *session = None;
+                }
                 current = next;
             }
             _ => return Ok(resp),
         }
     }
     Err(Error::TooManyRedirects)
+}
+
+fn open_get(url: &Url, headers: &str) -> Result<Resp, Error> {
+    let mut session = None;
+    let mut resp = open_get_with(url, headers, &mut session)?;
+    resp._session = session;
+    Ok(resp)
 }
 
 fn read_chunk(req: &Handle, buf: &mut [u8]) -> Result<usize, Error> {
@@ -472,6 +496,9 @@ struct Shared {
     scaling: Mutex<AdaptiveScaler>,
     slot_wait: Mutex<()>,
     slot_cv: Condvar,
+    save_lock: Mutex<()>,
+    sample_wait: Mutex<()>,
+    sample_cv: Condvar,
 }
 
 impl Shared {
@@ -483,6 +510,8 @@ impl Shared {
         }
         self.cv.notify_all();
         self.slot_cv.notify_all();
+        let _guard = self.sample_wait.lock();
+        self.sample_cv.notify_all();
     }
 
     fn acquire_slot(&self) -> bool {
@@ -523,13 +552,17 @@ impl Shared {
         self.slot_cv.notify_all();
     }
 
-    fn save_state(&self, segs: &[Seg]) {
+    fn ranges_from(&self, segs: &[Seg]) -> Vec<(u64, u64)> {
         let mut all = self.base_done.clone();
         for s in segs {
             if s.pos > s.start {
                 all.push((s.start, s.pos.min(s.end).max(s.start)));
             }
         }
+        all
+    }
+
+    fn write_ranges(&self, all: Vec<(u64, u64)>) {
         let state = DlState {
             url: self.orig.clone(),
             size: self.size,
@@ -537,9 +570,18 @@ impl Shared {
             last_modified: self.last_modified.clone(),
             completed: merge_ranges(all),
         };
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(json) = serde_json::to_vec(&state) {
             let _ = crate::store::write_atomic(&self.state_file, &json);
         }
+    }
+
+    fn save_snapshot(&self) {
+        let all = {
+            let segs = self.segs.lock().unwrap_or_else(|e| e.into_inner());
+            self.ranges_from(&segs)
+        };
+        self.write_ranges(all);
     }
 }
 
@@ -558,9 +600,9 @@ impl Drop for ConnectedGuard<'_> {
     }
 }
 
-fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Option<File>) -> Result<(), Error> {
+fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Option<File>, session: &mut Option<Handle>) -> Result<(), Error> {
     let headers = format!("Range: bytes={}-{}\r\n", start, end - 1);
-    let resp = open_get(&shared.url, &headers)?;
+    let resp = open_get_with(&shared.url, &headers, session)?;
     shared.requests.fetch_add(1, Ordering::SeqCst);
     if resp.status == 200 {
         return Err(Error::RangeIgnored);
@@ -613,10 +655,12 @@ fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Opt
         };
         let done = shared.progress.fetch_add(take as u64, Ordering::SeqCst) + take as u64;
         let last = shared.last_save.load(Ordering::SeqCst);
-        if done - last >= SAVE_EVERY {
-            shared.last_save.store(done, Ordering::SeqCst);
-            let segs = shared.segs.lock().unwrap();
-            shared.save_state(&segs);
+        if done.saturating_sub(last) >= SAVE_EVERY && shared.last_save.compare_exchange(last, done, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            let all = {
+                let segs = shared.segs.lock().unwrap_or_else(|e| e.into_inner());
+                shared.ranges_from(&segs)
+            };
+            shared.write_ranges(all);
         }
         if finished {
             shared.cv.notify_all();
@@ -632,6 +676,8 @@ impl Drop for RunningGuard<'_> {
         self.0.running.fetch_sub(1, Ordering::SeqCst);
         self.0.slot_cv.notify_all();
         self.0.cv.notify_all();
+        let _guard = self.0.sample_wait.lock();
+        self.0.sample_cv.notify_all();
     }
 }
 
@@ -673,6 +719,7 @@ fn claim_work(id: usize, shared: &Shared) -> Option<(usize, u64, u64)> {
 fn worker(id: usize, shared: &Shared) {
     let _running = RunningGuard(shared);
     let mut file: Option<File> = None;
+    let mut session: Option<Handle> = None;
     let mut refusal_attempts: u32 = 0;
     loop {
         if shared.failed.load(Ordering::SeqCst) || !shared.acquire_slot() {
@@ -682,7 +729,11 @@ fn worker(id: usize, shared: &Shared) {
             shared.release_slot();
             break;
         };
-        match run_segment(idx, start, end, shared, &mut file) {
+        let result = run_segment(idx, start, end, shared, &mut file, &mut session);
+        if result.is_err() && !matches!(&result, Err(Error::Status(429 | 503))) {
+            session = None;
+        }
+        match result {
             Ok(()) => {
                 refusal_attempts = 0;
                 shared.release_slot();
@@ -809,17 +860,15 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         scaling: Mutex::new(AdaptiveScaler::new(initial_target)),
         slot_wait: Mutex::new(()),
         slot_cv: Condvar::new(),
+        save_lock: Mutex::new(()),
+        sample_wait: Mutex::new(()),
+        sample_cv: Condvar::new(),
     };
-    {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
-    }
+    shared.save_snapshot();
     let shared_ref = &shared;
+    let pool = MAX_CONNECTIONS.min(((total_missing / MIN_BYTES_PER_CONNECTION).max(1) as usize).max(initial_target));
     std::thread::scope(|scope| {
-        let mut spawned = 0usize;
-        while spawned < initial_target && spawned < MAX_CONNECTIONS {
-            let id = spawned;
-            spawned += 1;
+        for id in 0..pool {
             shared_ref.running.fetch_add(1, Ordering::SeqCst);
             scope.spawn(move || worker(id, shared_ref));
         }
@@ -829,12 +878,11 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
             if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
                 break;
             }
-            let wake_at = Instant::now() + SAMPLE_INTERVAL;
-            while Instant::now() < wake_at {
-                if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
-                    break;
+            {
+                let guard = shared.sample_wait.lock().unwrap_or_else(|e| e.into_inner());
+                if !shared.failed.load(Ordering::SeqCst) && shared.running.load(Ordering::SeqCst) > 0 {
+                    let _ = shared.sample_cv.wait_timeout(guard, SAMPLE_INTERVAL);
                 }
-                std::thread::sleep(Duration::from_millis(10));
             }
             if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
                 break;
@@ -846,28 +894,19 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
             last_bytes = bytes;
             last_at = now;
             let remaining = total_missing.saturating_sub(bytes);
-            let new_target = {
+            {
                 let mut scaler = shared.scaling.lock().unwrap();
-                let target = scaler.sample(delta, elapsed, remaining);
+                let target = scaler.sample(delta, elapsed, remaining).min(pool);
                 shared.target.store(target, Ordering::SeqCst);
-                target
-            };
-            shared.slot_cv.notify_all();
-            while spawned < new_target && spawned < MAX_CONNECTIONS {
-                let id = spawned;
-                spawned += 1;
-                shared_ref.running.fetch_add(1, Ordering::SeqCst);
-                scope.spawn(move || worker(id, shared_ref));
             }
+            shared.slot_cv.notify_all();
         }
     });
     let connections = shared.requests.load(Ordering::SeqCst);
     let steals = shared.steals.load(Ordering::SeqCst);
     let peak_connections = shared.peak.load(Ordering::SeqCst);
     if shared.failed.load(Ordering::SeqCst) {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
-        drop(guard);
+        shared.save_snapshot();
         return Err(shared.error.lock().ok().and_then(|mut e| e.take()).unwrap_or(Error::Network));
     }
     // Every byte must be covered before dropping the state file.
@@ -877,8 +916,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     drop(guard);
     let complete = all_done && covered.len() == 1 && covered[0].0 == 0 && covered[0].1 >= size;
     if !complete {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
+        shared.save_snapshot();
         return Err(Error::Network);
     }
     let _ = std::fs::remove_file(&state_file);
@@ -1278,11 +1316,11 @@ mod tests {
     }
 
     #[test]
-    fn scaler_grows_past_32_while_throughput_keeps_rising() {
+    fn scaler_grows_to_the_pool_cap_while_throughput_keeps_rising() {
         let mut scaler = AdaptiveScaler::new(INITIAL_CONNECTIONS);
         assert_eq!(scaler.target(), INITIAL_CONNECTIONS);
-        let remaining = 64 * 1024 * 1024;
         let mut rate = 1_000_000.0f64;
+        let remaining = 64 * 1024 * 1024;
         for _ in 0..16 {
             let bytes = (rate * 0.12) as u64;
             let before = scaler.target();
@@ -1292,7 +1330,7 @@ mod tests {
                 rate *= 2.0;
             }
         }
-        assert!(scaler.target() > 32, "should pass 32 when throughput keeps improving: {}", scaler.target());
+        assert!(scaler.target() > INITIAL_CONNECTIONS, "should grow when throughput keeps improving: {}", scaler.target());
         assert_eq!(scaler.target(), MAX_CONNECTIONS);
     }
 
@@ -1329,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_scaling_passes_32_connections_when_throughput_grows() {
+    fn adaptive_scaling_uses_more_workers_when_throughput_grows() {
         let data = payload(20 * 1024 * 1024, 53);
         let server = Server::start(ServerCfg {
             data: data.clone(),
@@ -1344,8 +1382,9 @@ mod tests {
         let dest = dir.join("file.bin");
         let outcome = download(&server.url(), &dest).unwrap();
         assert!(outcome.parallel, "{outcome:?}");
-        assert!(outcome.peak_connections > 32, "large file with rising throughput should pass 32 connections: {outcome:?}");
-        assert!(server.max_active.load(Ordering::SeqCst) > 32, "server should see more than 32 concurrent connections");
+        assert!(outcome.peak_connections > INITIAL_CONNECTIONS, "large file with rising throughput should scale: {outcome:?}");
+        assert!(outcome.peak_connections <= MAX_CONNECTIONS);
+        assert!(server.max_active.load(Ordering::SeqCst) > INITIAL_CONNECTIONS);
         assert_same(&std::fs::read(&dest).unwrap(), &data);
         assert!(!state_path(&dest).exists());
         let _ = std::fs::remove_dir_all(&dir);
