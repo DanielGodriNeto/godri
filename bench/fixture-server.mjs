@@ -8,13 +8,28 @@ const port = Number(portArg);
 const root = path.resolve(dirArg);
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
+const requests = [];
+
 http.createServer((req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
+  const rawUrl = req.url || '/';
+  const urlPath = rawUrl.split('?')[0];
   if (urlPath === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
     return;
   }
+  if (urlPath === '/__requests') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(requests));
+    return;
+  }
+  if (urlPath === '/__reset') {
+    requests.length = 0;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+    return;
+  }
+  requests.push(rawUrl);
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
   const file = path.resolve(root, rel);
   if (!file.startsWith(root + path.sep) && file !== root) {
