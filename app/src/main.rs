@@ -48,6 +48,7 @@ mod hover;
 mod tab_policy;
 mod https_only;
 mod http_get;
+mod http_wire;
 mod hibernate;
 mod instance;
 mod ipc_gate;
@@ -63,6 +64,7 @@ mod net_guard;
 mod net_proxy;
 mod obscura;
 mod page_menu;
+mod pinned_get;
 mod permissions;
 #[cfg(test)]
 mod perf_bench;

@@ -1,7 +1,30 @@
-//! Destination checks for code that fetches URLs on behalf of untrusted input.
-//! One place decides which addresses are public.
+//! Destination checks for code that fetches URLs on behalf of untrusted input
+//! (feeds, the research helper, the agent). One place decides which addresses
+//! are public; names are resolved here and refused if ANY address is not.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::time::Duration;
+
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why a host was refused. Carries no URL, only the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The name did not resolve, or resolved to nothing.
+    Unresolved(String),
+    /// At least one resolved address is not public.
+    NotPublic(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Unresolved(host) => write!(f, "{host} did not resolve"),
+            Refusal::NotPublic(host) => write!(f, "{host} points to a non-public address"),
+        }
+    }
+}
 
 fn public_v4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
@@ -74,6 +97,83 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Name resolution, injectable so tests never touch the network.
+pub trait Resolver {
+    fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>>;
+}
+
+/// The operating system's resolver. It can block: the caller runs it on a
+/// worker thread and owns the timeout.
+pub struct SystemResolver;
+
+impl Resolver for SystemResolver {
+    fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        // `to_socket_addrs` cannot be interrupted: ask from a helper thread and stop waiting
+        // after the timeout (the thread ends when the system gives up).
+        let name = host.to_string();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let found = (name.as_str(), 443).to_socket_addrs().map(|found| found.map(|a| a.ip()).collect::<Vec<_>>());
+            let _ = sender.send(found);
+        });
+        receiver.recv_timeout(LOOKUP_TIMEOUT).map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    }
+}
+
+/// Resolves `host` and returns its addresses only if every one is public.
+/// An empty answer, a resolver error or a single non-public address refuses.
+pub fn resolve_public(resolver: &dyn Resolver, host: &str) -> Result<Vec<IpAddr>, Refusal> {
+    let addresses = resolver.lookup(host).map_err(|_| Refusal::Unresolved(host.to_string()))?;
+    if addresses.is_empty() {
+        return Err(Refusal::Unresolved(host.to_string()));
+    }
+    if addresses.iter().any(|ip| !is_public_ip(*ip)) {
+        return Err(Refusal::NotPublic(host.to_string()));
+    }
+    Ok(addresses)
+}
+
+#[cfg(test)]
+pub use fake::FakeResolver;
+
+#[cfg(test)]
+mod fake {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// Answers from a table and counts the lookups it served.
+    #[derive(Default)]
+    pub struct FakeResolver {
+        answers: HashMap<String, io::Result<Vec<IpAddr>>>,
+        pub calls: RefCell<Vec<String>>,
+    }
+
+    impl FakeResolver {
+        pub fn with(mut self, host: &str, ips: &[&str]) -> Self {
+            let list = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+            self.answers.insert(host.to_string(), Ok(list));
+            self
+        }
+
+        pub fn failing(mut self, host: &str) -> Self {
+            self.answers.insert(host.to_string(), Err(io::Error::other("no such host")));
+            self
+        }
+    }
+
+    impl Resolver for FakeResolver {
+        fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+            self.calls.borrow_mut().push(host.to_string());
+            match self.answers.get(host) {
+                Some(Ok(list)) => Ok(list.clone()),
+                Some(Err(e)) => Err(io::Error::new(e.kind(), e.to_string())),
+                None => Err(io::Error::other("unknown host")),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +205,31 @@ mod tests {
         ] {
             assert!(is_public_ip(ip(text)), "{text} must be accepted");
         }
+    }
+
+    #[test]
+    fn a_name_with_only_public_addresses_resolves() {
+        let resolver = FakeResolver::default().with("feed.example", &["8.8.8.8", "2606:4700:4700::1111"]);
+        assert_eq!(resolve_public(&resolver, "feed.example").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_name_that_mixes_public_and_private_addresses_is_refused() {
+        let resolver = FakeResolver::default().with("mixed.example", &["8.8.8.8", "10.0.0.5"]);
+        assert_eq!(resolve_public(&resolver, "mixed.example"), Err(Refusal::NotPublic("mixed.example".into())));
+    }
+
+    #[test]
+    fn a_name_that_resolves_to_loopback_is_refused() {
+        let resolver = FakeResolver::default().with("rebind.example", &["127.0.0.1"]);
+        assert!(matches!(resolve_public(&resolver, "rebind.example"), Err(Refusal::NotPublic(_))));
+    }
+
+    #[test]
+    fn a_failing_or_empty_resolver_is_refused() {
+        let resolver = FakeResolver::default().failing("down.example").with("empty.example", &[]);
+        assert_eq!(resolve_public(&resolver, "down.example"), Err(Refusal::Unresolved("down.example".into())));
+        assert_eq!(resolve_public(&resolver, "empty.example"), Err(Refusal::Unresolved("empty.example".into())));
+        assert!(resolve_public(&resolver, "unknown.example").is_err());
     }
 }

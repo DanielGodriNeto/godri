@@ -205,7 +205,7 @@ fn fetch_target(mut target: Target) -> Result<feed_parse::Feed, Failure> {
                 Some(next) => target = next,
                 None => return Err(Failure::Network),
             },
-            Err(http_get::HttpError::Network) => return Err(Failure::Network),
+            Err(http_get::HttpError::Network | http_get::HttpError::Blocked | http_get::HttpError::Tls | http_get::HttpError::Protocol) => return Err(Failure::Network),
             Err(http_get::HttpError::Status(code)) => return Err(Failure::Status(code)),
             Err(http_get::HttpError::TooBig) => return Err(Failure::TooBig),
         }
