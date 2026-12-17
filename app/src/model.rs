@@ -11,7 +11,7 @@ use crate::agent::Gateway;
 use crate::blocker::{self, Blocker};
 use crate::filter_lists;
 use crate::downloads::Downloads;
-use crate::library::{self, Dirty, Library};
+use crate::library::{self, Library};
 use crate::memory;
 use crate::saved_sessions::SavedSessions;
 use crate::settings::Settings;
@@ -86,14 +86,17 @@ impl Model {
         }
         if history_changed {
             self.history_dirty = true;
+            let ops = self.library.take_journal();
+            library::journal_write(ops);
         }
         let grouped = self.settings.auto_group() && self.tabs.suggest_groups();
         refresh.changed || grouped
     }
 
     pub fn flush_history(&mut self) {
-        if self.history_dirty {
-            library::save(&self.library, Dirty::History);
+        let ops = self.library.take_journal();
+        if !ops.is_empty() || self.history_dirty {
+            library::journal_write(ops);
             self.history_dirty = false;
         }
     }
@@ -129,7 +132,7 @@ impl Model {
         self.tabs.save_reuse();
         self.tabs.hibernate_idle(
             self.settings.hibernate_minutes(),
-            crate::memory::tree_megabytes(),
+            crate::memory::cached_tree_megabytes(),
             self.settings.memory_ceiling_mb(),
             downloading,
         )

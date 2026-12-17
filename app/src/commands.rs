@@ -588,8 +588,11 @@ impl Model {
         if let Some(dirty) = dirty {
             if dirty == Dirty::History {
                 self.history_dirty = false;
+                let ops = self.library.take_journal();
+                library::journal_write(ops);
+            } else {
+                library::save(&self.library, dirty);
             }
-            library::save(&self.library, dirty);
         }
     }
 
