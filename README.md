@@ -23,6 +23,12 @@ Guia de uso em português: [docs/GUIA.md](docs/GUIA.md)
   - Agrupamento automático: um modelo leve (naive Bayes) sugere o grupo de cada aba e aprende quando você aceita, troca ou recusa (`%APPDATA%\Godri\groups.json`; desliga em `autoGroup`).
   Captura: [docs/fase3-real.png](docs/fase3-real.png).
 
+- Interface nativa em Rust (Win32 GDI + ClearType + ícones vetoriais independentes de resolução) é o padrão; `--webview-ui` ou `GODRI_WEBVIEW_UI=1` usa o fallback WebView. StartPage: 7 processos / 100 MB para 1 processo / 3 MB.
+- Jump List da barra de tarefas (`app/src/jumplist.rs`) com Speed Dials e tarefas: `--new-tab`, `--new-window`, `--private`.
+- Otimizações de motores: `WarmPool` e ajuste de preferências no `servo_engine.rs`; ambiente compartilhado, `TrySuspend`/`SetMemoryUsageTargetLevel` e `memory::trim_tree_working_set` no `chromium_engine.rs`; pré-aquecimento condicionado a política em `hibernate.rs`/`tabs.rs`. Resultados: RAM com 3 abas no Chromium 106,9 MB → 58,2 MB (-45,6%); carga com 3 abas no Servo 1476 ms → 1184 ms (-19,8%); 983 testes passando.
+- Baseline Vivaldi (`scripts/vivaldi-baseline-bench.ps1`): 30 abas abertas → Vivaldi 29 processos / 4648,2 MB vs Godri (2 janelas) 16 processos / 596,2 MB (~7,8x menos RAM).
+- Estresse Top-100 (`scripts/top100-stress-bench.ps1`): Vivaldi isolado 116 processos / 5296,8 MB. Próximo passo: abrir abas CLI em segundo plano de forma preguiçosa em `build_model()` para não instanciar todos os motores no boot com 30-100 abas CLI simultâneas numa janela.
+
 ## Rodar
 ```
 cargo build --release -p godri
