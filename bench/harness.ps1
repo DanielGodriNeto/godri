@@ -17,7 +17,7 @@
   Output: results.json and results.md under -Out.
 #>
 param(
-  [ValidateSet('startup','fixture','network','vivaldi','top100')]
+  [ValidateSet('startup','fixture','tabs','network','vivaldi','top100')]
   [string[]]$Action = @('startup'),
   [ValidateSet('cold','warm','both')] [string]$Case = 'cold',
   [int]$Warmup = 1,
@@ -25,7 +25,7 @@ param(
   [double]$CpuLoadThresholdPct = 50,
   [double]$GpuLoadThresholdPct = 10,
   [int]$MaxRejects = 10,
-  [int]$SettleMs = 150,
+  [int]$SettleMs = 1200,
   [int]$ReadyTimeoutSec = 60,
   [string]$GodriExe = (Join-Path $PSScriptRoot '..\target\release\godri.exe'),
   [string]$Url = 'https://example.com/',
@@ -67,7 +67,7 @@ $selfSet = Get-SelfTreeIds
 $script:selfIds = $selfSet
 $script:selfIdsArr = [int[]]@($selfSet | ForEach-Object { [int]$_ })
 
-$needFixture = (@($selectedActions) -contains 'fixture')
+$needFixture = (@($selectedActions) -contains 'fixture') -or (@($selectedActions) -contains 'tabs')
 $fixtureServer = $null
 $results = @()
 $fatal = $null
@@ -209,7 +209,7 @@ if ($script:rejections.Count -gt 0) {
   }
   $md.Add('')
 }
-$md.Add('Raw JSON: `results.json`. Wall is process creation to startup_trace `first paint done`; CPU/disk are sums of the launched process tree; GPU is `GPU Engine(*)\Utilization Percentage` (PDH, English path) for tree PIDs; RAM is peak private working set sampled during settle. Variance is sample SD/variance over repetitions (see JSON).')
+$md.Add('Raw JSON: `results.json`. Wall is process creation to startup_trace `first paint done`; CPU/disk/RAM are tracked across the whole live process tree (root + remembered/orphaned WebView2 children, sampled until the tree is gone or settle ends, peak values); GPU is `GPU Engine(*)\Utilization Percentage` (PDH, English path) for every tree PID, with peak sum, max engine and max single-process usage; `tabs` action opens 10 distinct fixture URLs and verifies 10/10 were requested. Variance is sample SD/variance over repetitions (see JSON).')
 $md | Set-Content -Path (Join-Path $Out 'results.md') -Encoding utf8
 Write-Host "saved: $(Join-Path $Out 'results.json')"
 Write-Host "saved: $(Join-Path $Out 'results.md')"

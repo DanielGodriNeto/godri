@@ -47,7 +47,9 @@ function Invoke-SelfTest {
   & $check 'native snapshot sees self' ($snap.Count -ge 1 -and $snap.PrivateMB -gt 0)
   $gpu = [GpuSampler]::new()
   try { $ok = $gpu.Collect(); $v = $gpu.Sample($null, @()) } finally { $gpu.Dispose() }
-  & $check 'gpu sampler returns structured sample' ($ok -and $v.Length -eq 3)
+  & $check 'gpu sampler returns structured sample' ($ok -and $v.Length -eq 4)
+  $snap2 = [BenchNative]::SnapshotTracked($PID, [int[]]@($PID), @())
+  & $check 'native tracked snapshot works' ($snap2.Count -ge 1 -and $snap2.Ids -contains $PID)
   & $check 'legacy bench runs on hidden desktop' (Test-HarnessDefects)
   exit ([int]($script:stFail -gt 0))
 }
@@ -56,6 +58,7 @@ function Get-ActionKind([string]$name) {
   switch ($name) {
     'startup' { 'local' }
     'fixture' { 'local' }
+    'tabs' { 'local' }
     'vivaldi' { 'network' }
     'top100' { 'network' }
     default { 'network' }

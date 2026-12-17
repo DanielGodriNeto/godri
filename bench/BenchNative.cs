@@ -135,6 +135,10 @@ public static class BenchNative {
   }
 
   public static int[] Descendants(int root, int[] exclude) {
+    return Descendants(root, new int[0], exclude);
+  }
+
+  public static int[] Descendants(int root, int[] extraRoots, int[] exclude) {
     var parent = ParentMap();
     var children = new Dictionary<int, List<int>>();
     foreach (var kv in parent) {
@@ -146,6 +150,7 @@ public static class BenchNative {
     var seen = new HashSet<int>();
     var queue = new Queue<int>();
     queue.Enqueue(root);
+    if (extraRoots != null) foreach (int r in extraRoots) if (r > 0) queue.Enqueue(r);
     while (queue.Count > 0) {
       int cur = queue.Dequeue();
       if (!seen.Add(cur) || skip.Contains(cur)) continue;
@@ -157,6 +162,7 @@ public static class BenchNative {
       }
     }
     seen.Remove(root);
+    if (extraRoots != null) foreach (int r in extraRoots) seen.Remove(r);
     return new List<int>(seen).ToArray();
   }
 
@@ -190,6 +196,12 @@ public static class BenchNative {
   }
 
   public static TreeSnapshot Snapshot(int root, int[] exclude) {
+    return SnapshotTracked(root, null, exclude);
+  }
+
+  // Seeds traversal with the root plus previously tracked pids (so orphaned/re-parented
+  // WebView2 children stay counted after the root or an intermediate process exits).
+  public static TreeSnapshot SnapshotTracked(int root, int[] tracked, int[] exclude) {
     var result = new TreeSnapshot();
     var parent = ParentMap();
     var children = new Dictionary<int, List<int>>();
@@ -199,9 +211,13 @@ public static class BenchNative {
     }
     var skip = new HashSet<int>(exclude ?? new int[0]);
     long rootCreated = CreationTime(root);
+    if (rootCreated == 0 && tracked != null) {
+      foreach (int t in tracked) { long tc = CreationTime(t); if (tc > 0 && (rootCreated == 0 || tc < rootCreated)) rootCreated = tc; }
+    }
     var seen = new HashSet<int>();
     var queue = new Queue<int>();
     queue.Enqueue(root);
+    if (tracked != null) foreach (int t in tracked) if (t > 0) queue.Enqueue(t);
     while (queue.Count > 0) {
       int cur = queue.Dequeue();
       if (!seen.Add(cur) || skip.Contains(cur)) continue;
@@ -217,6 +233,8 @@ public static class BenchNative {
       if (h == IntPtr.Zero) h = OpenProcess(0x1000, false, pid);
       if (h == IntPtr.Zero) continue;
       try {
+        uint code;
+        if (!GetExitCodeProcess(h, out code) || code != 259) continue; // skip exited/zombie handles
         FILETIME c, e, k, u;
         if (GetProcessTimes(h, out c, out e, out k, out u)) {
           cpu += (((ulong)k.hi << 32 | k.lo) + ((ulong)u.hi << 32 | u.lo)) / 1e7;
@@ -273,7 +291,7 @@ public class GpuSampler : IDisposable {
   }
   // include: if non-empty, only these pids; otherwise all pids except exclude.
   public double[] Sample(int[] include, int[] exclude) {
-    var outv = new double[] { double.NaN, double.NaN, 0 };
+    var outv = new double[] { double.NaN, double.NaN, 0, double.NaN };
     if (counter == IntPtr.Zero) return outv;
     uint size = 0, count = 0;
     uint r = PdhGetFormattedCounterArrayW(counter, 0x200, ref size, ref count, IntPtr.Zero);
@@ -286,6 +304,7 @@ public class GpuSampler : IDisposable {
       var exc = new HashSet<int>(exclude ?? new int[0]);
       int itemSize = Marshal.SizeOf(typeof(PDH_FMT_COUNTERVALUE_ITEM));
       double sum = 0, max = 0; int n = 0;
+      var perPid = new Dictionary<int, double>();
       for (int i = 0; i < count; i++) {
         var item = (PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + (long)i * itemSize), typeof(PDH_FMT_COUNTERVALUE_ITEM));
         string name = Marshal.PtrToStringUni(item.szName) ?? "";
@@ -300,8 +319,13 @@ public class GpuSampler : IDisposable {
         double v = item.FmtValue.doubleValue;
         if (double.IsNaN(v) || double.IsInfinity(v)) continue;
         sum += v; if (v > max) max = v; n++;
+        double prev;
+        perPid.TryGetValue(pid, out prev);
+        perPid[pid] = prev + v;
       }
-      outv[0] = sum; outv[1] = max; outv[2] = n;
+      double maxPid = 0;
+      foreach (var kv in perPid) if (kv.Value > maxPid) maxPid = kv.Value;
+      outv[0] = sum; outv[1] = max; outv[2] = n; outv[3] = maxPid;
       return outv;
     } finally { Marshal.FreeHGlobal(buf); }
   }

@@ -71,30 +71,50 @@ function Invoke-GodriLaunch {
     if ($readyMs -and $readyMs -lt 0) { $readyMs = [double]$ready.ms }
 
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $lastSnap = $null; $peakRam = 0.0; $gpuSum = $null; $gpuMax = $null; $gpuInst = 0
+    $lastSnap = $null; $peakRam = 0.0; $peakCpu = 0.0; $peakRead = 0.0; $peakWrite = 0.0; $peakProcs = 0
+    $gpuSum = $null; $gpuMax = $null; $gpuMaxProc = $null; $gpuInst = 0; $lastGpuMs = -1000
     $exitedEarly = $false
+    $trackedSet = [System.Collections.Generic.HashSet[int]]::new()
+    foreach ($id in $tracked) { [void]$trackedSet.Add([int]$id) }
+    [void]$sampler.Collect()
     while ($true) {
-      $snap = [BenchNative]::Snapshot($root, $script:selfIdsArr)
+      $tr = [int[]]@($trackedSet)
+      $snap = [BenchNative]::SnapshotTracked($root, $tr, $script:selfIdsArr)
       if ($snap.Count -gt 0) {
-        $lastSnap = $snap; $tracked = [int[]]$snap.Ids
+        foreach ($id in $snap.Ids) { [void]$trackedSet.Add([int]$id) }
+        $lastSnap = $snap; $tracked = [int[]]@($trackedSet)
         if ($snap.PrivateMB -gt $peakRam) { $peakRam = $snap.PrivateMB }
-      }
-      if ($sw.ElapsedMilliseconds -ge $SettleMs) { break }
-      if (-not [BenchNative]::IsAlive($root)) { $exitedEarly = $true; break }
-      if ($sw.ElapsedMilliseconds -ge 90) {
-        [void]$sampler.Collect()
-        if ($lastSnap -and $lastSnap.Ids.Length -gt 0) {
-          $g = $sampler.Sample($lastSnap.Ids, $null)
-          if (-not [double]::IsNaN($g[0])) { $gpuSum = [math]::Round([double]$g[0], 2); $gpuMax = [math]::Round([double]$g[1], 2); $gpuInst = [int]$g[2] }
+        if ($snap.CpuSec -gt $peakCpu) { $peakCpu = $snap.CpuSec }
+        if ($snap.ReadMB -gt $peakRead) { $peakRead = $snap.ReadMB }
+        if ($snap.WriteMB -gt $peakWrite) { $peakWrite = $snap.WriteMB }
+        if ($snap.Count -gt $peakProcs) { $peakProcs = $snap.Count }
+        if (($sw.ElapsedMilliseconds - $lastGpuMs) -ge 80) {
+          [void]$sampler.Collect()
+          # sample the full live tree (root + every tracked/descendant pid including WebView2)
+          $ids = [int[]]$snap.Ids
+          $g = $sampler.Sample($ids, $null)
+          if (-not [double]::IsNaN($g[0])) {
+            $vSum = [math]::Round([double]$g[0], 2); $vMax = [math]::Round([double]$g[1], 2); $vProc = [math]::Round([double]$g[3], 2)
+            if ($null -eq $gpuSum -or $vSum -gt $gpuSum) { $gpuSum = $vSum }
+            if ($null -eq $gpuMax -or $vMax -gt $gpuMax) { $gpuMax = $vMax }
+            if ($null -eq $gpuMaxProc -or $vProc -gt $gpuMaxProc) { $gpuMaxProc = $vProc }
+            if ([int]$g[2] -gt $gpuInst) { $gpuInst = [int]$g[2] }
+          }
+          $lastGpuMs = $sw.ElapsedMilliseconds
         }
       }
+      if (-not [BenchNative]::IsAlive($root)) { $exitedEarly = $true }
+      if ($sw.ElapsedMilliseconds -ge $SettleMs) { break }
+      # Keep sampling after the root exits while any tree child (WebView2) is still alive;
+      # stop only once the whole tree is gone (or settle ends).
+      if ($snap.Count -eq 0 -and $exitedEarly) { break }
       Start-Sleep -Milliseconds 20
     }
     if ($null -eq $lastSnap) { throw 'process tree vanished before metrics could be sampled' }
     if ($null -eq $gpuSum) {
       [void]$sampler.Collect()
       $g = $sampler.Sample($lastSnap.Ids, $null)
-      if (-not [double]::IsNaN($g[0])) { $gpuSum = [math]::Round([double]$g[0], 2); $gpuMax = [math]::Round([double]$g[1], 2); $gpuInst = [int]$g[2] }
+      if (-not [double]::IsNaN($g[0])) { $gpuSum = [math]::Round([double]$g[0], 2); $gpuMax = [math]::Round([double]$g[1], 2); $gpuMaxProc = [math]::Round([double]$g[3], 2); $gpuInst = [int]$g[2] }
     }
     $run = [ordered]@{
       wallMs = $wallMs
@@ -102,15 +122,18 @@ function Invoke-GodriLaunch {
       readyMs = $readyMs
       traceStartupMs = $firstPaint.ms
       trace = @($marks | ForEach-Object { [ordered]@{ ms = $_.ms; label = $_.label } })
-      cpuSec = [math]::Round($lastSnap.CpuSec, 4)
+      cpuSec = [math]::Round($peakCpu, 4)
       gpuSumPct = $gpuSum
       gpuMaxEnginePct = $gpuMax
+      gpuMaxProcessPct = $gpuMaxProc
       gpuInstances = $gpuInst
       privateMB = [math]::Round($peakRam, 2)
       privateFinalMB = [math]::Round($lastSnap.PrivateMB, 2)
-      diskReadMB = [math]::Round($lastSnap.ReadMB, 3)
-      diskWriteMB = [math]::Round($lastSnap.WriteMB, 3)
-      processes = $lastSnap.Count
+      diskReadMB = [math]::Round($peakRead, 3)
+      diskWriteMB = [math]::Round($peakWrite, 3)
+      processes = $peakProcs
+      finalProcesses = $lastSnap.Count
+      processIds = @($tracked)
       exitedBeforeSettle = $exitedEarly
       profile = if ($warm) { 'isolated-temp-warm' } else { 'isolated-temp-cold' }
     }
@@ -145,7 +168,12 @@ function Invoke-ActionCase {
     if (Test-Path $warmDir) { Remove-Item $warmDir -Recurse -Force -ErrorAction SilentlyContinue }
   }
   $urlArg = ''
+  $expectedTabPaths = @()
   if ($actionName -eq 'fixture') { $urlArg = $script:fixtureUrl }
+  elseif ($actionName -eq 'tabs') {
+    $expectedTabPaths = @(1..10 | ForEach-Object { "/?i=$_" })
+    $urlArg = (@(1..10 | ForEach-Object { "$($script:fixtureUrl)?i=$_" }) -join ' ')
+  }
   elseif ($actionName -eq 'network') { $urlArg = $Url }
   $runs = @()
   $rejectedBefore = $script:rejections.Count
@@ -168,8 +196,26 @@ function Invoke-ActionCase {
       if (($script:rejections.Count - $rejectedBefore) -ge $MaxRejects) { throw "background load gate rejected $MaxRejects launches for $actionName/$caseName (last: cpu=$($gate.cpuPct)% gpu=$($gate.gpuPct)%)" }
       if ($attempt -gt 20) { throw 'too many consecutive load gate rejections' }
     }
+    if ($actionName -eq 'tabs') {
+      try { Invoke-WebRequest -Uri ($script:fixtureUrl + '__reset') -UseBasicParsing -TimeoutSec 3 | Out-Null } catch {}
+    }
     $run = if ($legacy) { Invoke-LegacyOnce $actionName $caseName } else { Invoke-GodriLaunch -actionName $actionName -caseName $caseName -urlArg $urlArg -policy 'auto' -role $step.phase }
     if ($run -isnot [System.Collections.IDictionary]) { continue }
+    if ($actionName -eq 'tabs' -and $step.phase -eq 'measure') {
+      $seen = @{}; $deadlineTabs = (Get-Date).AddSeconds(3)
+      while ((Get-Date) -lt $deadlineTabs) {
+        try {
+          $reqs = Invoke-RestMethod -Uri ($script:fixtureUrl + '__requests') -TimeoutSec 2
+          $seen = @{}
+          foreach ($r in $reqs) { if ($expectedTabPaths -contains [string]$r) { $seen[[string]$r] = $true } }
+          if ($seen.Count -ge $expectedTabPaths.Count) { break }
+        } catch {}
+        Start-Sleep -Milliseconds 100
+      }
+      $run.tabsRequested = $expectedTabPaths.Count
+      $run.tabsOpened = $seen.Count
+      if ($seen.Count -lt $expectedTabPaths.Count) { throw "tabs action requested $($expectedTabPaths.Count) tabs but only $($seen.Count) distinct fixture URLs were loaded" }
+    }
     $run.gate = $gate
     if ($step.phase -eq 'measure') { $runs += $run }
   }
@@ -184,6 +230,9 @@ function Invoke-ActionCase {
       cpuSec = Get-Stats ($runs | ForEach-Object { $_.cpuSec })
       gpuSumPct = Get-Stats ($runs | ForEach-Object { $_.gpuSumPct })
       gpuMaxEnginePct = Get-Stats ($runs | ForEach-Object { $_.gpuMaxEnginePct })
+      gpuMaxProcessPct = Get-Stats ($runs | ForEach-Object { $_.gpuMaxProcessPct })
+      processes = Get-Stats ($runs | ForEach-Object { $_.processes })
+      tabsOpened = Get-Stats ($runs | ForEach-Object { $_.tabsOpened })
       privateMB = Get-Stats ($runs | ForEach-Object { $_.privateMB })
       diskReadMB = Get-Stats ($runs | ForEach-Object { $_.diskReadMB })
       diskWriteMB = Get-Stats ($runs | ForEach-Object { $_.diskWriteMB })
