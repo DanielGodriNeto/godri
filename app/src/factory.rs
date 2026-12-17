@@ -178,7 +178,9 @@ impl EngineFactory {
             },
             EngineKind::Chromium => {
                 if allows_warm(role) {
-                    if let Some(warm) = self.warm.borrow_mut().take() {
+                    // Release the borrow before `claim_warm`/`request_prewarm` touch the pool again.
+                    let warm = self.warm.borrow_mut().take();
+                    if let Some(warm) = warm {
                         if let Ok(engine) = ChromiumEngine::claim_warm(warm, url, cookies, self.bounds.get(), self.passwords.get()) {
                             self.request_prewarm();
                             return Ok(Box::new(engine));
