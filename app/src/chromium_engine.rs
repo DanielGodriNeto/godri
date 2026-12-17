@@ -50,6 +50,8 @@ struct PageInfo {
     can_forward: bool,
     audible: bool,
     muted: bool,
+    /// Last scroll offset reported by the page, kept in memory for discard/restore.
+    scroll: (f64, f64),
 }
 
 /// The Win32 handle of the app window, 0 when it cannot be read (a dialog then has no owner).
@@ -117,6 +119,7 @@ fn with_gestures(
     view_id: u64,
     proxy: EventLoopProxy<UserEvent>,
     form_dirty: Rc<Cell<bool>>,
+    info: Rc<RefCell<PageInfo>>,
 ) -> wry::WebViewBuilder {
     if !role.has_gestures() {
         return builder;
@@ -126,13 +129,21 @@ fn with_gestures(
     // Its own nonce: a page that sees this one (it is posted on every edit) must not be able to forge gestures.
     let form_nonce = crate::gesture::new_nonce();
     let form_script = crate::form_guard::script(&form_nonce);
-    builder.with_initialization_script(script).with_initialization_script(form_script).with_ipc_handler(move |request| {
-        if let Some(strokes) = crate::gesture::from_message(&nonce, request.body()) {
-            let _ = proxy.send_event(UserEvent::Gesture(view_id, strokes.to_string()));
-        } else if let Some(dirty) = crate::form_guard::from_message(&form_nonce, request.body()) {
-            form_dirty.set(dirty);
-        }
-    })
+    let scroll_nonce = crate::gesture::new_nonce();
+    let scroll_script = crate::scroll_memory::script(&scroll_nonce);
+    builder
+        .with_initialization_script(script)
+        .with_initialization_script(form_script)
+        .with_initialization_script(scroll_script)
+        .with_ipc_handler(move |request| {
+            if let Some(strokes) = crate::gesture::from_message(&nonce, request.body()) {
+                let _ = proxy.send_event(UserEvent::Gesture(view_id, strokes.to_string()));
+            } else if let Some(dirty) = crate::form_guard::from_message(&form_nonce, request.body()) {
+                form_dirty.set(dirty);
+            } else if let Some((x, y)) = crate::scroll_memory::from_message(&scroll_nonce, request.body()) {
+                info.borrow_mut().scroll = (x, y);
+            }
+        })
 }
 
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
@@ -240,13 +251,16 @@ const LEAN_BROWSER_FLAGS: &[&str] = &[
     "--disable-breakpad",
     "--disable-component-update",
     "--disable-domain-reliability",
+    // Many tabs share a small renderer pool instead of one renderer each.
+    "--renderer-process-limit=4",
+    "--process-per-site",
 ];
 
 fn parse_devtools_port(value: &str) -> Option<u16> {
     value.trim().parse::<u16>().ok().filter(|p| *p >= 1024)
 }
 
-fn build_browser_args(devtools_port: Option<&str>, proxy_arg: Option<&str>) -> String {
+pub(crate) fn build_browser_args(devtools_port: Option<&str>, proxy_arg: Option<&str>) -> String {
     let mut args = format!("--disable-features={LEAN_DISABLED_FEATURES}");
     for flag in LEAN_BROWSER_FLAGS {
         args.push(' ');
@@ -393,6 +407,8 @@ pub struct ChromiumEngine {
     visible: Cell<bool>,
     /// Tracks renderer suspension state and invalidates stale async `TrySuspend` completions.
     suspend_state: Rc<SuspendState>,
+    /// Scroll offset to apply once the page finishes loading (after a discard/restore).
+    pending_scroll: Rc<Cell<Option<(f64, f64)>>>,
     /// False only while an unclaimed `WarmView` is waiting in the pool.
     active: Rc<Cell<bool>>,
     role: ViewRole,
@@ -456,6 +472,7 @@ impl ChromiumEngine {
         let WarmView { engine, active } = warm;
         engine.clear_suspended_and_resume();
         *engine.info.borrow_mut() = PageInfo { loading: true, ..PageInfo::default() };
+        engine.pending_scroll.set(None);
         engine.form_dirty.set(false);
         engine.guard.reset();
         engine.bounds.set(bounds);
@@ -552,11 +569,13 @@ impl ChromiumEngine {
         let builder = with_downloads(crate::extensions::enable(builder), downloads, proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
+        let pending_scroll = Rc::new(Cell::new(None));
+        let load_scroll = pending_scroll.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
         let view_slot = Rc::new(OnceCell::<Rc<wry::WebView>>::new());
         let load_view = view_slot.clone();
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
-        let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone())
+        let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone(), info.clone())
             .with_navigation_handler(navigation)
             .with_url(first_url)
             .with_bounds(to_rect(bounds))
@@ -576,6 +595,9 @@ impl ChromiumEngine {
                 }
                 let flags = load_view.get().map(|v| crate::webview2_ext::history_flags(v));
                 let mut info = load_info.borrow_mut();
+                if matches!(event, wry::PageLoadEvent::Started) && info.url.as_deref().is_some_and(|old| old != url) {
+                    info.scroll = (0.0, 0.0);
+                }
                 info.url = Some(url);
                 info.loading = matches!(event, wry::PageLoadEvent::Started);
                 if let Some((back, forward)) = flags {
@@ -583,6 +605,14 @@ impl ChromiumEngine {
                     info.can_forward = forward;
                 }
                 drop(info);
+                if matches!(event, wry::PageLoadEvent::Finished) {
+                    if let Some((x, y)) = load_scroll.take() {
+                        load_info.borrow_mut().scroll = (x, y);
+                        if let Some(view) = load_view.get() {
+                            let _ = view.evaluate_script(&format!("window.scrollTo({x},{y})"));
+                        }
+                    }
+                }
                 let _ = load_proxy.send_event(UserEvent::PageChanged);
             })
             .build_as_child(window)?;
@@ -664,6 +694,7 @@ impl ChromiumEngine {
             view_id,
             visible: Cell::new(visible),
             suspend_state: Rc::new(SuspendState::default()),
+            pending_scroll,
             active,
             role,
             bounds: Rc::new(Cell::new(bounds)),
@@ -725,6 +756,13 @@ impl ChromiumEngine {
 
     fn run(&self, js: &str) {
         let _ = self.view.evaluate_script(js);
+    }
+
+    /// Applies a pending scroll restore now (the page is already loaded).
+    fn apply_pending_scroll(&self) {
+        let Some((x, y)) = self.pending_scroll.take() else { return };
+        self.info.borrow_mut().scroll = (x, y);
+        let _ = self.view.evaluate_script(&format!("window.scrollTo({x},{y})"));
     }
 }
 
@@ -819,6 +857,20 @@ impl Engine for ChromiumEngine {
         // WebView2 only suspends hidden views, and a page playing sound must go on.
         if !self.visible.get() && self.active.get() && !self.audible() {
             self.try_suspend_view();
+        }
+    }
+
+    fn scroll(&self) -> (f64, f64) {
+        self.info.borrow().scroll
+    }
+
+    fn scroll_to(&self, x: f64, y: f64) {
+        if !crate::scroll_memory::valid(x, y) || (x == 0.0 && y == 0.0) {
+            return;
+        }
+        self.pending_scroll.set(Some((x, y)));
+        if !self.info.borrow().loading {
+            self.apply_pending_scroll();
         }
     }
 
@@ -922,6 +974,8 @@ mod tests {
         assert!(args.contains("--disable-breakpad"));
         assert!(args.contains("--disable-component-update"));
         assert!(args.contains("--disable-domain-reliability"));
+        assert!(args.contains("--renderer-process-limit=4"));
+        assert!(args.contains("--process-per-site"));
         assert!(!args.contains("--disable-gpu"));
     }
 

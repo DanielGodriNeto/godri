@@ -48,6 +48,12 @@ pub trait Engine {
     /// Pauses a page that is not on screen to save CPU and memory; showing it
     /// resumes it. A no-op where the engine cannot.
     fn suspend(&self) {}
+    /// Last known page scroll offset in CSS pixels; `(0, 0)` when the engine does not track it.
+    fn scroll(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+    /// Restores a saved scroll offset once the page is laid out. A no-op where the engine cannot.
+    fn scroll_to(&self, _x: f64, _y: f64) {}
     fn set_bounds(&self, bounds: Bounds);
     /// Ends the page for good, before the engine value is dropped. False when that could not be
     /// guaranteed. Engines that end with the value (Servo) need nothing here.

@@ -64,6 +64,8 @@ struct Tab {
     used_at: Option<Instant>,
     /// When the last thumbnail of this tab was requested.
     last_thumb: Option<Instant>,
+    /// Last known page scroll offset (CSS px), kept across a discard/restore in memory only.
+    scroll: (f64, f64),
     /// Set only on tabs the browser created for an AI agent.
     agent: Option<AgentTab>,
     /// The article shown in place of the page (reader view), if on.
@@ -504,6 +506,7 @@ impl Tabs {
             last_active: Instant::now(),
             used_at: None,
             last_thumb: None,
+            scroll: (0.0, 0.0),
             agent: None,
             reader: None,
             private: false,
@@ -609,6 +612,8 @@ impl Tabs {
         engine.on_focus(Box::new(move || {
             let _ = proxy.send_event(crate::UserEvent::TileFocus(id));
         }));
+        let restore_scroll = tab.scroll;
+        engine.scroll_to(restore_scroll.0, restore_scroll.1);
         tab.engine = Some(engine);
         tab.kind = kind;
         tab.hibernated = false;
@@ -1277,7 +1282,11 @@ impl Tabs {
         if !may_unload(tab) {
             return false;
         }
-        tab.engine = None;
+        remember_page(tab);
+        // Close the WebView2 controller now so its renderer exits before the next tick.
+        if let Some(engine) = tab.engine.take() {
+            let _ = engine.destroy();
+        }
         tab.hibernated = true;
         tab.loading = false;
         let id = tab.id;
@@ -1602,6 +1611,23 @@ fn may_unload(tab: &Tab) -> bool {
     tab.engine.is_some() && tab.persists() && tab.agent.is_none()
 }
 
+/// Saves what a live page still knows (latest URL/title and scroll offset) into the tab
+/// before its engine is discarded. Scroll stays in memory only.
+fn remember_page(tab: &mut Tab) {
+    let Some(engine) = tab.engine.as_ref() else { return };
+    let (url, title) = engine.snapshot();
+    let scroll = engine.scroll();
+    if let Some(url) = url.filter(|u| !u.is_empty() && u != "about:blank") {
+        tab.url = url;
+    }
+    if let Some(title) = title.filter(|t| !t.is_empty()) {
+        tab.title = title;
+    }
+    if crate::scroll_memory::valid(scroll.0, scroll.1) {
+        tab.scroll = scroll;
+    }
+}
+
 /// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to
 /// come back from a normal profile (and its address would sit in a hibernated tab).
 fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
@@ -1758,6 +1784,7 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
     let url_changed = new_url.is_some();
     if url_changed {
         tab.reader = None;
+        tab.scroll = (0.0, 0.0);
     }
     tab.url = new_url.unwrap_or_else(|| tab.url.clone());
     tab.title = new_title.unwrap_or_else(|| tab.title.clone());
@@ -1986,6 +2013,54 @@ mod tests {
             candidate_of(&stale, false, false, crate::reuse::NEUTRAL),
         ];
         assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
+    }
+
+    struct Scrolled {
+        url: &'static str,
+        title: &'static str,
+        pos: (f64, f64),
+    }
+
+    impl Engine for Scrolled {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Chromium
+        }
+        fn load(&self, _: &str) {}
+        fn back(&self) {}
+        fn forward(&self) {}
+        fn reload(&self) {}
+        fn stop(&self) {}
+        fn set_zoom(&self, _: f64) {}
+        fn loading(&self) -> bool {
+            false
+        }
+        fn set_visible(&self, _: bool) {}
+        fn set_bounds(&self, _: Bounds) {}
+        fn scroll(&self) -> (f64, f64) {
+            self.pos
+        }
+        fn snapshot(&self) -> (Option<String>, Option<String>) {
+            (Some(self.url.into()), Some(self.title.into()))
+        }
+        fn cookies(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn discarding_remembers_url_title_and_scroll_and_a_new_url_resets_scroll() {
+        let mut tab = crate::tabs::private::tests::blank(1, "https://old.test/", false);
+        tab.engine = Some(Box::new(Scrolled { url: "https://site.test/page", title: "Page", pos: (12.0, 345.0) }));
+        remember_page(&mut tab);
+        assert_eq!(tab.url, "https://site.test/page");
+        assert_eq!(tab.title, "Page");
+        assert_eq!(tab.scroll, (12.0, 345.0));
+
+        tab.engine = Some(Box::new(Scrolled { url: "https://site.test/next", title: "Next", pos: (0.0, 0.0) }));
+        let mut out = Refresh::default();
+        refresh_tab(&mut tab, &mut out);
+        assert_eq!(tab.url, "https://site.test/next");
+        assert_eq!(tab.scroll, (0.0, 0.0), "a navigation must not carry the old page's scroll");
     }
 }
 
