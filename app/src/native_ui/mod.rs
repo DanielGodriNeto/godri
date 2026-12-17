@@ -2,18 +2,19 @@
 //! Keeps default WebView2 UI untouched until visual & feature parity is complete.
 
 pub mod canvas;
-pub mod icons;
 pub mod menus;
 pub mod settings;
 pub mod sidebar;
 pub mod startpage;
 pub mod statusbar;
-pub mod tabbar;
 pub mod theme;
-pub mod toolbar;
 pub mod widgets;
 
+pub use godri_chrome::{icons, tabbar, toolbar};
+pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
+
 use std::ffi::c_void;
+use std::ops::{Deref, DerefMut};
 
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
@@ -25,94 +26,7 @@ use crate::shortcut_keys::KeyPress;
 use crate::state::TabView;
 use canvas::{begin_frame, Fonts, GdiBackbuffer, Rect};
 use theme::Theme;
-use widgets::{ScrollState, TextInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelKind {
-    Bookmarks,
-    History,
-    Downloads,
-    Notes,
-    Reading,
-    Feeds,
-    Ai,
-    Settings,
-}
-
-impl PanelKind {
-    pub const ALL: &'static [PanelKind] = &[
-        PanelKind::Bookmarks,
-        PanelKind::Downloads,
-        PanelKind::History,
-        PanelKind::Notes,
-        PanelKind::Reading,
-        PanelKind::Feeds,
-        PanelKind::Ai,
-        PanelKind::Settings,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            PanelKind::Bookmarks => "Favoritos",
-            PanelKind::History => "Histórico",
-            PanelKind::Downloads => "Downloads",
-            PanelKind::Notes => "Notas",
-            PanelKind::Reading => "Leitura",
-            PanelKind::Feeds => "Feeds",
-            PanelKind::Ai => "IA",
-            PanelKind::Settings => "Configurações",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChromeTab {
-    pub id: u32,
-    pub title: String,
-    pub url: String,
-    pub active: bool,
-    pub loading: bool,
-    pub pinned: bool,
-    pub hibernated: bool,
-    pub audible: bool,
-    pub muted: bool,
-    pub tiled: bool,
-    pub private: bool,
-    pub group: Option<String>,
-    pub group_suggested: bool,
-    pub workspace: String,
-    pub zoom: f64,
-    pub blocked: u32,
-    pub engine: &'static str,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ChromeSnapshot {
-    pub tabs: Vec<ChromeTab>,
-    pub active_id: Option<u32>,
-    pub active_url: String,
-    pub active_title: String,
-    pub workspace: String,
-    pub can_back: bool,
-    pub can_forward: bool,
-    pub loading: bool,
-    pub hover: Option<String>,
-    pub toast: Option<String>,
-    pub maximized: bool,
-    pub engine_label: &'static str,
-    pub zoom_pct: u32,
-    pub tiled: bool,
-    pub blocked: u32,
-    pub memory_mb: u64,
-    pub workspaces: Vec<String>,
-    pub bookmarks: Vec<(String, String)>,
-    pub history: Vec<(String, String)>,
-    pub downloads: Vec<(String, String)>,
-    pub notes: Vec<(String, String)>,
-    pub reading: Vec<(String, String)>,
-    pub clock_hm: String,
-    pub clock_date: String,
-}
+use widgets::ScrollState;
 
 pub fn local_clock_strings() -> (String, String) {
     // SAFETY: GetLocalTime writes to a local SYSTEMTIME struct cleanly on Windows.
@@ -145,98 +59,62 @@ pub fn local_clock_strings() -> (String, String) {
     (hm, date)
 }
 
-impl ChromeSnapshot {
-    pub fn from_tabs(tabs: &[TabView], maximized: bool, toast: Option<String>) -> Self {
-        let mut out = Vec::with_capacity(tabs.len());
-        let (clock_hm, clock_date) = local_clock_strings();
-        let mut s = Self {
-            maximized,
-            toast,
-            zoom_pct: 100,
-            engine_label: "Nativo",
-            clock_hm,
-            clock_date,
-            ..Self::default()
-        };
-        for t in tabs {
-            if t.active {
-                s.active_id = Some(t.id);
-                s.active_url = t.url.clone();
-                s.active_title = t.title.clone();
-                s.workspace = t.workspace.clone();
-                s.can_back = t.can_back;
-                s.can_forward = t.can_forward;
-                s.loading = t.loading;
-                s.hover = t.hover_url.clone();
-                s.zoom_pct = (t.zoom * 100.0).round() as u32;
-                s.tiled = t.tiled;
-                s.blocked = t.blocked;
-                s.engine_label = match t.engine {
-                    "chromium" => "Chromium",
-                    "servo" => "Servo",
-                    _ => "Nativo",
-                };
-            }
-            out.push(ChromeTab {
-                id: t.id,
-                title: t.title.clone(),
-                url: t.url.clone(),
-                active: t.active,
-                loading: t.loading,
-                pinned: t.pinned,
-                hibernated: t.hibernated,
-                audible: t.audible,
-                muted: t.muted,
-                tiled: t.tiled,
-                private: t.private,
-                group: t.group.clone(),
-                group_suggested: t.group_suggested,
-                workspace: t.workspace.clone(),
-                zoom: t.zoom,
-                blocked: t.blocked,
-                engine: t.engine,
-            });
+fn snapshot_from_tabs(tabs: &[TabView], maximized: bool, toast: Option<String>) -> ChromeSnapshot {
+    let mut out = Vec::with_capacity(tabs.len());
+    let (clock_hm, clock_date) = local_clock_strings();
+    let mut s = ChromeSnapshot {
+        maximized,
+        toast,
+        zoom_pct: 100,
+        engine_label: "Nativo",
+        clock_hm,
+        clock_date,
+        ..ChromeSnapshot::default()
+    };
+    for t in tabs {
+        if t.active {
+            s.active_id = Some(t.id);
+            s.active_url = t.url.clone();
+            s.active_title = t.title.clone();
+            s.workspace = t.workspace.clone();
+            s.can_back = t.can_back;
+            s.can_forward = t.can_forward;
+            s.loading = t.loading;
+            s.hover = t.hover_url.clone();
+            s.zoom_pct = (t.zoom * 100.0).round() as u32;
+            s.tiled = t.tiled;
+            s.blocked = t.blocked;
+            s.engine_label = match t.engine {
+                "chromium" => "Chromium",
+                "servo" => "Servo",
+                _ => "Nativo",
+            };
         }
-        if s.workspace.is_empty() {
-            s.workspace = "Geral".into();
-        }
-        s.tabs = out;
-        s
+        out.push(ChromeTab {
+            id: t.id,
+            title: t.title.clone(),
+            url: t.url.clone(),
+            active: t.active,
+            loading: t.loading,
+            pinned: t.pinned,
+            hibernated: t.hibernated,
+            audible: t.audible,
+            muted: t.muted,
+            tiled: t.tiled,
+            private: t.private,
+            group: t.group.clone(),
+            group_suggested: t.group_suggested,
+            workspace: t.workspace.clone(),
+            zoom: t.zoom,
+            blocked: t.blocked,
+            engine: t.engine,
+        });
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum HitTarget {
-    LogoMenu,
-    WorkspaceBtn,
-    Tab(u32),
-    TabClose(u32),
-    GroupNote(String),
-    NewTab,
-    TabListBtn,
-    DragStrip,
-    WinMin,
-    WinMax,
-    WinClose,
-    Back,
-    Forward,
-    Reload,
-    Omnibox,
-    SuggestItem(usize),
-    BlockerShield,
-    SwapEngine,
-    SiteActions,
-    RailToggle(PanelKind),
-    PanelClose,
-    PanelItem(usize),
-    StartSearch,
-    SpeedDial(String),
-    MenuItem(usize),
-    ZoomMinus,
-    ZoomReset,
-    ZoomPlus,
-    TileToggle,
-    None,
+    if s.workspace.is_empty() {
+        s.workspace = "Geral".into();
+    }
+    s.tabs = out;
+    s
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -270,16 +148,12 @@ pub enum NativeAction {
 }
 
 pub struct ChromeState {
-    pub snap: ChromeSnapshot,
-    pub omnibox: TextInput,
-    pub hovered: HitTarget,
+    pub chrome: godri_chrome::ChromeState,
     pub active_panel: Option<PanelKind>,
     pub panel_scroll: ScrollState,
     pub open_menu: Option<menus::OpenMenu>,
-    pub suggestions: Vec<String>,
     pub suggest_seq: u64,
     pub menu_selected: Option<usize>,
-    pub blocker_mode: &'static str,
     pub last_click: Option<(std::time::Instant, HitTarget)>,
     pub https_only: bool,
     pub clear_on_close: bool,
@@ -293,16 +167,12 @@ pub struct ChromeState {
 impl Default for ChromeState {
     fn default() -> Self {
         Self {
-            snap: ChromeSnapshot::default(),
-            omnibox: TextInput::default(),
-            hovered: HitTarget::None,
+            chrome: godri_chrome::ChromeState::default(),
             active_panel: None,
             panel_scroll: ScrollState::default(),
             open_menu: None,
-            suggestions: Vec::new(),
             suggest_seq: 0,
             menu_selected: None,
-            blocker_mode: "ads",
             last_click: None,
             https_only: false,
             clear_on_close: false,
@@ -315,13 +185,27 @@ impl Default for ChromeState {
     }
 }
 
+impl Deref for ChromeState {
+    type Target = godri_chrome::ChromeState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chrome
+    }
+}
+
+impl DerefMut for ChromeState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.chrome
+    }
+}
+
 impl ChromeState {
     pub fn display_url(url: &str) -> &str {
-        if url.starts_with("godri://start") || url == "about:blank" { "" } else { url }
+        godri_chrome::ChromeState::display_url(url)
     }
 
     pub fn sync_tabs(&mut self, tabs: &[TabView], maximized: bool, toast: Option<String>) {
-        self.snap = ChromeSnapshot::from_tabs(tabs, maximized, toast);
+        self.snap = snapshot_from_tabs(tabs, maximized, toast);
         if !self.omnibox.focused {
             self.omnibox.text = Self::display_url(&self.snap.active_url).to_string();
             self.omnibox.select_all = false;
@@ -437,7 +321,8 @@ impl ChromeState {
             && !matches!(target, HitTarget::SuggestItem(_))
             && self.omnibox.focused
         {
-            self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+            let active = Self::display_url(&self.snap.active_url).to_string();
+                self.omnibox.blur_with(&active);
             self.suggestions.clear();
         }
 
@@ -456,7 +341,8 @@ impl ChromeState {
             HitTarget::ZoomPlus => NativeAction::Zoom((self.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
             HitTarget::ZoomReset => NativeAction::Zoom(1.0),
             HitTarget::Omnibox | HitTarget::StartSearch => {
-                self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
+                let active = Self::display_url(&self.snap.active_url).to_string();
+                self.omnibox.focus_with(&active);
                 NativeAction::FocusOmnibox
             }
             HitTarget::SuggestItem(i) => {
@@ -555,7 +441,8 @@ impl ChromeState {
             (true, false, false, "t") => NativeAction::NewTab(None),
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
             (true, false, false, "l") | (false, false, false, "F6") => {
-                self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
+                let active = Self::display_url(&self.snap.active_url).to_string();
+                self.omnibox.focus_with(&active);
                 NativeAction::FocusOmnibox
             }
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
@@ -644,7 +531,8 @@ impl ChromeState {
                 if q.is_empty() { NativeAction::Redraw } else { NativeAction::Navigate(q) }
             }
             Key::Named(NamedKey::Escape) => {
-                self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+                let active = Self::display_url(&self.snap.active_url).to_string();
+                self.omnibox.blur_with(&active);
                 self.suggestions.clear();
                 NativeAction::Redraw
             }
@@ -731,7 +619,7 @@ impl NativeChrome {
             scale,
             cursor_xy: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
-            theme: Theme::from_settings(settings),
+            theme: theme::from_settings(settings),
             state: ChromeState::default(),
             fonts: Fonts::create(scale),
             backbuffer: None,

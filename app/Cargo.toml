@@ -6,6 +6,7 @@ publish = false
 description = "Hybrid browser: Servo when it can, Chromium when it must"
 
 [dependencies]
+godri-chrome = { path = "../chrome" }
 servo = { version = "0.8.0", default-features = false, features = ["bundled", "clipboard", "js_jit", "multiprocess"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 wry = { version = "0.58", default-features = false }

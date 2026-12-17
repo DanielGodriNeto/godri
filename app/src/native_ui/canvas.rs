@@ -13,31 +13,8 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    pub const fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
-        Self { x, y, w, h }
-    }
-
-    pub fn right(self) -> f64 {
-        self.x + self.w
-    }
-
-    pub fn bottom(self) -> f64 {
-        self.y + self.h
-    }
-
-    pub fn contains(self, px: f64, py: f64) -> bool {
-        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
-    }
-}
+pub use godri_chrome::{Align, Color, Rect};
+use godri_chrome::{Font, Surface};
 
 pub struct Fonts {
     pub ui: HFONT,
@@ -153,30 +130,30 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn fill_rect(&self, r: Rect, color: COLORREF) {
+    pub fn fill_rect(&self, r: Rect, color: Color) {
         let pr = self.px_rect(r);
         if pr.right <= pr.left || pr.bottom <= pr.top {
             return;
         }
         unsafe {
-            let br = CreateSolidBrush(color);
+            let br = CreateSolidBrush(COLORREF(color));
             let _ = FillRect(self.dc, &pr, br);
             let _ = DeleteObject(HGDIOBJ(br.0));
         }
     }
 
-    pub fn round_rect(&self, r: Rect, radius: f64, fill: COLORREF, stroke: Option<COLORREF>) {
+    pub fn round_rect(&self, r: Rect, radius: f64, fill: Color, stroke: Option<Color>) {
         let pr = self.px_rect(r);
         if pr.right <= pr.left || pr.bottom <= pr.top {
             return;
         }
         let d = (self.px(radius) * 2).max(0);
         unsafe {
-            let br = CreateSolidBrush(fill);
+            let br = CreateSolidBrush(COLORREF(fill));
             let old_br = SelectObject(self.dc, HGDIOBJ(br.0));
             let (pen, old_pen) = match stroke {
                 Some(c) => {
-                    let p = CreatePen(PS_SOLID, 1, c);
+                    let p = CreatePen(PS_SOLID, 1, COLORREF(c));
                     (Some(p), SelectObject(self.dc, HGDIOBJ(p.0)))
                 }
                 None => (None, SelectObject(self.dc, GetStockObject(NULL_PEN))),
@@ -191,7 +168,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn text(&self, font: HFONT, text: &str, r: Rect, color: COLORREF, align: Align) {
+    pub fn text(&self, font: HFONT, text: &str, r: Rect, color: Color, align: Align) {
         let mut pr = self.px_rect(r);
         if text.is_empty() || pr.right <= pr.left || pr.bottom <= pr.top {
             return;
@@ -203,7 +180,7 @@ impl<'a> Canvas<'a> {
         };
         unsafe {
             let old_font = SelectObject(self.dc, HGDIOBJ(font.0));
-            SetTextColor(self.dc, color);
+            SetTextColor(self.dc, COLORREF(color));
             let mut utf16: Vec<u16> = text.encode_utf16().collect();
             let flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | a;
             let _ = DrawTextW(self.dc, &mut utf16, &mut pr, DRAW_TEXT_FORMAT(flags.0));
@@ -211,14 +188,14 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn geo_pen(&self, color: COLORREF, width: f64) -> HPEN {
-        let lb = LOGBRUSH { lbStyle: BS_SOLID, lbColor: color, lbHatch: 0 };
+    fn geo_pen(&self, color: Color, width: f64) -> HPEN {
+        let lb = LOGBRUSH { lbStyle: BS_SOLID, lbColor: COLORREF(color), lbHatch: 0 };
         let px_w = (width * self.scale).round().max(1.0) as u32;
         let style = PS_GEOMETRIC.0 | PS_SOLID.0 | PS_ENDCAP_ROUND.0 | PS_JOIN_ROUND.0;
         unsafe { ExtCreatePen(windows::Win32::Graphics::Gdi::PEN_STYLE(style), px_w, &lb, None) }
     }
 
-    pub fn line(&self, x0: f64, y0: f64, x1: f64, y1: f64, color: COLORREF, width: f64) {
+    pub fn line(&self, x0: f64, y0: f64, x1: f64, y1: f64, color: Color, width: f64) {
         unsafe {
             let pen = self.geo_pen(color, width);
             let old = SelectObject(self.dc, HGDIOBJ(pen.0));
@@ -229,7 +206,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn polyline(&self, pts: &[(f64, f64)], color: COLORREF, width: f64) {
+    pub fn polyline(&self, pts: &[(f64, f64)], color: Color, width: f64) {
         if pts.len() < 2 {
             return;
         }
@@ -243,7 +220,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn polygon(&self, pts: &[(f64, f64)], fill: Option<COLORREF>, stroke: Option<(COLORREF, f64)>) {
+    pub fn polygon(&self, pts: &[(f64, f64)], fill: Option<Color>, stroke: Option<(Color, f64)>) {
         if pts.len() < 3 {
             return;
         }
@@ -251,7 +228,7 @@ impl<'a> Canvas<'a> {
         unsafe {
             let (br, old_br) = match fill {
                 Some(c) => {
-                    let b = CreateSolidBrush(c);
+                    let b = CreateSolidBrush(COLORREF(c));
                     (Some(b), SelectObject(self.dc, HGDIOBJ(b.0)))
                 }
                 None => (None, SelectObject(self.dc, GetStockObject(NULL_BRUSH))),
@@ -275,12 +252,12 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn circle(&self, cx: f64, cy: f64, r: f64, fill: Option<COLORREF>, stroke: Option<(COLORREF, f64)>) {
+    pub fn circle(&self, cx: f64, cy: f64, r: f64, fill: Option<Color>, stroke: Option<(Color, f64)>) {
         let (l, t, ri, b) = (self.px(cx - r), self.px(cy - r), self.px(cx + r), self.px(cy + r));
         unsafe {
             let (br, old_br) = match fill {
                 Some(c) => {
-                    let br_h = CreateSolidBrush(c);
+                    let br_h = CreateSolidBrush(COLORREF(c));
                     (Some(br_h), SelectObject(self.dc, HGDIOBJ(br_h.0)))
                 }
                 None => (None, SelectObject(self.dc, GetStockObject(NULL_BRUSH))),
@@ -304,7 +281,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: COLORREF, width: f64) {
+    pub fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: Color, width: f64) {
         let pr = self.px_rect(rect);
         unsafe {
             let pen = self.geo_pen(color, width);
@@ -316,11 +293,44 @@ impl<'a> Canvas<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Align {
-    Left,
-    Center,
-    Right,
+impl<'a> Surface for Canvas<'a> {
+    fn fill_rect(&self, r: Rect, color: Color) {
+        Canvas::fill_rect(self, r, color);
+    }
+
+    fn round_rect(&self, r: Rect, radius: f64, fill: Color, stroke: Option<Color>) {
+        Canvas::round_rect(self, r, radius, fill, stroke);
+    }
+
+    fn text(&self, font: Font, text: &str, r: Rect, color: Color, align: Align) {
+        let handle = match font {
+            Font::Ui => self.fonts.ui,
+            Font::Bold => self.fonts.bold,
+            Font::Small => self.fonts.small,
+            Font::Hero => self.fonts.hero,
+        };
+        Canvas::text(self, handle, text, r, color, align);
+    }
+
+    fn line(&self, x0: f64, y0: f64, x1: f64, y1: f64, color: Color, width: f64) {
+        Canvas::line(self, x0, y0, x1, y1, color, width);
+    }
+
+    fn polyline(&self, pts: &[(f64, f64)], color: Color, width: f64) {
+        Canvas::polyline(self, pts, color, width);
+    }
+
+    fn polygon(&self, pts: &[(f64, f64)], fill: Option<Color>, stroke: Option<(Color, f64)>) {
+        Canvas::polygon(self, pts, fill, stroke);
+    }
+
+    fn circle(&self, cx: f64, cy: f64, r: f64, fill: Option<Color>, stroke: Option<(Color, f64)>) {
+        Canvas::circle(self, cx, cy, r, fill, stroke);
+    }
+
+    fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: Color, width: f64) {
+        Canvas::arc(self, rect, sx, sy, ex, ey, color, width);
+    }
 }
 
 pub fn begin_frame<F: FnOnce(&Canvas<'_>)>(

@@ -684,7 +684,7 @@ impl Browser {
             unix_now(),
         );
         if let Some(native) = &mut self.native {
-            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+            native.theme = native_ui::theme::from_settings(&self.model.settings);
         }
         if let Some(message) = toast {
             self.native_toast = Some(message);

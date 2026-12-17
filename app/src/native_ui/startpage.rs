@@ -1,4 +1,4 @@
-use super::canvas::{Align, Canvas, Rect};
+use super::canvas::{Align, Canvas, Color, Rect};
 use super::icons::{self, Icon};
 use super::theme::{rgb, Theme};
 use super::{ChromeState, HitTarget};
@@ -10,7 +10,7 @@ struct DialItem {
     title: &'static str,
     url: &'static str,
     monogram: &'static str,
-    color: windows::Win32::Foundation::COLORREF,
+    color: Color,
 }
 
 fn dial_items() -> [DialItem; 3] {
