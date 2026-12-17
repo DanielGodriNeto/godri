@@ -625,6 +625,7 @@ impl Browser {
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
             native.state.snap.memory_mb = memory::app_megabytes();
+            native.state.snap.workspaces = self.model.tabs.workspaces().to_vec();
             let v = self.model.settings.value();
             native.state.blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
@@ -711,6 +712,31 @@ impl Browser {
                 return false;
             }
             A::OpenPanelUrl(text) => UiCommand::Navigate { text },
+            A::CycleBlocker => {
+                let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("off") {
+                    "ads" => "trackers",
+                    "trackers" => "off",
+                    _ => "ads",
+                };
+                obj.insert("adblock".into(), serde_json::json!(next));
+                let toast = self.model.dispatch(
+                    UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+                    unix_now(),
+                );
+                if let Some(message) = toast {
+                    self.native_toast = Some(message);
+                }
+                self.push_state();
+                return false;
+            }
+            A::PinTab(id, pinned) => UiCommand::Pin { id, pinned },
+            A::SetGroup(id, group) => UiCommand::SetGroup { id, group },
+            A::SwitchWorkspace(ws) => {
+                let views = self.model.tabs.view();
+                let Some(tab) = views.iter().find(|t| t.workspace == ws) else { return false };
+                UiCommand::Select { id: tab.id }
+            }
             A::LayoutChanged => {
                 if let Some(n) = &self.native {
                     self.model.tabs.set_layout(n.content_bounds());

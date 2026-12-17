@@ -104,6 +104,7 @@ pub struct ChromeSnapshot {
     pub tiled: bool,
     pub blocked: u32,
     pub memory_mb: u64,
+    pub workspaces: Vec<String>,
     pub bookmarks: Vec<(String, String)>,
     pub history: Vec<(String, String)>,
     pub downloads: Vec<(String, String)>,
@@ -248,6 +249,10 @@ pub enum NativeAction {
     Forward,
     Reload,
     SwapEngine,
+    CycleBlocker,
+    PinTab(u32, bool),
+    SetGroup(u32, Option<String>),
+    SwitchWorkspace(String),
     Zoom(f64),
     WinMin,
     WinMax,
@@ -272,6 +277,7 @@ pub struct ChromeState {
     pub panel_scroll: ScrollState,
     pub open_menu: Option<menus::OpenMenu>,
     pub suggestions: Vec<String>,
+    pub menu_selected: Option<usize>,
     pub blocker_mode: &'static str,
     pub last_click: Option<(std::time::Instant, HitTarget)>,
     pub https_only: bool,
@@ -293,6 +299,7 @@ impl Default for ChromeState {
             panel_scroll: ScrollState::default(),
             open_menu: None,
             suggestions: Vec::new(),
+            menu_selected: None,
             blocker_mode: "ads",
             last_click: None,
             https_only: false,
@@ -395,13 +402,27 @@ impl ChromeState {
         }
         if button == MouseButton::Right {
             if let HitTarget::Tab(id) = target {
-                self.open_menu = Some(menus::tab_context_menu(id));
-                return NativeAction::Redraw;
+                if let Some(tab) = self.snap.tabs.iter().find(|t| t.id == id) {
+                    let menu = menus::tab_context_menu_at(tab, x, y);
+                    self.menu_selected = menus::first_selectable(&menu);
+                    self.open_menu = Some(menu);
+                    return NativeAction::Redraw;
+                }
             }
             return NativeAction::None;
         }
         if button != MouseButton::Left {
             return NativeAction::None;
+        }
+        if self.open_menu.is_some()
+            && !matches!(
+                target,
+                HitTarget::MenuItem(_) | HitTarget::LogoMenu | HitTarget::WorkspaceBtn | HitTarget::TabListBtn
+            )
+        {
+            self.open_menu = None;
+            self.menu_selected = None;
+            return NativeAction::Redraw;
         }
 
         if target != HitTarget::Omnibox && self.omnibox.focused {
@@ -426,6 +447,11 @@ impl ChromeState {
                 self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
                 NativeAction::FocusOmnibox
             }
+            HitTarget::BlockerShield => NativeAction::CycleBlocker,
+            HitTarget::SiteActions => {
+                self.active_panel = Some(PanelKind::Settings);
+                NativeAction::LayoutChanged
+            }
             HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
             HitTarget::RailToggle(kind) => {
                 self.active_panel = if self.active_panel == Some(kind) { None } else { Some(kind) };
@@ -445,25 +471,38 @@ impl ChromeState {
                 }
             }
             HitTarget::WorkspaceBtn => {
-                self.open_menu = Some(menus::workspace_menu(&["Geral".into(), "Trabalho".into(), "Estudos".into()], &self.snap.workspace));
+                let menu = menus::workspace_menu_at(&self.snap.workspaces, &self.snap.workspace, x, y + 6.0);
+                self.menu_selected = menus::first_selectable(&menu);
+                self.open_menu = Some(menu);
                 NativeAction::Redraw
             }
             HitTarget::TabListBtn => {
                 let x = (w - 250.0).max(8.0);
-                self.open_menu = if self.open_menu.is_some() {
-                    None
+                if self.open_menu.is_some() {
+                    self.open_menu = None;
+                    self.menu_selected = None;
                 } else {
-                    Some(menus::tabs_menu(&self.snap.tabs, x))
-                };
+                    let menu = menus::tabs_menu(&self.snap.tabs, x);
+                    self.menu_selected = menus::first_selectable(&menu);
+                    self.open_menu = Some(menu);
+                }
                 NativeAction::Redraw
             }
             HitTarget::LogoMenu => {
-                self.open_menu = if self.open_menu.is_some() { None } else { Some(menus::main_menu()) };
+                if self.open_menu.is_some() {
+                    self.open_menu = None;
+                    self.menu_selected = None;
+                } else {
+                    let menu = menus::main_menu();
+                    self.menu_selected = menus::first_selectable(&menu);
+                    self.open_menu = Some(menu);
+                }
                 NativeAction::Redraw
             }
             HitTarget::MenuItem(idx) => {
                 let act = self.open_menu.as_ref().map(|m| menus::activate(m, idx)).unwrap_or(NativeAction::Redraw);
                 self.open_menu = None;
+                self.menu_selected = None;
                 act
             }
             HitTarget::DragStrip => {
@@ -477,6 +516,7 @@ impl ChromeState {
             }
             _ => {
                 self.open_menu = None;
+                self.menu_selected = None;
                 NativeAction::Redraw
             }
         }
@@ -507,6 +547,41 @@ impl ChromeState {
     }
 
     pub fn on_winit_key(&mut self, logical: &Key, physical: PhysicalKey, text: Option<&str>, mods: ModifiersState) -> NativeAction {
+        if self.open_menu.is_some() {
+            match logical {
+                Key::Named(NamedKey::Escape) => {
+                    self.open_menu = None;
+                    self.menu_selected = None;
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    self.menu_selected = self
+                        .open_menu
+                        .as_ref()
+                        .and_then(|m| menus::step_selection(m, self.menu_selected, 1));
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    self.menu_selected = self
+                        .open_menu
+                        .as_ref()
+                        .and_then(|m| menus::step_selection(m, self.menu_selected, -1));
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let act = self
+                        .open_menu
+                        .as_ref()
+                        .zip(self.menu_selected)
+                        .map(|(m, idx)| menus::activate(m, idx))
+                        .unwrap_or(NativeAction::Redraw);
+                    self.open_menu = None;
+                    self.menu_selected = None;
+                    return act;
+                }
+                _ => {}
+            }
+        }
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
         if ctrl || alt || matches!(logical, Key::Named(NamedKey::F5 | NamedKey::F6)) {
             if self.omnibox.focused && ctrl {
@@ -720,5 +795,41 @@ mod tests {
         assert_eq!(b.y, theme.tabbar_h() + theme.toolbar_h());
         assert_eq!(b.width, 1200.0 - theme.rail_w());
         assert_eq!(b.height, 800.0 - theme.tabbar_h() - theme.toolbar_h() - theme.statusbar_h());
+    }
+
+    #[test]
+    fn menu_keyboard_navigation_and_escape() {
+        let mut state = ChromeState::default();
+        state.open_menu = Some(menus::main_menu());
+        state.menu_selected = menus::first_selectable(state.open_menu.as_ref().unwrap());
+        assert_eq!(state.menu_selected, Some(0));
+        let mods = ModifiersState::empty();
+        let down = state.on_winit_key(
+            &Key::Named(NamedKey::ArrowDown),
+            PhysicalKey::Code(KeyCode::ArrowDown),
+            None,
+            mods,
+        );
+        assert_eq!(down, NativeAction::Redraw);
+        assert_eq!(state.menu_selected, Some(1));
+        let enter = state.on_winit_key(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+            mods,
+        );
+        assert_eq!(enter, NativeAction::Reload);
+        assert!(state.open_menu.is_none());
+        assert_eq!(state.menu_selected, None);
+
+        state.open_menu = Some(menus::main_menu());
+        let esc = state.on_winit_key(
+            &Key::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None,
+            mods,
+        );
+        assert_eq!(esc, NativeAction::Redraw);
+        assert!(state.open_menu.is_none());
     }
 }
