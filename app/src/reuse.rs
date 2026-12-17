@@ -10,6 +10,8 @@
 //! Pure data plus a thin load/save/erase edge under `%APPDATA%\Godri\`.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::{self, Sender};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +38,7 @@ struct SiteStat {
     day: u32,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Reuse {
     hosts: BTreeMap<String, SiteStat>,
     #[serde(skip)]
@@ -163,6 +165,64 @@ pub fn load() -> Reuse {
 
 pub fn save(reuse: &Reuse) {
     store::save(FILE_NAME, reuse);
+}
+
+enum SaveJob {
+    Save(Reuse),
+    Erase,
+    Flush(Sender<()>),
+}
+
+/// Background writer for site-reuse state; coalesces bursts to the newest job.
+fn queue() -> &'static Sender<SaveJob> {
+    static TX: OnceLock<Sender<SaveJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new().name("reuse-save".into()).spawn(move || {
+            while let Ok(mut job) = rx.recv() {
+                let mut pending = None;
+                let mut acks = Vec::new();
+                loop {
+                    match job {
+                        SaveJob::Save(reuse) => pending = Some(SaveJob::Save(reuse)),
+                        SaveJob::Erase => pending = Some(SaveJob::Erase),
+                        SaveJob::Flush(ack) => acks.push(ack),
+                    }
+                    match rx.try_recv() {
+                        Ok(next) => job = next,
+                        Err(_) => break,
+                    }
+                }
+                match pending {
+                    Some(SaveJob::Save(reuse)) => save(&reuse),
+                    Some(SaveJob::Erase) => erase(),
+                    _ => {}
+                }
+                for ack in acks {
+                    let _ = ack.send(());
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// Waits for all queued reuse writes/erases to finish (called on exit).
+pub fn flush() {
+    let (ack, done) = mpsc::channel();
+    if queue().send(SaveJob::Flush(ack)).is_ok() {
+        let _ = done.recv();
+    }
+}
+
+/// Saves `reuse` off the event loop; the clone is cheap and the disk write happens on the writer.
+pub fn save_async(reuse: &Reuse) {
+    let _ = queue().send(SaveJob::Save(reuse.clone()));
+}
+
+/// Erases the saved state off the event loop, ordered after any pending save.
+pub fn erase_async() {
+    let _ = queue().send(SaveJob::Erase);
 }
 
 /// Today as days since 1970 (UTC); 0 if the clock is before that.

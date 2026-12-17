@@ -422,9 +422,9 @@ impl Tabs {
             return;
         }
         if self.reuse.len() == 0 {
-            reuse::erase();
+            reuse::erase_async();
         } else {
-            reuse::save(&self.reuse);
+            reuse::save_async(&self.reuse);
         }
     }
 
@@ -438,7 +438,7 @@ impl Tabs {
     pub fn clear_reuse(&mut self) {
         self.reuse.clear();
         self.reuse.take_dirty();
-        reuse::erase();
+        reuse::erase_async();
     }
 
     pub fn close(&mut self, id: u32, settings: &Settings) {
@@ -1357,7 +1357,9 @@ impl Tabs {
         if let Some(host) = self.factory.servo.get() {
             host.trim_memory();
         }
-        let _ = crate::memory::trim_tree_working_set();
+        let _ = std::thread::Builder::new().name("trim-memory".into()).spawn(|| {
+            let _ = crate::memory::trim_tree_working_set();
+        });
     }
 
     /// (tabs with a live engine, hibernated tabs).
