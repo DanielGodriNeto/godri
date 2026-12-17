@@ -60,6 +60,8 @@ struct Tab {
     /// False until the tab's first page view got the zoom its site (or the default) asks for.
     zoom_known: bool,
     last_active: Instant,
+    /// The engine was told to pause after this idle stretch; cleared when shown again.
+    suspended: bool,
     /// When the user last made this tab the active one (for "close to the most recent").
     used_at: Option<Instant>,
     /// When the last thumbnail of this tab was requested.
@@ -502,6 +504,7 @@ impl Tabs {
             zoom: 1.0,
             zoom_known: false,
             last_active: Instant::now(),
+            suspended: false,
             used_at: None,
             last_thumb: None,
             agent: None,
@@ -531,6 +534,7 @@ impl Tabs {
         self.active = index;
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.last_active = now;
+            tab.suspended = false;
             tab.used_at = Some(now);
         }
         self.ensure_engine(index, settings);
@@ -612,6 +616,7 @@ impl Tabs {
         tab.engine = Some(engine);
         tab.kind = kind;
         tab.hibernated = false;
+        tab.suspended = false;
         self.views.tab_spawned(id, kind, spawn_bounds);
         true
     }
@@ -687,6 +692,7 @@ impl Tabs {
         let single = if self.tile.ids().is_empty() { self.single_shown() } else { None };
         let mut servo_shown = false;
         let mut hidden_any = false;
+        let mut shown_now = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(engine) = &tab.engine else { continue };
             let kind = engine.kind();
@@ -703,13 +709,18 @@ impl Tabs {
             }
             if change.visible {
                 engine.set_visible(change.show);
-                if !change.show {
+                if change.show {
+                    shown_now.push(i);
+                } else {
                     hidden_any = true;
                 }
             }
             if bounds.is_some() && kind == EngineKind::Servo {
                 servo_shown = true;
             }
+        }
+        for i in shown_now {
+            self.tabs[i].suspended = false;
         }
         if hidden_any {
             self.trim_background_memory();
@@ -1322,6 +1333,25 @@ impl Tabs {
         unloaded
     }
 
+    /// Candidates for scheduling checks (no reuse-model lookup).
+    fn scheduling_candidates(&self) -> Vec<Candidate> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), crate::reuse::NEUTRAL))
+            .collect()
+    }
+
+    /// Earliest instant the idle policy has new work for the current tabs.
+    pub fn idle_deadline(&self, now: Instant, minutes: u64, downloading: bool) -> Option<Instant> {
+        hibernate::next_deadline(&self.scheduling_candidates(), now, minutes, downloading)
+    }
+
+    /// Whether any tab could be paused/unloaded if idle enough.
+    pub fn has_unloadable(&self) -> bool {
+        self.scheduling_candidates().iter().any(Candidate::unloadable)
+    }
+
     /// Pauses hidden tabs and unloads the ones `hibernate::plan` picks: idle longer than
     /// `minutes`, over `SOFT_LIVE_TAB_CAP`, or under memory pressure (`used_mb` vs `ceiling_mb`).
     /// Tabs with sound or unsent form text stay, and so does everything while a download runs.
@@ -1334,8 +1364,12 @@ impl Tabs {
         let plan = hibernate::plan(&candidates, now, minutes, used_mb, ceiling_mb, downloading);
         let suspended_any = !plan.suspend.is_empty();
         for id in plan.suspend {
-            if let Some(engine) = self.position(id).and_then(|i| self.tabs[i].engine.as_ref()) {
-                engine.suspend();
+            if let Some(i) = self.position(id) {
+                let tab = &mut self.tabs[i];
+                if let Some(engine) = tab.engine.as_ref() {
+                    engine.suspend();
+                    tab.suspended = true;
+                }
             }
         }
         let mut any = false;
@@ -1614,6 +1648,7 @@ fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
         audible: t.engine.as_ref().is_some_and(|e| e.audible()),
         dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
         reuse,
+        suspended: t.suspended,
     }
 }
 

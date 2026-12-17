@@ -115,12 +115,12 @@ use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowId};
 
@@ -148,8 +148,6 @@ pub enum UserEvent {
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
-    /// Periodic check for idle tabs to hibernate.
-    Tick,
     /// Servo crashed or showed nothing; the reason is user-facing text.
     ServoFailed(servo::WebViewId, &'static str),
     Ui(UiBody),
@@ -233,6 +231,17 @@ fn full_rect(window: &Window) -> wry::Rect {
 
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Milliseconds from a Unix millisecond timestamp to the next whole minute.
+fn millis_to_next_minute(ms: u128) -> u64 {
+    60_000 - (ms % 60_000) as u64
+}
+
+/// Next local minute boundary (local offsets are whole minutes, so UTC-aligned).
+fn next_minute_deadline() -> Instant {
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    Instant::now() + Duration::from_millis(millis_to_next_minute(ms).max(1))
 }
 
 /// The UI layer covers the whole window; it must stay below the content views.
@@ -337,6 +346,10 @@ struct Browser {
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
     first_paint_done: bool,
+    /// Next minute boundary when the native start-page clock should be updated.
+    clock_deadline: Instant,
+    /// Next periodic memory-pressure check while hidden tabs could be reclaimed.
+    memory_poll: Option<Instant>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -382,6 +395,9 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 }
 
+/// Minimum interval between memory-pressure checks while hidden tabs exist.
+const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
 /// How long quitting keeps dispatching messages after the views were destroyed.
 const VIEWS_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -424,14 +440,13 @@ impl Browser {
             model.tabs.set_layout(n.content_bounds());
         }
         startup_trace::mark("model built");
-        hibernate::spawn_ticker(proxy.clone());
         if ui_hwnd.is_some() {
             let poll_proxy = proxy.clone();
             popup_layer::spawn_press_poller(move || {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, clock_deadline: next_minute_deadline(), memory_poll: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -504,7 +519,7 @@ impl Browser {
             if self.ui_bottom {
                 return;
             }
-            popup_layer::ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+            popup_layer::set_active(false);
             if !self.popup_px.is_empty() {
                 popup_layer::lower_full(hwnd);
             } else {
@@ -518,7 +533,7 @@ impl Browser {
         let size = self.window.inner_size();
         let cover_size = (size.width as i32, size.height as i32);
         let cutouts = popup_layer::to_physical(&self.model.tabs.page_cutouts(), scale);
-        popup_layer::ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+        popup_layer::set_active(true);
         if !self.ui_bottom && self.popup_px == rects && self.ui_cutouts == cutouts && self.ui_cover_size == cover_size {
             return;
         }
@@ -1078,6 +1093,66 @@ impl Browser {
         }
     }
 
+    /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
+    fn run_periodic(&mut self) {
+        self.feeds_tick();
+        if self.model.tick() {
+            self.push_state();
+        }
+        let downloading = self.model.downloads.borrow().any_running();
+        self.memory_poll = self.needs_memory_poll(downloading).then(|| Instant::now() + MEMORY_POLL_INTERVAL);
+    }
+
+    fn needs_memory_poll(&self, downloading: bool) -> bool {
+        !downloading && self.model.settings.memory_ceiling_mb() > 0 && self.model.tabs.has_unloadable()
+    }
+
+    /// Schedules the next real deadline; `None` means sleep until the next input event.
+    fn next_wake(&mut self, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut merge = |at: Instant| {
+            next = Some(match next {
+                Some(cur) => cur.min(at),
+                None => at,
+            });
+        };
+        let downloading = self.model.downloads.borrow().any_running();
+        if let Some(at) = self.model.tabs.idle_deadline(now, self.model.settings.hibernate_minutes(), downloading) {
+            merge(at);
+        }
+        if let Some(at) = self.model.next_permission_deadline() {
+            merge(at);
+        }
+        if let Some(at) = self.model.next_blocker_deadline(now) {
+            merge(at);
+        }
+        let unix = unix_now();
+        if let Some(due) = self.feeds.next_due(unix) {
+            merge(if due <= unix { now } else { now + Duration::from_secs((due - unix) as u64) });
+        }
+        if self.needs_memory_poll(downloading) {
+            let at = *self.memory_poll.get_or_insert(now + MEMORY_POLL_INTERVAL);
+            merge(at);
+        } else {
+            self.memory_poll = None;
+        }
+        if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
+            merge(self.clock_deadline);
+        }
+        next
+    }
+
+    fn update_clock(&mut self) {
+        let (hm, date) = native_ui::local_clock_strings();
+        if let Some(native) = &mut self.native {
+            native.refresh_clock(&hm, &date);
+            if native.state.open_menu.is_some() {
+                self.window.request_redraw();
+            }
+        }
+        self.clock_deadline = next_minute_deadline();
+    }
+
     fn on_resize(&mut self) {
         if let Some(native) = &mut self.native {
             let size = self.window.inner_size();
@@ -1228,11 +1303,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
-            UserEvent::Tick => {
-                b.feeds_tick();
-                b.model.tick();
-                b.push_state();
-            }
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
@@ -1383,6 +1453,41 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let _scope = event_scope::Scope::enter(event_loop);
+        let Self::Running(b) = self else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        };
+        if b.exiting {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        let mut ran = false;
+        loop {
+            let now = Instant::now();
+            if b.native.is_some() && now >= b.clock_deadline {
+                b.update_clock();
+            }
+            match b.next_wake(now) {
+                Some(at) if at <= now && !ran => {
+                    b.run_periodic();
+                    ran = true;
+                }
+                Some(at) => {
+                    // Safety net: a deadline that survived its tick waits briefly, never spins.
+                    let target = if at <= now { now + Duration::from_secs(1) } else { at };
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(target));
+                    break;
+                }
+                None => {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -1406,4 +1511,17 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// An `onObscura` error for a task that never started.
 fn obscura_error(req: u64, message: &str) -> String {
     serde_json::json!({"req": req, "status": "error", "message": message}).to_string()
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn clock_deadline_aligns_to_the_next_minute() {
+        assert_eq!(millis_to_next_minute(0), 60_000);
+        assert_eq!(millis_to_next_minute(59_999), 1);
+        assert_eq!(millis_to_next_minute(60_001), 59_999);
+        assert!(next_minute_deadline() > Instant::now());
+    }
 }

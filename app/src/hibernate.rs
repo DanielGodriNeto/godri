@@ -3,11 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use winit::event_loop::EventLoopProxy;
-
-use crate::UserEvent;
-
-const TICK: Duration = Duration::from_secs(30);
+const SUSPEND_EPS: Duration = Duration::from_millis(1);
 
 /// Hidden pages are paused (not unloaded) after this many seconds, whatever the user setting.
 pub const SUSPEND_SECONDS: u64 = 30;
@@ -42,6 +38,8 @@ pub struct Candidate {
     pub dirty: bool,
     /// Chance, per thousand, that the user returns to this tab's site (`reuse::NEUTRAL` if unknown).
     pub reuse: u32,
+    /// The engine was already asked to pause for this idle stretch.
+    pub suspended: bool,
 }
 
 impl Candidate {
@@ -92,7 +90,10 @@ pub fn inactive_due(tabs: &[Candidate], now: Instant, max_idle: Duration) -> Vec
 /// hard/soft memory pressure, and the live tab cap (`SOFT_LIVE_TAB_CAP`). A running download
 /// keeps every tab loaded.
 pub fn plan(tabs: &[Candidate], now: Instant, minutes: u64, used_mb: u64, ceiling_mb: u64, downloading: bool) -> Plan {
-    let suspend = due_after(tabs, now, Duration::from_secs(SUSPEND_SECONDS));
+    let suspend = due_after(tabs, now, Duration::from_secs(SUSPEND_SECONDS))
+        .into_iter()
+        .filter(|id| tabs.iter().any(|t| t.id == *id && !t.suspended))
+        .collect();
     if downloading {
         return Plan { suspend, unload: Vec::new() };
     }
@@ -180,14 +181,35 @@ pub fn should_trim(
     ceiling_mb > 0 && used_mb.saturating_mul(100) >= ceiling_mb.saturating_mul(SOFT_PRESSURE_PCT)
 }
 
-/// Sends `UserEvent::Tick` every 30 s until the event loop is gone.
-pub fn spawn_ticker(proxy: EventLoopProxy<UserEvent>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(TICK);
-        if proxy.send_event(UserEvent::Tick).is_err() {
-            return;
+/// Earliest instant the idle-tab policy (suspend, unload or the live-tab cap) has new work.
+/// `None` when no unloadable hidden tab is waiting for a deadline; the caller schedules its
+/// own clock and memory checks.
+pub fn next_deadline(tabs: &[Candidate], now: Instant, minutes: u64, downloading: bool) -> Option<Instant> {
+    let mut next: Option<Instant> = None;
+    let mut add = |at: Instant| {
+        if at <= now {
+            next = Some(now);
+        } else if next.is_none_or(|cur| at < cur) {
+            next = Some(at);
         }
-    });
+    };
+    let live = tabs.iter().filter(|t| t.live_web).count();
+    let over_cap = minutes > 0 && live > SOFT_LIVE_TAB_CAP;
+    for t in tabs.iter().filter(|t| t.unloadable()) {
+        if !t.suspended {
+            add(t.last_active + Duration::from_secs(SUSPEND_SECONDS) + SUSPEND_EPS);
+        }
+        if downloading {
+            continue;
+        }
+        if minutes > 0 {
+            add(t.last_active + Duration::from_secs(minutes.saturating_mul(60)) + SUSPEND_EPS);
+            if over_cap {
+                add(t.last_active + CAP_MIN_IDLE + SUSPEND_EPS);
+            }
+        }
+    }
+    next
 }
 
 #[cfg(test)]
@@ -204,6 +226,7 @@ mod tests {
             audible: false,
             dirty: false,
             reuse: crate::reuse::NEUTRAL,
+            suspended: false,
         }
     }
 
@@ -431,6 +454,24 @@ mod tests {
         assert!(should_trim(&few, 1536, 2048, false, false));
         let many: Vec<Candidate> = (1..=7).map(|id| tab(id, 0, now)).collect();
         assert!(should_trim(&many, 500, 2048, false, false));
+    }
+
+    #[test]
+    fn next_deadline_follows_suspend_then_unload_and_skips_suspended_tabs() {
+        let now = Instant::now();
+        let mut stale = tab(1, 0, now);
+        stale.last_active = now - Duration::from_secs(40);
+        assert_eq!(plan(std::slice::from_ref(&stale), now, 10, 500, 2048, false).suspend, vec![1]);
+        // Already suspended: no repeated suspend deadline, only the idle unload one (10 min).
+        stale.suspended = true;
+        let at = next_deadline(std::slice::from_ref(&stale), now, 10, false).unwrap();
+        assert_eq!(at, now - Duration::from_secs(40) + Duration::from_secs(600) + Duration::from_millis(1));
+        // Downloading keeps the engine loaded: no unload deadline.
+        assert!(next_deadline(std::slice::from_ref(&stale), now, 10, true).is_none());
+        // Fresh hidden tab wakes exactly at the 30 s suspend threshold.
+        let fresh = tab(2, 0, now);
+        let at = next_deadline(&[fresh], now, 10, false).unwrap();
+        assert!(at > now + Duration::from_secs(29) && at <= now + Duration::from_secs(31));
     }
 
     #[test]
