@@ -186,3 +186,16 @@ Medições em build `--release` via `cargo test --release -p godri perf_bench --
 ## Avaliacao do agrupamento (M1b)
 
 Fixture publica (306 linhas): somente sementes P 0,958 / R 0,936 / acuracia 0,922; 5 dobras treinadas P 0,904 / R 0,968 / acuracia 0,895; 5 dobras por host P 0,903 / R 0,891 / acuracia 0,840. Perfil local em 2026-12-16: 0 linhas manuais rotuladas, nada medido. Comando: `scripts/grouping-eval.ps1` (TSV temporario fora do repositorio, apagado ao fim; saida so com numeros e grupos por indice).
+
+## Ociosidade por eventos (perf/idle, 2026-12-17)
+
+Trabalho proprio ocioso virou evento/deadline em vez de polling: o tick de 30 s do hibernador (`UserEvent::Tick`) e o thread `spawn_ticker` sairam; `about_to_wait` usa `ControlFlow::WaitUntil` no proximo prazo real (suspender aba oculta em 30 s, hibernar por inatividade 10/15 min ou teto de abas, expiracao de prompt de permissao, recheque de filtros a cada 24 h, `feeds::Hub::next_due` por refresh/retry/rodada, e varredura de memoria a cada 30 s so com teto de memoria e aba oculta desocultavel). Sem prazo, o loop fica em `ControlFlow::Wait` (zero wakeups proprios). Aba ja suspensa nao repete o suspend; o relogio do startpage nativo repinta so a regiao do texto (hora/data) no minuto certo. Na UI legada, os `setInterval` de 20 s (startpage), 15 s (statusbar) e 60 s (tema) viraram timeouts alinhados ao minuto, `visibilitychange` e a proxima transicao do tema/meia-noite.
+
+Medido em 2026-12-17 com `scripts/idle-bench.ps1` (`-SettleSec 15 -SampleSec 30`), Windows 11, build release, UI nativa (1 processo), janela minimizada sem foco e perfil descartavel isolado (`APPDATA`, `LOCALAPPDATA`, `WEBVIEW2_USER_DATA_FOLDER` sob `%TEMP%`, removido no fim; 0 processos restantes). Soma de `QueryProcessCycleTime` e `TotalProcessorTime` da arvore do processo:
+
+| Build | Ciclos em 30 s | Ciclos/s | CPU em 30 s |
+|---|---|---|---|
+| `main` 501acad (exe fixado antes da frente) | 214 936 360 | 7 164 545 | 0,0625 s (~0,21 % de 1 nucleo) |
+| `perf/idle` 4658c39 | 352 640 | 11 755 | 0,000 s (abaixo do grão de ~15,6 ms) |
+
+Razao observada: **~609x** menos ciclos. Amostras extras de `TotalProcessorTime` no mesmo metodo: antes 0,031-0,125 s por 30 s (3 execucoes, ruido da maquina compartilhada); depois 0,0 s em 30 s e 60 s (2 execucoes). Piso/limites: sem prazo proprio o processo dorme, mas continuam acordando o relogio do minuto quando o startpage/barra esta visivel, a troca de tema no horario agendado, o poll de memoria de 30 s (so com teto de memoria e aba oculta) e os prazos de feeds/permissao/bloqueador. Nao medido aqui: UI legada WebView2, abas de pagina carregadas, GPU e o piso de refresh do monitor; cada build foi medido uma vez em janela minimizada, sem inventar numero para esses casos.
