@@ -378,6 +378,9 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 
     fn erase_files(&mut self) -> bool {
+        if self.plan.history {
+            crate::library::clear_history_files();
+        }
         clear_on_close::erase_files(&self.plan)
     }
 }
@@ -425,6 +428,7 @@ impl Browser {
         }
         startup_trace::mark("model built");
         hibernate::spawn_ticker(proxy.clone());
+        crate::memory::spawn_memory_sampler();
         if ui_hwnd.is_some() {
             let poll_proxy = proxy.clone();
             popup_layer::spawn_press_poller(move || {
@@ -549,9 +553,12 @@ impl Browser {
         let waiting = self.model.permissions.borrow_mut().drain();
         permissions::deny_all(waiting);
         use clear_on_close::{marker_path, may_clear, run_exit_in};
+        crate::reuse::flush();
+        crate::feeds::flush();
         let plan = self.model.settings.clear_on_close();
         if plan.as_ref().is_none_or(|p| !p.history) {
             self.model.flush_history();
+            crate::library::flush_journal(true);
         }
         let Some(plan) = plan else { return };
         let Some(marker) = marker_path() else { return };
@@ -1223,11 +1230,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::PageChanged => {
+                if let Some(agent) = &b.model.agent {
+                    agent.notify_change();
+                }
                 if b.model.refresh(unix_now()) {
                     b.push_state();
                 }
             }
-            UserEvent::StateChanged => b.push_state_only(),
+            UserEvent::StateChanged => {
+                if let Some(agent) = &b.model.agent {
+                    agent.notify_change();
+                }
+                b.push_state_only();
+            }
             UserEvent::Tick => {
                 b.feeds_tick();
                 b.model.tick();
