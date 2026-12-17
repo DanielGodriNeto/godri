@@ -2,6 +2,9 @@
 //! load/save edge. Never holds cookies or page content.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +13,10 @@ use crate::store;
 const HISTORY_CAP: usize = 5000;
 /// How many history entries the UI state carries.
 pub const HISTORY_SENT: usize = 300;
+/// Append-only history changes; compacted into `history.json` periodically.
+pub const JOURNAL_FILE: &str = "history.journal";
+const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
+const COMPACT_EVERY: usize = 500;
 const DEFAULT_FOLDER: &str = "Favoritos";
 const DAY: i64 = 86_400;
 const TYPED_BONUS: u32 = 40;
@@ -61,6 +68,16 @@ pub struct ReadingItem {
     pub time: i64,
 }
 
+/// One change appended to the history journal.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum JournalOp {
+    Upsert { entry: HistoryEntry },
+    Remove { id: u64 },
+    RemoveUrl { url: String },
+    Clear,
+}
+
 /// Which file changed and must be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dirty {
@@ -78,6 +95,8 @@ pub struct Library {
     pub notes: Vec<Note>,
     pub reading: Vec<ReadingItem>,
     next_id: u64,
+    /// History operations not yet handed to the journal writer.
+    journal: Vec<JournalOp>,
 }
 
 /// Pages worth remembering: real web or file addresses only.
@@ -99,7 +118,16 @@ impl Library {
             .chain(notes.iter().map(|n| n.id))
             .chain(reading.iter().map(|r| r.id));
         let next_id = ids.max().map_or(1, |m| m + 1);
-        Self { bookmarks, history: history.into(), notes, reading, next_id }
+        Self { bookmarks, history: history.into(), notes, reading, next_id, journal: Vec::new() }
+    }
+
+    fn note_op(&mut self, op: JournalOp) {
+        self.journal.push(op);
+    }
+
+    /// Takes the pending history changes so the caller can hand them to the writer off-thread.
+    pub(crate) fn take_journal(&mut self) -> Vec<JournalOp> {
+        std::mem::take(&mut self.journal)
     }
 
     fn take_id(&mut self) -> u64 {
@@ -166,43 +194,66 @@ impl Library {
         if !is_recordable(url) {
             return false;
         }
-        if let Some(last) = self.history.front_mut().filter(|h| h.url == url) {
+        let retitled = if let Some(last) = self.history.front_mut().filter(|h| h.url == url) {
             let retitled = !title.is_empty() && last.title != title;
             if retitled {
                 last.title.clear();
                 last.title.push_str(title);
             }
-            return retitled;
+            retitled.then(|| last.clone())
+        } else {
+            None
+        };
+        if let Some(entry) = retitled {
+            self.note_op(JournalOp::Upsert { entry });
+            return true;
+        }
+        if self.history.front().is_some_and(|h| h.url == url) {
+            return false;
         }
         let id = self.take_id();
         if self.history.len() >= HISTORY_CAP {
             self.history.pop_back();
         }
-        self.history.push_front(HistoryEntry { id, url: url.into(), title: title.into(), time: now, typed_count: 0 });
+        let entry = HistoryEntry { id, url: url.into(), title: title.into(), time: now, typed_count: 0 };
+        self.history.push_front(entry.clone());
+        self.note_op(JournalOp::Upsert { entry });
         true
     }
 
     /// Updates the title of the newest entry for `url` (title-only change).
     pub fn retitle(&mut self, url: &str, title: &str) -> bool {
-        let entry = self.history.iter_mut().find(|h| h.url == url);
-        match entry {
+        let updated = match self.history.iter_mut().find(|h| h.url == url) {
             Some(h) if !title.is_empty() && h.title != title => {
                 h.title.clear();
                 h.title.push_str(title);
-                true
+                Some(h.clone())
             }
-            _ => false,
+            _ => None,
+        };
+        if let Some(entry) = updated {
+            self.note_op(JournalOp::Upsert { entry });
+            true
+        } else {
+            false
         }
     }
 
     pub fn clear_history(&mut self) -> bool {
         let had = !self.history.is_empty();
         self.history.clear();
+        if had {
+            self.note_op(JournalOp::Clear);
+        }
         had
     }
 
     pub fn remove_history(&mut self, id: u64) -> bool {
-        remove_by_deque(&mut self.history, |h| h.id == id)
+        let removed = remove_by_deque(&mut self.history, |h| h.id == id);
+        if removed {
+            self.note_op(JournalOp::Remove { id });
+        }
+        removed
     }
 
     /// The address of history entry `id`, if it exists.
@@ -212,14 +263,28 @@ impl Library {
 
     /// Forgets every visit of `url` (the address bar's ×).
     pub fn remove_history_url(&mut self, url: &str) -> bool {
-        remove_by_deque(&mut self.history, |h| h.url == url)
+        let removed = remove_by_deque(&mut self.history, |h| h.url == url);
+        if removed {
+            self.note_op(JournalOp::RemoveUrl { url: url.to_string() });
+        }
+        removed
     }
 
     /// Counts one pick of `url` from the address bar on its newest history entry.
     pub fn bump_typed(&mut self, url: &str) -> bool {
-        let Some(entry) = self.history.iter_mut().find(|h| h.url == url) else { return false };
-        entry.typed_count = entry.typed_count.saturating_add(1);
-        true
+        let updated = match self.history.iter_mut().find(|h| h.url == url) {
+            Some(entry) => {
+                entry.typed_count = entry.typed_count.saturating_add(1);
+                Some(entry.clone())
+            }
+            None => None,
+        };
+        if let Some(entry) = updated {
+            self.note_op(JournalOp::Upsert { entry });
+            true
+        } else {
+            false
+        }
     }
 
     /// Frecency of every known address: each visit counts by how recent it is, picks from the
@@ -261,12 +326,58 @@ fn remove_by_deque<T>(items: &mut VecDeque<T>, matches: impl Fn(&T) -> bool) -> 
 // ---- persistence (I/O edge) ----
 
 pub fn load() -> Library {
-    Library::new(
+    let mut history: VecDeque<HistoryEntry> = store::load("history.json").unwrap_or_default();
+    let mut max_id = history.iter().map(|h| h.id).max().unwrap_or(0);
+    if let Some(path) = store::path(JOURNAL_FILE) {
+        let oversized = read_journal_at(&path, &mut history, &mut max_id, MAX_JOURNAL_BYTES);
+        if oversized {
+            let entries: Vec<HistoryEntry> = history.iter().cloned().collect();
+            store::save("history.json", &entries);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let mut library = Library::new(
         store::load("bookmarks.json").unwrap_or_default(),
-        store::load("history.json").unwrap_or_default(),
+        history.into_iter().collect(),
         store::load("notes.json").unwrap_or_default(),
         store::load("reading.json").unwrap_or_default(),
-    )
+    );
+    library.next_id = library.next_id.max(max_id.saturating_add(1));
+    library
+}
+
+/// Applies every readable op in the journal at `path`; true when it exceeded `max_bytes`
+/// (the caller then compacts it into `history.json` instead of discarding it).
+fn read_journal_at(path: &std::path::Path, history: &mut VecDeque<HistoryEntry>, max_id: &mut u64, max_bytes: u64) -> bool {
+    let oversized = std::fs::metadata(path).is_ok_and(|m| m.len() > max_bytes);
+    if let Ok(file) = std::fs::File::open(path) {
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            if let Ok(op) = serde_json::from_str::<JournalOp>(&line) {
+                apply_journal_op(history, op, max_id);
+            }
+        }
+    }
+    oversized
+}
+
+fn apply_journal_op(history: &mut VecDeque<HistoryEntry>, op: JournalOp, max_id: &mut u64) {
+    match op {
+        JournalOp::Upsert { entry } => {
+            *max_id = (*max_id).max(entry.id);
+            let id = entry.id;
+            if let Some(existing) = history.iter_mut().find(|h| h.id == id) {
+                *existing = entry;
+            } else {
+                if history.len() >= HISTORY_CAP {
+                    history.pop_back();
+                }
+                history.push_front(entry);
+            }
+        }
+        JournalOp::Remove { id } => history.retain(|h| h.id != id),
+        JournalOp::RemoveUrl { url } => history.retain(|h| h.url != url),
+        JournalOp::Clear => history.clear(),
+    }
 }
 
 pub fn save(library: &Library, dirty: Dirty) {
@@ -275,6 +386,131 @@ pub fn save(library: &Library, dirty: Dirty) {
         Dirty::History => store::save("history.json", &library.history),
         Dirty::Notes => store::save("notes.json", &library.notes),
         Dirty::Reading => store::save("reading.json", &library.reading),
+    }
+}
+
+enum WriterMsg {
+    Ops(Vec<JournalOp>),
+    Flush { compact: bool, ack: Sender<()> },
+    Clear { ack: Sender<()> },
+}
+
+struct JournalWriter {
+    file: Option<std::fs::File>,
+    pending: usize,
+}
+
+impl JournalWriter {
+    fn open(&mut self) -> Option<&mut std::fs::File> {
+        if self.file.is_none() {
+            let path = store::path(JOURNAL_FILE)?;
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+            self.file = Some(file);
+        }
+        self.file.as_mut()
+    }
+
+    fn write_op(&mut self, op: &JournalOp) -> bool {
+        let Ok(line) = serde_json::to_string(op) else { return false };
+        let Some(file) = self.open() else { return false };
+        file.write_all(line.as_bytes()).is_ok() && file.write_all(b"\n").is_ok()
+    }
+
+    fn compact(&mut self) {
+        self.file = None;
+        let mut history: VecDeque<HistoryEntry> = store::load("history.json").unwrap_or_default();
+        let mut max_id = history.iter().map(|h| h.id).max().unwrap_or(0);
+        if let Some(path) = store::path(JOURNAL_FILE) {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                for line in text.lines() {
+                    if let Ok(op) = serde_json::from_str::<JournalOp>(line) {
+                        apply_journal_op(&mut history, op, &mut max_id);
+                    }
+                }
+            }
+            let history: Vec<HistoryEntry> = history.into_iter().collect();
+            store::save("history.json", &history);
+            let _ = std::fs::remove_file(path);
+        }
+        self.pending = 0;
+    }
+
+    fn clear(&mut self) {
+        self.file = None;
+        if let Some(path) = store::path(JOURNAL_FILE) {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(path) = store::path("history.json") {
+            let _ = std::fs::remove_file(path);
+        }
+        self.pending = 0;
+    }
+}
+
+fn writer_loop(rx: Receiver<WriterMsg>) {
+    let mut writer = JournalWriter { file: None, pending: 0 };
+    while let Ok(message) = rx.recv() {
+        match message {
+            WriterMsg::Ops(ops) => {
+                for op in ops {
+                    if matches!(&op, JournalOp::Clear) {
+                        writer.clear();
+                        continue;
+                    }
+                    if writer.write_op(&op) {
+                        writer.pending += 1;
+                    }
+                }
+                if writer.pending >= COMPACT_EVERY {
+                    writer.compact();
+                }
+            }
+            WriterMsg::Flush { compact, ack } => {
+                if compact {
+                    writer.compact();
+                }
+                let _ = ack.send(());
+            }
+            WriterMsg::Clear { ack } => {
+                writer.clear();
+                let _ = ack.send(());
+            }
+        }
+    }
+}
+
+fn writer() -> &'static Sender<WriterMsg> {
+    static TX: OnceLock<Sender<WriterMsg>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new().name("history-journal".into()).spawn(move || writer_loop(rx));
+        tx
+    })
+}
+
+/// Hands history changes to the background journal writer. Never touches disk on the caller.
+pub(crate) fn journal_write(ops: Vec<JournalOp>) {
+    if !ops.is_empty() {
+        let _ = writer().send(WriterMsg::Ops(ops));
+    }
+}
+
+/// Waits for queued journal writes; `compact` also folds them into `history.json`.
+pub fn flush_journal(compact: bool) {
+    let (ack, done) = mpsc::channel();
+    if writer().send(WriterMsg::Flush { compact, ack }).is_ok() {
+        let _ = done.recv();
+    }
+}
+
+/// Erases history.json and the journal after any queued writes (clear history / exit clear).
+pub fn clear_history_files() {
+    let (ack, done) = mpsc::channel();
+    if writer().send(WriterMsg::Clear { ack }).is_ok() {
+        let _ = done.recv();
     }
 }
 
@@ -337,6 +573,23 @@ mod tests {
         assert!(!lib.remove_history(id));
         assert!(lib.clear_history());
         assert!(!lib.clear_history());
+    }
+
+    #[test]
+    fn an_oversized_journal_is_applied_and_compacted_instead_of_discarded() {
+        let dir = std::env::temp_dir().join(format!("godri-journal-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.journal");
+        let entry = HistoryEntry { id: 7, url: "https://a.com/".into(), title: "A".into(), time: 10, typed_count: 0 };
+        let line = serde_json::to_string(&JournalOp::Upsert { entry }).unwrap();
+        std::fs::write(&path, format!("{line}\n{line}\n")).unwrap();
+        let mut history = VecDeque::new();
+        let mut max_id = 0;
+        assert!(read_journal_at(&path, &mut history, &mut max_id, 5));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].url, "https://a.com/");
+        assert_eq!(max_id, 7);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const NOW: i64 = 100 * DAY;

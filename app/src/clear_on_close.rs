@@ -190,7 +190,7 @@ const RESEARCH_LOG_OLD: &str = "obscura-audit.log.1";
 pub fn erase_files_in(dir: &Path, plan: &Plan) -> bool {
     let mut names: Vec<&str> = Vec::new();
     if plan.history {
-        names.extend(["history.json", crate::feeds::ITEMS_FILE, crate::reuse::FILE_NAME, crate::session::FILE, crate::rules::FILE, AGENT_LOG, AGENT_LOG_OLD, RESEARCH_LOG, RESEARCH_LOG_OLD]);
+        names.extend(["history.json", crate::library::JOURNAL_FILE, crate::feeds::ITEMS_FILE, crate::reuse::FILE_NAME, crate::session::FILE, crate::rules::FILE, AGENT_LOG, AGENT_LOG_OLD, RESEARCH_LOG, RESEARCH_LOG_OLD]);
     }
     if plan.permissions {
         names.push(crate::permissions::FILE);
