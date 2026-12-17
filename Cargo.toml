@@ -4,4 +4,8 @@ members = ["spike", "app"]
 
 [profile.release]
 debug = false
+# Thin LTO keeps link time moderate while removing dead code across crates.
+lto = "thin"
+# One codegen unit per crate lets LLVM optimize across the whole crate.
+codegen-units = 1
 
