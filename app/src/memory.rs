@@ -2,8 +2,12 @@
 //! browser and its renderers), read through the Win32 process API.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type Handle = *mut c_void;
+
+/// Latest sampled tree memory in MB, refreshed on a background thread.
+static CACHED_TREE_MB: AtomicU64 = AtomicU64::new(0);
 
 /// `PROCESS_MEMORY_COUNTERS_EX` from psapi.h.
 #[repr(C)]
@@ -91,6 +95,26 @@ pub fn tree_megabytes() -> u64 {
     let children: usize = pids.iter().filter_map(|pid| private_bytes_of(*pid)).sum();
     let own_bytes = private_bytes(unsafe { GetCurrentProcess() }).unwrap_or(0);
     to_megabytes(own_bytes.saturating_add(children))
+}
+
+/// Last sampled tree memory in MB; cheap to read on the event loop.
+pub fn cached_tree_megabytes() -> u64 {
+    CACHED_TREE_MB.load(Ordering::Relaxed)
+}
+
+/// Samples tree memory now and updates the cache.
+pub fn refresh_tree_cache() -> u64 {
+    let megabytes = tree_megabytes();
+    CACHED_TREE_MB.store(megabytes, Ordering::Relaxed);
+    megabytes
+}
+
+/// Keeps `cached_tree_megabytes` fresh off the event loop (Toolhelp snapshot + process queries).
+pub fn spawn_memory_sampler() {
+    let _ = std::thread::Builder::new().name("memory-sampler".into()).spawn(|| loop {
+        refresh_tree_cache();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    });
 }
 
 /// Asks Windows to trim the working set of the process behind `handle`.
