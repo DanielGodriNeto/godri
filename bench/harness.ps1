@@ -85,8 +85,18 @@ try {
     $cases = switch ($Case) { 'both' { @('cold', 'warm') } default { @($Case) } }
     foreach ($caseName in $cases) {
       Write-Host "running action=$actionName case=$caseName warmup=$Warmup repeat=$Repeat ..."
-      $res = Invoke-ActionCase $actionName $caseName
+      try {
+        $res = Invoke-ActionCase $actionName $caseName
+      } catch {
+        $res = [ordered]@{
+          action = $actionName; case = $caseName; kind = (Get-ActionKind $actionName)
+          error = $_.Exception.Message; accepted = 0; rejected = 0; stats = $null; runs = @()
+        }
+        Write-Host "  ERROR $actionName/$caseName : $($_.Exception.Message)"
+      }
       $results += $res
+      $incremental = [ordered]@{ timestamp = (Get-Date).ToString('o'); commit = $commit; results = @($results); rejections = @($script:rejections) }
+      $incremental | ConvertTo-Json -Depth 12 | Set-Content -Path (Join-Path $Out 'results.incremental.json') -Encoding utf8
       if ($res.stats) {
         $w = $res.stats.wallMs
         Write-Host ("  {0}/{1}: n={2} wall p50={3}ms p95={4}ms sd={5} ({6}%) cpu={7}s ram={8}MB gpu={9}% rejected={10}" -f `
@@ -149,6 +159,15 @@ if ($output.settings.earlyExitsDuringSettle -gt 0) {
   $md.Add("- App stability note: $($output.settings.earlyExitsDuringSettle) launch(es) exited before settle ended; metrics are the last live snapshot at/after first paint (current release exits with 0xC0000374 heap corruption shortly after first paint).")
 }
 $md.Add('')
+$errorRows = @($results | Where-Object { $_.error })
+if ($errorRows.Count -gt 0) {
+  $md.Add('## Failed action cases')
+  $md.Add('')
+  $md.Add('| Action | Case | Error |')
+  $md.Add('|---|---|---|')
+  foreach ($row in $errorRows) { $md.Add("| $($row.action) | $($row.case) | $($row.error) |") }
+  $md.Add('')
+}
 $localRows = @($results | Where-Object { $_.stats -and $_.kind -eq 'local' })
 $networkRows = @($results | Where-Object { $_.stats -and $_.kind -eq 'network' -and $_.action -notin @('vivaldi','top100') })
 $legacyRows = @($results | Where-Object { $_.stats -and $_.action -in @('vivaldi','top100') })

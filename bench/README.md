@@ -94,4 +94,23 @@ for the rendering measurement. No app behaviour was changed.
 
 `results.json` (machine conditions, commit hash, git dirty flag, thresholds, settings, raw
 runs, rejections, stats) and `results.md` (local/network tables, delegated benchmarks,
-rejected launches). Raw delegated outputs are copied to `<Out>/legacy/`.
+rejected launches). `results.incremental.json` is refreshed after every action case. Raw
+delegated outputs are copied to `<Out>/legacy/` with `sampleUrls`/`sessionSource` stripped;
+the file name is synthetic (no machine paths).
+
+## Review fixes and limits
+
+- Legacy `vivaldi`/`top100` delegation now runs the whole helper pwsh on its own hidden
+  Win32 desktop, so their browser processes are invisible too; a null `ExitCode` is treated
+  as success; `MaxRejects` is per action/case.
+- Tree discovery filters by process creation time (`BenchNative.cs`) to ignore orphaned
+  processes with a stale `ParentProcessId` after PID reuse (a fixture run previously summed
+  90 s of CPU from an unrelated process); cleanup uses the same filter.
+- A failed action case is recorded as an error row and does not abort the remaining cases.
+- Limits: GPU is one PDH rate sample per run (~90 ms after first paint, sometimes diluted by
+  wrapper startup); CPU/disk/RAM only snapshots the live tree every ~20 ms, so exited
+  children and sub-sample RAM peaks are missed; wall ends at `first paint done` (not page
+  load or interactive latency); legacy cases only expose launch/RAM/processes (no
+  CPU/GPU/disk) and count a dead root as one process; the noise gate is a pre-launch point
+  sample and fails open on null readings; UI interactions and per-action latency are not
+  covered.

@@ -165,7 +165,7 @@ function Invoke-ActionCase {
         cpuThresholdPct = $CpuLoadThresholdPct; gpuThresholdPct = $GpuLoadThresholdPct
         at = (Get-Date).ToString('o')
       })
-      if ($script:rejections.Count -ge $MaxRejects) { throw "background load gate rejected $MaxRejects launches (last: cpu=$($gate.cpuPct)% gpu=$($gate.gpuPct)%)" }
+      if (($script:rejections.Count - $rejectedBefore) -ge $MaxRejects) { throw "background load gate rejected $MaxRejects launches for $actionName/$caseName (last: cpu=$($gate.cpuPct)% gpu=$($gate.gpuPct)%)" }
       if ($attempt -gt 20) { throw 'too many consecutive load gate rejections' }
     }
     $run = if ($legacy) { Invoke-LegacyOnce $actionName $caseName } else { Invoke-GodriLaunch -actionName $actionName -caseName $caseName -urlArg $urlArg -policy 'auto' -role $step.phase }
@@ -200,21 +200,40 @@ function Invoke-LegacyOnce([string]$actionName, [string]$caseName) {
   New-Item -ItemType Directory -Force $dir | Out-Null
   $tmpJson = Join-Path $dir 'results.json'
   $outLog = Join-Path $dir 'out.log'
-  $errLog = Join-Path $dir 'err.log'
   $scriptPath = if ($actionName -eq 'vivaldi') { Join-Path $repoRoot 'scripts\vivaldi-baseline-bench.ps1' } else { Join-Path $repoRoot 'scripts\top100-stress-bench.ps1' }
   $pwshCmd = (Get-Process -Id $PID).Path
   $legacyScratch = Join-Path $script:scratch ("legacy-scratch-{0}-{1}" -f $actionName, $script:legacyCounter)
-  $argList = @('-NoProfile', '-File', $scriptPath, '-OutJson', $tmpJson, '-Scratch', $legacyScratch, '-GodriExe', $script:exe)
-  $p = Start-Process -FilePath $pwshCmd -ArgumentList $argList -WindowStyle Hidden -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-  if (-not $p.WaitForExit(300000)) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}; throw "legacy $actionName timed out" }
-  if ($p.ExitCode -ne 0) { throw "legacy $actionName exited $($p.ExitCode): $(Get-Content $errLog -Raw -ErrorAction SilentlyContinue)" }
+  # Run the whole delegated benchmark on its own hidden Win32 desktop so the legacy
+  # scripts' browsers are invisible too (not just the wrapper console).
+  $argLine = @('-NoProfile', '-File', "`"$scriptPath`"", '-OutJson', "`"$tmpJson`"", '-Scratch', "`"$legacyScratch`"", '-GodriExe', "`"$($script:exe)`"") -join ' '
+  $less = [HiddenProcess]::Start($pwshCmd, $argLine, $true, 0, $outLog)
+  $rootPid = [int]$less.Pid
+  $timedOut = $false
+  try {
+    $p = Get-Process -Id $rootPid -ErrorAction SilentlyContinue
+    if (-not $p -or -not $p.WaitForExit(300000)) { $timedOut = $true }
+    if (-not $timedOut) {
+      $p.Refresh()
+      $code = $null
+      try { $code = $p.ExitCode } catch {}
+      if ($null -ne $code -and $code -ne 0) { throw "legacy $actionName exited ${code}: $(Get-Content $outLog -Raw -ErrorAction SilentlyContinue)" }
+    }
+  } finally {
+    if ($timedOut) {
+      [void](Stop-RunTree $rootPid 0 @())
+      $less.Dispose()
+      throw "legacy $actionName timed out"
+    }
+    $less.Dispose()
+  }
+  if (-not (Test-Path $tmpJson)) { throw "legacy $actionName produced no results.json: $(Get-Content $outLog -Raw -ErrorAction SilentlyContinue)" }
   $json = Get-Content $tmpJson -Raw | ConvertFrom-Json
   if ($actionName -eq 'vivaldi') {
     $one = $json.godri1Window; $two = $json.godri2Windows
     $run = [ordered]@{
       wallMs = [double]$one.launchMs; privateMB = [double]$one.privateMB; processes = [int]$one.processes
       gpuSumPct = $null; gpuMaxEnginePct = $null; cpuSec = $null; diskReadMB = $null; diskWriteMB = $null
-      legacy = [ordered]@{ godri1Window = $one; godri2Windows = $two; vivaldi = $json.vivaldi; sessionSource = $json.sessionSource; tabCount = $json.tabCount }
+      legacy = [ordered]@{ godri1Window = $one; godri2Windows = $two; vivaldi = $json.vivaldi; tabCount = $json.tabCount }
     }
   } else {
     $g = $json.godri; $v = $json.vivaldiIsolated
@@ -224,7 +243,13 @@ function Invoke-LegacyOnce([string]$actionName, [string]$caseName) {
       legacy = [ordered]@{ godri = $g; vivaldiIsolated = $v; urlCount = $json.urlCount }
     }
   }
-  if (Test-Path $tmpJson) { Copy-Item $tmpJson (Join-Path $script:legacyDir ("{0}-{1}.json" -f $actionName, $script:legacyCounter)) -Force -ErrorAction SilentlyContinue }
+  if (Test-Path $tmpJson) {
+    try {
+      $safe = Get-Content $tmpJson -Raw | ConvertFrom-Json
+      foreach ($k in @('sampleUrls', 'sessionSource')) { if ($safe.PSObject.Properties[$k]) { $safe.PSObject.Properties.Remove($k) } }
+      $safe | ConvertTo-Json -Depth 8 -Compress | Set-Content (Join-Path $script:legacyDir ("{0}-{1}.json" -f $actionName, $script:legacyCounter)) -Encoding utf8
+    } catch {}
+  }
   if (-not $KeepScratch) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
   return $run
 }

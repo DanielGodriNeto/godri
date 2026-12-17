@@ -124,6 +124,16 @@ public static class BenchNative {
     return map;
   }
 
+  static long CreationTime(int pid) {
+    IntPtr h = OpenProcess(0x1000, false, pid);
+    if (h == IntPtr.Zero) return 0;
+    try {
+      FILETIME c, e, k, u;
+      if (!GetProcessTimes(h, out c, out e, out k, out u)) return 0;
+      return (long)(((ulong)c.hi << 32) | c.lo);
+    } finally { CloseHandle(h); }
+  }
+
   public static int[] Descendants(int root, int[] exclude) {
     var parent = ParentMap();
     var children = new Dictionary<int, List<int>>();
@@ -132,13 +142,19 @@ public static class BenchNative {
       children[kv.Value].Add(kv.Key);
     }
     var skip = new HashSet<int>(exclude ?? new int[0]);
+    long rootCreated = CreationTime(root);
     var seen = new HashSet<int>();
     var queue = new Queue<int>();
     queue.Enqueue(root);
     while (queue.Count > 0) {
       int cur = queue.Dequeue();
       if (!seen.Add(cur) || skip.Contains(cur)) continue;
-      if (children.ContainsKey(cur)) foreach (int c in children[cur]) queue.Enqueue(c);
+      if (children.ContainsKey(cur)) foreach (int c in children[cur]) {
+        // Toolhelp keeps stale ParentProcessId after the real parent exits; ignore
+        // processes that predate the root (PID reuse would otherwise orphan-kill).
+        if (rootCreated > 0) { long cc = CreationTime(c); if (cc > 0 && cc < rootCreated) continue; }
+        queue.Enqueue(c);
+      }
     }
     seen.Remove(root);
     return new List<int>(seen).ToArray();
@@ -150,9 +166,13 @@ public static class BenchNative {
     try {
       var e = new PROCESSENTRY32W();
       e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+      long parentCreated = CreationTime(parent);
       if (Process32FirstW(snap, ref e)) {
         do {
-          if ((int)e.th32ParentProcessID == parent && string.Equals(e.szExeFile, exeName, StringComparison.OrdinalIgnoreCase)) return (int)e.th32ProcessID;
+          if ((int)e.th32ParentProcessID == parent && string.Equals(e.szExeFile, exeName, StringComparison.OrdinalIgnoreCase)) {
+            if (parentCreated > 0) { long cc = CreationTime((int)e.th32ProcessID); if (cc > 0 && cc < parentCreated) continue; }
+            return (int)e.th32ProcessID;
+          }
         } while (Process32NextW(snap, ref e));
       }
     } finally { CloseHandle(snap); }
@@ -178,13 +198,17 @@ public static class BenchNative {
       children[kv.Value].Add(kv.Key);
     }
     var skip = new HashSet<int>(exclude ?? new int[0]);
+    long rootCreated = CreationTime(root);
     var seen = new HashSet<int>();
     var queue = new Queue<int>();
     queue.Enqueue(root);
     while (queue.Count > 0) {
       int cur = queue.Dequeue();
       if (!seen.Add(cur) || skip.Contains(cur)) continue;
-      if (children.ContainsKey(cur)) foreach (int c in children[cur]) queue.Enqueue(c);
+      if (children.ContainsKey(cur)) foreach (int c in children[cur]) {
+        if (rootCreated > 0) { long cc = CreationTime(c); if (cc > 0 && cc < rootCreated) continue; }
+        queue.Enqueue(c);
+      }
     }
     var ids = new List<int>();
     double cpu = 0, priv = 0, read = 0, write = 0;

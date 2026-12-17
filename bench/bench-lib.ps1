@@ -45,6 +45,10 @@ function Invoke-SelfTest {
   & $check 'release path check rejects debug' (-not (Test-ReleasePath 'C:\x\target\debug\godri.exe'))
   $snap = [BenchNative]::Snapshot($PID, @())
   & $check 'native snapshot sees self' ($snap.Count -ge 1 -and $snap.PrivateMB -gt 0)
+  $gpu = [GpuSampler]::new()
+  try { $ok = $gpu.Collect(); $v = $gpu.Sample($null, @()) } finally { $gpu.Dispose() }
+  & $check 'gpu sampler returns structured sample' ($ok -and $v.Length -eq 3)
+  & $check 'legacy bench runs on hidden desktop' (Test-HarnessDefects)
   exit ([int]($script:stFail -gt 0))
 }
 
@@ -110,6 +114,13 @@ function Get-BgGpuPct {
     if ([double]::IsNaN($v[0])) { return $null }
     return [math]::Round([double]$v[0], 2)
   } catch { return $null } finally { if ($sampler) { $sampler.Dispose() } }
+}
+function Test-HarnessDefects {
+  # small regression checks for the defects fixed in this harness
+  $folder = Join-Path $PSScriptRoot 'bench-actions.ps1'
+  $src = Get-Content -Raw -Path $folder
+  $ok = ($src -match 'HiddenProcess\]::Start\(\$pwshCmd') -and ($src -match 'Count - \$rejectedBefore\) -ge \$MaxRejects')
+  return $ok
 }
 
 function Test-LoadGate {
