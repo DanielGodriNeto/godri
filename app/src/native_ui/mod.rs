@@ -276,7 +276,8 @@ impl ChromeState {
         }
 
         if target != HitTarget::Omnibox && self.omnibox.focused {
-            self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+            let url = Self::display_url(&self.snap.active_url).to_owned();
+            self.omnibox.blur_with(&url);
         }
 
         match target {
@@ -294,7 +295,8 @@ impl ChromeState {
             HitTarget::ZoomPlus => NativeAction::Zoom((self.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
             HitTarget::ZoomReset => NativeAction::Zoom(1.0),
             HitTarget::Omnibox | HitTarget::StartSearch => {
-                self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
+                let url = Self::display_url(&self.snap.active_url).to_owned();
+                self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
             }
             HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
@@ -365,7 +367,8 @@ impl ChromeState {
             (true, false, false, "t") => NativeAction::NewTab(None),
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
             (true, false, false, "l") | (false, false, false, "F6") => {
-                self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
+                let url = Self::display_url(&self.snap.active_url).to_owned();
+                self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
             }
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
@@ -418,7 +421,8 @@ impl ChromeState {
                 if q.is_empty() { NativeAction::Redraw } else { NativeAction::Navigate(q) }
             }
             Key::Named(NamedKey::Escape) => {
-                self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+                let url = Self::display_url(&self.snap.active_url).to_owned();
+                self.omnibox.blur_with(&url);
                 NativeAction::Redraw
             }
             Key::Named(NamedKey::Backspace) => {
