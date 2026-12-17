@@ -311,6 +311,15 @@ impl Tabs {
         }
     }
 
+    /// Re-evaluates each view's network request filter after a blocker or site preference change.
+    pub fn sync_request_filters(&self) {
+        for tab in &self.tabs {
+            if let Some(engine) = &tab.engine {
+                engine.sync_request_filter();
+            }
+        }
+    }
+
     pub fn gestures_on(&self) -> bool {
         self.factory.gestures.get()
     }
@@ -712,7 +721,7 @@ impl Tabs {
             }
         }
         if hidden_any {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         if servo_shown {
             self.views.servo_shown = true;
@@ -1302,7 +1311,7 @@ impl Tabs {
         let ids: Vec<u32> = self.candidates().iter().filter(|c| c.unloadable()).map(|c| c.id).collect();
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         unloaded
     }
@@ -1317,7 +1326,7 @@ impl Tabs {
         let ids = hibernate::inactive_due(&candidates, Instant::now(), max_idle);
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         unloaded
     }
@@ -1346,16 +1355,17 @@ impl Tabs {
             self.factory.clear_warm();
         }
         if hibernate::should_trim(&candidates, used_mb, ceiling_mb, suspended_any, any) {
-            self.trim_background_memory();
+            self.trim_background_memory(ceiling_mb > 0 && used_mb > ceiling_mb);
         }
         any
     }
 
     /// Integration hook for trimming background process working sets after reclamation or
-    /// under memory/tab-count pressure.
-    fn trim_background_memory(&self) {
+    /// under memory/tab-count pressure. The Servo HTTP cache is cleared only under real
+    /// pressure (above the memory ceiling).
+    fn trim_background_memory(&self, clear_cache: bool) {
         if let Some(host) = self.factory.servo.get() {
-            host.trim_memory();
+            host.trim_memory(clear_cache);
         }
         let _ = crate::memory::trim_tree_working_set();
     }

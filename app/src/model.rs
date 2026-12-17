@@ -146,6 +146,7 @@ impl Model {
         if self.blocker.configure(mode, self.settings.adblock_allow()) {
             self.load_blocker_rules();
         }
+        self.tabs.sync_request_filters();
     }
 
     /// Compiles the rules for the current mode on a worker thread: first from the
