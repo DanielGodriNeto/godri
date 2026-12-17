@@ -19,6 +19,7 @@ const SUGG_PAD: f64 = 4.0;
 const SUGG_ITEM_H: f64 = 30.0;
 const BADGE_W: f64 = 46.0;
 
+#[derive(Clone, Copy)]
 struct Layout {
     back: Rect,
     forward: Rect,
@@ -30,7 +31,35 @@ struct Layout {
     suggest: Option<Rect>,
 }
 
-fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> Layout {
+thread_local! {
+    static LAYOUT_CACHE: std::cell::RefCell<Option<(u64, u64, bool, usize, Layout)>> =
+        std::cell::RefCell::new(None);
+}
+
+fn layout_key(rect: Rect, state: &ChromeState) -> (u64, u64) {
+    let rb = rect.x.to_bits() ^ rect.y.to_bits().rotate_left(13)
+        ^ rect.w.to_bits().rotate_left(27) ^ rect.h.to_bits().rotate_left(41);
+    (state.layout_gen, rb)
+}
+
+fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
+    let (gen, rb) = layout_key(rect, state);
+    let focused = state.omnibox.focused;
+    let n = state.suggestions.len();
+    if let Some(l) = LAYOUT_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(g, r, f, len, _)| *g == gen && *r == rb && *f == focused && *len == n)
+            .map(|(_, _, _, _, l)| *l)
+    }) {
+        return l;
+    }
+    let l = layout_uncached(rect, state, theme);
+    LAYOUT_CACHE.with(|c| *c.borrow_mut() = Some((gen, rb, focused, n, l)));
+    l
+}
+
+fn layout_uncached(rect: Rect, state: &ChromeState, _theme: &Theme) -> Layout {
     let btn_h = BTN_H.min(rect.h);
     let btn_y = rect.y + (rect.h - btn_h) / 2.0;
 
@@ -155,30 +184,88 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
             text_x = br.right() + 2.0;
         }
 
-        let shown = if state.omnibox.focused {
+        let focused = state.omnibox.focused;
+        let shown = if focused {
             state.omnibox.text.as_str()
         } else {
             ChromeState::display_url(&state.snap.active_url)
         };
         let text_right = (l.omni.right() - 8.0).max(text_x);
-        if state.omnibox.focused && state.omnibox.select_all && !shown.is_empty() {
-            let sel_w = (shown.chars().count() as f64 * 7.4 + 4.0).min(text_right - text_x).max(0.0);
-            let sel_h = (l.omni.h - 10.0).max(0.0);
-            let sel = Rect::new(text_x - 2.0, l.omni.y + (l.omni.h - sel_h) / 2.0, sel_w, sel_h);
-            c.fill_rect(sel, theme.select_bg);
-        }
-        let text_rect = Rect::new(text_x, l.omni.y, text_right - text_x, l.omni.h);
-        if shown.is_empty() {
+        let avail = (text_right - text_x).max(0.0);
+        let text_rect = Rect::new(text_x, l.omni.y, avail, l.omni.h);
+        let font = c.fonts.ui;
+        if focused {
+            let total_w = c.text_width(font, shown);
+            let cursor = state.omnibox.cursor.min(shown.len());
+            let cursor_px = c.text_width(font, &shown[..cursor]);
+            let mut scroll_x = state.omnibox.scroll_x.max(0.0);
+            if cursor_px - scroll_x > avail - 4.0 {
+                scroll_x = cursor_px - avail + 4.0;
+            }
+            if cursor_px - scroll_x < 0.0 {
+                scroll_x = cursor_px;
+            }
+            scroll_x = scroll_x.clamp(0.0, (total_w - avail).max(0.0));
+            c.with_clip(text_rect, || {
+                if let Some((a, b)) = state.omnibox.selection() {
+                    let x0 = text_x + c.text_width(font, &shown[..a]) - scroll_x;
+                    let x1 = text_x + c.text_width(font, &shown[..b]) - scroll_x;
+                    let sel_h = (l.omni.h - 10.0).max(0.0);
+                    let sel = Rect::new(
+                        x0 - 2.0,
+                        l.omni.y + (l.omni.h - sel_h) / 2.0,
+                        ((x1 - x0) + 4.0).max(1.0),
+                        sel_h,
+                    );
+                    c.fill_rect(sel, theme.select_bg);
+                }
+                if !shown.is_empty() {
+                    c.text(
+                        font,
+                        shown,
+                        Rect::new(text_x - scroll_x, l.omni.y, total_w.max(avail) + 4.0, l.omni.h),
+                        theme.text,
+                        Align::Left,
+                    );
+                }
+                if !state.omnibox.preedit.is_empty() {
+                    let px = text_x + cursor_px - scroll_x;
+                    c.text(
+                        font,
+                        &state.omnibox.preedit,
+                        Rect::new(px, l.omni.y, (text_right - px).max(0.0), l.omni.h),
+                        theme.text2,
+                        Align::Left,
+                    );
+                }
+                if shown.is_empty() && state.omnibox.preedit.is_empty() {
+                    c.text(
+                        font,
+                        "Pesquisar ou digitar endereço (Ctrl+L)",
+                        text_rect,
+                        theme.text3,
+                        Align::Left,
+                    );
+                }
+                let caret_x = text_x + cursor_px - scroll_x;
+                if caret_x >= text_x - 1.0 && caret_x <= text_right + 1.0 {
+                    let ch = (l.omni.h - 14.0).max(8.0);
+                    c.fill_rect(
+                        Rect::new(caret_x, l.omni.y + (l.omni.h - ch) / 2.0, 1.5, ch),
+                        theme.text,
+                    );
+                }
+            });
+        } else if shown.is_empty() {
             c.text(
-                c.fonts.ui,
+                font,
                 "Pesquisar ou digitar endereço (Ctrl+L)",
                 text_rect,
                 theme.text3,
                 Align::Left,
             );
         } else {
-            let color = if state.omnibox.focused { theme.text } else { theme.text2 };
-            c.text(c.fonts.ui, shown, text_rect, color, Align::Left);
+            c.text(font, shown, text_rect, theme.text2, Align::Left);
         }
     }
 
@@ -209,18 +296,52 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let eng_color = engine_color(state.snap.engine_label, theme);
     c.text(c.fonts.small, state.snap.engine_label, l.engine, eng_color, Align::Center);
 
-    // Autocomplete dropdown preview.
+}
+
+/// Autocomplete dropdown is an overlay: painted after every panel and panel,
+/// and hit-tested before underlying chrome.
+pub fn draw_overlay(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let l = layout(rect, state, theme);
+    let Some(dd) = l.suggest else { return };
+    c.round_rect(dd, 6.0, theme.bg2, Some(theme.line_strong));
+    for (i, s) in state.suggestions.iter().enumerate() {
+        let item = suggest_item_rect(dd, i);
+        if state.hovered == HitTarget::SuggestItem(i) {
+            c.round_rect(item, 4.0, theme.bg3, None);
+        }
+        let tr = Rect::new(item.x + 8.0, item.y, (item.w - 16.0).max(0.0), item.h);
+        c.text(c.fonts.small, s, tr, theme.text2, Align::Left);
+    }
+}
+
+pub fn suggest_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Option<Rect> {
+    layout(rect, state, theme).suggest
+}
+
+pub fn hit_overlay(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {
+    let l = layout(rect, state, theme);
     if let Some(dd) = l.suggest {
-        c.round_rect(dd, 6.0, theme.bg2, Some(theme.line_strong));
-        for (i, s) in state.suggestions.iter().enumerate() {
-            let item = suggest_item_rect(dd, i);
-            if state.hovered == HitTarget::SuggestItem(i) {
-                c.round_rect(item, 4.0, theme.bg3, None);
+        for i in 0..state.suggestions.len() {
+            if suggest_item_rect(dd, i).contains(x, y) {
+                return HitTarget::SuggestItem(i);
             }
-            let tr = Rect::new(item.x + 8.0, item.y, (item.w - 16.0).max(0.0), item.h);
-            c.text(c.fonts.small, s, tr, theme.text2, Align::Left);
         }
     }
+    HitTarget::None
+}
+
+/// Bounding rectangle dirtied by omnibox edits/hover and the suggestion overlay.
+pub fn dirty_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
+    let l = layout(rect, state, theme);
+    let mut r = Rect::new(l.omni.x - 2.0, l.omni.y - 2.0, l.omni.w + 4.0, l.omni.h + 4.0);
+    if let Some(dd) = l.suggest {
+        let x0 = r.x.min(dd.x - 2.0);
+        let y0 = r.y.min(dd.y - 2.0);
+        let x1 = r.right().max(dd.right() + 2.0);
+        let y1 = r.bottom().max(dd.bottom() + 2.0);
+        r = Rect::new(x0, y0, x1 - x0, y1 - y0);
+    }
+    r
 }
 
 pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {

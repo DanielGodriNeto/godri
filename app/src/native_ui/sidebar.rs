@@ -11,7 +11,7 @@ const RAIL_PAD: f64 = 4.0;
 const HEADER_H: f64 = 38.0;
 const LIST_PAD_TOP: f64 = 6.0;
 const LIST_PAD_BOTTOM: f64 = 4.0;
-const ROW_H: f64 = 42.0;
+pub const ROW_H: f64 = 42.0;
 const ROW_PAD_X: f64 = 8.0;
 const CLOSE_SIZE: f64 = 28.0;
 
@@ -78,15 +78,37 @@ fn row_rect(panel: Rect, index: usize, scroll: f64) -> Rect {
     Rect::new(panel.x + ROW_PAD_X, y, panel.w - ROW_PAD_X * 2.0, ROW_H - 2.0)
 }
 
-fn visible_row_rect(panel: Rect, index: usize, scroll: f64) -> Option<Rect> {
+fn list_body(panel: Rect) -> Rect {
     let top = list_top(panel);
-    let bottom = panel.bottom() - LIST_PAD_BOTTOM;
+    let bottom = (panel.bottom() - LIST_PAD_BOTTOM).max(top);
+    Rect::new(panel.x, top, panel.w, bottom - top)
+}
+
+/// Row rect is returned when any part intersects the list body (including
+/// partially visible rows at the top/bottom edge); drawing is clipped by `list_body`.
+fn visible_row_rect(panel: Rect, index: usize, scroll: f64) -> Option<Rect> {
+    let body = list_body(panel);
     let r = row_rect(panel, index, scroll);
-    if r.y >= top - 0.001 && r.bottom() <= bottom + 0.001 {
-        Some(r)
-    } else {
-        None
+    r.intersect(body).map(|_| r)
+}
+
+/// Recomputes the active panel's scrollable range from its rows and viewport.
+pub fn update_scroll_bounds(state: &mut ChromeState, side: Rect, theme: &Theme) {
+    let Some(kind) = state.active_panel else {
+        state.panel_scroll.set_bounds(0.0, 1.0);
+        return;
+    };
+    let Some(panel) = panel_rect(side, state, theme) else { return };
+    if kind == PanelKind::Settings {
+        let body = Rect::new(panel.x, panel.y + HEADER_H + 1.0, panel.w, (panel.h - HEADER_H - 1.0).max(0.0));
+        let content = super::settings::content_height(state, theme, body);
+        state.panel_scroll.set_bounds(content, body.h);
+        return;
     }
+    let rows = panel_rows(state, kind).len() as f64;
+    let content = rows * ROW_H + LIST_PAD_TOP + LIST_PAD_BOTTOM;
+    let viewport = (panel.h - HEADER_H).max(0.0);
+    state.panel_scroll.set_bounds(content, viewport);
 }
 
 fn scroll_offset(state: &ChromeState) -> f64 {
@@ -179,7 +201,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
     if kind == PanelKind::Settings {
         let body = Rect::new(panel.x, panel.y + HEADER_H + 1.0, panel.w, (panel.h - HEADER_H - 1.0).max(0.0));
-        super::settings::draw_panel(c, body, state, theme);
+        c.with_clip(body, || super::settings::draw_panel(c, body, state, theme));
         return;
     }
 
@@ -193,18 +215,21 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         }
         return;
     }
-    for (i, (title, sub)) in rows.iter().enumerate() {
-        let Some(r) = visible_row_rect(panel, i, scroll) else {
-            continue;
-        };
-        if state.hovered == HitTarget::PanelItem(i) {
-            c.round_rect(r, 6.0, theme.bg3, None);
+    let body = list_body(panel);
+    c.with_clip(body, || {
+        for (i, (title, sub)) in rows.iter().enumerate() {
+            let Some(r) = visible_row_rect(panel, i, scroll) else {
+                continue;
+            };
+            if state.hovered == HitTarget::PanelItem(i) {
+                c.round_rect(r, 6.0, theme.bg3, None);
+            }
+            let title_r = Rect::new(r.x + 12.0, r.y + 4.0, r.w - 24.0, 18.0);
+            let sub_r = Rect::new(r.x + 12.0, r.y + 21.0, r.w - 24.0, 16.0);
+            c.text(c.fonts.ui, title, title_r, theme.text, Align::Left);
+            c.text(c.fonts.small, sub, sub_r, theme.text3, Align::Left);
         }
-        let title_r = Rect::new(r.x + 12.0, r.y + 4.0, r.w - 24.0, 18.0);
-        let sub_r = Rect::new(r.x + 12.0, r.y + 21.0, r.w - 24.0, 16.0);
-        c.text(c.fonts.ui, title, title_r, theme.text, Align::Left);
-        c.text(c.fonts.small, sub, sub_r, theme.text3, Align::Left);
-    }
+    });
 }
 
 pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {
@@ -237,6 +262,10 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
     }
     let scroll = scroll_offset(state);
     let rows = panel_rows(state, kind);
+    let body = list_body(panel);
+    if !body.contains(x, y) {
+        return HitTarget::None;
+    }
     for i in 0..rows.len() {
         if let Some(r) = visible_row_rect(panel, i, scroll) {
             if r.contains(x, y) {

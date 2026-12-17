@@ -12,7 +12,7 @@ T_TEST(async () => {
 
   assert(S.settings().appIcon === 'koi-day', 'default appIcon is koi-day');
   const logoImg = () => d.querySelector('.logo-btn .app-icon-img');
-  assert(logoImg() && logoImg().getAttribute('src') === 'assets/icon-koi-day.png', 'logo uses koi-day by default');
+  assert(logoImg() && logoImg().getAttribute('src') === 'assets/icon-koi-day.svg', 'logo uses koi-day by default');
 
   // Open Configurações -> Aparência
   d.querySelector('#statusbar button').click();
@@ -29,7 +29,7 @@ T_TEST(async () => {
   d.querySelector('.icon-opt[data-icon-id="koi-night"]').click();
   await wait(150);
   assert(S.settings().appIcon === 'koi-night', 'switched to koi-night');
-  assert(logoImg().getAttribute('src') === 'assets/icon-koi-night.png', 'logo updated to koi-night');
+  assert(logoImg().getAttribute('src') === 'assets/icon-koi-night.svg', 'logo updated to koi-night');
 
   // Custom image (data:image/png;base64,...)
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -42,7 +42,7 @@ T_TEST(async () => {
   S.updateSettings((s) => { s.customAppIcon = 'javascript:alert(1)'; s.appIcon = 'custom'; });
   T.theme.apply(S.settings());
   await wait(150);
-  assert(logoImg().getAttribute('src') === 'assets/icon-koi-day.png', 'invalid custom URL falls back to koi-day');
+  assert(logoImg().getAttribute('src') === 'assets/icon-koi-day.svg', 'invalid custom URL falls back to koi-day');
 });
 </script>
 </body></html>

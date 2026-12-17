@@ -68,7 +68,44 @@ fn close_visible(state: &ChromeState, tab: &ChromeTab, slot: &Slot) -> bool {
         )
 }
 
+thread_local! {
+    static LAYOUT_CACHE: std::cell::RefCell<Option<(u64, u64, Layout)>> =
+        std::cell::RefCell::new(None);
+}
+
+fn state_fingerprint(state: &ChromeState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    state.layout_gen.hash(&mut h);
+    state.snap.tabs.len().hash(&mut h);
+    for t in &state.snap.tabs {
+        t.id.hash(&mut h);
+        t.active.hash(&mut h);
+        t.pinned.hash(&mut h);
+        t.group.hash(&mut h);
+        t.group_suggested.hash(&mut h);
+    }
+    h.finish()
+}
+
 fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
+    let fp = state_fingerprint(state);
+    let rb = rect.x.to_bits() ^ rect.y.to_bits().rotate_left(11)
+        ^ rect.w.to_bits().rotate_left(23) ^ rect.h.to_bits().rotate_left(37);
+    if let Some(l) = LAYOUT_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(f, r, _)| *f == fp && *r == rb)
+            .map(|(_, _, l)| l.clone())
+    }) {
+        return l;
+    }
+    let l = layout_uncached(rect, state, theme);
+    LAYOUT_CACHE.with(|c| *c.borrow_mut() = Some((fp, rb, l.clone())));
+    l
+}
+
+fn layout_uncached(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     let _ = theme;
     let h = TAB_H;
     let cy = rect.y + (rect.h - h) / 2.0;
@@ -275,13 +312,22 @@ fn draw_godri_emblem(c: &Canvas<'_>, box_rect: Rect, side: f64, theme: &Theme) {
     c.circle(cx, cy, (side * 0.2).max(2.0), Some(theme.bg0), Some((theme.text, 1.0)));
 }
 
-fn tab_glyph(tab: &ChromeTab) -> String {
+fn tab_glyph(tab: &ChromeTab) -> Option<String> {
     tab.title
         .chars()
         .find(|c| c.is_alphanumeric())
         .or_else(|| tab.url.chars().find(|c| c.is_alphanumeric()))
         .map(|c| c.to_uppercase().collect::<String>())
-        .unwrap_or_else(|| "•".into())
+}
+
+fn draw_tab_monogram(c: &Canvas<'_>, tab: &ChromeTab, rect: Rect, color: windows::Win32::Foundation::COLORREF) {
+    if let Some(glyph) = tab_glyph(tab) {
+        c.text(c.fonts.bold, &glyph, rect, color, Align::Center);
+    } else {
+        let side = rect.w.min(rect.h).clamp(12.0, 18.0);
+        let ir = Rect::new(rect.x + (rect.w - side) * 0.5, rect.y + (rect.h - side) * 0.5, side, side);
+        super::icons::draw(c, super::icons::Icon::Globe, ir, color);
+    }
 }
 
 fn fill_rounded_top(c: &Canvas<'_>, r: Rect, color: windows::Win32::Foundation::COLORREF) {
@@ -328,7 +374,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         let bg = if tab.active { theme.bg3 } else if hovered { theme.bg4 } else { theme.bg1 };
         c.round_rect(slot.rect, 6.0, bg, None);
         let color = if tab.active { theme.text } else { theme.text2 };
-        c.text(c.fonts.bold, &tab_glyph(tab), slot.rect, color, Align::Center);
+        draw_tab_monogram(c, tab, slot.rect, color);
         if tab.loading || tab.audible {
             let dot_color = if tab.loading {
                 theme.accent
@@ -351,7 +397,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         let fg = if tab.active { theme.text } else { theme.text2 };
 
         if slot.compact {
-            c.text(c.fonts.bold, &tab_glyph(tab), slot.rect, fg, Align::Center);
+            draw_tab_monogram(c, tab, slot.rect, fg);
             if tab.loading || tab.audible {
                 let dot_color = if tab.loading {
                     theme.accent
@@ -372,9 +418,9 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
             c.round_rect(dot, 3.0, theme.accent, None);
             left += 14.0;
         } else if tab.audible {
-            let snd = Rect::new(left, slot.rect.y, 12.0, slot.rect.h);
+            let snd = Rect::new(left, slot.rect.y + (slot.rect.h - 12.0) * 0.5, 12.0, 12.0);
             let color = if tab.muted { theme.text3 } else { theme.accent };
-            c.text(c.fonts.small, "♪", snd, color, Align::Left);
+            super::icons::draw(c, if tab.muted { super::icons::Icon::Muted } else { super::icons::Icon::Sound }, snd, color);
             left += 14.0;
         } else if tab.url.starts_with("godri://start") {
             let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
@@ -403,7 +449,8 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         if matches!(&state.hovered, HitTarget::GroupNote(_)) {
             c.round_rect(*r, 6.0, theme.bg3, None);
         }
-        c.text(c.fonts.small, "▤", *r, theme.text2, Align::Center);
+        let icon_r = Rect::new(r.x + (r.w - 16.0) * 0.5, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0);
+        super::icons::draw(c, super::icons::Icon::GroupNote, icon_r, theme.text2);
         let dot = Rect::new(r.right() - 10.0, r.y + 4.0, 5.0, 5.0);
         c.round_rect(dot, 2.5, theme.accent, None);
     }

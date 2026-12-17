@@ -385,10 +385,57 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
 /// How long quitting keeps dispatching messages after the views were destroyed.
 const VIEWS_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The Godri tile, 64x64 RGBA, drawn by `scripts/make-icon.py`.
-fn app_icon() -> Option<winit::window::Icon> {
-    const RGBA: &[u8] = include_bytes!("../assets/godri-64.rgba");
-    winit::window::Icon::from_rgba(RGBA.to_vec(), 64, 64).ok()
+/// Original Godri koi vector master on a 64x64 grid: `(x, y, w, h, 0xRRGGBB)`.
+/// Rendered at the exact physical size needed by the current monitor DPI so the
+/// window/taskbar icon stays sharp instead of scaling one fixed bitmap.
+const KOI_RECTS: &[(f64, f64, f64, f64, u32)] = &[
+    (4.0, 4.0, 56.0, 56.0, 0x143546),
+    (8.0, 8.0, 48.0, 6.0, 0x1d4a5e),
+    (8.0, 50.0, 48.0, 6.0, 0x1d4a5e),
+    (14.0, 30.0, 10.0, 8.0, 0x3b7f8f),
+    (20.0, 24.0, 18.0, 16.0, 0xe86a3c),
+    (26.0, 20.0, 18.0, 20.0, 0xf5b041),
+    (34.0, 22.0, 14.0, 16.0, 0xf7e3c4),
+    (44.0, 24.0, 8.0, 12.0, 0xe86a3c),
+    (48.0, 20.0, 10.0, 8.0, 0xd9533f),
+    (12.0, 20.0, 10.0, 8.0, 0xd9533f),
+    (20.0, 18.0, 8.0, 8.0, 0xf5b041),
+    (30.0, 38.0, 12.0, 8.0, 0xf5b041),
+    (38.0, 16.0, 8.0, 6.0, 0xf7e3c4),
+    (40.0, 28.0, 4.0, 4.0, 0x143546),
+    (15.0, 15.0, 4.0, 4.0, 0x8fd3e8),
+    (51.0, 40.0, 4.0, 4.0, 0x8fd3e8),
+    (46.0, 46.0, 3.0, 3.0, 0x8fd3e8),
+];
+
+fn app_icon(px: u32) -> Option<winit::window::Icon> {
+    let size = px.clamp(16, 256);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let scale = 64.0 / size as f64;
+    for y in 0..size {
+        for x in 0..size {
+            let gx = (x as f64 + 0.5) * scale;
+            let gy = (y as f64 + 0.5) * scale;
+            let corner = (gx < 4.0 || gx > 60.0) && (gy < 4.0 || gy > 60.0);
+            if corner {
+                continue;
+            }
+            let mut color = [0u8; 4];
+            for &(rx, ry, rw, rh, c) in KOI_RECTS {
+                if gx >= rx && gx < rx + rw && gy >= ry && gy < ry + rh {
+                    color = [
+                        ((c >> 16) & 0xff) as u8,
+                        ((c >> 8) & 0xff) as u8,
+                        (c & 0xff) as u8,
+                        255,
+                    ];
+                }
+            }
+            let o = ((y * size + x) * 4) as usize;
+            rgba[o..o + 4].copy_from_slice(&color);
+        }
+    }
+    winit::window::Icon::from_rgba(rgba, size, size).ok()
 }
 
 impl Browser {
@@ -397,7 +444,7 @@ impl Browser {
             .with_title("Godri")
             .with_decorations(false)
             .with_undecorated_shadow(true)
-            .with_window_icon(app_icon())
+            .with_window_icon(app_icon(64))
             .with_inner_size(LogicalSize::new(1400.0, 880.0));
         startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
@@ -582,8 +629,12 @@ impl Browser {
     fn sync_native(&mut self) {
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
-            native.state.sync_tabs(&views, self.window.is_maximized(), self.native_toast.clone());
-            native.state.snap.bookmarks = self
+            let mut snap = native_ui::ChromeSnapshot::from_tabs(
+                &views,
+                self.window.is_maximized(),
+                self.native_toast.clone(),
+            );
+            snap.bookmarks = self
                 .model
                 .library
                 .bookmarks
@@ -591,7 +642,7 @@ impl Browser {
                 .take(30)
                 .map(|b| (b.title.clone(), b.url.clone()))
                 .collect();
-            native.state.snap.history = self
+            snap.history = self
                 .model
                 .library
                 .history
@@ -599,7 +650,7 @@ impl Browser {
                 .take(30)
                 .map(|h| (h.title.clone(), h.url.clone()))
                 .collect();
-            native.state.snap.downloads = self
+            snap.downloads = self
                 .model
                 .downloads
                 .borrow()
@@ -608,7 +659,7 @@ impl Browser {
                 .take(30)
                 .map(|d| (d.file.clone(), format!("{:?}", d.state)))
                 .collect();
-            native.state.snap.notes = self
+            snap.notes = self
                 .model
                 .library
                 .notes
@@ -616,7 +667,7 @@ impl Browser {
                 .take(30)
                 .map(|n| (n.text.clone(), n.url.clone().unwrap_or_default()))
                 .collect();
-            native.state.snap.reading = self
+            snap.reading = self
                 .model
                 .library
                 .reading
@@ -624,6 +675,12 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
+            if snap == native.state.snap {
+                return;
+            }
+            native.state.apply_snapshot(snap);
+            native.refresh_panel_scroll();
+            native.invalidate_full();
             self.window.request_redraw();
         }
     }
@@ -661,8 +718,12 @@ impl Browser {
                 crate::blocker::Mode::Trackers => "trackers",
                 crate::blocker::Mode::Off => "off",
             };
+            native.invalidate_full();
         }
         self.push_state();
+        if self.native.is_some() {
+            self.window.request_redraw();
+        }
     }
 
     fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
@@ -670,6 +731,11 @@ impl Browser {
         let cmd = match act {
             A::None => return false,
             A::Redraw => {
+                if let Some(n) = &mut self.native {
+                    if !n.has_damage() {
+                        n.invalidate_full();
+                    }
+                }
                 self.window.request_redraw();
                 return false;
             }
@@ -678,6 +744,9 @@ impl Browser {
                     self.model.tabs.request_chromium_prewarm();
                 } else if self.model.tabs.needs_servo_prewarm() {
                     let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+                }
+                if let Some(n) = &mut self.native {
+                    n.invalidate_omnibox();
                 }
                 self.window.request_redraw();
                 return false;
@@ -688,8 +757,10 @@ impl Browser {
             }
             A::OpenPanelUrl(text) => UiCommand::Navigate { text },
             A::LayoutChanged => {
-                if let Some(n) = &self.native {
+                if let Some(n) = &mut self.native {
                     self.model.tabs.set_layout(n.content_bounds());
+                    n.refresh_panel_scroll();
+                    n.invalidate_full();
                 }
                 self.window.request_redraw();
                 return false;
@@ -963,7 +1034,16 @@ impl Browser {
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenu && window.godri.onPageMenu({json})"));
     }
 
-    fn suggestions(&self, seq: u64, list: &[String]) {
+    fn suggestions(&mut self, seq: u64, list: &[String]) {
+        if let Some(native) = &mut self.native {
+            if native.state.suggest_seq == seq {
+                native.invalidate_suggestions();
+                native.state.suggestions = list.to_vec();
+                native.invalidate_suggestions();
+                native.invalidate_omnibox();
+                self.window.request_redraw();
+            }
+        }
         let Some(ui) = &self.ui else { return };
         let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
         let script = format!("window.godri && window.godri.onSuggest && window.godri.onSuggest({seq},{json})");
@@ -1081,10 +1161,17 @@ impl Browser {
     fn on_resize(&mut self) {
         if let Some(native) = &mut self.native {
             let size = self.window.inner_size();
-            native.resize(size.width, size.height, self.window.scale_factor());
+            let scale = self.window.scale_factor();
+            let old_scale = native.scale_factor();
+            native.resize(size.width, size.height, scale);
             let bounds = native.content_bounds();
             self.model.tabs.set_layout(bounds);
             native.state.sync_tabs(&self.model.tabs.view(), self.window.is_maximized(), self.native_toast.clone());
+            native.refresh_panel_scroll();
+            if (old_scale - scale).abs() > 0.01 {
+                let px = (32.0 * scale).round().clamp(16.0, 256.0) as u32;
+                self.window.set_window_icon(app_icon(px));
+            }
             self.window.request_redraw();
         }
         if let Some(ui) = &self.ui {
@@ -1367,16 +1454,85 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
-                if let Some(native) = &mut b.native {
+                let (act, changed_text) = if let Some(native) = &mut b.native {
+                    let before = if native.state.omnibox.focused {
+                        Some(native.state.omnibox.text.clone())
+                    } else {
+                        None
+                    };
                     let act = native.state.on_winit_key(
                         &event.logical_key,
                         event.physical_key,
                         event.text.as_deref(),
                         native.modifiers,
                     );
-                    if b.handle_native_action(act) {
-                        b.clear_before_exit();
-                        event_loop.exit();
+                    let changed = if native.state.omnibox.focused && before.as_deref() != Some(native.state.omnibox.text.as_str()) {
+                        Some(native.state.omnibox.text.clone())
+                    } else {
+                        None
+                    };
+                    if act == native_ui::NativeAction::Redraw {
+                        if native.state.omnibox.focused {
+                            native.invalidate_omnibox();
+                        } else {
+                            native.invalidate_full();
+                        }
+                    }
+                    (act, changed)
+                } else {
+                    (native_ui::NativeAction::None, None)
+                };
+                if let Some(text) = changed_text {
+                    let trimmed_empty = text.trim().is_empty();
+                    let seq = if let Some(native) = &mut b.native {
+                        native.state.suggest_seq = native.state.suggest_seq.wrapping_add(1);
+                        if trimmed_empty {
+                            if !native.state.suggestions.is_empty() {
+                                native.invalidate_suggestions();
+                                native.state.suggestions.clear();
+                                b.window.request_redraw();
+                            }
+                        }
+                        native.state.suggest_seq
+                    } else {
+                        0
+                    };
+                    if !trimmed_empty {
+                        b.model.suggest(&text, seq);
+                    }
+                }
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                let act = if let Some(native) = &mut b.native {
+                    let act = match ime {
+                        winit::event::Ime::Commit(text) => native.state.on_ime_commit(&text),
+                        winit::event::Ime::Preedit(text, _) => native.state.on_ime_preedit(&text),
+                        _ => native_ui::NativeAction::None,
+                    };
+                    if act == native_ui::NativeAction::Redraw {
+                        native.invalidate_omnibox();
+                    }
+                    act
+                } else {
+                    native_ui::NativeAction::None
+                };
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (lines, pixels) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => (y as f64, 0.0),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => (0.0, pos.y),
+                };
+                if let Some(native) = &mut b.native {
+                    if native.on_wheel(lines, pixels) {
+                        b.window.request_redraw();
                     }
                 }
             }

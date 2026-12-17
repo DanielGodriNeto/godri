@@ -478,8 +478,8 @@
       const active = get("appIcon") || "koi-day";
       const custom = customSrc();
       const opts = [
-        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.png" },
-        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.png" },
+        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.svg" },
+        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.svg" },
       ];
       if (custom) opts.push({ id: "custom", label: "Personalizado", src: custom });
 
@@ -508,7 +508,7 @@
   }
 
   function aboutCtl() {
-    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.svg";
     return h("div", { style: { display: "grid", gap: ".875rem", width: "100%" } },
       h("div", { style: { display: "flex", gap: ".875rem", alignItems: "center" } },
         h("div", { class: "about-mark" }, h("img", { class: "app-icon-img about-icon-img", src, alt: "Godri" })),

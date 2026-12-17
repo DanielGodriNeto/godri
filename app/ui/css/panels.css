@@ -1,7 +1,7 @@
 #rail{width:var(--rail-w);flex:none;background:var(--bg0);display:flex;flex-direction:column;align-items:center;padding:.1875rem 0;border-right:1px solid var(--line)}
 #app[data-panelside=right] #rail{border-right:0;border-left:1px solid var(--line)}
 .rail-btn{position:relative;flex:none;width:2.125rem;height:2.125rem;margin:0 0 .1875rem;border-radius:.5rem;display:grid;place-items:center;color:var(--text-3)}
-.rail-btn .ico svg{stroke-width:1.2}
+.rail-btn .ico svg{stroke-width:1.6}
 .rail-btn:hover{background:var(--bg3);color:var(--text)}
 .rail-btn.on{background:var(--bg3);color:var(--accent-fg)}
 .rail-sep{width:1.25rem;height:1px;background:var(--sep);margin:.25rem 0}

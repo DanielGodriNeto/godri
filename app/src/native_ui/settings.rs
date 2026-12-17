@@ -133,9 +133,13 @@ struct SectionLayout {
 }
 
 fn layout(rect: Rect, sections: &[SettingsSection]) -> Vec<SectionLayout> {
+    layout_scrolled(rect, sections, 0.0)
+}
+
+fn layout_scrolled(rect: Rect, sections: &[SettingsSection], scroll: f64) -> Vec<SectionLayout> {
     let x = rect.x + PAD;
     let w = (rect.w - PAD * 2.0).max(0.0);
-    let mut y = rect.y + TOP;
+    let mut y = rect.y + TOP - scroll;
     let mut idx = 0;
     let mut out = Vec::with_capacity(sections.len());
     for sec in sections {
@@ -158,9 +162,19 @@ fn layout(rect: Rect, sections: &[SettingsSection]) -> Vec<SectionLayout> {
     out
 }
 
-pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+pub fn content_height(state: &ChromeState, theme: &Theme, rect: Rect) -> f64 {
     let secs = sections(state, theme);
     let lay = layout(rect, &secs);
+    let bottom = lay
+        .last()
+        .map(|sl| sl.rows.last().map(|(_, r)| r.bottom()).unwrap_or(sl.card.bottom()))
+        .unwrap_or(rect.y + TOP);
+    (bottom + GAP - rect.y).max(0.0)
+}
+
+pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let secs = sections(state, theme);
+    let lay = layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0));
     for (sec, sl) in secs.iter().zip(lay.iter()) {
         c.text(
             c.fonts.small,
@@ -245,9 +259,12 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
         return HitTarget::None;
     }
     let secs = sections(state, theme);
-    for sl in layout(rect, &secs) {
+    if rect.h <= 0.0 {
+        return HitTarget::None;
+    }
+    for sl in layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0)) {
         for (idx, row) in sl.rows {
-            if row.contains(x, y) {
+            if row.y < rect.bottom() && row.bottom() > rect.y && row.contains(x, y) {
                 return HitTarget::PanelItem(idx);
             }
         }

@@ -67,11 +67,11 @@
 
   function iconSrc(s) {
     const pick = s && s.appIcon;
-    if (pick === "koi-night") return "assets/icon-koi-night.png";
+    if (pick === "koi-night") return "assets/icon-koi-night.svg";
     if (pick === "custom" && s && typeof s.customAppIcon === "string" && s.customAppIcon.startsWith("data:image/")) {
       return s.customAppIcon;
     }
-    return "assets/icon-koi-day.png";
+    return "assets/icon-koi-day.svg";
   }
 
   function applyIcon(s) {

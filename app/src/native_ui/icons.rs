@@ -1,18 +1,22 @@
-//! Resolution-independent vector icons defined in a normalized 24x24 viewBox
-//! and drawn via geometric GDI paths scaled to any display DPI/size.
+//! Resolution-independent vector icons defined in the canonical 24x24 grid
+//! (`icons/icons.txt`, 2-unit padding, 1.6-unit round strokes) and rasterized
+//! into anti-aliased alpha masks at the exact physical pixel size.
 
 use windows::Win32::Foundation::COLORREF;
 
 use super::canvas::{Canvas, Rect};
 use super::PanelKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+include!(concat!(env!("OUT_DIR"), "/icon_paths.rs"));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Back,
     Forward,
     Reload,
     Close,
     Plus,
+    Minus,
     Shield,
     Settings,
     Bookmark,
@@ -26,14 +30,49 @@ pub enum Icon {
     Search,
     Cloud,
     Layers,
+    Sound,
+    Muted,
+    GroupNote,
     Minimize,
     Maximize,
     Restore,
     ChevronDown,
     ChevronRight,
+    Globe,
 }
 
 impl Icon {
+    pub const ALL: &'static [Icon] = &[
+        Icon::Back,
+        Icon::Forward,
+        Icon::Reload,
+        Icon::Close,
+        Icon::Plus,
+        Icon::Minus,
+        Icon::Shield,
+        Icon::Settings,
+        Icon::Bookmark,
+        Icon::History,
+        Icon::Download,
+        Icon::Note,
+        Icon::Reading,
+        Icon::Feed,
+        Icon::Ai,
+        Icon::Tile,
+        Icon::Search,
+        Icon::Cloud,
+        Icon::Layers,
+        Icon::Sound,
+        Icon::Muted,
+        Icon::GroupNote,
+        Icon::Minimize,
+        Icon::Maximize,
+        Icon::Restore,
+        Icon::ChevronDown,
+        Icon::ChevronRight,
+        Icon::Globe,
+    ];
+
     pub fn from_panel(kind: PanelKind) -> Self {
         match kind {
             PanelKind::Bookmarks => Icon::Bookmark,
@@ -46,176 +85,253 @@ impl Icon {
             PanelKind::Settings => Icon::Settings,
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Icon::Back => "back",
+            Icon::Forward => "forward",
+            Icon::Reload => "reload",
+            Icon::Close => "close",
+            Icon::Plus => "plus",
+            Icon::Minus => "minus",
+            Icon::Shield => "shield",
+            Icon::Settings => "settings",
+            Icon::Bookmark => "bookmark",
+            Icon::History => "history",
+            Icon::Download => "download",
+            Icon::Note => "note",
+            Icon::Reading => "reading",
+            Icon::Feed => "rss",
+            Icon::Ai => "sparkle",
+            Icon::Tile => "grid",
+            Icon::Search => "search",
+            Icon::Cloud => "cloud",
+            Icon::Layers => "layers",
+            Icon::Sound => "sound",
+            Icon::Muted => "muted",
+            Icon::GroupNote => "groupNote",
+            Icon::Minimize => "winMin",
+            Icon::Maximize => "winMax",
+            Icon::Restore => "winRestore",
+            Icon::ChevronDown => "chevD",
+            Icon::ChevronRight => "chevR",
+            Icon::Globe => "globe",
+        }
+    }
+
+    pub fn path(self) -> &'static str {
+        let name = self.name();
+        ICON_PATHS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, p)| *p)
+            .unwrap_or("M12 4L12 20M4 12L20 12")
+    }
 }
 
-#[derive(Clone, Copy)]
-struct BoxMap {
-    ox: f64,
-    oy: f64,
-    s: f64,
-}
-
-impl BoxMap {
-    fn fit(bounds: Rect, pad: f64) -> Self {
-        let side = (bounds.w.min(bounds.h) - pad * 2.0).max(8.0);
-        let ox = bounds.x + (bounds.w - side) * 0.5;
-        let oy = bounds.y + (bounds.h - side) * 0.5;
-        Self { ox, oy, s: side / 24.0 }
-    }
-
-    fn pt(self, x: f64, y: f64) -> (f64, f64) {
-        (self.ox + x * self.s, self.oy + y * self.s)
-    }
-
-    fn pts(self, raw: &[(f64, f64)]) -> Vec<(f64, f64)> {
-        raw.iter().map(|&(x, y)| self.pt(x, y)).collect()
-    }
-
-    fn rect(self, x: f64, y: f64, w: f64, h: f64) -> Rect {
-        Rect::new(self.ox + x * self.s, self.oy + y * self.s, w * self.s, h * self.s)
-    }
-}
-
-/// Draws a resolution-independent vector icon centered inside `bounds`.
+/// Draws a vector icon centered in `bounds`, anti-aliased at the physical pixel grid.
 pub fn draw(c: &Canvas<'_>, icon: Icon, bounds: Rect, color: COLORREF) {
-    let m = BoxMap::fit(bounds, 4.0);
-    let sw = (1.35 * m.s / 0.75).clamp(1.05, 1.85);
+    c.draw_icon(icon, bounds, color);
+}
 
-    match icon {
-        Icon::Back => {
-            let (x0, y0) = m.pt(19.0, 12.0);
-            let (x1, y1) = m.pt(5.5, 12.0);
-            c.line(x0, y0, x1, y1, color, sw);
-            c.polyline(&m.pts(&[(11.5, 6.0), (5.5, 12.0), (11.5, 18.0)]), color, sw);
-        }
-        Icon::Forward => {
-            let (x0, y0) = m.pt(5.0, 12.0);
-            let (x1, y1) = m.pt(18.5, 12.0);
-            c.line(x0, y0, x1, y1, color, sw);
-            c.polyline(&m.pts(&[(12.5, 6.0), (18.5, 12.0), (12.5, 18.0)]), color, sw);
-        }
-        Icon::Reload => {
-            let r = m.rect(5.0, 5.0, 14.0, 14.0);
-            let (sx, sy) = m.pt(17.5, 7.5);
-            let (ex, ey) = m.pt(18.5, 14.0);
-            c.arc(r, sx, sy, ex, ey, color, sw);
-            c.polyline(&m.pts(&[(15.0, 4.5), (18.5, 8.0), (14.5, 9.5)]), color, sw);
-        }
-        Icon::Close => {
-            let (a0, a1) = (m.pt(6.5, 6.5), m.pt(17.5, 17.5));
-            let (b0, b1) = (m.pt(17.5, 6.5), m.pt(6.5, 17.5));
-            c.line(a0.0, a0.1, a1.0, a1.1, color, sw);
-            c.line(b0.0, b0.1, b1.0, b1.1, color, sw);
-        }
-        Icon::Plus => {
-            let (h0, h1) = (m.pt(5.0, 12.0), m.pt(19.0, 12.0));
-            let (v0, v1) = (m.pt(12.0, 5.0), m.pt(12.0, 19.0));
-            c.line(h0.0, h0.1, h1.0, h1.1, color, sw);
-            c.line(v0.0, v0.1, v1.0, v1.1, color, sw);
-        }
-        Icon::Shield => {
-            let pts = m.pts(&[(12.0, 3.0), (19.5, 6.0), (19.5, 12.0), (12.0, 21.0), (4.5, 12.0), (4.5, 6.0), (12.0, 3.0)]);
-            c.polyline(&pts, color, sw);
-            c.polyline(&m.pts(&[(8.8, 12.2), (11.2, 14.6), (15.6, 9.6)]), color, sw);
-        }
-        Icon::Settings => {
-            let (cx, cy) = m.pt(12.0, 12.0);
-            c.circle(cx, cy, 3.2 * m.s, None, Some((color, sw)));
-            c.circle(cx, cy, 7.6 * m.s, None, Some((color, sw)));
-            for &(a, b) in &[(12.0, 2.2), (12.0, 21.8), (2.2, 12.0), (21.8, 12.0)] {
-                let (px, py) = m.pt(a, b);
-                let (ix, iy) = m.pt(if a == 12.0 { 12.0 } else if a < 12.0 { 4.8 } else { 19.2 }, if b == 12.0 { 12.0 } else if b < 12.0 { 4.8 } else { 19.2 });
-                c.line(px, py, ix, iy, color, sw);
+struct PathReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> PathReader<'a> {
+    fn skip(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b',' | b'\n' | b'\r' | b'\t' => self.pos += 1,
+                _ => break,
             }
         }
-        Icon::Bookmark => {
-            let pts = m.pts(&[(6.5, 4.0), (17.5, 4.0), (17.5, 20.5), (12.0, 16.0), (6.5, 20.5), (6.5, 4.0)]);
-            c.polyline(&pts, color, sw);
-        }
-        Icon::History => {
-            let (cx, cy) = m.pt(12.0, 12.0);
-            c.circle(cx, cy, 8.5 * m.s, None, Some((color, sw)));
-            c.polyline(&m.pts(&[(12.0, 7.0), (12.0, 12.4), (16.0, 14.5)]), color, sw);
-        }
-        Icon::Download => {
-            let (t, b) = (m.pt(12.0, 4.0), m.pt(12.0, 15.5));
-            c.line(t.0, t.1, b.0, b.1, color, sw);
-            c.polyline(&m.pts(&[(7.5, 11.2), (12.0, 15.8), (16.5, 11.2)]), color, sw);
-            c.polyline(&m.pts(&[(5.0, 17.0), (5.0, 20.0), (19.0, 20.0), (19.0, 17.0)]), color, sw);
-        }
-        Icon::Note => {
-            c.polyline(&m.pts(&[(5.0, 19.0), (6.0, 14.2), (16.0, 4.2), (19.8, 8.0), (9.8, 18.0), (5.0, 19.0)]), color, sw);
-        }
-        Icon::Reading => {
-            c.polyline(&m.pts(&[(4.0, 6.0), (12.0, 8.0), (20.0, 6.0), (20.0, 18.5), (12.0, 20.0), (4.0, 18.5), (4.0, 6.0)]), color, sw);
-            let (t, b) = (m.pt(12.0, 8.0), m.pt(12.0, 20.0));
-            c.line(t.0, t.1, b.0, b.1, color, sw);
-        }
-        Icon::Feed => {
-            let (cx, cy) = m.pt(6.5, 17.5);
-            c.circle(cx, cy, 1.8 * m.s, Some(color), None);
-            c.arc(m.rect(-2.0, 9.0, 17.0, 17.0), cx + 7.5 * m.s, cy, cx, cy - 7.5 * m.s, color, sw);
-            c.arc(m.rect(-7.0, 4.0, 27.0, 27.0), cx + 12.5 * m.s, cy, cx, cy - 12.5 * m.s, color, sw);
-        }
-        Icon::Ai => {
-            let pts = m.pts(&[(12.0, 3.0), (14.4, 9.6), (21.0, 12.0), (14.4, 14.4), (12.0, 21.0), (9.6, 14.4), (3.0, 12.0), (9.6, 9.6), (12.0, 3.0)]);
-            c.polygon(&pts, None, Some((color, sw)));
-        }
-        Icon::Tile => {
-            c.polyline(&m.pts(&[(4.5, 4.5), (19.5, 4.5), (19.5, 19.5), (4.5, 19.5), (4.5, 4.5)]), color, sw);
-            let (h0, h1) = (m.pt(4.5, 12.0), m.pt(19.5, 12.0));
-            let (v0, v1) = (m.pt(12.0, 4.5), m.pt(12.0, 19.5));
-            c.line(h0.0, h0.1, h1.0, h1.1, color, sw);
-            c.line(v0.0, v0.1, v1.0, v1.1, color, sw);
-        }
-        Icon::Search => {
-            let (cx, cy) = m.pt(10.5, 10.5);
-            c.circle(cx, cy, 5.8 * m.s, None, Some((color, sw)));
-            let (a, b) = (m.pt(14.8, 14.8), m.pt(19.5, 19.5));
-            c.line(a.0, a.1, b.0, b.1, color, sw);
-        }
-        Icon::Cloud => {
-            c.polyline(
-                &m.pts(&[
-                    (6.5, 17.5),
-                    (17.5, 17.5),
-                    (20.0, 15.5),
-                    (19.8, 12.5),
-                    (17.2, 11.2),
-                    (15.2, 8.0),
-                    (11.0, 7.5),
-                    (8.5, 10.2),
-                    (5.5, 11.5),
-                    (4.5, 14.5),
-                    (6.5, 17.5),
-                ]),
-                color,
-                sw,
-            );
-        }
-        Icon::Layers => {
-            c.polyline(&m.pts(&[(12.0, 4.0), (20.0, 8.5), (12.0, 13.0), (4.0, 8.5), (12.0, 4.0)]), color, sw);
-            c.polyline(&m.pts(&[(4.5, 12.5), (12.0, 16.8), (19.5, 12.5)]), color, sw);
-            c.polyline(&m.pts(&[(4.5, 16.5), (12.0, 20.5), (19.5, 16.5)]), color, sw);
-        }
-        Icon::Minimize => {
-            let (a, b) = (m.pt(6.0, 12.0), m.pt(18.0, 12.0));
-            c.line(a.0, a.1, b.0, b.1, color, sw);
-        }
-        Icon::Maximize => {
-            c.polyline(&m.pts(&[(6.0, 6.0), (18.0, 6.0), (18.0, 18.0), (6.0, 18.0), (6.0, 6.0)]), color, sw);
-        }
-        Icon::Restore => {
-            c.polyline(&m.pts(&[(6.0, 9.0), (15.0, 9.0), (15.0, 18.0), (6.0, 18.0), (6.0, 9.0)]), color, sw);
-            c.polyline(&m.pts(&[(9.0, 9.0), (9.0, 6.0), (18.0, 6.0), (18.0, 15.0), (15.0, 15.0)]), color, sw);
-        }
-        Icon::ChevronDown => {
-            c.polyline(&m.pts(&[(7.0, 9.5), (12.0, 14.5), (17.0, 9.5)]), color, sw);
-        }
-        Icon::ChevronRight => {
-            c.polyline(&m.pts(&[(9.5, 7.0), (14.5, 12.0), (9.5, 17.0)]), color, sw);
+    }
+
+    fn command(&mut self) -> Option<u8> {
+        self.skip();
+        let b = *self.bytes.get(self.pos)?;
+        if b.is_ascii_alphabetic() {
+            self.pos += 1;
+            Some(b)
+        } else {
+            None
         }
     }
+
+    fn number(&mut self) -> Option<f64> {
+        self.skip();
+        let start = self.pos;
+        if matches!(self.bytes.get(self.pos), Some(b'+') | Some(b'-')) {
+            self.pos += 1;
+        }
+        let mut dot = false;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_digit() {
+                self.pos += 1;
+            } else if b == b'.' && !dot {
+                dot = true;
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos == start || (self.pos == start + 1 && !self.bytes[start].is_ascii_digit()) {
+            return None;
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos]).ok()?.parse().ok()
+    }
+}
+
+fn quad(points: &mut Vec<(f64, f64)>, p0: (f64, f64), p1: (f64, f64), p2: (f64, f64)) {
+    let steps = 10;
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        let u = 1.0 - t;
+        let x = u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0;
+        let y = u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1;
+        points.push((x, y));
+    }
+}
+
+fn cubic(points: &mut Vec<(f64, f64)>, p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)) {
+    let steps = 12;
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        let u = 1.0 - t;
+        let x = u * u * u * p0.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * p3.0;
+        let y = u * u * u * p0.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * p3.1;
+        points.push((x, y));
+    }
+}
+
+/// Flattens the canonical path grammar (M, L, C, Q, Z) into line segments in grid units.
+fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
+    let mut segments = Vec::new();
+    let mut reader = PathReader { bytes: path.as_bytes(), pos: 0 };
+    let mut cur = (0.0_f64, 0.0_f64);
+    let mut start = (0.0_f64, 0.0_f64);
+    let mut cmd: Option<u8> = None;
+    while reader.pos < reader.bytes.len() {
+        if let Some(c) = reader.command() {
+            cmd = Some(c);
+            if c == b'Z' || c == b'z' {
+                segments.push((cur.0, cur.1, start.0, start.1));
+                cur = start;
+                cmd = None;
+                continue;
+            }
+        }
+        let Some(c) = cmd else {
+            reader.pos += 1;
+            continue;
+        };
+        match c {
+            b'M' | b'm' => {
+                let (Some(x), Some(y)) = (reader.number(), reader.number()) else { break };
+                cur = (x, y);
+                start = cur;
+                cmd = Some(b'L');
+            }
+            b'L' | b'l' => {
+                let (Some(x), Some(y)) = (reader.number(), reader.number()) else { break };
+                segments.push((cur.0, cur.1, x, y));
+                cur = (x, y);
+            }
+            b'Q' | b'q' => {
+                let (Some(cx), Some(cy), Some(x), Some(y)) =
+                    (reader.number(), reader.number(), reader.number(), reader.number())
+                else {
+                    break;
+                };
+                let mut pts = vec![cur];
+                quad(&mut pts, cur, (cx, cy), (x, y));
+                for w in pts.windows(2) {
+                    segments.push((w[0].0, w[0].1, w[1].0, w[1].1));
+                }
+                cur = (x, y);
+            }
+            b'C' | b'c' => {
+                let (Some(c1x), Some(c1y), Some(c2x), Some(c2y), Some(x), Some(y)) = (
+                    reader.number(),
+                    reader.number(),
+                    reader.number(),
+                    reader.number(),
+                    reader.number(),
+                    reader.number(),
+                ) else {
+                    break;
+                };
+                let mut pts = vec![cur];
+                cubic(&mut pts, cur, (c1x, c1y), (c2x, c2y), (x, y));
+                for w in pts.windows(2) {
+                    segments.push((w[0].0, w[0].1, w[1].0, w[1].1));
+                }
+                cur = (x, y);
+            }
+            b'Z' | b'z' => {
+                segments.push((cur.0, cur.1, start.0, start.1));
+                cur = start;
+                cmd = None;
+            }
+            _ => {
+                reader.pos += 1;
+            }
+        }
+    }
+    segments
+}
+
+/// Per-pixel anti-aliased stroke coverage for `icon` at a `w x h` physical bitmap.
+pub fn coverage(icon: Icon, w: i32, h: i32, sw_px: f64) -> Vec<u8> {
+    let mut out = vec![0u8; (w.max(0) * h.max(0)) as usize];
+    if w <= 0 || h <= 0 {
+        return out;
+    }
+    let side = w.min(h) as f64;
+    let ox = (w as f64 - side) * 0.5;
+    let oy = (h as f64 - side) * 0.5;
+    let scale = side / 24.0;
+    let half = (sw_px * 0.5).max(0.5);
+    let segs: Vec<(f64, f64, f64, f64)> = flatten(icon.path())
+        .into_iter()
+        .map(|(x1, y1, x2, y2)| {
+            (ox + x1 * scale, oy + y1 * scale, ox + x2 * scale, oy + y2 * scale)
+        })
+        .collect();
+    if segs.is_empty() {
+        return out;
+    }
+    for y in 0..h {
+        let py = y as f64 + 0.5;
+        for x in 0..w {
+            let px = x as f64 + 0.5;
+            let mut best = f64::MAX;
+            for &(x1, y1, x2, y2) in &segs {
+                let dx = x2 - x1;
+                let dy = y2 - y1;
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 > 1e-9 {
+                    (((px - x1) * dx + (py - y1) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let cx = x1 + t * dx;
+                let cy = y1 + t * dy;
+                let d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+                if d2 < best {
+                    best = d2;
+                }
+            }
+            let d = best.sqrt();
+            let a = (half + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                out[(y * w + x) as usize] = (a * 255.0).round() as u8;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -223,13 +339,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn box_map_scales_cleanly_at_any_resolution() {
-        for side in [16.0, 24.0, 48.0, 96.0] {
-            let m = BoxMap::fit(Rect::new(10.0, 20.0, side, side), 4.0);
-            let (x0, y0) = m.pt(0.0, 0.0);
-            let (x1, y1) = m.pt(24.0, 24.0);
-            assert!(x0 >= 10.0 && y0 >= 20.0);
-            assert!(x1 <= 10.0 + side + 0.01 && y1 <= 20.0 + side + 0.01);
+    fn every_icon_has_a_canonical_path() {
+        for &icon in Icon::ALL {
+            assert!(!icon.path().is_empty(), "missing path for {}", icon.name());
+            assert!(ICON_PATHS.iter().any(|(name, _)| *name == icon.name()));
+        }
+    }
+
+    #[test]
+    fn icon_names_exist_in_canonical_table() {
+        for &icon in Icon::ALL {
+            assert!(ICON_PATHS.iter().any(|(name, _)| *name == icon.name()), "{}", icon.name());
         }
     }
 
@@ -238,5 +358,12 @@ mod tests {
         for &kind in PanelKind::ALL {
             let _ = Icon::from_panel(kind);
         }
+    }
+
+    #[test]
+    fn coverage_is_non_empty_and_bounded() {
+        let mask = coverage(Icon::Close, 24, 24, 1.6);
+        assert_eq!(mask.len(), 24 * 24);
+        assert!(mask.iter().any(|&a| a > 0));
     }
 }
