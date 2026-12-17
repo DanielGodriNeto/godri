@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["spike", "app"]
+members = ["spike", "app", "chrome"]
 
 [profile.release]
 debug = false

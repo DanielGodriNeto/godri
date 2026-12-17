@@ -2349,6 +2349,7 @@ dependencies = [
  "adblock",
  "cookie 0.18.3",
  "euclid",
+ "godri-chrome",
  "image",
  "keyboard-types",
  "psl",
@@ -2362,6 +2363,10 @@ dependencies = [
  "winit",
  "wry",
 ]
+
+[[package]]
+name = "godri-chrome"
+version = "0.1.0"
 
 [[package]]
 name = "godri-spike"

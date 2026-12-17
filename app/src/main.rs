@@ -655,7 +655,7 @@ impl Browser {
         }
         let _ = self.model.dispatch(UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) }, unix_now());
         if let Some(native) = &mut self.native {
-            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+            native.theme = native_ui::theme::from_settings(&self.model.settings);
             native.state.blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
                 crate::blocker::Mode::Trackers => "trackers",

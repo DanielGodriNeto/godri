@@ -1,10 +1,7 @@
-//! Resolution-independent vector icons defined in a normalized 24x24 viewBox
-//! and drawn via geometric GDI paths scaled to any display DPI/size.
+//! Resolution-independent vector icons defined in a normalized 24x24 viewBox.
 
-use windows::Win32::Foundation::COLORREF;
-
-use super::canvas::{Canvas, Rect};
-use super::PanelKind;
+use crate::state::PanelKind;
+use crate::surface::{Color, Rect, Surface};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -77,7 +74,7 @@ impl BoxMap {
 }
 
 /// Draws a resolution-independent vector icon centered inside `bounds`.
-pub fn draw(c: &Canvas<'_>, icon: Icon, bounds: Rect, color: COLORREF) {
+pub fn draw<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) {
     let m = BoxMap::fit(bounds, 4.0);
     let sw = (1.35 * m.s / 0.75).clamp(1.05, 1.85);
 

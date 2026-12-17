@@ -1,9 +1,10 @@
 //! Native tab strip: logo/workspace buttons, pinned tabs, grouped tab stacks,
 //! normal tabs, group-suggestion dot, new-tab button, drag strip and window controls.
 
-use super::canvas::{Align, Canvas, Rect};
-use super::theme::{self, Theme};
-use super::{ChromeState, ChromeTab, HitTarget};
+use crate::icons::{self, Icon};
+use crate::state::{ChromeState, ChromeTab, HitTarget};
+use crate::surface::{Align, Color, Font, Rect, Surface};
+use crate::theme::{self, Theme};
 
 const PAD_L: f64 = 6.0;
 const LOGO_W: f64 = 34.0;
@@ -25,32 +26,32 @@ const CLOSE_W: f64 = 18.0;
 const WIN_TOTAL: f64 = WIN_W * 3.0;
 
 #[derive(Clone, Debug)]
-struct Slot {
-    idx: usize,
-    rect: Rect,
-    compact: bool,
+pub struct Slot {
+    pub idx: usize,
+    pub rect: Rect,
+    pub compact: bool,
 }
 
 #[derive(Clone, Debug)]
-struct StackLine {
-    rect: Rect,
-    group: String,
+pub struct StackLine {
+    pub rect: Rect,
+    pub color: Color,
 }
 
 #[derive(Clone, Debug)]
-struct Layout {
-    logo: Rect,
-    workspace: Rect,
-    pinned: Vec<Slot>,
-    normal: Vec<Slot>,
-    stack_lines: Vec<StackLine>,
-    group_note: Option<(Rect, String)>,
-    new_tab: Rect,
-    tab_list: Rect,
-    drag: Rect,
-    win_min: Rect,
-    win_max: Rect,
-    win_close: Rect,
+pub struct Layout {
+    pub logo: Rect,
+    pub workspace: Rect,
+    pub pinned: Vec<Slot>,
+    pub normal: Vec<Slot>,
+    pub stack_lines: Vec<StackLine>,
+    pub group_note: Option<(Rect, String)>,
+    pub new_tab: Rect,
+    pub tab_list: Rect,
+    pub drag: Rect,
+    pub win_min: Rect,
+    pub win_max: Rect,
+    pub win_close: Rect,
 }
 
 fn close_rect(r: Rect) -> Rect {
@@ -68,7 +69,7 @@ fn close_visible(state: &ChromeState, tab: &ChromeTab, slot: &Slot) -> bool {
         )
 }
 
-fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
+pub fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     let _ = theme;
     let h = TAB_H;
     let cy = rect.y + (rect.h - h) / 2.0;
@@ -91,15 +92,13 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     x = workspace.right() + GAP;
 
     let tabs = &state.snap.tabs;
-    let pinned_indices: Vec<usize> =
-        tabs.iter().enumerate().filter(|(_, t)| t.pinned).map(|(i, _)| i).collect();
-    let normal_indices: Vec<usize> =
-        tabs.iter().enumerate().filter(|(_, t)| !t.pinned).map(|(i, _)| i).collect();
-
     let pin_y = rect.y + (rect.h - PIN_SIZE) / 2.0;
     let pin_limit = tab_list.x - GAP;
     let mut pinned = Vec::new();
-    for &idx in &pinned_indices {
+    for (idx, tab) in tabs.iter().enumerate() {
+        if !tab.pinned {
+            continue;
+        }
         if x + PIN_SIZE > pin_limit {
             break;
         }
@@ -114,27 +113,34 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
         x += 2.0;
     }
     let normal_start_x = x;
+    let n = tabs.iter().filter(|t| !t.pinned).count();
 
-    // Find adjacent same-group runs of length >= 2 (multi-tab stacks).
-    let n = normal_indices.len();
+    // Find adjacent same-group runs of length >= 2 (multi-tab stacks) in one
+    // pass over the non-pinned tabs, without materialising an index vector.
     let mut in_multi = vec![false; n];
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut p = 0;
-    while p < n {
-        if let Some(g) = tabs[normal_indices[p]].group.as_deref() {
-            let mut e = p + 1;
-            while e < n && tabs[normal_indices[e]].group.as_deref() == Some(g) {
-                e += 1;
-            }
-            if e - p >= 2 {
-                for q in p..e {
-                    in_multi[q] = true;
+    let mut pos = 0usize;
+    let mut normal_iter = tabs.iter().filter(|t| !t.pinned).peekable();
+    while let Some(tab) = normal_iter.next() {
+        if let Some(g) = tab.group.as_deref() {
+            let start = pos;
+            pos += 1;
+            while let Some(next) = normal_iter.peek() {
+                if next.group.as_deref() == Some(g) {
+                    pos += 1;
+                    normal_iter.next();
+                } else {
+                    break;
                 }
-                runs.push((p, e));
             }
-            p = e;
+            if pos - start >= 2 {
+                for flag in &mut in_multi[start..pos] {
+                    *flag = true;
+                }
+                runs.push((start, pos));
+            }
         } else {
-            p += 1;
+            pos += 1;
         }
     }
 
@@ -147,35 +153,32 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
 
     // Measure normal tabs: compact fixed width inside multi-tab stacks for inactive tabs,
     // flexible 72..180 for active stack tabs and single tabs.
-    let mut widths = vec![0.0; n];
     let total_gap = TAB_GAP * (n.saturating_sub(1) as f64);
     let mut fixed_total = 0.0;
     let mut flex_count = 0usize;
-    for (pos, &idx) in normal_indices.iter().enumerate() {
-        let tab = &tabs[idx];
+    for (pos, tab) in tabs.iter().filter(|t| !t.pinned).enumerate() {
         if in_multi[pos] && !tab.active {
-            widths[pos] = STACK_COMPACT;
             fixed_total += STACK_COMPACT;
         } else {
             flex_count += 1;
         }
     }
-    if flex_count > 0 {
-        let avail = tabs_end_x - normal_start_x - total_gap - fixed_total;
-        let share = (avail / flex_count as f64).clamp(TAB_MIN, TAB_MAX);
-        for (pos, &idx) in normal_indices.iter().enumerate() {
-            if !(in_multi[pos] && !tabs[idx].active) {
-                widths[pos] = share;
-            }
-        }
-    }
+    let share = if flex_count > 0 {
+        ((tabs_end_x - normal_start_x - total_gap - fixed_total) / flex_count as f64)
+            .clamp(TAB_MIN, TAB_MAX)
+    } else {
+        0.0
+    };
 
     let mut normal = Vec::new();
-    let mut placed: Vec<Option<Rect>> = vec![None; n];
     let mut nx = normal_start_x;
-    for pos in 0..n {
-        let idx = normal_indices[pos];
-        let w = widths[pos];
+    let mut normal_pos = 0usize;
+    for (idx, tab) in tabs.iter().enumerate() {
+        if tab.pinned {
+            continue;
+        }
+        let compact = in_multi[normal_pos] && !tab.active;
+        let w = if compact { STACK_COMPACT } else { share };
         if w <= 0.0 || nx >= tabs_end_x {
             break;
         }
@@ -183,13 +186,12 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
         if clipped < 1.0 {
             break;
         }
-        let r = Rect::new(nx, cy, clipped, h);
-        placed[pos] = Some(r);
         normal.push(Slot {
             idx,
-            rect: r,
-            compact: in_multi[pos] && !tabs[idx].active,
+            rect: Rect::new(nx, cy, clipped, h),
+            compact,
         });
+        normal_pos += 1;
         if clipped < w {
             break;
         }
@@ -198,25 +200,22 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
 
     let mut stack_lines = Vec::new();
     for &(s, e) in &runs {
-        let mut first: Option<Rect> = None;
-        let mut last: Option<Rect> = None;
-        for pos in s..e {
-            if let Some(r) = placed[pos] {
-                if first.is_none() {
-                    first = Some(r);
-                }
-                last = Some(r);
-            }
-        }
-        if let (Some(f), Some(l)) = (first, last) {
-            if f != l || e - s >= 2 {
-                if l.right() - f.x >= 1.0 {
-                    let ly = (f.y - 4.0).max(rect.y + 1.0);
-                    stack_lines.push(StackLine {
-                        rect: Rect::new(f.x, ly, l.right() - f.x, 2.0),
-                        group: tabs[normal_indices[s]].group.clone().unwrap_or_default(),
-                    });
-                }
+        let Some(first) = normal.get(s) else { continue };
+        let last = if e <= normal.len() {
+            &normal[e - 1]
+        } else {
+            normal.last().unwrap_or(first)
+        };
+        let f = first.rect;
+        let l = last.rect;
+        if f != l || e - s >= 2 {
+            if l.right() - f.x >= 1.0 {
+                let ly = (f.y - 4.0).max(rect.y + 1.0);
+                let group = tabs[first.idx].group.as_deref().unwrap_or("");
+                stack_lines.push(StackLine {
+                    rect: Rect::new(f.x, ly, l.right() - f.x, 2.0),
+                    color: theme::group_color(group),
+                });
             }
         }
     }
@@ -252,7 +251,7 @@ fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     }
 }
 
-fn draw_godri_emblem(c: &Canvas<'_>, box_rect: Rect, side: f64, theme: &Theme) {
+fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, theme: &Theme) {
     let x = box_rect.x + (box_rect.w - side) * 0.5;
     let y = box_rect.y + (box_rect.h - side) * 0.5;
     let outer = Rect::new(x, y, side, side);
@@ -284,7 +283,7 @@ fn tab_glyph(tab: &ChromeTab) -> String {
         .unwrap_or_else(|| "•".into())
 }
 
-fn fill_rounded_top(c: &Canvas<'_>, r: Rect, color: windows::Win32::Foundation::COLORREF) {
+fn fill_rounded_top<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
     let radius = 6.0;
     c.round_rect(r, radius, color, None);
     if r.h > radius {
@@ -292,7 +291,7 @@ fn fill_rounded_top(c: &Canvas<'_>, r: Rect, color: windows::Win32::Foundation::
     }
 }
 
-pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.fill_rect(rect, theme.bg0);
     let l = layout(rect, state, theme);
     let tabs = &state.snap.tabs;
@@ -309,16 +308,15 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     }
     let ws = if state.snap.workspace.is_empty() { "Geral" } else { state.snap.workspace.as_str() };
     let ws_icon = Rect::new(l.workspace.x + 6.0, l.workspace.y + (l.workspace.h - 14.0) * 0.5, 14.0, 14.0);
-    super::icons::draw(c, super::icons::Icon::Layers, ws_icon, theme.text2);
+    icons::draw(c, Icon::Layers, ws_icon, theme.text2);
     let ws_text = Rect::new(l.workspace.x + 22.0, l.workspace.y, (l.workspace.w - 38.0).max(0.0), l.workspace.h);
-    c.text(c.fonts.small, ws, ws_text, theme.text2, Align::Left);
+    c.text(Font::Small, ws, ws_text, theme.text2, Align::Left);
     let ws_arrow = Rect::new(l.workspace.right() - 16.0, l.workspace.y + (l.workspace.h - 14.0) * 0.5, 14.0, 14.0);
-    super::icons::draw(c, super::icons::Icon::ChevronDown, ws_arrow, theme.text3);
+    icons::draw(c, Icon::ChevronDown, ws_arrow, theme.text3);
 
     // Stack color lines.
     for line in &l.stack_lines {
-        let color = theme::group_color(&line.group);
-        c.fill_rect(line.rect, color);
+        c.fill_rect(line.rect, line.color);
     }
 
     // Pinned tabs.
@@ -328,7 +326,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         let bg = if tab.active { theme.bg3 } else if hovered { theme.bg4 } else { theme.bg1 };
         c.round_rect(slot.rect, 6.0, bg, None);
         let color = if tab.active { theme.text } else { theme.text2 };
-        c.text(c.fonts.bold, &tab_glyph(tab), slot.rect, color, Align::Center);
+        c.text(Font::Bold, &tab_glyph(tab), slot.rect, color, Align::Center);
         if tab.loading || tab.audible {
             let dot_color = if tab.loading {
                 theme.accent
@@ -351,7 +349,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         let fg = if tab.active { theme.text } else { theme.text2 };
 
         if slot.compact {
-            c.text(c.fonts.bold, &tab_glyph(tab), slot.rect, fg, Align::Center);
+            c.text(Font::Bold, &tab_glyph(tab), slot.rect, fg, Align::Center);
             if tab.loading || tab.audible {
                 let dot_color = if tab.loading {
                     theme.accent
@@ -374,7 +372,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         } else if tab.audible {
             let snd = Rect::new(left, slot.rect.y, 12.0, slot.rect.h);
             let color = if tab.muted { theme.text3 } else { theme.accent };
-            c.text(c.fonts.small, "♪", snd, color, Align::Left);
+            c.text(Font::Small, "♪", snd, color, Align::Left);
             left += 14.0;
         } else if tab.url.starts_with("godri://start") {
             let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
@@ -386,7 +384,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         let right = if show_close { slot.rect.right() - 24.0 } else { slot.rect.right() - 6.0 };
         let title_rect = Rect::new(left, slot.rect.y, (right - left).max(0.0), slot.rect.h);
         let title = if tab.title.is_empty() { tab.url.as_str() } else { tab.title.as_str() };
-        c.text(c.fonts.ui, title, title_rect, fg, Align::Left);
+        c.text(Font::Ui, title, title_rect, fg, Align::Left);
 
         if show_close {
             let cr = close_rect(slot.rect);
@@ -394,7 +392,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
                 c.round_rect(cr, 4.0, theme.bg4, None);
             }
             let x_color = if state.hovered == HitTarget::TabClose(tab.id) { theme.text } else { theme.text3 };
-            super::icons::draw(c, super::icons::Icon::Close, cr, x_color);
+            icons::draw(c, Icon::Close, cr, x_color);
         }
     }
 
@@ -403,7 +401,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         if matches!(&state.hovered, HitTarget::GroupNote(_)) {
             c.round_rect(*r, 6.0, theme.bg3, None);
         }
-        c.text(c.fonts.small, "▤", *r, theme.text2, Align::Center);
+        c.text(Font::Small, "▤", *r, theme.text2, Align::Center);
         let dot = Rect::new(r.right() - 10.0, r.y + 4.0, 5.0, 5.0);
         c.round_rect(dot, 2.5, theme.accent, None);
     }
@@ -412,23 +410,23 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     if state.hovered == HitTarget::NewTab {
         c.round_rect(l.new_tab, 6.0, theme.bg3, None);
     }
-    super::icons::draw(c, super::icons::Icon::Plus, l.new_tab, theme.text2);
+    icons::draw(c, Icon::Plus, l.new_tab, theme.text2);
 
     // Subtle circular open-tabs dropdown ('v') before window controls.
     let tl_fill = if state.hovered == HitTarget::TabListBtn { theme.bg3 } else { theme.bg1 };
     c.round_rect(l.tab_list, l.tab_list.w * 0.5, tl_fill, Some(theme.line));
     let tl_icon = Rect::new(l.tab_list.x + 4.0, l.tab_list.y + 4.0, (l.tab_list.w - 8.0).max(8.0), (l.tab_list.h - 8.0).max(8.0));
-    super::icons::draw(c, super::icons::Icon::ChevronDown, tl_icon, theme.text2);
+    icons::draw(c, Icon::ChevronDown, tl_icon, theme.text2);
 
     // Window controls.
     let controls = [
-        (l.win_min, super::icons::Icon::Minimize, HitTarget::WinMin),
+        (l.win_min, Icon::Minimize, HitTarget::WinMin),
         (
             l.win_max,
-            if state.snap.maximized { super::icons::Icon::Restore } else { super::icons::Icon::Maximize },
+            if state.snap.maximized { Icon::Restore } else { Icon::Maximize },
             HitTarget::WinMax,
         ),
-        (l.win_close, super::icons::Icon::Close, HitTarget::WinClose),
+        (l.win_close, Icon::Close, HitTarget::WinClose),
     ];
     for (r, icon, target) in controls {
         let hovered = state.hovered == target;
@@ -438,7 +436,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         }
         let color = if hovered { theme.text } else { theme.text2 };
         let ir = Rect::new(r.x + (r.w - 18.0) * 0.5, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0);
-        super::icons::draw(c, icon, ir, color);
+        icons::draw(c, icon, ir, color);
     }
 }
 
@@ -495,7 +493,7 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_ui::{ChromeSnapshot, ChromeTab};
+    use crate::{ChromeSnapshot, ChromeTab};
 
     fn tab(id: u32, title: &str) -> ChromeTab {
         ChromeTab {
@@ -581,7 +579,7 @@ mod tests {
         assert_eq!(l.normal[2].rect.w, 44.0);
         assert_eq!(l.stack_lines.len(), 1);
         assert_eq!(l.stack_lines[0].rect.h, 2.0);
-        assert_eq!(l.stack_lines[0].group, "Work");
+        assert_eq!(l.stack_lines[0].color, theme::group_color("Work"));
         let p = hit_test(r, &state, &theme, l.normal[0].rect.x + 2.0, l.normal[0].rect.y + 2.0);
         assert_eq!(p, HitTarget::Tab(1));
     }
