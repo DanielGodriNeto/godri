@@ -55,6 +55,7 @@ mod jumplist;
 mod library;
 mod list_rules;
 mod memory;
+mod metrics;
 mod migrate;
 mod native_ui;
 mod omnibox;

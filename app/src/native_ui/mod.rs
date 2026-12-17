@@ -685,6 +685,7 @@ impl NativeChrome {
                 menus::draw(c, menu, state, theme);
             }
         });
+        crate::metrics::frame();
         if !self.painted_once {
             self.painted_once = true;
             crate::startup_trace::mark("first paint done");
