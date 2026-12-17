@@ -5,9 +5,18 @@ use crate::commands::UiCommand;
 use crate::{feeds, unix_now, Browser, UserEvent};
 
 impl Browser {
+    /// Reads the feed files on first use, off the startup path (the Hub starts empty).
+    pub(crate) fn ensure_feeds_loaded(&mut self) {
+        if !self.feeds_loaded {
+            self.feeds = feeds::Hub::load();
+            self.feeds_loaded = true;
+        }
+    }
+
     /// Handles the feed commands. True when the command was one of them and is done. "Limpar
     /// histórico" is not one, but it also wipes the feed cache, so it is noted here and goes on.
     pub(crate) fn feed_command(&mut self, cmd: &UiCommand) -> bool {
+        self.ensure_feeds_loaded();
         match cmd {
             UiCommand::HistoryClear => {
                 self.feeds.forget_reading();
@@ -80,6 +89,7 @@ impl Browser {
 
     /// The periodic check, on the hibernate tick: only feeds that are due are read.
     pub(crate) fn feeds_tick(&mut self) {
+        self.ensure_feeds_loaded();
         if !self.feeds.has_subs() {
             return;
         }
@@ -100,6 +110,7 @@ impl Browser {
     }
 
     pub(crate) fn feed_candidates(&mut self, _page: &str, json: &str) {
+        self.ensure_feeds_loaded();
         let found = feeds::candidates(json);
         let payload = self.feeds.candidates_json(&found);
         if let Some(ui) = &self.ui {

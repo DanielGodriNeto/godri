@@ -100,7 +100,9 @@ impl Model {
 
     pub fn new(parts: ModelParts) -> Self {
         let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
-        let ai_key_hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
+        // Key hints come from the Credential Manager on a worker thread after the first frame
+        // (`UserEvent::AiKeyHints`), never on the startup path.
+        let ai_key_hints = std::collections::BTreeMap::new();
         let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints };
         model.sync_blocker();
         model.sync_download_dir();

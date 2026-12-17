@@ -336,11 +336,27 @@ impl Tabs {
         self.open_as(text, settings, true);
     }
 
+    /// Like `open`, but the tab is created hibernated (no engine yet) and becomes the active
+    /// tab; the engine is built later by `load_active` (CLI URLs wait for the first frame).
+    pub fn open_lazy(&mut self, text: &str, settings: &Settings) {
+        self.open_with(text, settings, false, true);
+    }
+
+    /// Like `open_lazy`, for a private tab (never uses the warm pool; does not persist).
+    pub fn open_private_lazy(&mut self, text: &str, settings: &Settings) {
+        self.open_with(text, settings, true, true);
+    }
+
     fn open_as(&mut self, text: &str, settings: &Settings, private: bool) {
+        self.open_with(text, settings, private, false);
+    }
+
+    fn open_with(&mut self, text: &str, settings: &Settings, private: bool, lazy: bool) {
         let url = to_url(text, settings.search_engine());
         let workspace = self.active_workspace();
         let beside = self.tabs.get(self.active).map(|t| (self.active, t.pinned));
-        self.push_tab(url.clone(), initial_title(&url), workspace, false);
+        let hibernated = lazy && lazy_tab_flags(&url, private).0;
+        self.push_tab(url.clone(), initial_title(&url), workspace, hibernated);
         if let Some(tab) = self.tabs.last_mut() {
             tab.private = private;
         }
@@ -348,7 +364,27 @@ impl Tabs {
         if let Some(tab) = self.tabs.pop() {
             self.tabs.insert(at, tab);
         }
-        self.activate(at, settings);
+        if lazy {
+            let now = Instant::now();
+            self.touch_shown_at(now);
+            self.active = at;
+            if let Some(tab) = self.tabs.get_mut(at) {
+                tab.last_active = now;
+                tab.used_at = Some(now);
+            }
+        } else {
+            self.activate(at, settings);
+        }
+    }
+
+    /// Builds the engine of the active tab if it is a web tab still hibernated (lazy CLI open).
+    pub fn load_active(&mut self, settings: &Settings) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else { return false };
+        if !needs_engine(tab) {
+            return false;
+        }
+        self.activate(self.active, settings);
+        true
     }
 
     /// Opens a page from the page menu of the tab whose view has
@@ -577,7 +613,7 @@ impl Tabs {
     /// Gives a web tab without an engine one (new or hibernated tab).
     fn ensure_engine(&mut self, index: usize, settings: &Settings) {
         let Some(tab) = self.tabs.get(index) else { return };
-        if tab.engine.is_some() || is_internal(&tab.url) {
+        if !needs_engine(tab) {
             return;
         }
         // Agent tabs always run on Chromium: Servo views get no agent role, so no agent guards.
@@ -1598,6 +1634,17 @@ impl Tabs {
     }
 }
 
+/// True while a tab still waits for its first engine (web tab opened hibernated).
+fn needs_engine(tab: &Tab) -> bool {
+    tab.engine.is_none() && !is_internal(&tab.url)
+}
+
+/// Whether a lazily opened tab starts hibernated (web pages) or already live (internal pages).
+/// The second value is the requested privacy, kept here so the rule is testable on its own.
+fn lazy_tab_flags(url: &str, private: bool) -> (bool, bool) {
+    (!is_internal(url), private)
+}
+
 fn may_unload(tab: &Tab) -> bool {
     tab.engine.is_some() && tab.persists() && tab.agent.is_none()
 }
@@ -1986,6 +2033,30 @@ mod tests {
             candidate_of(&stale, false, false, crate::reuse::NEUTRAL),
         ];
         assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
+    }
+
+    #[test]
+    fn lazy_tabs_start_hibernated_without_engine_and_keep_privacy() {
+        let (hibernated, private) = lazy_tab_flags("https://example.com/", true);
+        assert!(hibernated && private);
+        assert_eq!(lazy_tab_flags(crate::tabs::START_PAGE, false), (false, false));
+        let mut tab = crate::tabs::private::tests::blank(1, "https://example.com/", true);
+        tab.hibernated = true;
+        assert!(tab.engine.is_none() && tab.hibernated);
+        assert!(needs_engine(&tab), "a lazy web tab needs its engine when shown");
+        assert!(!needs_engine(&crate::tabs::private::tests::blank(2, crate::tabs::START_PAGE, false)));
+    }
+
+    #[test]
+    fn a_tab_with_engine_or_internal_page_is_not_revived_again() {
+        let mut live = crate::tabs::private::tests::blank(1, "https://example.com/", false);
+        live.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://example.com/", title: "Example" }));
+        assert!(!needs_engine(&live));
+        let mut private = crate::tabs::private::tests::blank(2, "https://secret.example/", true);
+        private.hibernated = true;
+        assert!(needs_engine(&private), "a lazy private web tab still needs its Chromium engine on click");
+        private.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://secret.example/", title: "Secret" }));
+        assert!(!needs_engine(&private));
     }
 }
 
