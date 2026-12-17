@@ -13,6 +13,7 @@
 
 ## Build, testes e app (sempre com janela oculta)
 - Testes: `$c='car'+'go'; Start-Process $c -ArgumentList 'test','--release','-p','godri' -WindowStyle Hidden -Wait -RedirectStandardOutput out.log -RedirectStandardError err.log`.
+- Loop rapido: `cargo check -p godri` para erros de tipo; `cargo build --profile fast -p godri` para binario sem debuginfo; `--profile release-iter` para rodar sem esperar o release inteiro. Detalhes e tempos em `docs/BUILD-PERF.md`.
 - App: `scripts/capture.ps1 -Out x.png -Urls 'https://example.com'` (abre fora da tela e captura).
 - Só a UI: `python -m http.server 8765 -d app/ui` → `http://localhost:8765/` (modo simulado).
 
