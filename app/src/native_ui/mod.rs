@@ -273,6 +273,13 @@ pub struct ChromeState {
     pub suggestions: Vec<String>,
     pub blocker_mode: &'static str,
     pub last_click: Option<(std::time::Instant, HitTarget)>,
+    pub https_only: bool,
+    pub clear_on_close: bool,
+    pub proxy_mode: usize,
+    pub parallel_downloads: bool,
+    pub ai_provider: usize,
+    pub agent_mode: bool,
+    pub mods: Vec<bool>,
 }
 
 impl Default for ChromeState {
@@ -287,6 +294,13 @@ impl Default for ChromeState {
             suggestions: Vec::new(),
             blocker_mode: "ads",
             last_click: None,
+            https_only: false,
+            clear_on_close: false,
+            proxy_mode: 0,
+            parallel_downloads: true,
+            ai_provider: 0,
+            agent_mode: false,
+            mods: vec![false; settings::MOD_NAMES.len()],
         }
     }
 }

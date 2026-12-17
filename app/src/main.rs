@@ -624,43 +624,66 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
-            self.window.request_redraw();
-        }
-    }
-
-    fn apply_native_setting(&mut self, idx: usize) {
-        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
-        match idx {
-            0 => {
-                let next = if obj.get("style").and_then(|v| v.as_str()) == Some("warm") { "vivaldi" } else { "warm" };
-                obj.insert("style".into(), serde_json::json!(next));
-            }
-            1 => {
-                let next = if obj.get("density").and_then(|v| v.as_str()) == Some("compact") { "default" } else { "compact" };
-                obj.insert("density".into(), serde_json::json!(next));
-            }
-            3 => {
-                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("ads") {
-                    "ads" => "trackers",
-                    "trackers" => "off",
-                    _ => "ads",
-                };
-                obj.insert("adblock".into(), serde_json::json!(next));
-            }
-            5 => {
-                let cur = obj.get("httpsOnly").and_then(|v| v.as_bool()).unwrap_or(false);
-                obj.insert("httpsOnly".into(), serde_json::json!(!cur));
-            }
-            _ => return,
-        }
-        let _ = self.model.dispatch(UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) }, unix_now());
-        if let Some(native) = &mut self.native {
-            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+            let v = self.model.settings.value();
             native.state.blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
                 crate::blocker::Mode::Trackers => "trackers",
                 crate::blocker::Mode::Off => "off",
             };
+            native.state.https_only = self.model.settings.https_only();
+            native.state.clear_on_close = self.model.settings.clear_on_close().is_some();
+            native.state.proxy_mode = match v.get("proxyMode").and_then(|x| x.as_str()) {
+                Some("none") => 1,
+                _ => 0,
+            };
+            native.state.parallel_downloads = v
+                .get("parallelDownloads")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true);
+            native.state.ai_provider = match v
+                .get("aiProvider")
+                .and_then(|p| p.get("kind"))
+                .and_then(|k| k.as_str())
+            {
+                Some("openai") => 1,
+                Some("anthropic") => 2,
+                Some("ollama") => 3,
+                Some("lmstudio") => 4,
+                _ => 0,
+            };
+            native.state.agent_mode = self.model.settings.agent_mode();
+            native.state.mods = native_ui::settings::MOD_NAMES
+                .iter()
+                .map(|name| {
+                    v.get("visualMods")
+                        .and_then(|m| m.get(*name))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                })
+                .collect();
+            self.window.request_redraw();
+        }
+    }
+
+    fn apply_native_setting(&mut self, idx: usize) {
+        let Some(edit) = self
+            .native
+            .as_ref()
+            .and_then(|n| native_ui::settings::edit_at(&n.state, &n.theme, idx))
+        else {
+            return;
+        };
+        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+        obj.insert(edit.key.to_string(), edit.value);
+        let toast = self.model.dispatch(
+            UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+            unix_now(),
+        );
+        if let Some(native) = &mut self.native {
+            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+        }
+        if let Some(message) = toast {
+            self.native_toast = Some(message);
         }
         self.push_state();
     }
