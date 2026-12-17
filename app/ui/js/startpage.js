@@ -37,19 +37,36 @@
     mount(s, builder());
   }
 
+  /* Cheap signature of the dial state: avoids serializing the whole speed dial (and folders) on every update. */
+  function dialKey() {
+    const p = sp();
+    let h = (2166136261 ^ p.groups.length ^ dialLimit) >>> 0;
+    const mix = (s) => { for (let i = 0; i < s.length; i++) h = (h ^ s.charCodeAt(i)) >>> 0, h = Math.imul(h, 16777619) >>> 0; };
+    mix(S.ui.startGroup || "");
+    for (const g of p.groups) mix("\u0001" + g);
+    for (const it of p.speedDial) {
+      mix("\u0002" + (it.title || "") + "\u0003" + (it.url || "") + "\u0003" + (it.group || ""));
+      if (it.folder) for (const c of it.items || []) mix("\u0004" + (c.title || "") + "\u0003" + (c.url || ""));
+    }
+    return p.speedDial.length + ":" + dialLimit + ":" + h;
+  }
+
   function update() {
     if (!root) return;
-    root.dataset.bg = sp().background || "default";
-    applyBg();
-    root.style.setProperty("--cols", String(sp().columns));
-    slots.search.hidden = sp().showSearch === false;
+    const p = sp();
+    const bg = p.background || "default";
+    applyBg(bg);
+    if (colsKey !== p.columns) { colsKey = p.columns; root.style.setProperty("--cols", String(p.columns)); }
+    const hideSearch = p.showSearch === false;
+    if (searchHidden !== hideSearch) { searchHidden = hideSearch; slots.search.hidden = hideSearch; }
     patch("sheet", sheetOpen ? T.startSheet.stateKey() : "", () => (sheetOpen ? T.startSheet.build(toggleSheet) : null));
-    const dialKey = JSON.stringify([sp().groups, sp().speedDial, S.ui.startGroup]);
-    patch("tabs", dialKey, groupTabs);
-    patch("dial", dialKey, dial);
-    patch("widgets", widgetsKey(), widgets);
-    patch("foot", [sp().showClock, sp().showWeather, sp().showStats, sp().showBookmarks, sp().showHistory, S.settings().showTechDetails].join(), foot);
+    const dk = dialKey();
+    patch("tabs", dk, groupTabs);
+    patch("dial", dk, dial);
+    updateWidgets();
+    patch("foot", [p.showClock, p.showWeather, p.showStats, p.showBookmarks, p.showHistory, S.settings().showTechDetails].join(), foot);
   }
+  let colsKey = null, searchHidden = null, bgKey = null;
 
   /* ---------- speed dial ---------- */
   function currentGroup() {
@@ -65,9 +82,18 @@
       h("span", { class: "dial-gap" }), quickButtons());
   }
 
+  /* Only a window of the group's shortcuts is mounted; the rest loads on demand. */
+  const DIAL_PAGE = 120;
+  let dialLimit = DIAL_PAGE;
+
   function dial() {
     const cg = currentGroup();
-    return sp().speedDial.map((it, i) => ({ it, i })).filter((x) => groupOf(x.it) === cg).map((x) => tile(x.it, x.i));
+    const all = [];
+    sp().speedDial.forEach((it, i) => { if (groupOf(it) === cg) all.push({ it, i }); });
+    const shown = all.slice(0, dialLimit);
+    const out = shown.map((x) => tile(x.it, x.i));
+    if (all.length > shown.length) out.push(h("button", { class: "btn sm dial-more", style: { gridColumn: "1/-1", justifySelf: "center", marginTop: "8px" }, onClick: () => { dialLimit += DIAL_PAGE; update(); } }, "Mostrar mais (" + (all.length - shown.length) + ")"));
+    return out;
   }
 
   /* ---------- folders: drop a tile on another to make a folder, drop on a folder to add ---------- */
@@ -206,15 +232,48 @@
   }
 
   /* ---------- widgets ---------- */
-  function widgetsKey() {
-    const p = sp(), st = S.get();
-    const tabs = st.tabs.filter((t) => t.engine !== "internal");
-    return JSON.stringify([p.showClock, p.showWeather, p.showStats, p.showBookmarks, p.showHistory, listKey(st.bookmarks), listKey(st.history), p.city, wx.status, wx.at, new Date().toTimeString().slice(0, 5),
-      tabs.filter((t) => t.engine === "servo").length, tabs.filter((t) => t.engine === "chromium").length, st.memory]);
+  const LIST_MAX = 6;
+  const listKey = (list) => list.slice(0, LIST_MAX).map((x) => x.id + x.title + x.url).join("|");
+  const statsKey = (st) => {
+    let sv = 0, ch = 0;
+    for (const t of st.tabs) { if (t.engine === "servo") sv++; else if (t.engine === "chromium") ch++; }
+    return sv + ":" + ch + ":" + st.memory.hibernatedTabs + ":" + st.memory.appMB;
+  };
+  const weatherKey = () => [sp().city, wx.city, wx.status, wx.at, wx.place, wx.message || ""].join("|");
+
+  /* Each widget has its own slot: a change in one widget (or an unrelated state update) never rebuilds the others. */
+  function syncWidgets(items) {
+    const box = slots.widgets;
+    const prev = box.__items || [];
+    const next = items.map((it) => {
+      const old = prev.find((x) => x.id === it.id);
+      return old && old.key === it.key ? old : { id: it.id, key: it.key, el: it.build() };
+    });
+    const keep = new Set(next.map((x) => x.el));
+    for (const old of prev) if (!keep.has(old.el) && old.el.parentNode === box) box.removeChild(old.el);
+    let cursor = box.firstChild;
+    for (const it of next) {
+      if (it.el === cursor) { cursor = cursor.nextSibling; continue; }
+      box.insertBefore(it.el, cursor);
+    }
+    box.__items = next;
   }
 
-  const LIST_MAX = 6;
-  const listKey = (list) => list.slice(0, LIST_MAX).map((x) => x.id + x.title).join("|");
+  function updateWidgets() {
+    const p = sp(), st = S.get();
+    if (p.showWeather && p.city) ensureWeather(p.city);
+    const items = [];
+    if (p.showBookmarks) {
+      const bms = st.bookmarks.slice(-LIST_MAX).reverse();
+      items.push({ id: "bookmarks", key: listKey(bms), build: () => listWidget("bookmark", "Favoritos", bms, "Nenhum favorito ainda. Use Ctrl+D numa página.", "bookmarks") });
+    }
+    if (p.showHistory) items.push({ id: "history", key: listKey(st.history), build: () => listWidget("history", "Recentes", st.history, "O histórico aparece aqui.", "history") });
+    if (p.showClock) items.push({ id: "clock", key: new Date().toTimeString().slice(0, 5), build: clockWidget });
+    if (p.showWeather) items.push({ id: "weather", key: weatherKey(), build: weatherWidget });
+    if (p.showStats && S.settings().showTechDetails) items.push({ id: "stats", key: statsKey(st), build: statsWidget });
+    if (!items.length) items.push({ id: "empty", key: "empty", build: () => h("div", { class: "empty", style: { gridColumn: "1/-1" } }, T.icon("grid", 24), h("b", null, "Nenhum widget ativo"), h("p", null, "Use \"+ Widget\" para adicionar.")) });
+    syncWidgets(items);
+  }
 
   /* Start-page list widget: the latest bookmarks or visited pages; a click opens, Ctrl+click opens in a new tab. */
   function listWidget(icon, title, items, emptyText, openPanel) {
@@ -224,17 +283,6 @@
       T.favicon.make(x.url, x.title, 16), h("span", { class: "ellipsis" }, x.title || x.url), h("span", { class: "wl-host ellipsis" }, U.host(x.url))));
     const all = h("button", { class: "ibtn sm", title: "Abrir painel", "aria-label": "Abrir painel de " + title, onClick: () => T.actions.togglePanel(openPanel) }, T.icon("chevR", 12));
     return h("section", { class: "wg wl" }, wgHead(icon, title, all), rows.length ? h("div", { class: "wl-list" }, rows) : h("div", { class: "sub" }, emptyText));
-  }
-
-  function widgets() {
-    const p = sp(), out = [];
-    if (p.showBookmarks) out.push(listWidget("bookmark", "Favoritos", S.get().bookmarks.slice().reverse(), "Nenhum favorito ainda. Use Ctrl+D numa página.", "bookmarks"));
-    if (p.showHistory) out.push(listWidget("history", "Recentes", S.get().history, "O histórico aparece aqui.", "history"));
-    if (p.showClock) out.push(clockWidget());
-    if (p.showWeather) out.push(weatherWidget());
-    if (p.showStats && S.settings().showTechDetails) out.push(statsWidget());
-    if (!out.length) out.push(h("div", { class: "empty", style: { gridColumn: "1/-1" } }, T.icon("grid", 24), h("b", null, "Nenhum widget ativo"), h("p", null, "Use \"+ Widget\" para adicionar.")));
-    return out;
   }
 
   const wgHead = (icon, text, extra) => h("h3", null, T.icon(icon, 14), text, h("span", { class: "grow" }), extra || null);
@@ -340,8 +388,12 @@
     try { return bgDataUrl(await loadImage(src), BG_MAX_BYTES); } finally { URL.revokeObjectURL(src); }
   }
 
-  function applyBg() {
-    const url = sp().background === "custom" ? localStorage.getItem(BG_KEY) : null;
+  function applyBg(bg) {
+    const url = bg === "custom" ? localStorage.getItem(BG_KEY) : null;
+    const key = bg + "|" + (url || "");
+    if (key === bgKey) return;
+    bgKey = key;
+    root.dataset.bg = bg;
     root.classList.toggle("has-img", Boolean(url));
     if (url) root.style.setProperty("--start-img", 'url("' + url + '")');
     else root.style.removeProperty("--start-img");

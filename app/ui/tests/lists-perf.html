@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<pre id="metrics"></pre>
+<script>
+// Benchmark: panel lists (history/bookmarks) and start-page speed dial with 1000+ items.
+// Measures render time (ms) and DOM mutation records, and checks the lists stay bounded and usable.
+// Runs synchronously after window load (iframe already booted) so the real clock is used.
+const N_HISTORY = 1500, N_BOOKMARKS = 1200, N_DIAL = 1200;
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const now = Math.floor(Date.now() / 1000);
+
+  const raw = JSON.parse(JSON.stringify(S.get()));
+  raw.tabs.forEach((t) => { t.active = t.id === 9; });
+  raw.history = Array.from({ length: N_HISTORY }, (_, i) => ({
+    id: 10000 + i, url: 'https://site' + i + '.example.com/page-' + i,
+    title: 'Histórico item ' + i, time: now - i * 90,
+  }));
+  raw.bookmarks = Array.from({ length: N_BOOKMARKS }, (_, i) => ({
+    id: 20000 + i, url: 'https://fav' + i + '.example.com/', title: 'Favorito item ' + i,
+    folder: 'Pasta ' + (i % 12),
+  }));
+  raw.settings.startPage.speedDial = Array.from({ length: N_DIAL }, (_, i) => ({
+    title: 'Atalho ' + i, url: 'https://atalho' + i + '.example.com/',
+  }));
+  raw.settings.startPage.groups = ['Início', 'Outros'];
+  S.setState(raw);
+
+  const measure = (target, fn) => {
+    const obs = new w.MutationObserver(() => {});
+    obs.observe(target, { childList: true, subtree: true });
+    const t0 = performance.now();
+    fn();
+    const ms = performance.now() - t0;
+    const recs = obs.takeRecords();
+    obs.disconnect();
+    if (!(ms > 0)) throw new Error('timing unavailable: ' + ms);
+    return { ms: Math.round(ms * 10) / 10, recs: recs.length };
+  };
+
+  const panel = d.getElementById('panel');
+  const startRoot = () => d.querySelector('.start');
+  const problems = [];
+
+  // 1) History panel with 1500 items.
+  S.ui.panel = 'history';
+  const historyRender = measure(panel, () => T.panels.render());
+  const historyRows = panel.querySelectorAll('.p-body .li').length;
+  const historyMore = !!panel.querySelector('.p-more');
+
+  // Search has to reach items beyond the rendered window.
+  const search = panel.querySelector('.p-tools input[type=search]');
+  assert(search, 'history search box');
+  search.value = 'item 1499';
+  search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const searchHit = Array.from(panel.querySelectorAll('.p-body .li-t')).some((n) => n.textContent.indexOf('1499') >= 0);
+  if (!searchHit) problems.push('search finds item 1499');
+  search.value = '';
+  search.dispatchEvent(new w.Event('input', { bubbles: true }));
+
+  // 2) Bookmarks panel with 1200 items across folders.
+  S.ui.panel = 'bookmarks';
+  const booksRender = measure(panel, () => T.panels.render());
+  const bookRows = panel.querySelectorAll('.p-body .li').length;
+  const bookGroups = panel.querySelectorAll('.p-body .p-group').length;
+  const bookMore = !!panel.querySelector('.p-more');
+
+  // 3) Start page with 1200 speed dial tiles.
+  T.content.render();
+  const sp = S.settings().startPage;
+  sp.speedDial = raw.settings.startPage.speedDial.map((it) => ({ title: it.title + ' b', url: it.url }));
+  const startRender = measure(startRoot(), () => T.startpage.update());
+  const dialTiles = startRoot().querySelectorAll('.dial .tile').length;
+  const startNoop = measure(startRoot(), () => T.startpage.update());
+
+  const summary = 'history=' + historyRender.ms + 'ms/' + historyRender.recs + 'recs rows=' + historyRows
+    + ' bookmarks=' + booksRender.ms + 'ms/' + booksRender.recs + 'recs rows=' + bookRows
+    + ' start=' + startRender.ms + 'ms/' + startRender.recs + 'recs tiles=' + dialTiles
+    + ' start-noop=' + startNoop.ms + 'ms/' + startNoop.recs + 'recs';
+  document.getElementById('metrics').textContent = summary;
+
+  if (historyRows < 1 || historyRows > 300) problems.push('history rows bounded: ' + historyRows);
+  if (bookRows < 1 || bookRows > 300) problems.push('bookmark rows bounded: ' + bookRows);
+  if (bookGroups < 1) problems.push('bookmark folders present');
+  if (!historyMore || !bookMore) problems.push('history/bookmarks have a show-more control');
+  if (dialTiles < 1 || dialTiles > 300) problems.push('dial tiles bounded: ' + dialTiles);
+  const more = startRoot().querySelector('.dial-more');
+  if (!more) problems.push('dial has a show-more control');
+  else {
+    more.click();
+    const after = startRoot().querySelectorAll('.dial .tile').length;
+    if (!(after > dialTiles && after <= 400)) problems.push('dial show-more reveals tiles: ' + after);
+  }
+  if (historyRender.ms > 120) problems.push('history render too slow: ' + historyRender.ms + 'ms');
+  if (booksRender.ms > 120) problems.push('bookmarks render too slow: ' + booksRender.ms + 'ms');
+  if (startRender.ms > 150) problems.push('startpage render too slow: ' + startRender.ms + 'ms');
+  if (startNoop.ms > 15) problems.push('startpage no-op update too slow: ' + startNoop.ms + 'ms');
+  if (historyRender.recs > 600 || booksRender.recs > 600 || startRender.recs > 600) problems.push('too many DOM mutations: ' + historyRender.recs + '/' + booksRender.recs + '/' + startRender.recs);
+
+  if (problems.length) throw new Error(problems.join('; ') + ' || ' + summary);
+});
+</script>
+</body></html>

@@ -2,16 +2,15 @@
 //! the system, redirects are followed but never from HTTPS down to HTTP (the WinHTTP default),
 //! and the body is capped. Call it from a worker thread, never the event loop.
 
-use std::ffi::c_void;
-
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpConnect, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_LOCATION,
 };
 
+use crate::winhttp::{read_body, status_code, Handle, ReadError};
+
 const TIMEOUT_MS: i32 = 30_000;
-const CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HttpError {
@@ -28,30 +27,8 @@ pub enum HttpError {
     Redirect(String),
 }
 
-/// A WinHTTP handle that closes itself.
-struct Handle(*mut c_void);
-
-impl Handle {
-    fn open(raw: *mut c_void) -> Result<Self, HttpError> {
-        if raw.is_null() { Err(HttpError::Network) } else { Ok(Self(raw)) }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from WinHTTP and is closed exactly once, here.
-        let _ = unsafe { WinHttpCloseHandle(self.0) };
-    }
-}
-
-fn status_of(request: &Handle) -> Result<u32, HttpError> {
-    let (mut status, mut size) = (0u32, 4u32);
-    // SAFETY: `status` is 4 writable bytes and `size` says so.
-    unsafe {
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(std::ptr::from_mut(&mut status).cast()), &mut size, std::ptr::null_mut())
-    }
-    .map_err(|_| HttpError::Network)?;
-    Ok(status)
+fn open_handle(raw: *mut std::ffi::c_void) -> Result<Handle, HttpError> {
+    Handle::open(raw).ok_or(HttpError::Network)
 }
 
 fn send(request: &Handle) -> Result<(), HttpError> {
@@ -59,22 +36,6 @@ fn send(request: &Handle) -> Result<(), HttpError> {
     unsafe {
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|_| HttpError::Network)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|_| HttpError::Network)
-    }
-}
-
-fn read_body(request: &Handle, max: usize) -> Result<Vec<u8>, HttpError> {
-    let (mut body, mut chunk) = (Vec::new(), vec![0u8; CHUNK]);
-    loop {
-        let mut read = 0u32;
-        // SAFETY: `chunk` is CHUNK writable bytes.
-        unsafe { WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), CHUNK as u32, &mut read) }.map_err(|_| HttpError::Network)?;
-        if read == 0 {
-            return Ok(body);
-        }
-        if body.len() + read as usize > max {
-            return Err(HttpError::TooBig);
-        }
-        body.extend_from_slice(&chunk[..read as usize]);
     }
 }
 
@@ -100,10 +61,10 @@ pub fn get_no_redirect(host: &str, path_and_query: &str, max: usize) -> Result<V
 fn request(host: &str, path_and_query: &str, max: usize, follow: bool) -> Result<Vec<u8>, HttpError> {
     // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle` and closed on drop.
     let (_session, _connection, request) = unsafe {
-        let session = Handle::open(crate::net_proxy::open_winhttp_session(&HSTRING::from("Godri")))?;
+        let session = open_handle(crate::net_proxy::open_winhttp_session(&HSTRING::from("Godri")))?;
         let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
-        let connection = Handle::open(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
-        let request = Handle::open(WinHttpOpenRequest(connection.0, &HSTRING::from("GET"), &HSTRING::from(path_and_query), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let connection = open_handle(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+        let request = open_handle(WinHttpOpenRequest(connection.0, &HSTRING::from("GET"), &HSTRING::from(path_and_query), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
         (session, connection, request)
     };
     if !follow {
@@ -111,8 +72,12 @@ fn request(host: &str, path_and_query: &str, max: usize, follow: bool) -> Result
         unsafe { WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes())) }.map_err(|_| HttpError::Network)?;
     }
     send(&request)?;
-    match status_of(&request)? {
-        200 => read_body(&request, max),
+    // SAFETY: `request` has received its response from `send`.
+    match unsafe { status_code(&request) }.ok_or(HttpError::Network)? {
+        200 => unsafe { read_body(&request, max, None) }.map_err(|e| match e {
+            ReadError::Network => HttpError::Network,
+            ReadError::TooBig => HttpError::TooBig,
+        }),
         301 | 302 | 303 | 307 | 308 if !follow => Err(location_of(&request).map_or(HttpError::Status(302), HttpError::Redirect)),
         other => Err(HttpError::Status(other)),
     }

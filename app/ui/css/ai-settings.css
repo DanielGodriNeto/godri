@@ -1,0 +1,17 @@
+/* Settings > Modelo de IA */
+.ai-form{display:grid;gap:.75rem;width:100%;max-width:34rem}
+.ai-field{display:grid;gap:.25rem}
+.ai-field>span{color:var(--text-2);font-size:.78125rem}
+.ai-field .field{width:100%}
+.ai-field .field:disabled{opacity:.5}
+.ai-note{margin:-.25rem 0 0;color:var(--text-3);font-size:.78125rem;line-height:1.45;overflow-wrap:anywhere}
+.ai-host{font-family:var(--font-mono);color:var(--text-2)}
+.ai-host-warn{color:var(--danger)}
+.ai-remote-note{margin:0;padding:.5rem .625rem;border:1px dashed var(--line-strong);border-radius:var(--r-md);color:var(--text-2);font-size:.78125rem;line-height:1.45;overflow-wrap:anywhere}
+.ai-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.25rem}
+.ai-msg{margin:0;min-height:1.25rem;font-size:.8125rem;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere;white-space:pre-wrap}
+.ai-msg[data-state=err]{color:var(--danger)}
+.ai-msg[data-state=ok]{color:var(--ok)}
+.ai-msg[data-state=busy]{color:var(--text-3)}
+.ai-actions .btn{transition:background-color .12s ease,border-color .12s ease}
+@media (prefers-reduced-motion:reduce){.ai-actions .btn{transition:none}}

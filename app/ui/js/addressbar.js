@@ -5,6 +5,7 @@
   const el = {};
   let rows = [], sel = 0, release = null;
   let typed = "", seq = 0, noInline = false, inlined = false, coreItems = [];
+  const prev = { tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null };
 
   /* Buttons inside the address field that the user can hide or reorder. */
   const BUTTONS = { shield: "Bloqueador", site: "Ações do site", shot: "Captura", translate: "Traduzir", reader: "Modo leitura" };
@@ -16,6 +17,9 @@
   function applyToolbar() {
     const s = S.settings(), hidden = Array.isArray(s.toolbarHidden) ? s.toolbarHidden : [];
     const order = orderOf(s);
+    const key = order.join(",") + "|" + hidden.join(",");
+    if (key === prev.tb) return;
+    prev.tb = key;
     order.forEach((id) => el.end.insertBefore(el[id], el.star));
     order.forEach((id) => el[id].classList.toggle("tb-off", hidden.includes(id)));
   }
@@ -262,6 +266,9 @@
   function secIcon(t) {
     const internal = !t || U.isInternal(t.url);
     const secure = t && /^https:/.test(t.url);
+    const key = internal ? "int" : secure ? "sec" : "warn";
+    if (key === prev.sec) return;
+    prev.sec = key;
     el.sec.className = "sec" + (internal ? " int" : secure ? "" : " warn");
     el.sec.replaceChildren(T.icon(internal ? "info" : secure ? "lock" : "warn", 14));
     el.sec.title = internal ? "Página interna do Godri" : secure ? "Conexão segura (HTTPS)" : "Conexão não segura";
@@ -269,7 +276,11 @@
 
   function engineBadge(t) {
     const e = t ? t.engine : "internal";
-    el.badge.style.display = S.settings().showTechDetails ? "" : "none";
+    const show = S.settings().showTechDetails ? "1" : "0";
+    const key = e + "|" + show;
+    if (key === prev.badge) return;
+    prev.badge = key;
+    el.badge.style.display = show === "1" ? "" : "none";
     const name = e === "servo" ? "SERVO" : e === "chromium" ? "CHROMIUM" : "INTERNO";
     el.badge.replaceChildren(h("span", { class: "dot " + (e === "internal" ? "" : e) }), name);
     el.badge.disabled = e === "internal";
@@ -278,42 +289,74 @@
 
   /* The core says whether the page has history in each direction; no answer keeps both on. */
   function historyButtons(t) {
-    el.back.disabled = !!t && t.canBack === false;
-    el.fwd.disabled = !!t && t.canForward === false;
+    const back = !!t && t.canBack === false;
+    const fwd = !!t && t.canForward === false;
+    if (back !== prev.back) { el.back.disabled = back; prev.back = back; }
+    if (fwd !== prev.fwd) { el.fwd.disabled = fwd; prev.fwd = fwd; }
   }
 
   function render() {
-    const t = S.activeTab();
+    const t = S.activeTab(), s = S.settings();
     historyButtons(t);
     secIcon(t);
-    if (document.activeElement !== el.input) el.view.replaceChildren(...[].concat(viewNodes(t)).map((n) => (n instanceof Node ? n : document.createTextNode(n))));
+    if (document.activeElement !== el.input) {
+      const viewKey = !t || t.url === "godri://start" ? "" : t.url;
+      if (viewKey !== prev.view) {
+        prev.view = viewKey;
+        el.view.replaceChildren(...[].concat(viewNodes(t)).map((n) => (n instanceof Node ? n : document.createTextNode(n))));
+      }
+    }
     engineBadge(t);
     const internal = !t || U.isInternal(t.url);
-    const bm = t && S.get().bookmarks.find((b) => b.url === t.url);
-    el.star.classList.toggle("on", !!bm);
-    el.star.firstChild.classList.toggle("filled", !!bm);
-    el.star.title = bm ? "Remover dos favoritos (Ctrl+D)" : "Adicionar aos favoritos (Ctrl+D)";
-    el.star.style.display = internal ? "none" : "";
+    const bm = !!(t && S.get().bookmarks.find((b) => b.url === t.url));
+    const starKey = (internal ? "1" : "0") + "|" + (bm ? "1" : "0");
+    if (starKey !== prev.star) {
+      prev.star = starKey;
+      el.star.classList.toggle("on", bm);
+      el.star.firstChild.classList.toggle("filled", bm);
+      el.star.title = bm ? "Remover dos favoritos (Ctrl+D)" : "Adicionar aos favoritos (Ctrl+D)";
+      el.star.style.display = internal ? "none" : "";
+    }
     paintShield(t, internal);
     T.siteActions.paint(el.site, internal);
     const reading = !!(t && t.reader);
-    el.shot.style.display = internal ? "none" : "";
-    el.reader.style.display = internal ? "none" : "";
-    el.translate.style.display = internal ? "none" : "";
-    el.reader.classList.toggle("on", reading);
-    el.reader.title = reading ? "Sair do modo leitura (F9)" : "Modo leitura (F9)";
+    const readKey = (internal ? "1" : "0") + "|" + (reading ? "1" : "0");
+    if (readKey !== prev.reading) {
+      prev.reading = readKey;
+      el.shot.style.display = internal ? "none" : "";
+      el.reader.style.display = internal ? "none" : "";
+      el.translate.style.display = internal ? "none" : "";
+      el.reader.classList.toggle("on", reading);
+      el.reader.title = reading ? "Sair do modo leitura (F9)" : "Modo leitura (F9)";
+    }
     const z = t ? t.zoom || 1 : 1;
-    el.zoom.style.display = !internal && Math.abs(z - (T.store.settings().defaultZoom || 1)) > 0.005 ? "" : "none";
-    el.zoom.textContent = Math.round(z * 100) + "%";
+    const showZoom = !internal && Math.abs(z - (s.defaultZoom || 1)) > 0.005;
+    const zoomPct = Math.round(z * 100);
+    const zoomKey = (showZoom ? "1" : "0") + "|" + zoomPct;
+    if (zoomKey !== prev.zoom) {
+      prev.zoom = zoomKey;
+      el.zoom.style.display = showZoom ? "" : "none";
+      el.zoom.textContent = zoomPct + "%";
+    }
     const loading = !!(t && t.loading);
-    el.reload.replaceChildren(T.icon(loading ? "close" : "reload", NAV_ICON));
-    el.reload.title = loading ? "Parar" : "Recarregar (F5)";
-    el.progress.classList.toggle("on", loading);
+    if (loading !== prev.loading) {
+      prev.loading = loading;
+      el.reload.replaceChildren(T.icon(loading ? "close" : "reload", NAV_ICON));
+      el.reload.title = loading ? "Parar" : "Recarregar (F5)";
+      el.progress.classList.toggle("on", loading);
+    }
     applyToolbar();
-    el.home.style.display = S.settings().showHomeButton ? "" : "none";
+    const showHome = !!s.showHomeButton;
+    if (showHome !== prev.home) {
+      prev.home = showHome;
+      el.home.style.display = showHome ? "" : "none";
+    }
     const panelTip = T.actions.tip("Painel lateral", "toggle-panel");
-    el.panel.title = panelTip;
-    el.panel.setAttribute("aria-label", panelTip);
+    if (panelTip !== prev.panelTip) {
+      prev.panelTip = panelTip;
+      el.panel.title = panelTip;
+      el.panel.setAttribute("aria-label", panelTip);
+    }
   }
 
   /* ---------- blocker shield ---------- */
@@ -323,9 +366,12 @@
   function paintShield(t, internal) {
     const mode = S.settings().adblock || "off";
     const on = mode !== "off" && !internal;
+    const n = on ? (t.blocked || 0) : 0, allowed = on && siteAllowed(t);
+    const key = (on ? "1" : "0") + "|" + (allowed ? "1" : "0") + "|" + n;
+    if (key === prev.shield) return;
+    prev.shield = key;
     el.shield.style.display = on ? "" : "none";
     if (!on) return;
-    const n = t.blocked || 0, allowed = siteAllowed(t);
     el.shield.classList.toggle("on", n > 0 && !allowed);
     el.shield.classList.toggle("off", allowed);
     el.shield.querySelector(".count").textContent = !allowed && n > 0 ? (n > 99 ? "99+" : String(n)) : "";

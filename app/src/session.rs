@@ -36,8 +36,9 @@ pub fn load() -> Session {
     store::load(FILE).unwrap_or_default()
 }
 
-pub fn save(session: &Session) {
-    store::save(FILE, session);
+/// Writes an already-serialized snapshot (used by the background session writer).
+pub fn save_json(json: &str) {
+    store::save_bytes(FILE, json.as_bytes());
 }
 
 #[cfg(test)]

@@ -145,8 +145,9 @@ impl Gateway {
             self.log_denied();
             return Response::err("unauthorized");
         }
-        // The limit counts authenticated commands only: strangers cannot use up the agent's budget.
-        if !self.limiter.lock().is_ok_and(|mut l| l.allow(Instant::now())) {
+        // The limit counts authenticated commands and their internal steps only:
+        // strangers cannot use up the agent's budget.
+        if !take_token(&self.limiter, Instant::now()) {
             return Response::err("rate_limited");
         }
         match envelope.into_cmd() {
@@ -323,6 +324,11 @@ impl Gateway {
         if let Some(code) = self.halted() {
             return Response::err(code);
         }
+        // Internal steps (Detect/Decide/ClickFind/ClickApply) and wait probes
+        // share the command budget, so a burst of clicks cannot bypass the cap.
+        if !take_token(&self.limiter, Instant::now()) {
+            return Response::err("rate_limited");
+        }
         let (reply, answer) = mpsc::channel();
         let job = AgentJob { op, reply, live: self.live.clone() };
         if self.proxy.send_event(UserEvent::Agent(job)).is_err() {
@@ -446,13 +452,48 @@ fn resolves_inside_the_network(host: &str) -> bool {
     addresses.any(|a| rules::is_blocked_ip(a.ip()))
 }
 
+/// Takes one token from the pipe's limiter, for a command or an internal step.
+fn take_token(limiter: &Mutex<proto::RateLimiter>, now: Instant) -> bool {
+    limiter.lock().is_ok_and(|mut l| l.allow(now))
+}
+
 fn is_ready(data: Option<&Value>) -> bool {
     data.and_then(|d| d.get("ready")).and_then(Value::as_bool) == Some(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::download_question;
+    use super::{download_question, take_token};
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    use crate::agent::proto::RateLimiter;
+
+    #[test]
+    fn click_internal_steps_count_against_the_rate_limit() {
+        // One click costs the command token plus Detect, Decide, ClickFind, ClickApply.
+        let start = Instant::now();
+        let limiter = Mutex::new(RateLimiter::new(20, start));
+        let cost = 5;
+        let mut clicks = 0;
+        for _ in 0..20 {
+            if (0..cost).all(|_| take_token(&limiter, start)) {
+                clicks += 1;
+            }
+        }
+        assert_eq!(clicks, 4);
+        assert!(!take_token(&limiter, start));
+    }
+
+    #[test]
+    fn wait_probes_count_against_the_rate_limit() {
+        let start = Instant::now();
+        let limiter = Mutex::new(RateLimiter::new(20, start));
+        // The wait command itself takes one token, then probes take one each.
+        assert!(take_token(&limiter, start));
+        let probes = (0..100).filter(|_| take_token(&limiter, start)).count();
+        assert_eq!(probes, 19);
+    }
 
     #[test]
     fn the_download_question_hides_direction_overrides_and_control_characters() {

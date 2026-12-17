@@ -8,12 +8,15 @@ use serde_json::{json, Value};
 
 /// Largest response line; bigger ones become an error.
 pub const MAX_RESPONSE: usize = 256 * 1024;
-/// Largest page text `read` returns, in bytes.
-pub const MAX_TEXT: usize = 200_000;
+/// Worst-case JSON escape expansion: a NUL byte becomes `\u0000` (6 bytes).
+const MAX_ESCAPE: usize = 6;
+/// Largest page text `read` returns, in bytes. Worst-case escaped, plus the
+/// response envelope, it must stay under `MAX_RESPONSE`.
+pub const MAX_TEXT: usize = (MAX_RESPONSE - 4096) / MAX_ESCAPE;
 const MAX_SELECTOR: usize = 500;
 const MAX_TYPED: usize = 20_000;
-/// Must stay well under the pipe line cap (64 KB) once JSON-escaped.
-const MAX_JS: usize = 32_000;
+/// Worst-case escaped, plus the request envelope, it must fit the pipe line cap (64 KB).
+const MAX_JS: usize = (super::pipe::MAX_REQUEST - 256) / MAX_ESCAPE;
 /// Longest handoff reason shown to the human.
 pub const MAX_REASON: usize = 140;
 pub const DEFAULT_WAIT_MS: u64 = 10_000;
@@ -327,7 +330,22 @@ mod tests {
 
     #[test]
     fn the_largest_script_fits_in_one_pipe_line() {
-        assert!(MAX_JS * 2 < super::super::pipe::MAX_REQUEST, "an escaped script must stay under the line cap");
+        for worst in ["\0", "\n"] {
+            let js = worst.repeat(MAX_JS);
+            let line = json!({"token":"t","cmd":"eval","args":{"id":1,"js":js}}).to_string();
+            assert!(line.len() <= super::super::pipe::MAX_REQUEST, "worst-case escape must fit the line cap");
+            assert!(cmd(&line).is_ok(), "a max-size script must be accepted");
+        }
+    }
+
+    #[test]
+    fn the_largest_text_fits_in_one_response_line() {
+        for worst in ["\0", "\n"] {
+            let text = worst.repeat(MAX_TEXT);
+            let line = Response::ok(json!({"text": text})).to_line();
+            assert_ne!(line, r#"{"ok":false,"error":"response_too_large"}"#);
+            assert!(line.len() <= MAX_RESPONSE);
+        }
     }
 
     #[test]

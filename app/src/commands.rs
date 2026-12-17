@@ -19,6 +19,7 @@ pub enum UiCommand {
     Layout { x: f64, y: f64, width: f64, height: f64 },
     Navigate { text: String },
     NewTab { url: Option<String> },
+    NewPrivateTab { url: Option<String> },
     Select { id: u32 },
     Close { id: u32 },
     ReopenClosed,
@@ -148,6 +149,9 @@ pub enum UiCommand {
     /// Saves the API key of `kind` in the Credential Manager. It is never sent back.
     AiKeySet { kind: String, key: String },
     AiKeyClear { kind: String },
+    /// "Testar conexão": one short request to the chosen model with a 15 s limit. The result
+    /// comes back with `onAiTest(json)`.
+    AiTest,
     /// The global stealth switch for the research helper. Turning it on needs
     /// `accept_version`, the version of the notice text the user ticked the box for.
     ObscuraStealth { on: bool, accept_version: Option<u32> },
@@ -163,7 +167,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 }
 
@@ -177,6 +181,8 @@ impl Model {
             C::AssistantAsk { .. } | C::ObscuraRun { .. } => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
+            // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
+            C::AiTest => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
@@ -248,6 +254,7 @@ impl Model {
                 self.page_command(cmd);
             }
             C::NewTab { .. }
+            | C::NewPrivateTab { .. }
             | C::Select { .. }
             | C::Close { .. }
             | C::ReopenClosed
@@ -513,6 +520,7 @@ impl Model {
         let settings = &self.settings;
         match cmd {
             C::NewTab { url } => self.tabs.open(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
+            C::NewPrivateTab { url } => self.tabs.open_private(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
             C::Select { id } => self.tabs.select(id, settings),
             C::Close { id } => self.tabs.close(id, settings),
             C::ReopenClosed => self.tabs.reopen_closed(settings),
@@ -547,6 +555,7 @@ impl Model {
 
     fn library_command(&mut self, cmd: UiCommand, now: i64) {
         use UiCommand as C;
+        let persists = self.tabs.active_persists();
         let lib = &mut self.library;
         let dirty = match cmd {
             C::SettingsSet { settings } => return self.set_settings(settings),
@@ -565,7 +574,7 @@ impl Model {
             }
             C::HistoryRemove { id } => {
                 if let Some(url) = lib.history_url(id) {
-                    self.tabs.forget_reuse(&url);
+                    self.tabs.forget_reuse(url);
                 }
                 lib.remove_history(id).then_some(Dirty::History)
             }
@@ -573,10 +582,13 @@ impl Model {
                 self.tabs.forget_reuse(&url);
                 lib.remove_history_url(&url).then_some(Dirty::History)
             }
-            C::OmniboxTyped { url } => lib.bump_typed(&url).then_some(Dirty::History),
+            C::OmniboxTyped { url } => typed_dirty(persists, lib, &url),
             _ => None,
         };
         if let Some(dirty) = dirty {
+            if dirty == Dirty::History {
+                self.history_dirty = false;
+            }
             library::save(&self.library, dirty);
         }
     }
@@ -602,6 +614,12 @@ impl Model {
         let Some(file) = downloads.file_of(id) else { return };
         crate::downloads::reveal(file);
     }
+}
+
+/// Counts an address picked from the address bar, unless the active tab is private or an
+/// agent's: what was typed there must not reach the history file.
+fn typed_dirty(active_persists: bool, lib: &mut library::Library, url: &str) -> Option<Dirty> {
+    (active_persists && lib.bump_typed(url)).then_some(Dirty::History)
 }
 
 /// The toast after a capture was saved (or not); shows the file name only.
@@ -664,6 +682,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typing_in_a_private_or_agent_tab_leaves_the_history_alone() {
+        let mut lib = library::Library::default();
+        lib.record_visit("https://a.com/", "A", 1);
+        assert!(typed_dirty(false, &mut lib, "https://a.com/").is_none());
+        assert_eq!(lib.history[0].typed_count, 0);
+        assert!(typed_dirty(true, &mut lib, "https://a.com/").is_some());
+        assert_eq!(lib.history[0].typed_count, 1);
+    }
+
+    #[test]
     fn capture_toast_names_only_the_file() {
         let ok = saved_capture_message(Ok(std::path::PathBuf::from("C:/p/Godri a.png")));
         assert_eq!(ok, "Captura salva em Imagens\\Godri: Godri a.png");
@@ -710,6 +738,7 @@ mod tests {
             Some(UiCommand::Layout { .. })
         ));
         assert!(matches!(parse(r#"{"cmd":"new_tab"}"#), Some(UiCommand::NewTab { url: None })));
+        assert!(matches!(parse(r#"{"cmd":"new_private_tab"}"#), Some(UiCommand::NewPrivateTab { url: None })));
         assert!(matches!(
             parse(r#"{"cmd":"set_group","id":3,"group":null}"#),
             Some(UiCommand::SetGroup { id: 3, group: None })
@@ -789,6 +818,8 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"ai_provider_clear"}"#), Some(UiCommand::AiProviderClear)));
         assert!(matches!(parse(r#"{"cmd":"ai_key_set","kind":"openai","key":"k"}"#), Some(UiCommand::AiKeySet { .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_key_clear","kind":"openai"}"#), Some(UiCommand::AiKeyClear { .. })));
+        assert!(matches!(parse(r#"{"cmd":"ai_test"}"#), Some(UiCommand::AiTest)));
+        assert!(UiCommand::AiTest.is_silent());
         assert!(parse(r#"{"cmd":"ai_key_set","kind":"openai"}"#).is_none());
         assert!(parse(r#"{"cmd":"ai_provider_set","kind":"openai"}"#).is_none());
     }

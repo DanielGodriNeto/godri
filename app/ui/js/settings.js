@@ -445,9 +445,74 @@
     return h("div", { class: "list-ed" }, rows, h("div", { class: "ed" }, h("button", { class: "btn", onClick: () => send("permission_revoke_all") }, "Revogar todas")));
   }
 
+  function appIconCtl() {
+    const wrap = h("div", { class: "icon-picker" });
+    const customSrc = () => {
+      const c = get("customAppIcon");
+      return typeof c === "string" && c.startsWith("data:image/") ? c : "";
+    };
+    const fileInput = h("input", {
+      type: "file",
+      accept: "image/png,image/jpeg,image/webp,image/svg+xml",
+      style: { display: "none" },
+      "aria-label": "Escolher imagem de ícone",
+    });
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (!file) return;
+      if (file.size > 512 * 1024) return T.toast.show("Escolha uma imagem de até 512 KB");
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        if (!res.startsWith("data:image/")) return T.toast.show("Formato de imagem não suportado");
+        S.updateSettings((s) => { s.customAppIcon = res; s.appIcon = "custom"; });
+        T.theme.applyIcon(S.settings());
+        lastKey = keyOf();
+        paint();
+      };
+      reader.readAsDataURL(file);
+    });
+
+    function paint() {
+      const active = get("appIcon") || "koi-day";
+      const custom = customSrc();
+      const opts = [
+        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.png" },
+        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.png" },
+      ];
+      if (custom) opts.push({ id: "custom", label: "Personalizado", src: custom });
+
+      const cards = opts.map((o) => h("button", {
+        class: "icon-opt",
+        dataset: { iconId: o.id },
+        "aria-pressed": String(active === o.id),
+        onClick: () => { set("appIcon", o.id); T.theme.applyIcon(S.settings()); paint(); },
+      }, h("img", { src: o.src, alt: o.label }), h("span", null, o.label)));
+
+      const uploadBtn = h("button", { class: "btn", onClick: () => fileInput.click() }, T.icon("plus", 14), custom ? "Trocar imagem…" : "Adicionar imagem…");
+      const clearBtn = custom ? h("button", {
+        class: "btn ghost",
+        onClick: () => {
+          S.updateSettings((s) => { s.customAppIcon = ""; if (s.appIcon === "custom") s.appIcon = "koi-day"; });
+          T.theme.applyIcon(S.settings());
+          lastKey = keyOf();
+          paint();
+        },
+      }, "Remover personalizado") : null;
+
+      mount(wrap, h("div", { class: "icon-opts" }, cards), h("div", { class: "icon-actions" }, uploadBtn, clearBtn, fileInput));
+    }
+    paint();
+    return wrap;
+  }
+
   function aboutCtl() {
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
     return h("div", { style: { display: "grid", gap: ".875rem", width: "100%" } },
-      h("div", { style: { display: "flex", gap: ".875rem", alignItems: "center" } }, h("div", { class: "about-mark" }), h("div", null, h("b", { style: { fontSize: "1.125rem", fontFamily: "var(--font-display)" } }, "Godri"), h("div", { class: "sub", style: { color: "var(--text-3)" } }, "Navegador híbrido: Servo e Chromium lado a lado."))),
+      h("div", { style: { display: "flex", gap: ".875rem", alignItems: "center" } },
+        h("div", { class: "about-mark" }, h("img", { class: "app-icon-img about-icon-img", src, alt: "Godri" })),
+        h("div", null, h("b", { style: { fontSize: "1.125rem", fontFamily: "var(--font-display)" } }, "Godri"), h("div", { class: "sub", style: { color: "var(--text-3)" } }, "Navegador híbrido: Servo e Chromium lado a lado."))),
       h("div", { class: "mono-note" }, "Servo renderiza páginas leves e abertas. Chromium cuida do que precisa de compatibilidade total. A interface que você vê aqui é HTML dentro de uma camada WebView2."));
   }
 
@@ -476,6 +541,7 @@
       R({ label: "Horários do tema", desc: "Claro a partir da primeira hora, escuro a partir da segunda.", type: "custom", kw: "agendar horário claro escuro schedule", render: scheduleCtl }),
       R({ label: "Seguir o sol", desc: "Em vez dos horários fixos, troca ao nascer e ao pôr do sol da cidade. O nome da cidade vai ao Open-Meteo, que devolve a posição; só o nome e a posição ficam guardados.", type: "custom", col: true, kw: "sol nascer por do sol sunrise sunset agendar tema", render: sunCtl }),
       R({ label: "Cor de destaque", desc: "Usada em abas ativas, foco e botões principais.", type: "custom", col: true, kw: "accent cor", render: accentCtl }),
+      R({ label: "Ícone do navegador", desc: "Escolha entre os ícones Koi (Dia e Noite) ou envie a sua própria imagem para a barra e menus.", type: "custom", col: true, kw: "icone icon logo koi peixe imagem personalizar", render: appIconCtl }),
       R({ label: "Editor de temas", desc: "Cores, raio dos cantos, salvar, importar e exportar.", type: "custom", kw: "tema editor cores importar exportar", render: () => h("button", { class: "btn", onClick: () => T.themeEditor.open() }, "Abrir editor") }),
       R({ label: "Densidade", desc: "Compacta reduz alturas de barras e listas.", type: "seg", path: "density", options: [["comfortable", "Confortável"], ["compact", "Compacta"]] }),
       R({ label: "Zoom da interface", desc: "Escala toda a interface, não as páginas.", type: "slider", path: "uiZoom", min: 80, max: 150, step: 5, to: (v) => Math.round(v * 100), from: (v) => v / 100, fmt: (v) => v + "%" }),
@@ -545,6 +611,9 @@
       R({ label: "Proxy", desc: "Escolha o proxy do Windows (padrão), nenhum, ou um proxy HTTP seu. Vale para as abas Chromium e Servo, para sugestões e para listas. Você precisa reiniciar o Godri para a mudança valer. Endereços locais não passam pelo proxy.", type: "custom", col: true, kw: "proxy rede http empresa escola vpn", render: proxyCtl }),
       R({ label: "Aviso", desc: "Com um proxy manual, todo o seu tráfego passa por quem o administra, que pode ver os sites que você abre. Use só um proxy em que você confia. Usuário e senha de proxy não são aceitos aqui.", type: "info" }),
     ] },
+    { id: "modelo-ia", title: "Modelo de IA", icon: "bolt", lead: "Escolha o modelo que responde no assistente, na tradução e na pesquisa. Sem escolha, a IA fica desligada e nada sai do seu computador.", rows: [
+      R({ label: "Provedor, modelo e chave", type: "custom", col: true, kw: "ia modelo provedor chave api openai anthropic ollama lm studio assistente", render: () => T.aiSettings.build() }),
+    ] },
     { id: "ia", title: "IA (agentes)", icon: "shield", lead: "Deixe um agente de IA controlar abas do Godri por uma CLI local.", rows: [
       R({ label: "Modo IA", desc: "Desligado por padrão. Ligado, qualquer programa seu com o token local pode abrir e controlar abas do espaço Agentes. Essas abas usam os seus logins reais: a IA pode agir como você nos sites em que você está logado. Ligue só se confiar no agente.", type: "toggle", path: "agentMode", kw: "ia agente agent claude cli token" }),
       R({ label: "Aviso", desc: "A IA pode ser enganada por texto de uma página (injeção de prompt). Por isso o Godri pergunta antes de a IA abrir um site onde você tem sessão e antes de executar scripts num site, e bloqueia endereços locais (localhost, 192.168.x.x). A detecção de senha e cartão é heurística e não cobre tudo.", type: "info" }),
@@ -553,6 +622,9 @@
     { id: "extensoes", title: "Extensões", icon: "puzzle", lead: "Extensões do Chromium (uBlock Origin Lite, Dark Reader e outras). Só funcionam em abas Chromium.", rows: [
       R({ label: "Extensões instaladas", desc: "Ligue, desligue ou remova.", type: "custom", col: true, kw: "extensão extensões extension addon complemento", render: extensionsCtl }),
       R({ label: "Aviso", desc: "Extensão é código de terceiros e pode ler e alterar as páginas que você abre. Antes de instalar, o Godri confere a assinatura do pacote e mostra as permissões. Instale só o que você conhece. Algumas funções de extensões do Chrome (como o painel lateral) ainda não existem aqui.", type: "info" }),
+    ] },
+    { id: "mods", title: "Mods de interface", icon: "layers", lead: "Pacotes de aparência, taskbar, abas e tema inspirados na comunidade (Vivaldi, Brave, Zen). Ative em um clique ou crie e compartilhe o seu em JSON.", rows: [
+      R({ label: "Galeria e editor de mods", type: "custom", col: true, kw: "mod mods tema taskbar abas layout css json comunidade personalizar", render: () => T.mods.renderSettings() }),
     ] },
     { id: "atalhos", title: "Atalhos", icon: "keyboard", lead: "Funcionam enquanto o foco está na interface do Godri.", rows: [
       R({ label: "Atalhos de teclado", type: "custom", col: true, kw: "teclado keyboard shortcut", render: shortcutsCtl }),

@@ -169,7 +169,8 @@ pub enum Line {
 /// Reads one `\n`-terminated line of at most `max` bytes.
 pub fn read_line_capped<R: BufRead>(reader: &mut R, max: usize) -> io::Result<Line> {
     let mut buf = Vec::new();
-    let read = reader.by_ref().take(max as u64 + 1).read_until(b'\n', &mut buf)?;
+    // Room for `max` content bytes plus a `\r\n` terminator.
+    let read = reader.by_ref().take(max as u64 + 2).read_until(b'\n', &mut buf)?;
     if read == 0 {
         return Ok(Line::End);
     }
@@ -177,6 +178,9 @@ pub fn read_line_capped<R: BufRead>(reader: &mut R, max: usize) -> io::Result<Li
         buf.pop();
         if buf.last() == Some(&b'\r') {
             buf.pop();
+        }
+        if buf.len() > max {
+            return Ok(Line::TooLong);
         }
         return Ok(Line::Text(String::from_utf8_lossy(&buf).into_owned()));
     }
@@ -234,6 +238,23 @@ mod tests {
         let mut data = vec![b'a'; 10];
         data.push(b'\n');
         assert_eq!(read_line_capped(&mut Cursor::new(data), 10).unwrap(), Line::Text("a".repeat(10)));
+    }
+
+    #[test]
+    fn a_crlf_line_exactly_at_the_cap_is_accepted() {
+        let mut data = vec![b'a'; MAX_REQUEST];
+        data.extend_from_slice(b"\r\n");
+        assert_eq!(read_line_capped(&mut Cursor::new(data), MAX_REQUEST).unwrap(), Line::Text("a".repeat(MAX_REQUEST)));
+    }
+
+    #[test]
+    fn a_terminated_line_over_the_cap_is_rejected() {
+        let mut data = vec![b'a'; 11];
+        data.extend_from_slice(b"\n");
+        assert_eq!(read_line_capped(&mut Cursor::new(data), 10).unwrap(), Line::TooLong);
+        let mut data = vec![b'a'; 11];
+        data.extend_from_slice(b"\r\n");
+        assert_eq!(read_line_capped(&mut Cursor::new(data), 10).unwrap(), Line::TooLong);
     }
 
     #[test]

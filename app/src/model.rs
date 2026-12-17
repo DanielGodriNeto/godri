@@ -17,7 +17,7 @@ use crate::saved_sessions::SavedSessions;
 use crate::settings::Settings;
 use crate::suggest;
 use crate::winhttp;
-use crate::state::{AgentView, BlockerView, Memory, State};
+use crate::state::{AgentView, BlockerView, Memory, State, StateCache, StatePush};
 use crate::tabs::{PageEvent, Tabs};
 use crate::tile_layouts::TileLayouts;
 use crate::site_prefs::SitePrefs;
@@ -65,6 +65,8 @@ pub struct Model {
     pub proxy: EventLoopProxy<UserEvent>,
     /// When the filter lists were last checked for a newer download.
     blocker_checked: Option<Instant>,
+    /// True when `library.history` has uncommitted visits/retitles to flush off the hot path.
+    pub history_dirty: bool,
     /// Masked API keys ("••••1234") by provider kind; the keys themselves stay in the
     /// Credential Manager.
     pub ai_key_hints: std::collections::BTreeMap<&'static str, String>,
@@ -74,7 +76,7 @@ impl Model {
     /// Pulls page changes from the engines into tabs and history.
     /// True when the UI needs a new snapshot.
     pub fn refresh(&mut self, now: i64) -> bool {
-        let refresh = self.tabs.refresh();
+        let refresh = self.tabs.refresh(self.settings.engine_policy());
         let mut history_changed = false;
         for event in refresh.events {
             history_changed |= match event {
@@ -83,16 +85,23 @@ impl Model {
             };
         }
         if history_changed {
-            library::save(&self.library, Dirty::History);
+            self.history_dirty = true;
         }
         let grouped = self.settings.auto_group() && self.tabs.suggest_groups();
         refresh.changed || grouped
     }
 
+    pub fn flush_history(&mut self) {
+        if self.history_dirty {
+            library::save(&self.library, Dirty::History);
+            self.history_dirty = false;
+        }
+    }
+
     pub fn new(parts: ModelParts) -> Self {
         let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
         let ai_key_hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, ai_key_hints };
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -110,6 +119,7 @@ impl Model {
 
     /// Hibernates idle tabs and renews old filter lists; true when any engine was unloaded.
     pub fn tick(&mut self) -> bool {
+        self.flush_history();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
         crate::permissions::deny_all(expired);
         if self.settings.adblock_mode() != blocker::Mode::Off && filter_lists::recheck_due(self.blocker_checked, Instant::now()) {
@@ -185,8 +195,8 @@ impl Model {
         format!("window.godri && window.godri.onOmnibox && window.godri.onOmnibox({seq},{json})")
     }
 
-    /// The full state as the JSON the UI expects.
-    pub fn state_json(&self) -> String {
+    /// Builds `State` once for either full snapshot serialization or delta diffing.
+    fn with_state<R>(&self, f: impl FnOnce(&State<'_>) -> R) -> R {
         let downloads = self.downloads.borrow();
         let (live_tabs, hibernated_tabs) = self.tabs.counts();
         let hub = self.permissions.borrow();
@@ -216,6 +226,17 @@ impl Model {
             obscura: crate::obscura::view(self.settings.obscura_path()),
             agent: AgentView { enabled: self.settings.agent_mode() && self.agent.is_some(), active: self.agent.as_ref().is_some_and(|a| a.active()) },
         };
-        serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+        f(&state)
+    }
+
+    /// The full state as the JSON the UI expects.
+    #[allow(dead_code)]
+    pub fn state_json(&self) -> String {
+        self.with_state(|state| serde_json::to_string(state).unwrap_or_else(|_| "{}".into()))
+    }
+
+    /// Diffs the current state against `cache`, returning only the changed sections (or `None` if identical).
+    pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
+        self.with_state(|state| cache.diff(state))
     }
 }

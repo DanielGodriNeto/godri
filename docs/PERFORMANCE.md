@@ -94,3 +94,95 @@ Opções: `-Only godri-auto,chrome`, `-Settle 20`, `-IdleSecs 30`, `-GodriExe <c
 `scripts/bench-gate.ps1` (~2 min): 2 páginas (example, wikipedia), 3 execuções cada, mediana. Compara tamanho do exe, tempo até a primeira janela e memória privada com `bench-baseline.json`; falha (saída 1) se algo piorar mais de 10 % (início tem folga extra de 75 ms, porque oscila dezenas de ms). `-Update` regrava a linha de base (use um exe que já rodou uma vez, senão a varredura do antivírus infla o início); `-SelfTest` testa só a lógica de comparação; `-GodriExe` aponta outro exe.
 
 Linha de base de 2026-12-10: exe 116,2 MB; example 283 ms e 200 MB; wikipedia 261 ms e 296 MB.
+
+## Playtest de estresse (issue #123)
+
+Medido em 2026-12-16 com `scripts/playtest-stress.ps1` (dry-run real, saída 0), Windows 11, PowerShell 7.7, Node 24, build release do Godri (exe 115,2 MB, política `auto`). O script roda sempre com perfil descartável (`APPDATA`, `LOCALAPPDATA` e `WEBVIEW2_USER_DATA_FOLDER` sob `%TEMP%\godri-playtest-stress`), inicia o app minimizado sem roubar foco (`SW_SHOWMINNOACTIVE`, `CREATE_NO_WINDOW`) e só mede/derruba processos da árvore iniciada ou com a pasta descartável na linha de comando.
+
+O servidor HTTP local (127.0.0.1) serve páginas leves (20 cartões) e pesadas (1200 linhas no DOM + laço de 250 mil iterações). O roteiro abre 56 abas (46 leves, 10 pesadas; 57 no total com a inicial interna, todas as 56 em Servo), alterna entre abas 224 vezes, agrupa 20 abas em dois grupos, hiberna 16 abas não ativas e fecha as 56 em duas rajadas de 28. Latências medidas da ordem IPC até o estado refletir a mudança (p50/p95, ms):
+
+| Operação | n | p50 | p95 | máx |
+|---|---|---|---|---|
+| Abrir aba | 56 | 19,9 | 108,0 | 814,4 |
+| Alternar aba | 224 | 13,6 | 69,7 | 1587,9 |
+| Agrupar aba | 20 | 7,4 | 16,1 | 17,9 |
+| Hibernar aba | 16 | 11,3 | 59,0 | 59,0 |
+| Fechar (rajadas) | 56 | 170,2 | 388,8 | 401,8 |
+
+Fechamento em rajada: 28 abas em 402 ms e 28 em 332 ms. RAM = working set privado somado dos processos do run, amostrado a cada ~1 s (`Win32_PerfFormattedData_PerfProc_Process`), 18 amostras: pico **746 MB** com 7 processos; por fase, 702 MB com as 56 abas abertas, 658 MB durante a abertura, 746 MB no pico da alternação, 687 MB após agrupar, 661 MB após hibernar 16 abas, 401 MB durante o fechamento. Limpeza: o fechamento pedido pela UI encerrou o app sozinho, 0 processos restantes, 0 paradas forçadas. Isolamento confirmado: `settings.json` e os arquivos do WebView2 ficaram na pasta descartável (removida ao fim; `-KeepScratch` preserva para inspeção). Duração do run: 27,5 s. Brutos em `bench-out/playtest-stress/results.json` (ignorado pelo git).
+
+Reproduzir: `pwsh -NoProfile -File scripts\playtest-stress.ps1` (opções: `-Tabs 56`, `-GodriExe <caminho>`, `-Out <pasta>`, `-KeepScratch`). Uma execução por medição; valores variam com a carga da máquina.
+
+## Simulador de ações de usuário (issue #143)
+
+Medido em 2026-12-16 com `scripts/sim-actions.ps1` (run real, saída 1 porque o portão de latência e o de RAM reprovaram), Windows 11, PowerShell 7.7, Node 24, build release do Godri (`godri.exe` de 115,2 MB em `godri/target/release`, política `auto`). O script sempre usa perfil descartável (`APPDATA`, `LOCALAPPDATA` e `WEBVIEW2_USER_DATA_FOLDER` sob `%TEMP%\godri-sim-actions`, removido no fim) e inicia o app numa área de trabalho Win32 separada (`CreateDesktop`, `CREATE_NO_WINDOW`), invisível e sem roubar foco. O driver clica de verdade via CDP (`Input.dispatchMouseEvent`) em `Nova aba`, nas abas e no `x` de fechar; o resize usa `SetWindowPos` num helper C# sobre o HWND do app. O tempo é medido no relógio da página: do evento `click` até o DOM/estado renderizado (abrir, startpage, trocar, fechar) e, no resize, até o evento de resize, o IPC `layout` e o `onWindowState` do núcleo. A sessão estava com `prefers-reduced-motion: reduce`; o script emula `no-preference` via CDP para medir o caminho padrão com animações de UI (o ambiente registrado no `results.json` mostra `osReducedMotion: true`, `motionEmulated: true`). 12 aberturas, 24 trocas, 12 resizes (1200x760 ↔ 1400x880) e 12 fechamentos.
+
+### Antes x Depois
+
+"Antes" são as referências anteriores deste documento (playtest de estresse #123 para latências e Vivaldi 5 abas para RAM); "Depois" é este run do simulador. As metodologias diferem (o playtest media latências de IPC em rajada, sem cliques de UI), então os números não são comparáveis um a um.
+
+| Métrica | Antes (referência) | Depois (sim-actions) | Meta | Resultado |
+|---|---|---|---|---|
+| Abrir aba p50 / p95 | 19,9 / 108,0 ms (#123) | 8,6 / 16,0 ms | p95 < 100 ms | ok |
+| Carregar startpage p50 / p95 | não medido | 9,0 / 16,6 ms | p95 < 100 ms | ok |
+| Trocar de aba p50 / p95 | 13,6 / 69,7 ms (#123) | 9,3 / 17,7 ms | p95 < 100 ms | ok |
+| Resize da janela p50 / p95 | não medido | 22,0 / 44,9 ms | p95 < 100 ms | ok |
+| Fechar aba p50 / p95 | 170,2 / 388,8 ms (#123, fechamento em rajada) | 214,8 / 222,8 ms | p95 < 100 ms | reprova (issue #153) |
+| RAM privada com 5 abas | 604 MB (Vivaldi, 5 abas) | 166 MB (pico 167 MB; 1 aba: 103 MB) | ≤ 60,4 MB (10x menos) | reprova: 3,6x menos |
+
+- Fechar aba reprova em todos os 12 fechamentos (208,2 a 222,8 ms): `animateClose` em `app/ui/js/tabs.js` espera `setTimeout(growMs)` (200 ms, `--dur-slow`) antes de `actions.js` enviar `close` por IPC. Virou a micro-issue #153; com `prefers-reduced-motion: reduce` o mesmo caminho fecha em ~8 ms.
+- Resize: o evento de resize chega em ~13 a 44 ms, o IPC `layout` da UI em ~13,5 a 44,9 ms e o `onWindowState` do núcleo em ~14,8 a 39,4 ms; o máximo dos três é a latência reportada.
+- RAM: 7 processos no run, amostrada com `Win32_PerfFormattedData_PerfProc_Process` (working set privado somado). O piso da interface com 1 aba (103 MB) já é maior que os 60,4 MB da meta de 10x contra o Vivaldi; a meta não é atingível sem cortar o custo fixo da UI/WebView2.
+- Limpeza: 0 processos restantes, 0 paradas forçadas; isolamento confirmado (201 arquivos no WebView2 descartável, pastas diferentes do perfil do usuário, janela do app fora do primeiro plano). Duração do run: 30,4 s. Brutos em `bench-out/sim-actions/results.json` (ignorado pelo git).
+
+Reproduzir: `pwsh -NoProfile -File scripts\sim-actions.ps1` (opções: `-GodriExe <caminho>`, `-Out <pasta>`, `-KeepScratch`, `-OpenCount`, `-SwitchCount`, `-ResizeCount`). Validação rápida da lógica dos portões sem abrir o app: `scripts\sim-actions.ps1 -SelfTest`.
+
+## Otimizações hot-path (#111, #112, #114)
+
+Medições em build `--release` via `cargo test --release -p godri perf_bench -- --ignored --nocapture` e rastro isolado `GODRI_TRACE_STARTUP=1` com `APPDATA`/`WEBVIEW2_USER_DATA_FOLDER` temporários.
+
+### Gargalos reais identificados
+
+1. **Cosmética ativa mesmo com bloqueador desligado (`webview2_ext.rs`):** `on_cosmetics` registrava handlers `DOMContentLoaded` + `NavigationCompleted` + `WebMessageReceived` e injetava `OBSERVE_SCRIPT` (`MutationObserver`) + `COLLECT_SCRIPT` (`querySelectorAll`) em toda página mesmo com `adblock = off`.
+2. **Alocação e parsing redundante por subrecurso (`blocker.rs`, `webview2_ext.rs`):** `on_requests` extraía `Uri()` via COM, clonava `page: String`, reparseava URLs em `site_actions::drops_for_site` e executava `is_allowed` (`Vec<String>`/`O(labels^2)`), `RwLock::read()` duplo e `adblock::Request::new` (parsing completo + PSL) para cada recurso repetido na página.
+3. **Cache cosmético e geração de CSS (`blocker.rs`, `cosmetic.rs`):** `url_cosmetic_resources` era recomputado entre `scriptlet_js` e `cosmetic_css`, `hiding_css` alocava múltiplas `String` por seletor (até 30k seletores), e `parse_names` construía árvore `serde_json::Value`.
+4. **Roteamento e preferências por domínio (`router.rs`, `rules.rs`, `site_prefs.rs`, `https_only.rs`):** `pick_engine` parseava a URL até 3x e alocava `format!(".{h}")` no loop de `CHROMIUM_HOSTS`; `Rules::get`, `SitePrefs::for_url` e `Upgrader::decide` parseavam URLs mesmo com mapa vazio ou esquema `https://`.
+5. **Criação de abas WebView2 e eventos de UI/disco (`chromium_engine.rs`, `factory.rs`, `model.rs`, `tabs.rs`, `main.rs`):** cada aba reconstruía `ICoreWebView2Environment` sem compartilhar o ambiente da UI; `Model::refresh` serializava o histórico em disco no caminho crítico; `StateChanged` (disparado em hover) gravava `session.json` e consultava `CanGoBack`/`CanGoForward` COM em abas inativas; redirecionamentos em abas Servo esperavam `LoadStatus::Complete` + `PROBE_SCRIPT` antes de migrar para Chromium.
+
+### Tabela comparativa ANTES x DEPOIS (microbenchmarks release)
+
+| Hot path (`perf_bench`) | Antes mean (p50 / p95) | Depois mean (p50 / p95) | Ganho (`mean`) |
+|---|---|---|---|
+| `router::pick_engine(Auto, empty_rules, yt)` | 1208.5 ns (1125 / 1847) | 47.3 ns (35 / 80) | **25.5x** |
+| `router::pick_engine(Auto, 50_rules, miss)` | 1416.4 ns (1158 / 2376) | 49.3 ns (48 / 49) | **28.7x** |
+| `router::pick_engine(Auto, 50_rules, hit)` | 403.6 ns (384 / 577) | 57.4 ns (57 / 58) | **7.0x** |
+| `router::pick_engine(Servo, 50_rules, yt)` | 908.7 ns (847 / 1394) | 74.0 ns (73 / 74) | **12.3x** |
+| `rules::Rules::get(empty)` | 359.7 ns (341 / 548) | 3.5 ns (4 / 4) | **102.8x** |
+| `rules::Rules::get(50_rules, miss)` | 441.7 ns (380 / 732) | 61.1 ns (61 / 61) | **7.2x** |
+| `blocker::blocks(Mode::Off)` | 4.8 ns (5 / 5) | 1.6 ns (2 / 2) | **3.0x** |
+| `blocker::blocks(Ads, empty_allow)` | 2449.8 ns (2135 / 4260) | 93.8 ns (90 / 110) | **26.1x** |
+| `blocker::blocks(Ads, 20_allow)` | 2514.9 ns (2340 / 3755) | 76.4 ns (75 / 75) | **32.9x** |
+| `PageGuard::should_drop(Ads, repeated_reqs)` | 2237.4 ns (2122 / 3134) | 87.3 ns (84 / 86) | **25.6x** |
+| `PageGuard::should_drop(Off)` | 10.0 ns (10 / 10) | 1.6 ns (2 / 2) | **6.3x** |
+| `blocker::cosmetic_css(Ads, site_only)` | 955.3 us (884.9 / 1471.1) | 1.81 us (1.7 / 2.2) | **527.6x** |
+| `blocker::cosmetic_css(Ads, 1500_classes_ids)` | 256.9 us (235.3 / 366.6) | 23.3 us (22.8 / 23.6) | **11.0x** |
+| `blocker::hiding_css(3000_selectors)` | 1066.6 us (964.3 / 1564.7) | 430.1 us (416.7 / 504.4) | **2.5x** |
+| `blocker::scriptlet_js(Ads, yt)` | 226.3 us (198.6 / 343.2) | 224.1 ns (200 / 300) | **1009.8x** |
+| `cosmetic::parse_collected(1500_items)` | 201.2 us (175.1 / 326.6) | 111.1 us (108.7 / 119.5) | **1.8x** |
+| `cosmetic::inject_script(3000_rules)` | 55.3 us (55.4 / 66.4) | 43.4 us (42.4 / 53.6) | **1.3x** |
+| `site_actions::drops_for_site(empty_prefs)` | 369.0 ns (344 / 608) | 1.4 ns (1 / 2) | **263.6x** |
+| `site_actions::drops_for_site(50_sites, miss)` | 401.3 ns (384 / 479) | 59.6 ns (59 / 60) | **6.7x** |
+| `https_only::Upgrader::decide(https)` | 306.0 ns (270 / 530) | 29.8 ns (30 / 30) | **10.3x** |
+
+### Rastro de partida isolado (`GODRI_TRACE_STARTUP=1`) e isolamento
+
+| Cenário (`WEBVIEW2_USER_DATA_FOLDER` temporário) | Antes | Depois | Observação |
+|---|---|---|---|
+| `godri://start` (`browser ready`) | 841 ms | 418 ms (**2.01x**) | `ServoSlot::ensure` = **0 ms** (não criado) |
+| 3 abas CLI (`youtube`, `docs.google`, `discord`) — sobrecarga Godri acima do IPC WebView2 | ~0.2–0.7 ms/aba | ~0.5–1.0 ms/aba; `prewarm` assíncrono pós-ready (276 ms) | Criação fria do controlador COM (`build_as_child`: 95–228 ms) ocorre dentro de `msedgewebview2.exe`; após `prewarm`, novas abas normais evitam essa chamada |
+
+- **Isolamento estrito (#112):** `allows_warm(role)` libera o `WarmView` pré-aquecido **apenas** para `ViewRole::Tab`. Abas privadas (`ViewRole::Private`, `InPrivate`), abas de agente IA (`ViewRole::Agent`) e painéis web (`ViewRole::Panel`) sempre constroem uma instância isolada do zero e nunca herdam cookies/caches de sessão padrão. `PageGuard` mantém `NetCache` por aba (descartado ao fechar/resetar).
+
+## Avaliacao do agrupamento (M1b)
+
+Fixture publica (306 linhas): somente sementes P 0,958 / R 0,936 / acuracia 0,922; 5 dobras treinadas P 0,904 / R 0,968 / acuracia 0,895; 5 dobras por host P 0,903 / R 0,891 / acuracia 0,840. Perfil local em 2026-12-16: 0 linhas manuais rotuladas, nada medido. Comando: `scripts/grouping-eval.ps1` (TSV temporario fora do repositorio, apagado ao fim; saida so com numeros e grupos por indice).

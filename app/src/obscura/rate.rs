@@ -69,4 +69,29 @@ mod tests {
         assert_eq!(limiter.book("example.com", t0 + Duration::from_secs(5)), Duration::ZERO);
         assert_eq!(limiter.book("example.com", t0 + Duration::from_secs(6)), Duration::from_secs(2));
     }
+
+    #[test]
+    fn prop_domain_limiter_spaces_subdomains_by_registrable_domain() {
+        crate::proptest::check("obscura_rate_limiter", 0x119_0011, 300, |rng| {
+            let gap = Duration::from_secs(3);
+            let mut limiter = DomainLimiter::new(gap);
+            let t0 = Instant::now();
+            let base = rng.gen_public_domain();
+            let sub_a = format!("{}.{base}", rng.gen_label());
+            let sub_b = format!("{}.{base}.", rng.gen_label()).to_ascii_uppercase();
+            if site_key(&sub_a) != site_key(&sub_b) {
+                return Err(format!("site_key diverged for {sub_a} vs {sub_b}"));
+            }
+            let w1 = limiter.book(&sub_a, t0);
+            let delta = Duration::from_millis(rng.gen_range_u64(0, 2999));
+            let w2 = limiter.book(&sub_b, t0 + delta);
+            if w1 != Duration::ZERO {
+                return Err("first booking must have zero wait".into());
+            }
+            if delta + w2 < gap {
+                return Err(format!("second booking waited too little: delta={delta:?}, wait={w2:?}"));
+            }
+            Ok(())
+        });
+    }
 }

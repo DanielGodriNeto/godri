@@ -1,22 +1,27 @@
 (function (T) {
   "use strict";
   const S = T.store;
-  let raf = 0;
+  let raf = 0, pendingFull = false, pending = {};
 
   function renderAll() {
-    T.theme.apply(S.settings());
-    T.tabs.render();
-    T.addressbar.render();
-    T.panels.render();
-    T.statusbar.render();
-    T.agentbar.render();
-    T.findbar.render();
-    T.content.render();
-    T.tiling.render();
-    T.layout.sync();
+    const full = pendingFull;
+    const ch = pending;
+    pendingFull = false;
+    pending = {};
+    if (full || ch.settings) T.theme.apply(S.settings());
+    if (full || ch.tabs || ch.groups || ch.workspaces || ch.closedCount || ch.settings || ch.tile) T.tabs.render();
+    if (full || ch.tabs || ch.site || ch.bookmarks || ch.blocker || ch.settings) T.addressbar.render();
+    if (full || S.ui.panel || S.get().webPanel != null || ch.webPanels || ch.webPanel || ch.settings) T.panels.render();
+    if (full || ch.tabs || ch.memory || ch.site || ch.settings) T.statusbar.render();
+    if (full || ch.tabs || ch.agent || ch.permissionPrompt) T.agentbar.render();
+    if (full || T.findbar.isOpen() || ch.tabs) T.findbar.render();
+    if (full || ch.tabs || ch.settings) T.content.render();
+    if (full || ch.tile || ch.tabs) T.tiling.render();
   }
 
-  function schedule() {
+  function schedule(_, changed) {
+    if (!changed) pendingFull = true;
+    else if (!pendingFull) Object.assign(pending, changed);
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(renderAll);
   }
@@ -24,6 +29,7 @@
   function boot() {
     window.godri = {
       onState: (s) => S.setState(s),
+      onStatePatch: (p) => S.patchState(p),
       onToast: (t) => T.toast.show(String(t)),
       onExtensions: (list) => T.settingsPage.setExtensions(Array.isArray(list) ? list : []),
       onFind: (r) => T.findbar.onFind(r),
@@ -34,6 +40,7 @@
       onAssistant: (res) => T.assistant.onAssistant(res),
       onObscura: (res) => T.obscura.onObscura(res),
       onTranslate: (res) => T.translate.onTranslate(res),
+      onAiTest: (res) => T.aiSettings.onAiTest(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
       onFeedCandidates: (d) => T.feeds.onCandidates(d),
       onCapture: (url, mode) => T.capture.onCapture(url, mode),
@@ -53,6 +60,7 @@
     T.windowFrame.init();
     T.theme.watchSystem();
     T.themeEditor.applySaved();
+    if (T.mods) T.mods.apply();
     S.subscribe(schedule);
     T.ipc.send("ready");
     T.ipc.send("feeds_get");

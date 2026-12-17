@@ -7,9 +7,15 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ai_provider::{self, ConfigError, Kind};
-use crate::secret_store::{Secret, SecretStore};
+use crate::ai_chat::{self, AiError, ChatRequest, Message, Role, Transport, WinHttpQuick};
+use crate::ai_provider::{self, ConfigError, Kind, ProviderConfig};
+use crate::secret_store::{CredentialManager, Secret, SecretStore};
 use crate::settings::Settings;
+
+/// Wait per network phase in the connection test.
+const TEST_TIMEOUT_MS: i32 = 15_000;
+/// The test asks for a few tokens only.
+const TEST_MAX_TOKENS: u32 = 8;
 
 const KINDS: [Kind; 4] = [Kind::Ollama, Kind::LmStudio, Kind::OpenAi, Kind::Anthropic];
 
@@ -89,6 +95,44 @@ pub fn forget_key(store: &dyn SecretStore, kind: &str) -> Result<(), KeyError> {
     Ok(())
 }
 
+/// How the connection test ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TestOutcome {
+    Working,
+    Failed(AiError),
+}
+
+/// The short request the test sends: the answer text is dropped, only success counts.
+fn test_request() -> ChatRequest {
+    ChatRequest { messages: vec![Message { role: Role::User, content: "Responda apenas: ok".into() }], max_tokens: TEST_MAX_TOKENS }
+}
+
+/// Asks the chosen provider for one short answer. `None` means no provider is chosen: nothing is sent.
+pub fn run_test(config: Option<&ProviderConfig>, store: &dyn SecretStore, transport: &dyn Transport) -> TestOutcome {
+    let Some(config) = config else { return TestOutcome::Failed(AiError::NoProvider) };
+    match ai_chat::complete_with(config, store, transport, &test_request()) {
+        Ok(_) => TestOutcome::Working,
+        Err(error) => TestOutcome::Failed(error),
+    }
+}
+
+/// `run_test` against the real Credential Manager and network with the 15 s limit. Blocking.
+pub fn run_test_live(config: Option<&ProviderConfig>) -> TestOutcome {
+    run_test(config, &CredentialManager, &WinHttpQuick(TEST_TIMEOUT_MS))
+}
+
+/// The JSON for `onAiTest`: a status and a fixed sentence, never text from the provider.
+pub fn test_json(outcome: &TestOutcome) -> String {
+    match outcome {
+        TestOutcome::Working => serde_json::json!({ "status": "ok", "message": "Conexão funcionando: o modelo respondeu." }),
+        TestOutcome::Failed(error) => {
+            let message = error.user_message();
+            serde_json::json!({ "status": "error", "message": message.text, "action": message.action.map(|a| a.id()) })
+        }
+    }
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +197,70 @@ mod tests {
         forget_key(&store, "anthropic").unwrap();
         assert!(key_hints(&store).is_empty());
         assert_eq!(forget_key(&store, "nope"), Err(KeyError::BadKind));
+    }
+
+    struct Fake {
+        status: u32,
+        body: &'static str,
+        seen: std::cell::RefCell<Vec<(Vec<(String, String)>, Vec<u8>)>>,
+    }
+
+    impl Fake {
+        fn new(status: u32, body: &'static str) -> Self {
+            Self { status, body, seen: Default::default() }
+        }
+    }
+
+    impl Transport for Fake {
+        fn post(&self, _: &ProviderConfig, wire: &crate::ai_chat::WireRequest) -> Result<crate::ai_http::Response, crate::ai_http::HttpError> {
+            self.seen.borrow_mut().push((wire.headers.clone(), wire.body.clone()));
+            Ok(crate::ai_http::Response { status: self.status, body: self.body.as_bytes().to_vec() })
+        }
+    }
+
+    fn remote() -> ProviderConfig {
+        ai_provider::validate("openai", "https://api.example.com", "gpt-x").unwrap()
+    }
+
+    #[test]
+    fn a_working_provider_passes_the_test_with_one_short_request() {
+        let store = MemoryStore::default();
+        save_key(&store, "openai", KEY).unwrap();
+        let fake = Fake::new(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#);
+        assert_eq!(run_test(Some(&remote()), &store, &fake), TestOutcome::Working);
+        let seen = fake.seen.borrow();
+        assert_eq!(seen.len(), 1);
+        let body: Value = serde_json::from_slice(&seen[0].1).unwrap();
+        assert_eq!(body["max_tokens"], TEST_MAX_TOKENS);
+        assert!(test_json(&TestOutcome::Working).contains("\"ok\""));
+    }
+
+    #[test]
+    fn a_refused_key_gives_the_friendly_message_and_never_the_body() {
+        let store = MemoryStore::default();
+        save_key(&store, "openai", KEY).unwrap();
+        let fake = Fake::new(401, r#"{"error":"Incorrect API key sk-test-0123456789abcdef"}"#);
+        let outcome = run_test(Some(&remote()), &store, &fake);
+        assert_eq!(outcome, TestOutcome::Failed(AiError::Status(401)));
+        let json = test_json(&outcome);
+        assert!(json.contains("recusou a chave") && json.contains("open_settings"), "{json}");
+        assert!(!json.contains("Incorrect") && !json.contains("0123456789") && !json.contains("401"), "{json}");
+    }
+
+    #[test]
+    fn no_provider_or_no_key_sends_nothing() {
+        let fake = Fake::new(200, "{}");
+        assert_eq!(run_test(None, &MemoryStore::default(), &fake), TestOutcome::Failed(AiError::NoProvider));
+        assert_eq!(run_test(Some(&remote()), &MemoryStore::default(), &fake), TestOutcome::Failed(AiError::MissingKey));
+        assert!(fake.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_reply_with_no_text_is_a_failed_test() {
+        let store = MemoryStore::default();
+        save_key(&store, "openai", KEY).unwrap();
+        let fake = Fake::new(200, r#"{"choices":[]}"#);
+        assert_eq!(run_test(Some(&remote()), &store, &fake), TestOutcome::Failed(AiError::BadResponse));
     }
 
     #[test]

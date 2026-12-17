@@ -13,7 +13,6 @@
   let layer = null, drag = null, raf = 0;
 
   const isPicked = (id) => picked.includes(id);
-  const isTiled = () => S.get().tabs.some((t) => t.tiled);
 
   function toggle(id) {
     picked = isPicked(id) ? picked.filter((x) => x !== id) : picked.concat(id);
@@ -163,8 +162,11 @@
     }
     const tile = S.get().tile;
     if (drag && tile && tile !== drag.tile) return;
+    if (!tile || tile.ids.length < 2) {
+      if (layer.childElementCount) layer.replaceChildren();
+      return;
+    }
     layer.replaceChildren();
-    if (!tile || tile.ids.length < 2) return;
     const w = content.clientWidth, hgt = content.clientHeight;
     const active = S.activeTab();
     rects(tile, w, hgt).filter((r) => active && r.id === active.id).forEach((r) => {
@@ -175,5 +177,5 @@
     dividers(tile, w, hgt).forEach((d) => layer.appendChild(divider(d)));
   }
 
-  T.tiling = { toggle, arrange, untile, isPicked, isTiled, prune, render, rects, saveLayout, applyLayout, deleteLayout };
+  T.tiling = { toggle, arrange, untile, isPicked, prune, render, rects, saveLayout, applyLayout, deleteLayout };
 })((window.T = window.T || {}));

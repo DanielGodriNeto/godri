@@ -5,6 +5,7 @@
 
   const DEFAULT_SETTINGS = {
     theme: "dark", themeStyle: "vivaldi", accent: "#4d7cfe", density: "comfortable", uiZoom: 1, defaultZoom: 1,
+    appIcon: "koi-day", customAppIcon: "",
     tabPosition: "top", newTabAt: "end", closeTabTo: "neighbor", tabCycle: "recent", httpsOnly: false, clearOnClose: { enabled: false, cookies: false, cache: false, history: false, siteData: false, permissions: false }, stackStyle: "flat", panelSide: "left", themeSchedule: { enabled: false, light: "07:00", dark: "19:00", mode: "fixed", place: null }, showStatusBar: true, autoHideUi: false, toolbarOrder: [], toolbarHidden: [], commandChains: [], panels: PANEL_IDS.slice(), hiddenWebPanels: [],
     searchEngine: "duckduckgo", searchSuggest: false, customEngines: [], enginePolicy: "auto", hibernateMinutes: 10, memoryCeilingMb: 2048, proxyMode: "system", proxyServer: "", autoGroup: true, gestures: true, gestureMap: { L: "back", R: "forward", U: "new-tab", D: "none", DR: "close-tab", DL: "none", UL: "none", UR: "none" }, passwords: true, showTechDetails: false, remoteFavicons: false,
     restoreSession: true, downloadDir: "", askDownloadLocation: false, revealDownloads: false, adblock: "off", adblockAllow: [], pdfOrientation: "portrait", pdfMargins: "normal", pdfBackgrounds: false, pdfPaper: "a4", pdfHeaderFooter: false, agentMode: false, agentMaxTabs: 8, homePage: "godri://start", showHomeButton: false, shortcuts: {},
@@ -23,15 +24,33 @@
   /* The "tandem." key prefix is the product's old name, kept so saved UI preferences survive the rename. */
   const saved = (k, d) => { try { return JSON.parse(store.getItem("tandem." + k)) ?? d; } catch (e) { return d; } };
   const persist = (k, v) => { try { store.setItem("tandem." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
+  const savedTyped = (() => {
+    const raw = saved("typed", {}), out = Object.create(null);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) Object.keys(raw).forEach((k) => { if (Number.isInteger(raw[k]) && raw[k] > 0) out[k] = raw[k]; });
+    return out;
+  })();
+  const savedCollapsed = (() => { const raw = saved("collapsed", []); return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []; })();
 
   const ui = {
-    workspace: null, lastActiveId: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
+    workspace: null, lastActiveId: null, lastActiveWs: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
     panel: saved("panel", null), panelW: saved("panelW", 300),
-    collapsed: new Set(saved("collapsed", [])), typed: saved("typed", {}), suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
+    collapsed: new Set(savedCollapsed), typed: savedTyped, suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
   };
 
-  let state = emptyState();
+  let state = emptyState(), hasState = false;
   const subs = new Set();
+  const closingIds = new Map(); // id -> expiry timestamp (ms) to ignore stale in-flight snapshots
+
+  function filterClosing(tabs) {
+    if (!closingIds.size || !Array.isArray(tabs)) return tabs;
+    const now = performance.now();
+    const present = new Set(tabs.map((t) => t.id));
+    closingIds.forEach((exp, id) => {
+      if (!present.has(id) || now >= exp) closingIds.delete(id);
+    });
+    if (!closingIds.size) return tabs;
+    return tabs.filter((t) => !closingIds.has(t.id));
+  }
 
   function emptyState() {
     return { tabs: [], closedCount: 0, workspaces: [], groups: [], bookmarks: [], history: [], notes: [], reading: [], downloads: [], sessions: [], memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 }, agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [], blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null, tileLayouts: [], settings: U.clone(DEFAULT_SETTINGS) };
@@ -47,17 +66,18 @@
   function reconcileWorkspace() {
     const list = allWorkspaces();
     const a = activeTab();
-    const fresh = ui.known.size ? state.tabs.filter((t) => !ui.known.has(t.id)) : [];
+    const fresh = state.tabs.filter((t) => !ui.known.has(t.id));
     if (ui.pendingWs && fresh.length) {
       const target = fresh.find((t) => t.active) || fresh[0];
       if (tabWs(target) !== ui.pendingWs) T.ipc.send("set_workspace", { id: target.id, workspace: ui.pendingWs });
       ui.workspace = ui.pendingWs;
       ui.pendingWs = null;
-      if (a) ui.lastActiveId = a.id;
+      if (a) { ui.lastActiveId = a.id; ui.lastActiveWs = tabWs(a); }
     }
     if (!ui.workspace || !list.includes(ui.workspace)) ui.workspace = list[0] || "Geral";
-    if (a && a.id !== ui.lastActiveId) {
+    if (a && (a.id !== ui.lastActiveId || tabWs(a) !== ui.lastActiveWs)) {
       ui.lastActiveId = a.id;
+      ui.lastActiveWs = tabWs(a);
       if (list.includes(tabWs(a))) ui.workspace = tabWs(a);
     }
     if (a) ui.lastActiveByWs[tabWs(a)] = a.id;
@@ -67,10 +87,66 @@
 
   function setState(raw) {
     const s = Object.assign(emptyState(), raw);
-    s.settings = U.deepMerge(DEFAULT_SETTINGS, raw.settings || {});
+    s.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
+    s.tabs = filterClosing(s.tabs);
     state = s;
+    hasState = true;
     reconcileWorkspace();
-    subs.forEach((fn) => fn(state));
+    subs.forEach((fn) => fn(state, null));
+  }
+
+  function patchState(raw) {
+    if (!hasState) return setState(raw);
+    const next = Object.assign({}, state);
+    const changed = {};
+    for (const k in raw) {
+      if (k === "tabUpdates") {
+        const byId = new Map(raw.tabUpdates.map((t) => [t.id, t]));
+        next.tabs = filterClosing(state.tabs.map((t) => byId.get(t.id) || t));
+        changed.tabs = true;
+      } else if (k === "tabs") {
+        next.tabs = filterClosing(raw.tabs);
+        changed.tabs = true;
+      } else if (k === "settings") {
+        next.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
+        changed.settings = true;
+      } else {
+        next[k] = raw[k];
+        changed[k] = true;
+      }
+    }
+    state = next;
+    reconcileWorkspace();
+    subs.forEach((fn) => fn(state, changed));
+  }
+
+  function optimisticClose(id) {
+    const idx = state.tabs.findIndex((t) => t.id === id);
+    if (idx < 0 || state.tabs.length <= 1) return false;
+    closingIds.set(id, performance.now() + 1000);
+    const removed = state.tabs[idx];
+    const nextTabs = state.tabs.filter((t) => t.id !== id).map((t) => Object.assign({}, t));
+    if (removed.active && nextTabs.length) {
+      const policy = (state.settings && state.settings.closeTabTo) || "neighbor";
+      const ws = tabWs(removed);
+      const sameWs = nextTabs.filter((t) => tabWs(t) === ws);
+      let target = null;
+      if (policy === "recent") {
+        const lastId = ui.lastActiveByWs[ws];
+        if (lastId && lastId !== id) target = sameWs.find((t) => t.id === lastId) || null;
+      }
+      if (!target) {
+        const wsBefore = state.tabs.filter((t) => tabWs(t) === ws);
+        const wsIdx = wsBefore.findIndex((t) => t.id === id);
+        target = sameWs[Math.min(wsIdx, sameWs.length - 1)] || nextTabs[Math.min(idx, nextTabs.length - 1)];
+      }
+      if (target) target.active = true;
+    }
+    const closedCount = (state.closedCount || 0) + 1;
+    state = Object.assign({}, state, { tabs: nextTabs, closedCount });
+    reconcileWorkspace();
+    subs.forEach((fn) => fn(state, { tabs: nextTabs, closedCount }));
+    return true;
   }
 
   function updateSettings(mutator) {
@@ -107,7 +183,7 @@
     get: () => state,
     settings: () => state.settings,
     subscribe: (fn) => { subs.add(fn); },
-    setState, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
+    setState, patchState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
     allWorkspaces, defaultWs, tabWs, activeTab, wsTabs, groupInfo,
   };
 })((window.T = window.T || {}));

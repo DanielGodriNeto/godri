@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1300px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Deterministic property tests and fuzzing of the UI state store (state.js) and its consumers.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+function makeRng(seed) {
+  let s = seed >>> 0;
+  const rng = {
+    next() {
+      s ^= s << 13; s >>>= 0;
+      s ^= s >>> 17;
+      s ^= s << 5; s >>>= 0;
+      return s >>> 0;
+    },
+    int(n) { return n > 0 ? rng.next() % n : 0; },
+    bool(p) { return rng.int(100) < (p == null ? 50 : p); },
+    pick(a) { return a[rng.int(a.length)]; },
+    shuffle(a) {
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = rng.int(i + 1), t = a[i]; a[i] = a[j]; a[j] = t;
+      }
+      return a;
+    },
+  };
+  return rng;
+}
+
+const SEED = 0x120f0221;
+const SEQUENCES = 240;
+const OPS_PER_SEQUENCE = 14;
+const W_NAMES = ["Geral", "Trabalho", "Estudos", "Agentes", "Leitura", "Projeto X", "Outro"];
+const G_NAMES = ["Rust", "Estudos", "Mercado", "Design", "Pesquisa", "Viagens"];
+const PANEL_IDS = ["bookmarks", "downloads", "history", "notes", "reading", "feeds", "window", "assistant", "research", "memory"];
+const TOOLBAR_IDS = ["shield", "site", "shot", "translate", "reader"];
+const GESTURE_KEYS = ["L", "R", "U", "D", "DR", "DL", "UL", "UR"];
+const GESTURE_ACTIONS = ["none", "back", "forward", "new-tab", "close-tab", "reload"];
+const MODE_VALUES = {
+  theme: ["dark", "light", "system"], themeStyle: ["vivaldi", "warm"], density: ["comfortable", "compact"],
+  tabPosition: ["top", "bottom", "left", "right"], newTabAt: ["end", "afterActive"], closeTabTo: ["neighbor", "recent"],
+  tabCycle: ["recent", "order"], stackStyle: ["flat", "two"], panelSide: ["left", "right"],
+  enginePolicy: ["auto", "servo", "chromium"], proxyMode: ["system", "none", "manual"],
+  adblock: ["off", "trackers", "ads"], pdfOrientation: ["portrait", "landscape"],
+  pdfMargins: ["normal", "small", "none"], pdfPaper: ["a4", "letter", "legal"],
+};
+const BOOL_KEYS = [
+  "httpsOnly", "showStatusBar", "autoHideUi", "searchSuggest", "autoGroup", "gestures", "passwords",
+  "showTechDetails", "remoteFavicons", "restoreSession", "askDownloadLocation", "revealDownloads",
+  "pdfBackgrounds", "pdfHeaderFooter", "agentMode", "showHomeButton", "showClock", "startPage.showClock",
+];
+const TOP_BOOLS = ["httpsOnly", "showStatusBar", "autoHideUi", "searchSuggest", "autoGroup", "gestures", "passwords",
+  "showTechDetails", "remoteFavicons", "restoreSession", "askDownloadLocation", "revealDownloads",
+  "pdfBackgrounds", "pdfHeaderFooter", "agentMode", "showHomeButton"];
+const NUMBER_VALUES = {
+  uiZoom: [0.8, 0.9, 1, 1.1, 1.25, 1.5],
+  defaultZoom: [0.5, 0.75, 1, 1.25, 1.5, 2, 3],
+  hibernateMinutes: [0, 5, 10, 30, 60, 120],
+  memoryCeilingMb: [0, 512, 1024, 2048, 4096, 8192],
+  agentMaxTabs: [1, 4, 8, 12, 16],
+};
+const EXTRA_KEYS = ["panels", "toolbarOrder", "toolbarHidden", "adblockAllow", "customEngines", "commandChains", "hiddenWebPanels"];
+
+let nextTabId = 1000;
+let nextLocalWs = 1;
+
+function syncGroups(model) {
+  const seen = [], groups = [];
+  for (const t of model.tabs) {
+    if (t.group && !seen.includes(t.group)) { seen.push(t.group); groups.push({ name: t.group, color: window.T.util.groupColor(t.group) }); }
+  }
+  model.groups = groups;
+}
+
+function addModelTab(rng, model, overrides) {
+  if (!model.workspaces.length) model.workspaces.push("Geral");
+  const id = nextTabId++;
+  const ws = rng.pick(model.workspaces);
+  const engine = rng.bool(12) ? "internal" : rng.pick(["servo", "chromium"]);
+  const group = rng.bool(55) ? null : rng.pick(G_NAMES);
+  const suggested = !!group && rng.bool(35);
+  const tab = Object.assign({
+    id, url: engine === "internal" ? "godri://start" : "https://host" + id + ".example/path",
+    title: "Aba " + id, engine, active: false, pinned: rng.bool(15), hibernated: rng.bool(15),
+    loading: rng.bool(10), group, groupSuggested: suggested, groupWhy: suggested ? ["docs", "tema"] : [],
+    workspace: rng.bool(10) ? "" : ws, zoom: 1, reader: false, canBack: true, canForward: false,
+    audible: rng.bool(10), muted: false, blocked: 0, private: false, tiled: false,
+    agent: false, agentWaiting: null, agentWaitingBy: null,
+  }, overrides || {});
+  model.tabs.push(tab);
+  return tab;
+}
+
+function randomSettingPatch(rng) {
+  const out = {};
+  for (const key of Object.keys(MODE_VALUES)) if (rng.bool(28)) out[key] = rng.pick(MODE_VALUES[key]);
+  for (const key of TOP_BOOLS) if (rng.bool(10)) out[key] = rng.bool(50);
+  for (const key of Object.keys(NUMBER_VALUES)) if (rng.bool(14)) out[key] = rng.pick(NUMBER_VALUES[key]);
+  if (rng.bool(10)) out.accent = rng.pick(["#4d7cfe", "#e8743b", "#112233", "#abcdef"]);
+  if (rng.bool(8)) out.searchEngine = rng.pick(["duckduckgo", "google", "bing", "brave", "startpage"]);
+  if (rng.bool(8)) out.homePage = rng.pick(["godri://start", "https://example.com"]);
+  if (rng.bool(8)) out.downloadDir = rng.pick(["", "D:\\Downloads"]);
+  if (rng.bool(8)) out.proxyServer = rng.pick(["", "proxy.example:8080"]);
+  if (rng.bool(12)) out.panels = PANEL_IDS.filter(() => rng.bool(50));
+  if (rng.bool(8)) out.toolbarOrder = TOOLBAR_IDS.filter(() => rng.bool(50));
+  if (rng.bool(8)) out.toolbarHidden = TOOLBAR_IDS.filter(() => rng.bool(30));
+  if (rng.bool(8)) out.adblockAllow = ["example.org", "a.test", "b.test"].filter(() => rng.bool(50));
+  if (rng.bool(8)) out.customEngines = rng.bool(50) ? [{ name: "Busca X", nick: "bx", url: "https://x.example/?q=%s" }] : [];
+  if (rng.bool(20)) {
+    const o = {};
+    for (const k of ["enabled", "cookies", "cache", "history", "siteData", "permissions"]) if (rng.bool(45)) o[k] = rng.bool(50);
+    out.clearOnClose = o;
+  }
+  if (rng.bool(20)) {
+    const o = {};
+    if (rng.bool(45)) o.enabled = rng.bool(50);
+    if (rng.bool(45)) o.light = rng.pick(["06:00", "07:00", "08:30", "23:45"]);
+    if (rng.bool(45)) o.dark = rng.pick(["18:00", "19:00", "20:15", "00:00"]);
+    if (rng.bool(45)) o.mode = rng.pick(["fixed", "sun"]);
+    if (rng.bool(20)) o.place = rng.bool(50) ? null : { name: "Salvador", lat: -12.97, lon: -38.5 };
+    out.themeSchedule = o;
+  }
+  if (rng.bool(20)) {
+    const o = {};
+    if (rng.bool(45)) o.showClock = rng.bool(50);
+    if (rng.bool(45)) o.showWeather = rng.bool(50);
+    if (rng.bool(45)) o.showStats = rng.bool(50);
+    if (rng.bool(45)) o.showBookmarks = rng.bool(50);
+    if (rng.bool(45)) o.showHistory = rng.bool(50);
+    if (rng.bool(45)) o.columns = 2 + rng.int(7);
+    if (rng.bool(30)) o.city = rng.pick(["", "Salvador", "Recife"]);
+    if (rng.bool(30)) o.background = "default";
+    if (rng.bool(30)) o.groups = ["Inicio", "Compras", "Viagens"].slice(0, 1 + rng.int(3));
+    if (rng.bool(30)) o.speedDial = [
+      { title: "YouTube", url: "https://youtube.com" }, { title: "GitHub", url: "https://github.com" },
+      { title: "Exemplo", url: "https://example.com" },
+    ].slice(0, rng.int(4));
+    out.startPage = o;
+  }
+  if (rng.bool(10)) {
+    const o = {};
+    for (const k of GESTURE_KEYS) if (rng.bool(35)) o[k] = rng.pick(GESTURE_ACTIONS);
+    out.gestureMap = o;
+  }
+  return out;
+}
+
+function applySettingsPatch(target, patch) {
+  for (const k of Object.keys(patch)) {
+    if (k === "themeSchedule" || k === "clearOnClose" || k === "gestureMap" || k === "startPage") {
+      target[k] = Object.assign({}, target[k], clone(patch[k]));
+    } else {
+      target[k] = clone(patch[k]);
+    }
+  }
+}
+
+function buildModelState(model) {
+  syncGroups(model);
+  return {
+    tabs: clone(model.tabs), closedCount: 0, workspaces: model.workspaces.slice(),
+    groups: clone(model.groups), bookmarks: [], history: [], notes: [], reading: [], downloads: [],
+    sessions: [], memory: { appMB: 0, liveTabs: model.tabs.length, hibernatedTabs: model.tabs.filter((t) => t.hibernated).length },
+    agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [],
+    blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null,
+    tileLayouts: [], settings: clone(model.settings),
+    ai: { configured: false, ready: false, kind: null, baseUrl: null, model: null, needsKey: false, keyHints: {} },
+    obscura: { stealth: false, needsNotice: true, noticeVersion: 0, noticeText: "", binary: "unpinned" },
+    site: null,
+  };
+}
+
+T_TEST(async () => {
+  const f = document.getElementById("f");
+  let ready = false;
+  for (let i = 0; i < 100 && !ready; i++) {
+    await wait(50);
+    try {
+      const fw = f.contentWindow;
+      ready = !!(fw && fw.T && fw.T.store && f.contentDocument && f.contentDocument.getElementById("tabbar"));
+    } catch (e) { ready = false; }
+  }
+  assert(ready, "app iframe loaded");
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store, U = T.util;
+  window.T = T;
+  syncGroups = function (model) {
+    const seen = [], groups = [];
+    for (const t of model.tabs) {
+      if (t.group && !seen.includes(t.group)) { seen.push(t.group); groups.push({ name: t.group, color: U.groupColor(t.group) }); }
+    }
+    model.groups = groups;
+  };
+
+  // Isolate the store from mock-core round trips while fuzzing snapshots.
+  const sent = [];
+  T.ipc.send = (cmd, fields) => { sent.push({ cmd, fields: fields === undefined ? fields : clone(fields) }); };
+  const DEFAULT_JSON = JSON.stringify(S.DEFAULT_SETTINGS);
+  let subCalls = 0;
+  S.subscribe(() => { subCalls++; });
+  let checks = 0;
+  let renderChecks = 0;
+  let settingsRenderChecks = 0;
+  const ok = (cond, msg) => { checks++; assert(cond, msg); };
+  const st = () => S.get();
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  function checkSettings(tag) {
+    const s = S.settings();
+    for (const k of Object.keys(S.DEFAULT_SETTINGS)) ok(own(s, k), tag + ": settings keeps key " + k);
+    for (const k of Object.keys(MODE_VALUES)) ok(MODE_VALUES[k].includes(s[k]), tag + ": mode " + k + " valid: " + s[k]);
+    ok(s.themeSchedule && typeof s.themeSchedule === "object" && ["light", "dark", "mode"].every((k) => own(s.themeSchedule, k)), tag + ": themeSchedule complete");
+    ok(s.clearOnClose && ["enabled", "cookies", "cache", "history", "siteData", "permissions"].every((k) => own(s.clearOnClose, k)), tag + ": clearOnClose complete");
+    ok(s.startPage && own(s.startPage, "speedDial") && Array.isArray(s.startPage.speedDial) && Array.isArray(s.startPage.groups), tag + ": startPage complete");
+    for (const k of EXTRA_KEYS) if (Array.isArray(S.DEFAULT_SETTINGS[k])) ok(Array.isArray(s[k]), tag + ": settings " + k + " stays an array");
+    ok(typeof s.gestureMap === "object" && s.gestureMap !== null && GESTURE_KEYS.every((k) => GESTURE_ACTIONS.includes(s.gestureMap[k])), tag + ": gestureMap valid");
+    ok(s.panels !== S.DEFAULT_SETTINGS.panels && s.startPage.speedDial !== S.DEFAULT_SETTINGS.startPage.speedDial && s.startPage.groups !== S.DEFAULT_SETTINGS.startPage.groups, tag + ": settings arrays isolated from defaults");
+    ok(s.toolbarOrder !== S.DEFAULT_SETTINGS.toolbarOrder && s.toolbarHidden !== S.DEFAULT_SETTINGS.toolbarHidden && s.adblockAllow !== S.DEFAULT_SETTINGS.adblockAllow && s.customEngines !== S.DEFAULT_SETTINGS.customEngines, tag + ": more settings arrays isolated from defaults");
+    ok(JSON.stringify(S.DEFAULT_SETTINGS) === DEFAULT_JSON, tag + ": DEFAULT_SETTINGS untouched");
+  }
+
+  function checkInvariants(tag, opts) {
+    opts = opts || {};
+    const s = st(), ui = S.ui, list = S.allWorkspaces();
+    ok(Array.isArray(s.tabs) && Array.isArray(s.workspaces) && Array.isArray(s.groups), tag + ": core arrays present");
+    ok(Array.isArray(list) && list.every((x) => typeof x === "string"), tag + ": workspaces are strings");
+    ok(new Set(list).size === list.length, tag + ": allWorkspaces unique: " + list.join(","));
+    ok(new Set(s.workspaces).size === s.workspaces.length, tag + ": state workspaces unique");
+    const ids = s.tabs.map((t) => t.id);
+    ok(new Set(ids).size === ids.length, tag + ": tab ids unique");
+    ok(new Set(ui.localWs).size === ui.localWs.length, tag + ": localWs unique");
+    ok(ui.localWs.every((x) => typeof x === "string" && !s.workspaces.includes(x)), tag + ": localWs disjoint from state workspaces");
+    if (list.length) ok(list.includes(ui.workspace), tag + ": current workspace in allWorkspaces: " + ui.workspace + " / " + list.join(","));
+    else ok(ui.workspace === "Geral", tag + ": empty workspaces fall back to Geral: " + ui.workspace);
+    ok(S.defaultWs() === (list[0] || "Geral"), tag + ": defaultWs is first workspace or Geral");
+    for (const t of s.tabs) {
+      const tw = S.tabWs(t);
+      ok(tw === (t.workspace || S.defaultWs()), tag + ": tabWs default rule for tab " + t.id);
+      if (list.length) ok(list.includes(tw), tag + ": tab " + t.id + " workspace known: " + tw);
+    }
+    const active = s.tabs.find((t) => t.active) || null;
+    const got = S.activeTab();
+    if (active) ok(got && got.id === active.id, tag + ": activeTab finds the active tab");
+    else ok(got === null, tag + ": activeTab null without active flag");
+    const activeCount = s.tabs.filter((t) => t.active).length;
+    if (opts.singleActive) ok(activeCount <= 1, tag + ": at most one active tab: " + activeCount);
+    for (const ws of list.concat([ui.workspace, "__missing__"])) {
+      const expected = s.tabs.filter((t) => S.tabWs(t) === ws);
+      const actual = S.wsTabs(ws);
+      ok(actual.length === expected.length && actual.every((t) => expected.includes(t)), tag + ": wsTabs(" + ws + ") filter");
+    }
+    const curExpected = s.tabs.filter((t) => S.tabWs(t) === ui.workspace);
+    ok(S.wsTabs().length === curExpected.length && S.wsTabs().every((t) => curExpected.includes(t)), tag + ": wsTabs() uses ui.workspace");
+    const groupNames = new Set(s.groups.map((g) => g.name));
+    for (const t of s.tabs) if (t.group) groupNames.add(t.group);
+    for (const name of groupNames) {
+      const gi = S.groupInfo(name);
+      const listed = s.groups.find((g) => g.name === name);
+      ok(gi && gi.name === name && typeof gi.color === "string" && /^#[0-9a-f]{6}$/i.test(gi.color), tag + ": groupInfo " + name + " shape");
+      ok(gi.color === (listed ? listed.color : U.groupColor(name)), tag + ": groupInfo " + name + " colour source");
+    }
+    if (opts.afterSetState) {
+      if (active && list.includes(S.tabWs(active))) {
+        if (ui.pendingWs == null) ok(ui.workspace === S.tabWs(active), tag + ": workspace follows active tab after setState (" + ui.workspace + " vs " + S.tabWs(active) + ")");
+        if (ui.workspace === S.tabWs(active)) ok(S.wsTabs().some((t) => t.id === active.id), tag + ": active tab belongs to current workspace");
+      }
+    }
+    ok(ui.collapsed && typeof ui.collapsed.has === "function" && typeof ui.collapsed.add === "function", tag + ": collapsed is a Set");
+    ok(ui.typed && typeof ui.typed === "object" && !Array.isArray(ui.typed), tag + ": typed is an object");
+    for (const k of Object.keys(ui.typed)) ok(Number.isInteger(ui.typed[k]) && ui.typed[k] > 0, tag + ": typed[" + k + "] is a positive integer");
+    ok(Object.keys(ui.typed).length <= 200, tag + ": typed store bounded at 200 hosts");
+    checkSettings(tag);
+  }
+
+  function checkRenderedTabs(tag) {
+    checkRenderedTabs.count = (checkRenderedTabs.count || 0) + 1;
+    const vertical = /^(left|right)$/.test(S.settings().tabPosition);
+    if (vertical) ok(!!d.querySelector("#vtabs .vt-list"), tag + ": vertical tab list rendered");
+    else ok(!!d.querySelector("#tabbar .tabs-scroll"), tag + ": top tab strip rendered");
+    const wsIds = new Set(S.wsTabs().map((t) => t.id));
+    const seen = new Set();
+    let nodes = Array.from(d.querySelectorAll((vertical ? "#vtabs" : "#tabbar") + " .tab[data-id]"));
+    const stackbar = d.getElementById("stackbar");
+    if (!vertical && stackbar && stackbar.classList.contains("open")) nodes = nodes.concat(Array.from(stackbar.querySelectorAll(".tab[data-id]")));
+    for (const n of nodes) {
+      const id = Number(n.dataset.id);
+      ok(wsIds.has(id), tag + ": rendered tab " + id + " is in current workspace");
+      ok(!seen.has(id), tag + ": tab " + id + " rendered once");
+      seen.add(id);
+    }
+    renderChecks++;
+  }
+
+  let settingsHost = null, settingsRoot = null;
+  function ensureSettingsPage() {
+    if (settingsRoot) return;
+    settingsRoot = T.settingsPage.build();
+    settingsHost = d.createElement("div");
+    settingsHost.style.display = "none";
+    settingsHost.appendChild(settingsRoot);
+    d.body.appendChild(settingsHost);
+  }
+  function renderSettingsCategory(tag, cat) {
+    ensureSettingsPage();
+    T.settingsPage.goto(cat);
+    const main = settingsRoot.querySelector(".set-main");
+    ok(!!main && main.children.length > 0, tag + ": settings category " + cat + " rendered");
+    settingsRenderChecks++;
+  }
+
+  const rng = makeRng(SEED);
+
+  for (let seq = 0; seq < SEQUENCES; seq++) {
+    const model = { tabs: [], workspaces: [], groups: [], settings: randomSettingPatch(rng) };
+    const pool = rng.shuffle(W_NAMES.slice());
+    const wsCount = rng.int(5);
+    model.workspaces = pool.slice(0, wsCount);
+    if (!model.workspaces.length && rng.bool(65)) model.workspaces.push("Geral");
+    if (model.workspaces.length) {
+      const count = rng.int(7);
+      for (let i = 0; i < count; i++) addModelTab(rng, model);
+      if (model.tabs.length && rng.bool(85)) model.tabs[rng.int(model.tabs.length)].active = true;
+    }
+    S.setUi({ pendingWs: null, localWs: [] });
+    const beforeSub = subCalls;
+    S.setState(buildModelState(model));
+    ok(subCalls === beforeSub + 1, "seq " + seq + ": setState notifies subscribers once");
+    checkInvariants("seq " + seq + " init", { afterSetState: true, singleActive: true });
+
+    for (let op = 0; op < OPS_PER_SEQUENCE; op++) {
+      const tag = "seq " + seq + " op " + op;
+      const pick = rng.int(100);
+      try {
+        if (pick < 24) {
+          // Core snapshot mutation followed by a full state push.
+          const kind = rng.int(9);
+          if (kind === 0) {
+            if (model.tabs.length) {
+              const t = rng.pick(model.tabs);
+              model.tabs.forEach((x) => { x.active = x === t; });
+            }
+          } else if (kind === 1) {
+            if (!model.tabs.some((t) => t.active)) {
+              if (!model.tabs.length) addModelTab(rng, model);
+              const t = rng.pick(model.tabs);
+              model.tabs.forEach((x) => { x.active = x === t; });
+            }
+            const target = rng.pick(W_NAMES);
+            if (!model.workspaces.includes(target)) model.workspaces.push(target);
+            model.tabs.find((t) => t.active).workspace = target;
+          } else if (kind === 2) {
+            const t = addModelTab(rng, model);
+            if (rng.bool(75) || !model.tabs.some((x) => x.active)) model.tabs.forEach((x) => { x.active = x === t; });
+          } else if (kind === 3) {
+            if (model.tabs.length) {
+              const i = rng.int(model.tabs.length), wasActive = model.tabs[i].active;
+              model.tabs.splice(i, 1);
+              if (wasActive && model.tabs.length) model.tabs[rng.int(model.tabs.length)].active = true;
+            }
+          } else if (kind === 4) {
+            model.tabs = rng.shuffle(model.tabs.slice());
+            if (model.tabs.length) {
+              const t = rng.pick(model.tabs);
+              t.pinned = !t.pinned;
+              if (rng.bool(50)) t.hibernated = !t.hibernated;
+              if (rng.bool(35)) t.group = rng.bool(50) ? null : rng.pick(G_NAMES);
+            }
+          } else if (kind === 5) {
+            const from = rng.pick(G_NAMES), to = rng.pick(G_NAMES);
+            for (const t of model.tabs) {
+              if (t.group === from) t.group = to;
+              else if (rng.bool(10)) t.group = rng.bool(50) ? null : rng.pick(G_NAMES);
+            }
+          } else if (kind === 6) {
+            model.settings = randomSettingPatch(rng);
+          } else if (kind === 7) {
+            if (rng.bool(50)) {
+              const name = "Ws" + rng.int(6);
+              if (!model.workspaces.includes(name)) model.workspaces.push(name);
+            } else {
+              const used = new Set(model.tabs.map((t) => t.workspace || model.workspaces[0]));
+              const empty = model.workspaces.filter((w) => !used.has(w));
+              if (empty.length > 1) {
+                const drop = rng.pick(empty);
+                model.workspaces = model.workspaces.filter((w) => w !== drop);
+              }
+            }
+          } else {
+            if (model.tabs.length && model.workspaces.length) rng.pick(model.tabs).workspace = rng.pick(model.workspaces);
+          }
+          const bSent = sent.length, bSub = subCalls;
+          S.setState(buildModelState(model));
+          ok(subCalls === bSub + 1, tag + ": setState notifies once");
+          ok(sent.length === bSent, tag + ": setState sends no IPC");
+          checkInvariants(tag + " setState", { afterSetState: true, singleActive: true });
+        } else if (pick < 42) {
+          // Settings update through the mutator API.
+          const old = S.settings(), oldJson = JSON.stringify(old), bSent = sent.length, bSub = subCalls;
+          const patch = randomSettingPatch(rng);
+          S.updateSettings((s) => { applySettingsPatch(s, patch); });
+          ok(subCalls === bSub + 1, tag + ": updateSettings notifies once");
+          ok(sent.length === bSent + 1 && sent[sent.length - 1].cmd === "settings_set", tag + ": updateSettings sends settings_set once");
+          ok(JSON.stringify(old) === oldJson, tag + ": previous settings snapshot unchanged");
+          ok(sent[sent.length - 1].fields && JSON.stringify(sent[sent.length - 1].fields.settings) === JSON.stringify(S.settings()), tag + ": settings_set matches store");
+          ok(S.settings() !== old, tag + ": updateSettings replaces settings object");
+          checkInvariants(tag + " updateSettings", {});
+        } else if (pick < 54) {
+          // UI state patches and persistence.
+          const which = rng.int(4), bSub = subCalls;
+          if (which === 0) {
+            const panel = rng.bool(25) ? null : rng.pick(PANEL_IDS);
+            S.setUi({ panel }, "panel");
+            ok(S.ui.panel === panel, tag + ": panel set");
+            ok(JSON.parse(w.localStorage.getItem("tandem.panel")) === panel, tag + ": panel persisted");
+          } else if (which === 1) {
+            const width = 240 + rng.int(241);
+            S.setUi({ panelW: width }, "panelW");
+            ok(S.ui.panelW === width, tag + ": panelW set");
+            ok(JSON.parse(w.localStorage.getItem("tandem.panelW")) === width, tag + ": panelW persisted");
+          } else if (which === 2) {
+            const val = rng.bool();
+            S.setUi({ suggestDismissed: val }, "suggestDismissed");
+            ok(S.ui.suggestDismissed === val, tag + ": suggestDismissed set");
+            ok(JSON.parse(w.localStorage.getItem("tandem.suggestDismissed")) === val, tag + ": suggestDismissed persisted");
+          } else {
+            const cat = rng.pick(["geral", "aparencia", "abas", "inicio"]);
+            S.setUi({ settingsCat: cat });
+            ok(S.ui.settingsCat === cat, tag + ": settingsCat set");
+          }
+          ok(subCalls === bSub, tag + ": setUi does not notify subscribers");
+        } else if (pick < 64) {
+          const name = rng.pick(G_NAMES), before = S.ui.collapsed.has(name), bSub = subCalls;
+          S.toggleCollapsed(name);
+          ok(S.ui.collapsed.has(name) === !before, tag + ": toggleCollapsed flips membership");
+          const savedCollapsed = JSON.parse(w.localStorage.getItem("tandem.collapsed"));
+          ok(Array.isArray(savedCollapsed) && savedCollapsed.includes(name) === !before, tag + ": collapsed persisted");
+          ok(subCalls === bSub, tag + ": toggleCollapsed does not notify subscribers");
+        } else if (pick < 76) {
+          const urls = [
+            "https://example.com/page", "https://constructor/", "https://__proto__/",
+            "https://sub.example.com/a?b=1", "http://localhost:3000/", "not a url", "",
+            "https://" + "host" + rng.int(30) + ".example/",
+          ];
+          const url = rng.pick(urls), host = U.host(url);
+          const before = S.typedCount(url);
+          ok(Number.isInteger(before) && before >= 0, tag + ": typedCount starts as integer: " + before);
+          S.bumpTyped(url);
+          const after = S.typedCount(url);
+          ok(Number.isInteger(after) && after >= 0, tag + ": typedCount stays integer: " + after);
+          if (host) ok(after === before + 1, tag + ": bumpTyped increments by one");
+          else ok(after === before, tag + ": bumpTyped ignores non-host input");
+          checkInvariants(tag + " bumpTyped", {});
+        } else if (pick < 86) {
+          // Workspace switching (existing workspace or a UI-local workspace waiting for the core).
+          const bSub = subCalls;
+          if (rng.bool(35)) {
+            const name = "Local " + (nextLocalWs++);
+            S.ui.localWs.push(name);
+            S.setUi({ workspace: name, pendingWs: name });
+            if (!model.workspaces.includes(name)) model.workspaces.push(name);
+            const t = addModelTab(rng, model, { workspace: name });
+            model.tabs.forEach((x) => { x.active = x === t; });
+            const bSent = sent.length;
+            S.setState(buildModelState(model));
+            ok(S.ui.pendingWs === null, tag + ": pendingWs cleared with fresh tab");
+            ok(S.ui.workspace === name, tag + ": pending workspace becomes current");
+            ok(!S.ui.localWs.includes(name), tag + ": localWs filtered after core reports workspace");
+            ok(sent.length === bSent, tag + ": no set_workspace needed when fresh tab already there");
+          } else {
+            if (!model.workspaces.length) model.workspaces.push("Geral");
+            const target = rng.pick(model.workspaces);
+            S.setUi({ workspace: target });
+            const inWs = model.tabs.filter((t) => (t.workspace || S.defaultWs()) === target);
+            const t = inWs.length ? rng.pick(inWs) : addModelTab(rng, model, { workspace: target });
+            model.tabs.forEach((x) => { x.active = x === t; });
+            S.setState(buildModelState(model));
+          }
+          ok(subCalls === bSub + 1, tag + ": workspace switch notifies once");
+          checkInvariants(tag + " workspace", { afterSetState: true, singleActive: true });
+        } else if (pick < 93) {
+          // Pending workspace where the fresh tab still lives in another workspace.
+          if (!model.workspaces.length) model.workspaces.push("Geral");
+          const pending = rng.pick(model.workspaces);
+          let other = model.workspaces.find((w) => w !== pending);
+          if (!other) { other = "Outro " + (nextLocalWs++); model.workspaces.push(other); }
+          const fresh = addModelTab(rng, model, { workspace: other });
+          model.tabs.forEach((x) => { x.active = x === fresh; });
+          S.setUi({ workspace: pending, pendingWs: pending });
+          const bSent = sent.length;
+          S.setState(buildModelState(model));
+          ok(S.ui.pendingWs === null && S.ui.workspace === pending, tag + ": pending workspace applied");
+          const move = sent.slice(bSent).find((m) => m.cmd === "set_workspace");
+          ok(move && move.fields && move.fields.id === fresh.id && move.fields.workspace === pending, tag + ": set_workspace sent for fresh tab");
+          checkInvariants(tag + " pending", { singleActive: true });
+          fresh.workspace = pending;
+          S.setState(buildModelState(model));
+          checkInvariants(tag + " pending moved", { afterSetState: true, singleActive: true });
+        } else {
+          // Render consumers with a random layout mode.
+          const pos = rng.pick(["top", "bottom", "left", "right"]);
+          const stackStyle = rng.pick(["flat", "two"]);
+          S.updateSettings((s) => { s.tabPosition = pos; s.stackStyle = stackStyle; if (rng.bool(40)) s.density = rng.pick(["comfortable", "compact"]); });
+          T.theme.apply(S.settings());
+          T.tabs.render();
+          checkRenderedTabs(tag);
+          checkInvariants(tag + " render", {});
+        }
+        if (op === 0 && seq % 12 === 0) {
+          renderSettingsCategory(tag, rng.pick(["geral", "aparencia", "abas", "paginas", "desempenho", "paineis", "inicio", "busca", "motores", "privacidade", "rede", "atalhos", "extensoes", "modelo-ia", "ia", "sobre"]));
+        }
+      } catch (e) {
+        throw new Error(tag + ": " + (e && e.message ? e.message : String(e)));
+      }
+    }
+    if (seq % 6 === 0) {
+      T.theme.apply(S.settings());
+      T.tabs.render();
+      checkRenderedTabs("seq " + seq + " end render");
+    }
+  }
+
+  // Regression: the active tab moving to another workspace keeps a unique id but a new workspace.
+  {
+    const ws = ["Geral", "Trabalho"];
+    const t1 = { id: nextTabId++, url: "https://a.example/", title: "A", engine: "servo", active: true, pinned: false, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1, audible: false, muted: false };
+    const raw = { tabs: [clone(t1)], workspaces: ws.slice(), groups: [], settings: {} };
+    S.setUi({ pendingWs: null, localWs: [] });
+    S.setState(raw);
+    ok(S.ui.workspace === "Geral", "regression: starts in active tab workspace");
+    const moved = clone(raw);
+    moved.tabs[0].workspace = "Trabalho";
+    S.setState(moved);
+    ok(S.ui.workspace === "Trabalho", "regression: active tab moved workspace is followed: " + S.ui.workspace);
+    ok(S.wsTabs("Trabalho").some((t) => t.id === t1.id) && S.wsTabs().some((t) => t.id === t1.id), "regression: moved active tab is in current workspace tabs");
+    checkInvariants("regression move active workspace", { afterSetState: true, singleActive: true });
+    const movedBack = clone(moved);
+    movedBack.tabs[0].workspace = "Geral";
+    S.setState(movedBack);
+    ok(S.ui.workspace === "Geral", "regression: moving active tab back follows it");
+  }
+
+  // Regression: settings merge must not alias DEFAULT_SETTINGS or the input snapshot.
+  {
+    const raw = {
+      tabs: [], workspaces: ["Geral"], groups: [],
+      settings: {
+        panels: ["bookmarks"], toolbarOrder: ["shield"], startPage: { showClock: false, speedDial: [{ title: "A", url: "https://a.example" }] },
+        themeSchedule: { enabled: true }, clearOnClose: { enabled: true },
+      },
+    };
+    S.setUi({ pendingWs: null, localWs: [] });
+    S.setState(raw);
+    const s = S.settings();
+    ok(s.panels !== raw.settings.panels && s.panels !== S.DEFAULT_SETTINGS.panels, "settings isolation: panels not aliased");
+    ok(s.startPage.speedDial !== raw.settings.startPage.speedDial && s.startPage.speedDial !== S.DEFAULT_SETTINGS.startPage.speedDial, "settings isolation: speedDial not aliased");
+    ok(s.toolbarOrder !== raw.settings.toolbarOrder && s.toolbarOrder !== S.DEFAULT_SETTINGS.toolbarOrder, "settings isolation: toolbarOrder not aliased");
+    ok(s.themeSchedule.enabled === true && s.themeSchedule.light === "07:00" && s.themeSchedule.dark === "19:00" && s.themeSchedule.mode === "fixed" && s.themeSchedule.place === null, "settings merge: partial themeSchedule keeps defaults");
+    ok(s.clearOnClose.enabled === true && s.clearOnClose.cookies === false && s.clearOnClose.cache === false, "settings merge: partial clearOnClose keeps defaults");
+    ok(s.startPage.showClock === false && s.startPage.showStats === true && s.startPage.columns === 5, "settings merge: partial startPage keeps defaults");
+    const beforeJson = JSON.stringify(s);
+    raw.settings.panels.push("history");
+    raw.settings.startPage.speedDial.push({ title: "B", url: "https://b.example" });
+    raw.settings.themeSchedule.enabled = false;
+    ok(JSON.stringify(S.settings()) === beforeJson, "settings isolation: mutating input snapshot does not change state");
+    checkSettings("settings isolation");
+    checkInvariants("settings isolation", {});
+  }
+
+  // Groups not listed in state.groups still get a deterministic fallback colour.
+  {
+    const raw = {
+      tabs: [{ id: nextTabId++, url: "https://g.example/", title: "G", engine: "servo", active: true, pinned: false, hibernated: false, loading: false, group: "NaoListado", groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1 }],
+      workspaces: ["Geral"], groups: [], settings: {},
+    };
+    S.setState(raw);
+    const gi = S.groupInfo("NaoListado");
+    ok(gi && gi.name === "NaoListado" && gi.color === U.groupColor("NaoListado"), "group fallback colour");
+    raw.groups = [{ name: "NaoListado", color: "#123456" }];
+    S.setState(raw);
+    ok(S.groupInfo("NaoListado").color === "#123456", "group listed colour wins");
+    T.tabs.render();
+    checkRenderedTabs("group fallback render");
+  }
+
+  // Address-bar typed counts must be safe for prototype-like hostnames and capped at 200 hosts.
+  {
+    for (const url of ["https://constructor/", "https://__proto__/", "https://tostring/", "https://valueof/"]) {
+      const before = S.typedCount(url);
+      ok(Number.isInteger(before) && before >= 0, "typed special host '" + url + "' starts numeric: " + before);
+      S.bumpTyped(url);
+      const after = S.typedCount(url);
+      ok(Number.isInteger(after) && after === before + 1, "typed special host '" + url + "' increments: " + after);
+    }
+    ok(Object.prototype.polluted !== true && ({}).constructor === Object, "typed fuzz does not pollute Object.prototype");
+    for (let i = 0; i < 230; i++) S.bumpTyped("https://cap" + i + ".example/");
+    const keys = Object.keys(S.ui.typed);
+    ok(keys.length <= 200, "typed host cap holds: " + keys.length);
+    ok(keys.every((k) => Number.isInteger(S.ui.typed[k]) && S.ui.typed[k] > 0), "all typed counts are positive integers");
+    ok(S.typedCount("https://never-seen.example/") === 0, "unknown typed host counts 0");
+    checkInvariants("typed cap", {});
+  }
+
+  // Every layout combination renders without corrupting state, and every settings category builds.
+  {
+    const raw = {
+      tabs: [
+        { id: nextTabId++, url: "https://a.example/", title: "A", engine: "chromium", active: true, pinned: false, hibernated: false, loading: false, group: "Rust", groupSuggested: true, groupWhy: ["docs"], workspace: "Geral", zoom: 1, audible: true },
+        { id: nextTabId++, url: "https://b.example/", title: "B", engine: "servo", active: false, pinned: false, hibernated: false, loading: false, group: "Rust", groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1 },
+        { id: nextTabId++, url: "https://c.example/", title: "C", engine: "servo", active: false, pinned: false, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1 },
+        { id: nextTabId++, url: "https://d.example/", title: "D", engine: "chromium", active: false, pinned: true, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1 },
+      ],
+      workspaces: ["Geral", "Trabalho"], groups: [{ name: "Rust", color: U.groupColor("Rust") }], settings: {},
+    };
+    S.setUi({ pendingWs: null, localWs: [] });
+    S.setState(raw);
+    for (const tabPosition of ["top", "bottom", "left", "right"]) {
+      for (const stackStyle of ["flat", "two"]) {
+        S.updateSettings((s) => { s.tabPosition = tabPosition; s.stackStyle = stackStyle; });
+        T.theme.apply(S.settings());
+        T.tabs.render();
+        checkRenderedTabs("layouts " + tabPosition + "/" + stackStyle);
+        checkInvariants("layouts " + tabPosition + "/" + stackStyle, { afterSetState: false, singleActive: true });
+      }
+    }
+    for (const cat of ["geral", "aparencia", "abas", "paginas", "desempenho", "paineis", "inicio", "busca", "motores", "privacidade", "rede", "atalhos", "extensoes", "modelo-ia", "ia", "sobre"]) {
+      renderSettingsCategory("settings all", cat);
+    }
+    ok(settingsRoot && settingsRoot.querySelectorAll(".set-cat").length === T.settingsPage.categories().length, "settings categories render count");
+  }
+
+  // Persisted state loaded from corrupt storage must still boot and expose only valid data.
+  {
+    const keys = ["collapsed", "typed"];
+    const old = keys.map((k) => w.localStorage.getItem("tandem." + k));
+    try {
+      w.localStorage.setItem("tandem.collapsed", JSON.stringify({ broken: true }));
+      w.localStorage.setItem("tandem.typed", '{"constructor":"bad","__proto__":5,"ok":2,"neg":-1,"str":"7"}');
+      const frame = d.createElement("iframe");
+      frame.style.display = "none";
+      const utilUrl = new URL("../js/util.js", location.href).href;
+      const stateUrl = new URL("../js/state.js", location.href).href;
+      frame.srcdoc = '<!DOCTYPE html><body><script>window.T={ipc:{send(){}}};<\/script><script src="' + utilUrl + '"><\/script><script src="' + stateUrl + '"><\/script></body>';
+      const loaded = new Promise((resolve) => { frame.addEventListener("load", () => resolve(true)); });
+      d.body.appendChild(frame);
+      await loaded;
+      await wait(30);
+      const fw = frame.contentWindow;
+      ok(fw && fw.T && fw.T.store, "corrupt persisted state still boots");
+      ok(fw.T.store.ui.collapsed instanceof fw.Set && fw.T.store.ui.collapsed.size === 0, "corrupt collapsed storage falls back to empty Set");
+      ok(fw.T.store.ui.typed["ok"] === 2 && fw.T.store.ui.typed["constructor"] === undefined && fw.T.store.typedCount("https://constructor/") === 0, "corrupt typed storage is filtered and prototype-free");
+      ok(fw.T.store.typedCount("https://ok/") === 2 && fw.T.store.typedCount("https://str/") === 0, "typed storage keeps only positive integer counts");
+      frame.remove();
+    } finally {
+      keys.forEach((k, i) => { if (old[i] === null) w.localStorage.removeItem("tandem." + k); else w.localStorage.setItem("tandem." + k, old[i]); });
+    }
+  }
+
+  ok(SEQUENCES >= 200, "at least 200 random sequences");
+  const report = d.createElement("pre");
+  report.id = "state-fuzz-report";
+  report.style.display = "none";
+  report.textContent = JSON.stringify({ seed: SEED, sequences: SEQUENCES, opsPerSequence: OPS_PER_SEQUENCE, stateOps: SEQUENCES * OPS_PER_SEQUENCE, checks, tabRenders: renderChecks, settingsRenders: settingsRenderChecks });
+  d.body.appendChild(report);
+});
+</script>
+</body></html>

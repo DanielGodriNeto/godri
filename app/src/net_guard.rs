@@ -61,8 +61,11 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     if (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0 {
         return false; // ULA, link-local, deprecated site-local
     }
-    if first == 0x2001 && s[1] == 0x0db8 {
-        return false; // documentation
+    if first == 0x2001 && (s[1] == 0x0db8 || (s[1] == 0x0002 && s[2] == 0x0000)) {
+        return false; // documentation (2001:db8::/32) and benchmarking (2001:2::/48)
+    }
+    if (first & 0xfff0) == 0x3ff0 {
+        return false; // documentation (3fff::/20, RFC 9637)
     }
     if first == 0x2001 && s[1] == 0x0000 {
         return false; // Teredo tunnels, the v4 inside is obfuscated
@@ -188,6 +191,7 @@ mod tests {
             "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "fec0::1", "ff02::1", "2001:db8::1", "2001::1",
             "::ffff:10.0.0.1", "::ffff:127.0.0.1", "::10.0.0.1", "64:ff9b::7f00:1", "64:ff9b::a00:1",
             "64:ff9b:1::1", "::ffff:0:a00:1", "100::1", "2002:7f00:1::", "2002:a00:1::", "2002:c0a8:101::",
+            "2001:2::1", "2001:2:0:ffff::1", "3fff::1", "3fff:0fff:ffff::1",
         ] {
             assert!(!is_public_ip(ip(text)), "{text} must be refused");
         }

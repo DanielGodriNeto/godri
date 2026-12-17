@@ -26,9 +26,11 @@
     return el;
   }
 
+  /* Builds the subtree off-document and swaps it in once, so the live DOM gets a single batch. */
   function mount(el, ...kids) {
-    el.textContent = "";
-    append(el, kids);
+    const frag = document.createDocumentFragment();
+    append(frag, kids);
+    el.replaceChildren(frag);
     return el;
   }
 

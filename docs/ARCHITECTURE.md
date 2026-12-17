@@ -90,6 +90,17 @@ flowchart LR
   Exec --> Log["agent/log.rs\nhora, comando, aba, host"]
 ```
 
+## Abas privadas
+
+`Tab.private` (`app/src/tabs.rs`, regras em `tabs/private.rs`) vale `false` para abas normais. `Tab::persists()` (`!private`) é a regra única: todo gravador a consulta.
+
+- Abre com o comando `new_private_tab` (`Tabs::open_private`). Link, popup e menu da página abertos a partir de uma aba privada herdam a marca (`open_next_to`).
+- Motor: sempre Chromium, com `ViewRole::Private`, que liga `with_incognito` do wry (perfil WebView2 InPrivate, em memória, apagado quando a última aba privada fecha). Sem autofill, sem cookies trazidos ou levados, sem troca de motor. O Servo não isola cookies entre abas, por isso a aba privada nunca usa o Servo.
+- Permissões: `Asker::Private` pergunta sempre, ignora o que o perfil normal lembra e nunca grava a resposta.
+- Não gravam nada de aba privada: histórico (`refresh_tab`), contagem de digitação (`typed_dirty`), sessão e sessões salvas (`session_of`), pilha de reabrir (`closed_entry`), `reuse`, `grouping`, miniaturas, zoom e preferências por site, motor lembrado por site, layouts de tile. Hibernar nunca descarrega aba privada. O assistente exige consentimento (`needs_consent`).
+- `Tabs::active_persists()` (falso em aba privada ou de agente) guarda os comandos que gravam algo ligado à aba ativa.
+- A interface (atalho, indicador, aviso) é a issue 27; até lá nenhum botão envia `new_private_tab`.
+
 ## Fluxo de uma navegação
 ```mermaid
 sequenceDiagram

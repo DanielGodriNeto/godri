@@ -67,6 +67,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `ai_provider_clear` | | back to the default: no AI model |
 | `ai_key_set` | `kind, key` | saves the key of `kind` in the Windows Credential Manager. It is never sent back; the toast is fixed text |
 | `ai_key_clear` | `kind` | deletes that key |
+| `ai_test` | none | tests the saved provider with a tiny request (15 s limit per phase, one at a time). Silent; the answer is `onAiTest` |
 | `obscura_stealth` | `on, accept_version?` | the global stealth switch of the research helper (off by default). Turning it on needs `accept_version` equal to `state.obscura.noticeVersion` (the box was ticked for that text); otherwise a toast asks for the acceptance. Turning it off needs nothing. See docs/OBSCURA-STEALTH.md |
 | `obscura_run` | `req, task` | starts a read-only research task (at most 2000 characters). One at a time. Silent (no state push); the answer is `onObscura` |
 | `permission_answer` | `id, allow, remember?` | answers the site permission prompt `id` (`state.permissionPrompt`). Without an answer, within 45 s, or when the tab closes, the request is denied. `remember` is honoured only for http(s) origins |
@@ -108,7 +109,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 
 ## core → UI
 
-- `window.godri.onState(state)` — full snapshot, sent after every change.
+- `window.godri.onState(state)` — full snapshot, sent on `ready`.
+- `window.godri.onStatePatch(patch)` — partial snapshot with only the top-level fields that changed since the last push (or `tabUpdates: [tab, ...]` when only a subset of existing tabs changed). Unchanged ticks emit nothing.
 - `window.godri.onToast(text)` — short user message.
 - `window.godri.onWindowState({maximized})` — sent on every window resize; the UI switches the maximize/restore icon and hides the resize edges while maximized.
 - `window.godri.onThumb(id, dataUrl)` — page picture (JPEG data URL, full size) of the active Chromium tab, sent about a second after a page finishes loading or a tab is shown (at most every 4 s per tab). The UI shrinks it, keeps at most 40 in memory and never saves them.
@@ -118,6 +120,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `window.godri.onOmnibox(seq, {inline, items})` — answer to `omnibox_query`; `seq` is the number the UI sent, so it can drop late answers. `items` has at most 6 rows `{url, title, bookmark, historyId}` (every word of `text` found in the title or the address; `historyId` is null for a bookmark never visited, and is what `history_remove` takes). `inline` is `text` plus the rest of the best host (`yo` gives `youtube.com`), or null; it only completes up to the end of the host, and never for text with a space, a path (`/ ? # @ :`) or a scheme other than http(s). Empty `text` gives no rows. Frecency per address: each visit counts 100 (up to 4 days old), 70 (14), 50 (31), 30 (90) or 10, plus 40 per `omnibox_typed` and 150 for a bookmark; a host adds the scores of its addresses.
 - `window.godri.onSuggest(seq, phrases)` — answer to `suggest_query`: at most 6 phrases, possibly none (timeout, error). The UI drops answers whose `seq` is not the last one.
 - `window.godri.onFind({n, ok})` — answer to `find`: `n` matches in the page text, `ok` true when one was selected.
+- `window.godri.onAiTest({status, message, action?})` — answer to `ai_test`. `status` is `ok` or `error`; `message` is a fixed sentence (never network text); `action` may be `open_settings`. The UI draws it with `textContent`.
 - `window.godri.onAssistant({req, status, ...})` — answer to `assistant_ask` (same `req`; the UI drops other numbers). `status` is `done` (`text`, `citations: [{n, tab, title, url}]`, `skipped: [tab ids with no readable text]`), `consent` (`tabs: [{id, title}]` waiting for the user's yes) or `error` (`message`). `text` is plain text with `[n]` markers; the UI draws it with `textContent` and turns `[n]` into a button only when citation `n` exists and its `url` is http(s). A citation `url` is the page address plus a `#:~:text=` fragment of the quoted passage.
 - `window.godri.onFeeds({feeds, items, unread, busy})` — `feeds: [{id, title, url, unread, failed}]`, `items: [{feed, key, title, url, time, summary, read}]`. `summary` is plain text (markup stripped by the core); the UI draws it with `textContent`. The cache is erased with "limpar histórico"; subscriptions stay.
 - `window.godri.onFeedCandidates({feeds: [{url, title, subscribed}]})` — answer to `feed_detect`.
@@ -224,3 +227,7 @@ UI para o núcleo: `ext_list`, `ext_install {text}` (ID ou link da Chrome Web St
 `ext_set {id, enabled}`, `ext_remove {id}`. Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled}])`
 e `onToast`. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
 A opção `passwords` (padrão `true`) liga o salvar/preencher senhas do Chromium nas abas do usuário.
+
+## Origem das mensagens
+
+O canal da UI aceita só mensagens cuja origem (`req.uri()`) é a UI embutida: esquema `http`, host exato `tandem.localhost`, sem userinfo, porta padrão (`protocol::ui_origin_ok`). Negado por padrão: de qualquer outra origem (outra página, `about:blank`, `file:`) nenhum comando passa, nem os de janela nem os de extensões. A lista de exceções (`ipc_gate`) está vazia, porque nenhuma página web precisa deste canal. O `match` de `foreign_origin_may_send` não tem curinga: um comando novo não compila até ser classificado. Cada mensagem recusada soma num contador e vai para o log só como total, nunca com o conteúdo (pode haver chave de API). Não se confia em `Referer`.

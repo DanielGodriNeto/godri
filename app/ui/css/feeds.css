@@ -1,11 +1,10 @@
 .fd{display:flex;flex-direction:column;gap:.5rem;min-height:100%;padding:0 .25rem}
 .fd-bar{display:grid;gap:.375rem}
-.fd-bar .row{display:flex;gap:.375rem;align-items:center}
 .fd-filter{flex:1;min-width:0;height:1.75rem}
 .fd-cands{display:grid;gap:.25rem;padding:.5rem;background:var(--bg1);border:1px solid var(--accent-line);border-radius:var(--r-md)}
 .fd-cand-t{font:600 .6875rem var(--font-ui);letter-spacing:.06em;text-transform:uppercase;color:var(--text-3)}
-.fd-cand{display:flex;align-items:center;gap:.5rem;min-height:1.75rem}
-.fd-cand-n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.78125rem;color:var(--text-2)}
+.fd-cand{min-height:1.75rem}
+.fd-cand-n{flex:1;font-size:.78125rem;color:var(--text-2)}
 .fd-sub{flex:none;font-size:.71875rem;color:var(--text-3)}
 .fd-list{display:flex;flex-direction:column;gap:.0625rem}
 .fd-none{padding:1rem .5rem;text-align:center;color:var(--text-3);font-size:.8125rem}

@@ -48,12 +48,29 @@ pub fn set_aside(file: &Path) {
     let _ = std::fs::rename(file, PathBuf::from(aside));
 }
 
+thread_local! {
+    static SAVE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Serializes `value` and writes it to `name` atomically.
 pub fn save<T: Serialize>(name: &str, value: &T) {
     let Some(dir) = data_dir() else { return };
-    let Ok(text) = serde_json::to_vec(value) else { return };
+    SAVE_BUF.with(|buf| {
+        let mut buf = buf.borrow_mut();
+        buf.clear();
+        if serde_json::to_writer(&mut *buf, value).is_err() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = write_atomic(&dir.join(name), &buf);
+    });
+}
+
+/// Writes already-serialized JSON to `name` atomically.
+pub fn save_bytes(name: &str, bytes: &[u8]) {
+    let Some(dir) = data_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
-    let _ = write_atomic(&dir.join(name), &text);
+    let _ = write_atomic(&dir.join(name), bytes);
 }
 
 /// Writes to a sibling temp file, then renames over `path`, so a crash

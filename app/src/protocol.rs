@@ -15,7 +15,20 @@ pub const SCHEME: &str = "tandem";
 /// Address of the UI entry page.
 pub const INDEX_URL: &str = "http://tandem.localhost/index.html";
 
-type Table = [(&'static str, &'static [u8])];
+/// Host the UI is served from (`SCHEME` seen through WebView2).
+const UI_HOST: &str = "tandem.localhost";
+
+/// True when an IPC message comes from the embedded UI: scheme `http`, host exactly `tandem.localhost`,
+/// no userinfo, default port. Anything else (another site, `about:blank`, `file:`) is not the UI.
+pub fn ui_origin_ok(uri: &wry::http::Uri) -> bool {
+    let Some(authority) = uri.authority() else { return false };
+    uri.scheme_str() == Some("http")
+        && !authority.as_str().contains('@')
+        && authority.host().eq_ignore_ascii_case(UI_HOST)
+        && matches!(authority.port_u16(), None | Some(80))
+}
+
+type Table =[(&'static str, &'static [u8])];
 
 /// Content type for a file name, by extension.
 pub fn content_type(path: &str) -> &'static str {
@@ -71,6 +84,52 @@ mod tests {
 
     const FILES: &Table = &[("index.html", b"<html>"), ("css/app.css", b"a{}"), ("secret.txt", b"x")];
 
+    fn origin(text: &str) -> bool {
+        // A text that is not even a valid URI never reaches `ui_origin_ok`: wry hands over a parsed `Uri`.
+        text.parse::<wry::http::Uri>().is_ok_and(|uri| ui_origin_ok(&uri))
+    }
+
+    #[test]
+    fn the_embedded_ui_origin_is_accepted() {
+        assert!(origin(INDEX_URL));
+        assert!(origin("http://tandem.localhost/"));
+        assert!(origin("http://tandem.localhost/css/app.css"));
+        assert!(origin("http://tandem.localhost:80/index.html"));
+        assert!(origin("http://TANDEM.localhost/index.html"));
+    }
+
+    #[test]
+    fn any_other_origin_is_refused() {
+        for uri in [
+            "http://tandem.localhost.evil.com/",
+            "http://evil.tandem.localhost/",
+            "https://tandem.localhost/",
+            "http://user@tandem.localhost/",
+            "http://tandem.localhost@evil.com/",
+            "http://tandem.localhost:8080/",
+            "http://tandem.localhost./",
+            "http://127.0.0.1/",
+            "http://localhost/",
+            "about:blank",
+            "file:///C:/x.html",
+            "tandem://localhost/",
+            "/index.html",
+        ] {
+            assert!(!origin(uri), "{uri} must be refused");
+        }
+    }
+
+    /// Without an icon link, WebView2 asks the UI origin for `/favicon.ico`, gets a 404 and logs a
+    /// console error on every load. The embedded UI has no such file, so the page must declare one.
+    #[test]
+    fn the_ui_page_declares_an_icon_so_no_favicon_request_is_made() {
+        let index = UI_FILES.iter().find(|(name, _)| *name == "index.html").expect("index.html is embedded").1;
+        let index = std::str::from_utf8(index).expect("index.html is utf-8");
+        let head = &index[..index.find("</head>").expect("index.html has a head")];
+        assert!(head.contains("rel=\"icon\""), "index.html needs <link rel=\"icon\"> in its head");
+        assert!(lookup(UI_FILES, "/favicon.ico").is_none(), "no favicon.ico is embedded, so the link must not point at one");
+    }
+
     #[test]
     fn finds_files_and_defaults_to_index() {
         assert_eq!(lookup(FILES, "/index.html"), Some(&b"<html>"[..]));
@@ -112,5 +171,27 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/css"));
         assert_eq!(response.body().as_ref(), b"a{}");
+    }
+
+    #[test]
+    fn prop_lookup_only_returns_exact_embedded_files() {
+        crate::proptest::check("protocol_lookup_no_traversal", 0x119_0016, 400, |rng| {
+            let fuzz = rng.gen_adversarial_str(64);
+            let trav = format!("/../{fuzz}");
+            if lookup(FILES, &trav).is_some() || lookup(FILES, &format!("/css\\..\\{fuzz}")).is_some() {
+                return Err(format!("traversal succeeded for {trav:?}"));
+            }
+            if let Some(bytes) = lookup(FILES, &fuzz) {
+                let matched = FILES.iter().any(|(name, data)| {
+                    let trimmed = fuzz.strip_prefix('/').unwrap_or(&fuzz);
+                    let expected = if trimmed.is_empty() { "index.html" } else { trimmed };
+                    *name == expected && *data == bytes
+                });
+                if !matched {
+                    return Err(format!("lookup returned unexpected file for {fuzz:?}"));
+                }
+            }
+            Ok(())
+        });
     }
 }

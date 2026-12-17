@@ -34,36 +34,45 @@ enum Basis {
 /// Servo: always Servo, except sites known to be broken there (the built-in
 /// list and sites learned as needing Chromium). Chromium: always Chromium.
 pub fn pick_engine(url: &str, rules: &Rules, policy: EnginePolicy) -> EngineKind {
-    match policy {
-        EnginePolicy::Chromium => EngineKind::Chromium,
-        EnginePolicy::Auto => rules.get(url).unwrap_or_else(|| default_engine(url)),
-        EnginePolicy::Servo => {
-            let broken = rules.get(url) == Some(EngineKind::Chromium)
-                || default_engine(url) == EngineKind::Chromium;
-            if broken {
-                EngineKind::Chromium
-            } else {
-                EngineKind::Servo
+    if policy == EnginePolicy::Chromium {
+        return EngineKind::Chromium;
+    }
+    let Some(engine) = crate::rules::with_host_lower(url, |host| {
+        let learned = if rules.is_empty() {
+            None
+        } else {
+            rules.get_host(crate::rules::strip_www(host))
+        };
+        match policy {
+            EnginePolicy::Chromium => EngineKind::Chromium,
+            EnginePolicy::Auto => learned.unwrap_or_else(|| {
+                if is_chromium_host(host) { EngineKind::Chromium } else { EngineKind::Servo }
+            }),
+            EnginePolicy::Servo => {
+                if learned == Some(EngineKind::Chromium) || is_chromium_host(host) {
+                    EngineKind::Chromium
+                } else {
+                    EngineKind::Servo
+                }
             }
         }
-    }
+    }) else {
+        return EngineKind::Servo;
+    };
+    engine
 }
 
-fn default_engine(url: &str) -> EngineKind {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return EngineKind::Servo;
-    };
-    let Some(host) = parsed.host_str() else {
-        return EngineKind::Servo;
-    };
-    let needs_chromium = CHROMIUM_HOSTS
-        .iter()
-        .any(|(h, _, _)| host == *h || host.ends_with(&format!(".{h}")));
-    if needs_chromium {
-        EngineKind::Chromium
-    } else {
-        EngineKind::Servo
-    }
+#[inline]
+fn host_matches(host: &str, suffix: &str) -> bool {
+    host == suffix
+        || (host.len() > suffix.len()
+            && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+            && host.ends_with(suffix))
+}
+
+#[inline]
+fn is_chromium_host(host: &str) -> bool {
+    CHROMIUM_HOSTS.iter().any(|(h, _, _)| host_matches(host, h))
 }
 
 /// Search page and query parameter for a settings engine name.
