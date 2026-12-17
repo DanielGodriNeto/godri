@@ -624,6 +624,7 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
+            native.state.snap.memory_mb = memory::app_megabytes();
             let v = self.model.settings.value();
             native.state.blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
@@ -1109,6 +1110,9 @@ impl Browser {
             self.model.tabs.set_layout(bounds);
             native.state.sync_tabs(&self.model.tabs.view(), self.window.is_maximized(), self.native_toast.clone());
             self.window.request_redraw();
+        }
+        if self.native.is_some() {
+            self.sync_native();
         }
         if let Some(ui) = &self.ui {
             let _ = ui.set_bounds(full_rect(&self.window));

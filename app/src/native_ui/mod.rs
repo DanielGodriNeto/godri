@@ -103,6 +103,7 @@ pub struct ChromeSnapshot {
     pub zoom_pct: u32,
     pub tiled: bool,
     pub blocked: u32,
+    pub memory_mb: u64,
     pub bookmarks: Vec<(String, String)>,
     pub history: Vec<(String, String)>,
     pub downloads: Vec<(String, String)>,
