@@ -9,9 +9,11 @@ const GAP: f64 = 2.0;
 const CLUSTER_GAP: f64 = 10.0;
 const ENGINE_W: f64 = 78.0;
 const TABS_W: f64 = 64.0;
+const MEM_W: f64 = 74.0;
 
 struct Layout {
     info: Rect,
+    mem: Rect,
     tabs: Rect,
     engine: Rect,
     tile: Rect,
@@ -36,11 +38,13 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     let engine = Rect::new(x - ENGINE_W, cy, ENGINE_W, ch);
     x = engine.x - CLUSTER_GAP;
     let tabs = Rect::new(x - TABS_W, cy, TABS_W, ch);
+    x = tabs.x - CLUSTER_GAP;
+    let mem = Rect::new(x - MEM_W, cy, MEM_W, ch);
 
-    let info_w = (tabs.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
+    let info_w = (mem.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
     let info = Rect::new(rect.x + PAD, cy, info_w, ch);
     let _ = state;
-    Layout { info, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
+    Layout { info, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
@@ -73,7 +77,9 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         c.text(small, label, l.info, color, Align::Left);
     }
 
-    // Right cluster: tab count.
+    // Right cluster: memory, tab count.
+    let mem_label = format!("{} MB", state.snap.memory_mb);
+    c.text(small, &mem_label, l.mem, theme.text3, Align::Right);
     let tabs_label = format!("{} abas", state.snap.tabs.len());
     c.text(small, &tabs_label, l.tabs, theme.text3, Align::Right);
 
@@ -184,6 +190,7 @@ mod tests {
         let state = ChromeState::default();
         let rect = Rect::new(0.0, 0.0, 800.0, 32.0);
         let l = layout(rect, &state);
+        assert!(l.mem.right() <= l.tabs.x);
         assert!(l.tabs.right() <= l.engine.x);
         assert!(l.engine.right() <= l.tile.x);
         assert!(l.tile.right() <= l.zoom_minus.x);

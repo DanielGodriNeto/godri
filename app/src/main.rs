@@ -626,43 +626,68 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
-            self.window.request_redraw();
-        }
-    }
-
-    fn apply_native_setting(&mut self, idx: usize) {
-        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
-        match idx {
-            0 => {
-                let next = if obj.get("style").and_then(|v| v.as_str()) == Some("warm") { "vivaldi" } else { "warm" };
-                obj.insert("style".into(), serde_json::json!(next));
-            }
-            1 => {
-                let next = if obj.get("density").and_then(|v| v.as_str()) == Some("compact") { "default" } else { "compact" };
-                obj.insert("density".into(), serde_json::json!(next));
-            }
-            3 => {
-                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("ads") {
-                    "ads" => "trackers",
-                    "trackers" => "off",
-                    _ => "ads",
-                };
-                obj.insert("adblock".into(), serde_json::json!(next));
-            }
-            5 => {
-                let cur = obj.get("httpsOnly").and_then(|v| v.as_bool()).unwrap_or(false);
-                obj.insert("httpsOnly".into(), serde_json::json!(!cur));
-            }
-            _ => return,
-        }
-        let _ = self.model.dispatch(UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) }, unix_now());
-        if let Some(native) = &mut self.native {
-            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+            native.state.snap.memory_mb = memory::app_megabytes();
+            native.state.snap.workspaces = self.model.tabs.workspaces().to_vec();
+            let v = self.model.settings.value();
             native.state.blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
                 crate::blocker::Mode::Trackers => "trackers",
                 crate::blocker::Mode::Off => "off",
             };
+            native.state.https_only = self.model.settings.https_only();
+            native.state.clear_on_close = self.model.settings.clear_on_close().is_some();
+            native.state.proxy_mode = match v.get("proxyMode").and_then(|x| x.as_str()) {
+                Some("none") => 1,
+                _ => 0,
+            };
+            native.state.parallel_downloads = v
+                .get("parallelDownloads")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true);
+            native.state.ai_provider = match v
+                .get("aiProvider")
+                .and_then(|p| p.get("kind"))
+                .and_then(|k| k.as_str())
+            {
+                Some("openai") => 1,
+                Some("anthropic") => 2,
+                Some("ollama") => 3,
+                Some("lmstudio") => 4,
+                _ => 0,
+            };
+            native.state.agent_mode = self.model.settings.agent_mode();
+            native.state.mods = native_ui::settings::MOD_NAMES
+                .iter()
+                .map(|name| {
+                    v.get("visualMods")
+                        .and_then(|m| m.get(*name))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                })
+                .collect();
+            self.window.request_redraw();
+        }
+    }
+
+    fn apply_native_setting(&mut self, idx: usize) {
+        let Some(edit) = self
+            .native
+            .as_ref()
+            .and_then(|n| native_ui::settings::edit_at(&n.state, &n.theme, idx))
+        else {
+            return;
+        };
+        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+        obj.insert(edit.key.to_string(), edit.value);
+        let toast = self.model.dispatch(
+            UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+            unix_now(),
+        );
+        if let Some(native) = &mut self.native {
+            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
+        }
+        if let Some(message) = toast {
+            self.native_toast = Some(message);
         }
         self.push_state();
     }
@@ -689,6 +714,31 @@ impl Browser {
                 return false;
             }
             A::OpenPanelUrl(text) => UiCommand::Navigate { text },
+            A::CycleBlocker => {
+                let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("off") {
+                    "ads" => "trackers",
+                    "trackers" => "off",
+                    _ => "ads",
+                };
+                obj.insert("adblock".into(), serde_json::json!(next));
+                let toast = self.model.dispatch(
+                    UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+                    unix_now(),
+                );
+                if let Some(message) = toast {
+                    self.native_toast = Some(message);
+                }
+                self.push_state();
+                return false;
+            }
+            A::PinTab(id, pinned) => UiCommand::Pin { id, pinned },
+            A::SetGroup(id, group) => UiCommand::SetGroup { id, group },
+            A::SwitchWorkspace(ws) => {
+                let views = self.model.tabs.view();
+                let Some(tab) = views.iter().find(|t| t.workspace == ws) else { return false };
+                UiCommand::Select { id: tab.id }
+            }
             A::LayoutChanged => {
                 if let Some(n) = &self.native {
                     self.model.tabs.set_layout(n.content_bounds());
@@ -965,7 +1015,17 @@ impl Browser {
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenu && window.godri.onPageMenu({json})"));
     }
 
-    fn suggestions(&self, seq: u64, list: &[String]) {
+    fn suggestions(&mut self, seq: u64, list: &[String]) {
+        let mut redraw = false;
+        if let Some(native) = &mut self.native {
+            if native.state.suggest_seq == seq {
+                native.state.suggestions = list.to_vec();
+                redraw = true;
+            }
+        }
+        if redraw {
+            self.window.request_redraw();
+        }
         let Some(ui) = &self.ui else { return };
         let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
         let script = format!("window.godri && window.godri.onSuggest && window.godri.onSuggest({seq},{json})");
@@ -1088,6 +1148,9 @@ impl Browser {
             self.model.tabs.set_layout(bounds);
             native.state.sync_tabs(&self.model.tabs.view(), self.window.is_maximized(), self.native_toast.clone());
             self.window.request_redraw();
+        }
+        if self.native.is_some() {
+            self.sync_native();
         }
         if let Some(ui) = &self.ui {
             let _ = ui.set_bounds(full_rect(&self.window));
@@ -1369,17 +1432,39 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
-                if let Some(native) = &mut b.native {
+                let mut query: Option<(u64, String)> = None;
+                let mut redraw = false;
+                let act = if let Some(native) = &mut b.native {
+                    let before = native.state.omnibox.text.clone();
                     let act = native.state.on_winit_key(
                         &event.logical_key,
                         event.physical_key,
                         event.text.as_deref(),
                         native.modifiers,
                     );
-                    if b.handle_native_action(act) {
-                        b.clear_before_exit();
-                        event_loop.exit();
+                    if native.state.omnibox.focused && native.state.omnibox.text != before {
+                        native.state.suggest_seq += 1;
+                        let seq = native.state.suggest_seq;
+                        let text = native.state.omnibox.text.trim().to_string();
+                        native.state.suggestions.clear();
+                        if !text.is_empty() {
+                            query = Some((seq, text));
+                        }
+                        redraw = true;
                     }
+                    act
+                } else {
+                    native_ui::NativeAction::None
+                };
+                if redraw {
+                    b.window.request_redraw();
+                }
+                if let Some((seq, text)) = query {
+                    b.model.suggest(&text, seq);
+                }
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
                 }
             }
             _ => {}

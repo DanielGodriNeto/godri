@@ -31,6 +31,7 @@ pub struct Theme {
     pub menu_sep: COLORREF,
     pub select_bg: COLORREF,
     pub compact: bool,
+    pub contrast: bool,
 }
 
 impl Theme {
@@ -57,6 +58,7 @@ impl Theme {
             menu_sep: rgb(0x5e, 0x5e, 0x5e),
             select_bg: rgb(0x2c, 0x45, 0x7d),
             compact: false,
+            contrast: false,
         }
     }
 
@@ -83,12 +85,34 @@ impl Theme {
             menu_sep: rgb(0x4a, 0x40, 0x34),
             select_bg: rgb(0x52, 0x2d, 0x1c),
             compact: false,
+            contrast: false,
         }
+    }
+
+    /// Raises text/line contrast and darkens surfaces for accessibility.
+    pub fn high_contrast(mut self) -> Self {
+        self.bg0 = rgb(0x00, 0x00, 0x00);
+        self.bg1 = rgb(0x0a, 0x0a, 0x0a);
+        self.bg2 = rgb(0x14, 0x14, 0x14);
+        self.bg3 = rgb(0x2e, 0x2e, 0x2e);
+        self.bg4 = rgb(0x40, 0x40, 0x40);
+        self.line = rgb(0x55, 0x55, 0x55);
+        self.line_strong = rgb(0x8a, 0x8a, 0x8a);
+        self.text = rgb(0xff, 0xff, 0xff);
+        self.text2 = rgb(0xe0, 0xe0, 0xe0);
+        self.text3 = rgb(0xc8, 0xc8, 0xc8);
+        self.menu_sep = rgb(0x8a, 0x8a, 0x8a);
+        self.contrast = true;
+        self
     }
 
     pub fn from_settings(settings: &Settings) -> Self {
         let v = settings.value();
-        let style = v.get("style").and_then(|s| s.as_str()).unwrap_or("vivaldi");
+        let style = v
+            .get("themeStyle")
+            .or_else(|| v.get("style"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("vivaldi");
         let mut t = if style == "warm" { Self::warm_dark() } else { Self::vivaldi_dark() };
         if let Some(hex) = v.get("accent").and_then(|s| s.as_str()) {
             if let Some(c) = parse_hex(hex) {
@@ -96,6 +120,9 @@ impl Theme {
             }
         }
         t.compact = v.get("density").and_then(|s| s.as_str()) == Some("compact");
+        if v.get("contrast").and_then(|s| s.as_str()) == Some("high") {
+            t = t.high_contrast();
+        }
         t
     }
 
@@ -135,5 +162,29 @@ pub fn group_color(name: &str) -> COLORREF {
         "red" => rgb(0xe0, 0x60, 0x4f),
         "purple" => rgb(0xb0, 0x50, 0x8a),
         _ => rgb(0x4f, 0xa3, 0xa5),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn from(v: serde_json::Value) -> Theme {
+        Theme::from_settings(&Settings::from_value(v).unwrap())
+    }
+
+    #[test]
+    fn reads_webview_style_keys_and_contrast() {
+        let t = from(json!({"themeStyle": "warm", "density": "compact", "accent": "#4fa3a5"}));
+        assert_eq!(t.bg0, Theme::warm_dark().bg0);
+        assert!(t.compact);
+        assert_eq!(t.accent, parse_hex("#4fa3a5").unwrap());
+        assert!(!t.contrast);
+
+        let hc = from(json!({"contrast": "high", "themeStyle": "vivaldi"}));
+        assert!(hc.contrast);
+        assert_ne!(hc.text, Theme::vivaldi_dark().text);
+        assert_eq!(hc.text, rgb(0xff, 0xff, 0xff));
     }
 }

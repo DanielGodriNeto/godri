@@ -103,6 +103,8 @@ pub struct ChromeSnapshot {
     pub zoom_pct: u32,
     pub tiled: bool,
     pub blocked: u32,
+    pub memory_mb: u64,
+    pub workspaces: Vec<String>,
     pub bookmarks: Vec<(String, String)>,
     pub history: Vec<(String, String)>,
     pub downloads: Vec<(String, String)>,
@@ -247,6 +249,10 @@ pub enum NativeAction {
     Forward,
     Reload,
     SwapEngine,
+    CycleBlocker,
+    PinTab(u32, bool),
+    SetGroup(u32, Option<String>),
+    SwitchWorkspace(String),
     Zoom(f64),
     WinMin,
     WinMax,
@@ -271,8 +277,17 @@ pub struct ChromeState {
     pub panel_scroll: ScrollState,
     pub open_menu: Option<menus::OpenMenu>,
     pub suggestions: Vec<String>,
+    pub suggest_seq: u64,
+    pub menu_selected: Option<usize>,
     pub blocker_mode: &'static str,
     pub last_click: Option<(std::time::Instant, HitTarget)>,
+    pub https_only: bool,
+    pub clear_on_close: bool,
+    pub proxy_mode: usize,
+    pub parallel_downloads: bool,
+    pub ai_provider: usize,
+    pub agent_mode: bool,
+    pub mods: Vec<bool>,
 }
 
 impl Default for ChromeState {
@@ -285,8 +300,17 @@ impl Default for ChromeState {
             panel_scroll: ScrollState::default(),
             open_menu: None,
             suggestions: Vec::new(),
+            suggest_seq: 0,
+            menu_selected: None,
             blocker_mode: "ads",
             last_click: None,
+            https_only: false,
+            clear_on_close: false,
+            proxy_mode: 0,
+            parallel_downloads: true,
+            ai_provider: 0,
+            agent_mode: false,
+            mods: vec![false; settings::MOD_NAMES.len()],
         }
     }
 }
@@ -329,8 +353,14 @@ impl ChromeState {
             return tabbar::hit_test(tb_r, self, theme, x, y);
         }
         let nav_r = Rect::new(0.0, theme.tabbar_h(), width, theme.toolbar_h());
+        if y >= nav_r.y {
+            let hit = toolbar::hit_test(nav_r, self, theme, x, y);
+            if hit != HitTarget::None {
+                return hit;
+            }
+        }
         if nav_r.contains(x, y) {
-            return toolbar::hit_test(nav_r, self, theme, x, y);
+            return HitTarget::None;
         }
         let sb_top = (height - theme.statusbar_h()).max(nav_r.bottom());
         let sb_r = Rect::new(0.0, sb_top, width, theme.statusbar_h());
@@ -380,17 +410,35 @@ impl ChromeState {
         }
         if button == MouseButton::Right {
             if let HitTarget::Tab(id) = target {
-                self.open_menu = Some(menus::tab_context_menu(id));
-                return NativeAction::Redraw;
+                if let Some(tab) = self.snap.tabs.iter().find(|t| t.id == id) {
+                    let menu = menus::tab_context_menu_at(tab, x, y);
+                    self.menu_selected = menus::first_selectable(&menu);
+                    self.open_menu = Some(menu);
+                    return NativeAction::Redraw;
+                }
             }
             return NativeAction::None;
         }
         if button != MouseButton::Left {
             return NativeAction::None;
         }
+        if self.open_menu.is_some()
+            && !matches!(
+                target,
+                HitTarget::MenuItem(_) | HitTarget::LogoMenu | HitTarget::WorkspaceBtn | HitTarget::TabListBtn
+            )
+        {
+            self.open_menu = None;
+            self.menu_selected = None;
+            return NativeAction::Redraw;
+        }
 
-        if target != HitTarget::Omnibox && self.omnibox.focused {
+        if target != HitTarget::Omnibox
+            && !matches!(target, HitTarget::SuggestItem(_))
+            && self.omnibox.focused
+        {
             self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+            self.suggestions.clear();
         }
 
         match target {
@@ -411,6 +459,20 @@ impl ChromeState {
                 self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
                 NativeAction::FocusOmnibox
             }
+            HitTarget::SuggestItem(i) => {
+                if let Some(text) = self.suggestions.get(i).cloned() {
+                    self.omnibox.blur_with(&text);
+                    self.suggestions.clear();
+                    NativeAction::Navigate(text)
+                } else {
+                    NativeAction::Redraw
+                }
+            }
+            HitTarget::BlockerShield => NativeAction::CycleBlocker,
+            HitTarget::SiteActions => {
+                self.active_panel = Some(PanelKind::Settings);
+                NativeAction::LayoutChanged
+            }
             HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
             HitTarget::RailToggle(kind) => {
                 self.active_panel = if self.active_panel == Some(kind) { None } else { Some(kind) };
@@ -430,25 +492,38 @@ impl ChromeState {
                 }
             }
             HitTarget::WorkspaceBtn => {
-                self.open_menu = Some(menus::workspace_menu(&["Geral".into(), "Trabalho".into(), "Estudos".into()], &self.snap.workspace));
+                let menu = menus::workspace_menu_at(&self.snap.workspaces, &self.snap.workspace, x, y + 6.0);
+                self.menu_selected = menus::first_selectable(&menu);
+                self.open_menu = Some(menu);
                 NativeAction::Redraw
             }
             HitTarget::TabListBtn => {
                 let x = (w - 250.0).max(8.0);
-                self.open_menu = if self.open_menu.is_some() {
-                    None
+                if self.open_menu.is_some() {
+                    self.open_menu = None;
+                    self.menu_selected = None;
                 } else {
-                    Some(menus::tabs_menu(&self.snap.tabs, x))
-                };
+                    let menu = menus::tabs_menu(&self.snap.tabs, x);
+                    self.menu_selected = menus::first_selectable(&menu);
+                    self.open_menu = Some(menu);
+                }
                 NativeAction::Redraw
             }
             HitTarget::LogoMenu => {
-                self.open_menu = if self.open_menu.is_some() { None } else { Some(menus::main_menu()) };
+                if self.open_menu.is_some() {
+                    self.open_menu = None;
+                    self.menu_selected = None;
+                } else {
+                    let menu = menus::main_menu();
+                    self.menu_selected = menus::first_selectable(&menu);
+                    self.open_menu = Some(menu);
+                }
                 NativeAction::Redraw
             }
             HitTarget::MenuItem(idx) => {
                 let act = self.open_menu.as_ref().map(|m| menus::activate(m, idx)).unwrap_or(NativeAction::Redraw);
                 self.open_menu = None;
+                self.menu_selected = None;
                 act
             }
             HitTarget::DragStrip => {
@@ -462,6 +537,7 @@ impl ChromeState {
             }
             _ => {
                 self.open_menu = None;
+                self.menu_selected = None;
                 NativeAction::Redraw
             }
         }
@@ -492,6 +568,41 @@ impl ChromeState {
     }
 
     pub fn on_winit_key(&mut self, logical: &Key, physical: PhysicalKey, text: Option<&str>, mods: ModifiersState) -> NativeAction {
+        if self.open_menu.is_some() {
+            match logical {
+                Key::Named(NamedKey::Escape) => {
+                    self.open_menu = None;
+                    self.menu_selected = None;
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    self.menu_selected = self
+                        .open_menu
+                        .as_ref()
+                        .and_then(|m| menus::step_selection(m, self.menu_selected, 1));
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    self.menu_selected = self
+                        .open_menu
+                        .as_ref()
+                        .and_then(|m| menus::step_selection(m, self.menu_selected, -1));
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let act = self
+                        .open_menu
+                        .as_ref()
+                        .zip(self.menu_selected)
+                        .map(|(m, idx)| menus::activate(m, idx))
+                        .unwrap_or(NativeAction::Redraw);
+                    self.open_menu = None;
+                    self.menu_selected = None;
+                    return act;
+                }
+                _ => {}
+            }
+        }
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
         if ctrl || alt || matches!(logical, Key::Named(NamedKey::F5 | NamedKey::F6)) {
             if self.omnibox.focused && ctrl {
@@ -529,10 +640,12 @@ impl ChromeState {
                 let q = self.omnibox.text.trim().to_string();
                 self.omnibox.focused = false;
                 self.omnibox.select_all = false;
+                self.suggestions.clear();
                 if q.is_empty() { NativeAction::Redraw } else { NativeAction::Navigate(q) }
             }
             Key::Named(NamedKey::Escape) => {
                 self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+                self.suggestions.clear();
                 NativeAction::Redraw
             }
             Key::Named(NamedKey::Backspace) => {
@@ -681,6 +794,7 @@ impl NativeChrome {
                 c.fill_rect(cr, theme.bg1);
             }
             statusbar::draw(c, sb_r, state, theme);
+            toolbar::draw_suggestions(c, nav_r, state, theme);
             if let Some(menu) = &state.open_menu {
                 menus::draw(c, menu, state, theme);
             }
@@ -705,5 +819,59 @@ mod tests {
         assert_eq!(b.y, theme.tabbar_h() + theme.toolbar_h());
         assert_eq!(b.width, 1200.0 - theme.rail_w());
         assert_eq!(b.height, 800.0 - theme.tabbar_h() - theme.toolbar_h() - theme.statusbar_h());
+    }
+
+    #[test]
+    fn menu_keyboard_navigation_and_escape() {
+        let mut state = ChromeState::default();
+        state.open_menu = Some(menus::main_menu());
+        state.menu_selected = menus::first_selectable(state.open_menu.as_ref().unwrap());
+        assert_eq!(state.menu_selected, Some(0));
+        let mods = ModifiersState::empty();
+        let down = state.on_winit_key(
+            &Key::Named(NamedKey::ArrowDown),
+            PhysicalKey::Code(KeyCode::ArrowDown),
+            None,
+            mods,
+        );
+        assert_eq!(down, NativeAction::Redraw);
+        assert_eq!(state.menu_selected, Some(1));
+        let enter = state.on_winit_key(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+            mods,
+        );
+        assert_eq!(enter, NativeAction::Reload);
+        assert!(state.open_menu.is_none());
+        assert_eq!(state.menu_selected, None);
+
+        state.open_menu = Some(menus::main_menu());
+        let esc = state.on_winit_key(
+            &Key::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None,
+            mods,
+        );
+        assert_eq!(esc, NativeAction::Redraw);
+        assert!(state.open_menu.is_none());
+    }
+
+    #[test]
+    fn suggestion_click_navigates_and_clears_dropdown() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        state.omnibox.focused = true;
+        state.omnibox.text = "rus".into();
+        state.suggestions = vec!["rust".into(), "ruby".into()];
+        let (w, h) = (1200.0, 800.0);
+        // Toolbar is 40px tall below the 42px tab bar; suggestions start 4px under it.
+        let (x, y) = (300.0, 42.0 + 40.0 + 4.0 + 4.0 + 15.0);
+        assert_eq!(state.hit_test(w, h, &theme, x, y), HitTarget::SuggestItem(0));
+        let act = state.on_mouse_button(w, h, &theme, x, y, MouseButton::Left, ElementState::Pressed);
+        assert_eq!(act, NativeAction::Navigate("rust".into()));
+        assert!(state.suggestions.is_empty());
+        assert!(!state.omnibox.focused);
+        assert_eq!(state.omnibox.text, "rust");
     }
 }
