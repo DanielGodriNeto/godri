@@ -1,6 +1,6 @@
 //! App-side theme glue; tokens live in the standalone `godri-chrome` crate.
 
-pub use godri_chrome::theme::{group_color, parse_hex, rgb, Theme};
+pub use godri_chrome::theme::{parse_hex, rgb, Theme};
 
 use crate::settings::Settings;
 

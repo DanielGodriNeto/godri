@@ -1,6 +1,6 @@
 //! Shared pure UI state primitives; input/scroll live in `godri-chrome`.
 
-pub use godri_chrome::{ScrollState, TextInput};
+pub use godri_chrome::ScrollState;
 
 use super::canvas::Rect;
 
