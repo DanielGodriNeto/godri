@@ -13,6 +13,8 @@
 //! through the same check.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,8 @@ const STALE_BUSY_SECS: i64 = 10 * 60;
 /// One refresh round gives up starting new downloads after this long.
 const ROUND_BUDGET: Duration = Duration::from_secs(4 * 60);
 const MAX_CANDIDATES: usize = 8;
+/// Refresh workers downloading feeds at the same time.
+const MAX_WORKERS: usize = 4;
 /// Newest date an item may claim, ahead of now (clocks and time zones differ).
 const FUTURE_SLACK_SECS: i64 = 24 * 60 * 60;
 
@@ -61,6 +65,11 @@ pub struct Sub {
     /// A try has worked at least once; a feed that never did is dropped when its first try fails.
     #[serde(default)]
     pub loaded: bool,
+    /// Validators from the last 200 answer, sent as If-None-Match / If-Modified-Since.
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
 }
 
 /// An item as kept on disk and shown.
@@ -163,6 +172,8 @@ fn clean_line(text: &str, max: usize) -> String {
 pub struct Fetched {
     pub id: u32,
     pub result: Result<feed_parse::Feed, Failure>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -186,31 +197,41 @@ impl Failure {
 }
 
 /// Downloads and parses one feed. Blocking: call it from a worker thread.
-fn fetch(id: u32, url: &str) -> Fetched {
-    let result = match check_url(url) {
-        Err(_) => Err(Failure::Network),
-        Ok(target) => fetch_target(target),
-    };
-    Fetched { id, result }
+fn fetch(id: u32, url: &str, etag: Option<&str>, last_modified: Option<&str>) -> Fetched {
+    match check_url(url) {
+        Err(_) => Fetched { id, result: Err(Failure::Network), etag: None, last_modified: None },
+        Ok(target) => {
+            let (result, etag, last_modified) = fetch_target(target, etag, last_modified);
+            Fetched { id, result, etag, last_modified }
+        }
+    }
 }
 
 /// Redirects followed before giving up.
 const MAX_HOPS: usize = 5;
 
-fn fetch_target(mut target: Target) -> Result<feed_parse::Feed, Failure> {
+fn fetch_target(mut target: Target, etag: Option<&str>, last_modified: Option<&str>) -> (Result<feed_parse::Feed, Failure>, Option<String>, Option<String>) {
+    let current_etag = etag.map(str::to_string);
+    let current_lm = last_modified.map(str::to_string);
     for _ in 0..=MAX_HOPS {
-        match http_get::get_no_redirect(&target.host, &target.path_and_query, feed_parse::MAX_INPUT) {
-            Ok(bytes) => return feed_parse::parse(&bytes, &target.url).map_err(Failure::Parse),
+        match http_get::get_no_redirect_conditional(&target.host, &target.path_and_query, feed_parse::MAX_INPUT, current_etag.as_deref(), current_lm.as_deref()) {
+            Ok(response) => {
+                if response.not_modified {
+                    return (Ok(feed_parse::Feed { title: String::new(), items: Vec::new() }), current_etag, current_lm);
+                }
+                let result = feed_parse::parse(&response.body, &target.url).map_err(Failure::Parse);
+                return (result, response.etag.or(current_etag), response.last_modified.or(current_lm));
+            }
             Err(http_get::HttpError::Redirect(location)) => match next_hop(&target.url, &location) {
                 Some(next) => target = next,
-                None => return Err(Failure::Network),
+                None => return (Err(Failure::Network), None, None),
             },
-            Err(http_get::HttpError::Network) => return Err(Failure::Network),
-            Err(http_get::HttpError::Status(code)) => return Err(Failure::Status(code)),
-            Err(http_get::HttpError::TooBig) => return Err(Failure::TooBig),
+            Err(http_get::HttpError::Network) => return (Err(Failure::Network), None, None),
+            Err(http_get::HttpError::Status(code)) => return (Err(Failure::Status(code)), None, None),
+            Err(http_get::HttpError::TooBig) => return (Err(Failure::TooBig), None, None),
         }
     }
-    Err(Failure::Network)
+    (Err(Failure::Network), None, None)
 }
 
 /// Where a redirect from `current` to `location` goes, only if the new address passes `check_url`
@@ -225,14 +246,44 @@ pub(crate) fn next_hop(current: &str, location: &str) -> Option<Target> {
 pub struct Job {
     pub id: u32,
     pub url: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
 }
 
-/// Downloads every job one after the other (the round gives up starting new ones after a while).
+/// Downloads jobs with a small fixed worker pool (the round gives up starting new ones after a while).
 pub fn run_round(jobs: &[Job]) -> Vec<Fetched> {
+    if jobs.is_empty() {
+        return Vec::new();
+    }
     let started = Instant::now();
-    jobs.iter()
-        .map(|job| if started.elapsed() > ROUND_BUDGET { Fetched { id: job.id, result: Err(Failure::Network) } } else { fetch(job.id, &job.url) })
-        .collect()
+    let next = Mutex::new(0usize);
+    let slots: Mutex<Vec<Option<Fetched>>> = Mutex::new((0..jobs.len()).map(|_| None).collect());
+    let workers = MAX_WORKERS.min(jobs.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = {
+                    let mut cursor = next.lock().unwrap_or_else(|e| e.into_inner());
+                    if *cursor >= jobs.len() {
+                        break;
+                    }
+                    let index = *cursor;
+                    *cursor += 1;
+                    index
+                };
+                let job = &jobs[index];
+                let fetched = if started.elapsed() > ROUND_BUDGET {
+                    Fetched { id: job.id, result: Err(Failure::Network), etag: None, last_modified: None }
+                } else {
+                    fetch(job.id, &job.url, job.etag.as_deref(), job.last_modified.as_deref())
+                };
+                if let Ok(mut slots) = slots.lock() {
+                    slots[index] = Some(fetched);
+                }
+            });
+        }
+    });
+    slots.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect()
 }
 
 /// Subscriptions and cached items.
@@ -243,6 +294,66 @@ pub struct Hub {
     next_id: u32,
     /// When the running refresh round began (Unix seconds).
     busy_since: Option<i64>,
+}
+
+struct PendingSave {
+    subs: Option<Vec<Sub>>,
+    items: Option<HashMap<u32, Vec<Stored>>>,
+}
+
+enum SaveMsg {
+    Save(PendingSave),
+    Flush(Sender<()>),
+}
+
+fn saver() -> &'static Sender<SaveMsg> {
+    static TX: OnceLock<Sender<SaveMsg>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<SaveMsg>();
+        let _ = std::thread::Builder::new().name("feeds-save".into()).spawn(move || save_loop(rx));
+        tx
+    })
+}
+
+fn save_loop(rx: Receiver<SaveMsg>) {
+    while let Ok(mut msg) = rx.recv() {
+        let mut pending = PendingSave { subs: None, items: None };
+        let mut acks = Vec::new();
+        loop {
+            match msg {
+                SaveMsg::Save(next) => {
+                    if next.subs.is_some() {
+                        pending.subs = next.subs;
+                    }
+                    if next.items.is_some() {
+                        pending.items = next.items;
+                    }
+                }
+                SaveMsg::Flush(ack) => acks.push(ack),
+            }
+            match rx.try_recv() {
+                Ok(next) => msg = next,
+                Err(_) => break,
+            }
+        }
+        if let Some(subs) = pending.subs {
+            store::save(SUBS_FILE, &SubsFile { subs });
+        }
+        if let Some(items) = pending.items {
+            store::save(ITEMS_FILE, &ItemsFile { items });
+        }
+        for ack in acks {
+            let _ = ack.send(());
+        }
+    }
+}
+
+/// Waits for all queued feed writes to finish (called on exit).
+pub fn flush() {
+    let (ack, done) = mpsc::channel();
+    if saver().send(SaveMsg::Flush(ack)).is_ok() {
+        let _ = done.recv();
+    }
 }
 
 impl Hub {
@@ -276,11 +387,11 @@ impl Hub {
     }
 
     pub fn save_subs(&self) {
-        store::save(SUBS_FILE, &SubsFile { subs: self.subs.clone() });
+        let _ = saver().send(SaveMsg::Save(PendingSave { subs: Some(self.subs.clone()), items: None }));
     }
 
     pub fn save_items(&self) {
-        store::save(ITEMS_FILE, &ItemsFile { items: self.items.clone() });
+        let _ = saver().send(SaveMsg::Save(PendingSave { subs: None, items: Some(self.items.clone()) }));
     }
 
     /// Adds a subscription (a known address returns its id). The first download is a separate step.
@@ -294,7 +405,7 @@ impl Hub {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.subs.push(Sub { id, url: target.url, title: target.host, checked: 0, failed: false, loaded: false });
+        self.subs.push(Sub { id, url: target.url, title: target.host, checked: 0, failed: false, loaded: false, etag: None, last_modified: None });
         Ok(id)
     }
 
@@ -315,7 +426,12 @@ impl Hub {
         if self.busy_since.is_some_and(|since| now - since < STALE_BUSY_SECS) {
             return Vec::new();
         }
-        let jobs: Vec<Job> = self.subs.iter().filter(|s| all || is_due(s, now)).map(|s| Job { id: s.id, url: s.url.clone() }).collect();
+        let jobs: Vec<Job> = self
+            .subs
+            .iter()
+            .filter(|s| all || is_due(s, now))
+            .map(|s| Job { id: s.id, url: s.url.clone(), etag: s.etag.clone(), last_modified: s.last_modified.clone() })
+            .collect();
         self.busy_since = (!jobs.is_empty()).then_some(now);
         jobs
     }
@@ -325,7 +441,12 @@ impl Hub {
         if self.busy_since.is_some_and(|since| now - since < STALE_BUSY_SECS) {
             return Vec::new();
         }
-        let jobs: Vec<Job> = self.subs.iter().filter(|s| s.id == id).map(|s| Job { id: s.id, url: s.url.clone() }).collect();
+        let jobs: Vec<Job> = self
+            .subs
+            .iter()
+            .filter(|s| s.id == id)
+            .map(|s| Job { id: s.id, url: s.url.clone(), etag: s.etag.clone(), last_modified: s.last_modified.clone() })
+            .collect();
         self.busy_since = (!jobs.is_empty()).then_some(now);
         jobs
     }
@@ -336,12 +457,19 @@ impl Hub {
         self.busy_since = None;
         let mut messages = Vec::new();
         for fetched in results {
-            let Some(sub) = self.subs.iter_mut().find(|s| s.id == fetched.id) else { continue };
+            let Fetched { id, result, etag, last_modified } = fetched;
+            let Some(sub) = self.subs.iter_mut().find(|s| s.id == id) else { continue };
             sub.checked = now;
-            match fetched.result {
+            match result {
                 Ok(feed) => {
                     sub.failed = false;
                     sub.loaded = true;
+                    if let Some(tag) = etag {
+                        sub.etag = Some(tag);
+                    }
+                    if let Some(value) = last_modified {
+                        sub.last_modified = Some(value);
+                    }
                     if !feed.title.is_empty() {
                         sub.title = feed.title.clone();
                     }
@@ -518,7 +646,7 @@ mod tests {
         let (mut hub, id) = hub_with_one();
         let jobs = hub.start_one(id, 100);
         assert_eq!(jobs.len(), 1);
-        let messages = hub.apply(vec![Fetched { id, result: Err(Failure::Parse(ParseError::NotAFeed)) }], 101);
+        let messages = hub.apply(vec![Fetched { id, result: Err(Failure::Parse(ParseError::NotAFeed)), etag: None, last_modified: None }], 101);
         assert_eq!(messages, ["Esse endereço não é um feed RSS ou Atom."]);
         assert!(!hub.has_subs());
     }
@@ -526,8 +654,8 @@ mod tests {
     #[test]
     fn a_known_feed_that_fails_is_kept_and_retried_later() {
         let (mut hub, id) = hub_with_one();
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 50)])) }], 100);
-        assert!(hub.apply(vec![Fetched { id, result: Err(Failure::Status(503)) }], 200).is_empty());
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 50)])), etag: None, last_modified: None }], 100);
+        assert!(hub.apply(vec![Fetched { id, result: Err(Failure::Status(503)), etag: None, last_modified: None }], 200).is_empty());
         assert!(hub.subs[0].failed && hub.subs[0].loaded);
         assert!(hub.start_round(200 + REFRESH_SECS, false).is_empty(), "failed feeds wait longer");
         assert_eq!(hub.start_round(200 + RETRY_SECS, false).len(), 1);
@@ -540,7 +668,7 @@ mod tests {
         assert!(hub.start_round(20, true).is_empty(), "a round is running");
         assert!(hub.start_one(id, 20).is_empty());
         assert_eq!(hub.start_round(10 + STALE_BUSY_SECS, true).len(), 1, "a lost round does not block forever");
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![])) }], 700);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![])), etag: None, last_modified: None }], 700);
         assert!(hub.start_round(701, false).is_empty(), "just read");
         assert_eq!(hub.start_round(700 + REFRESH_SECS, false).len(), 1);
     }
@@ -548,16 +676,16 @@ mod tests {
     #[test]
     fn merging_keeps_read_marks_and_first_seen_dates_and_old_items() {
         let (mut hub, id) = hub_with_one();
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 100), parsed("b", 0)])) }], 1_000);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 100), parsed("b", 0)])), etag: None, last_modified: None }], 1_000);
         assert!(hub.mark_read(Some(id), Some("a")));
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("c", 300), parsed("a", 100), parsed("b", 0)])) }], 2_000);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("c", 300), parsed("a", 100), parsed("b", 0)])), etag: None, last_modified: None }], 2_000);
         let list = &hub.items[&id];
         let keys: Vec<&str> = list.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(keys, ["b", "c", "a"], "b is dated by when it was first seen");
         assert_eq!(list.iter().find(|i| i.key == "b").unwrap().time, 1_000);
         assert!(list.iter().find(|i| i.key == "a").unwrap().read);
         assert!(!list.iter().find(|i| i.key == "c").unwrap().read);
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("c", 300)])) }], 3_000);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("c", 300)])), etag: None, last_modified: None }], 3_000);
         assert_eq!(hub.items[&id].len(), 3, "items that left the feed stay cached");
     }
 
@@ -565,9 +693,9 @@ mod tests {
     fn future_dates_are_pulled_back_and_the_cache_is_capped() {
         let (mut hub, id) = hub_with_one();
         let many: Vec<_> = (0..200).map(|n| parsed(&format!("k{n}"), n)).collect();
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("future", 9_999_999_999)])) }], 1_000);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("future", 9_999_999_999)])), etag: None, last_modified: None }], 1_000);
         assert_eq!(hub.items[&id][0].time, 1_000 + FUTURE_SLACK_SECS);
-        hub.apply(vec![Fetched { id, result: Ok(feed(many)) }], 2_000);
+        hub.apply(vec![Fetched { id, result: Ok(feed(many)), etag: None, last_modified: None }], 2_000);
         assert_eq!(hub.items[&id].len(), feed_parse::MAX_ITEMS);
     }
 
@@ -575,7 +703,7 @@ mod tests {
     fn marking_read_one_feed_or_everything() {
         let (mut hub, a) = hub_with_one();
         let b = hub.add("https://other.example.org/rss").unwrap();
-        hub.apply(vec![Fetched { id: a, result: Ok(feed(vec![parsed("a1", 1), parsed("a2", 2)])) }, Fetched { id: b, result: Ok(feed(vec![parsed("b1", 3)])) }], 10);
+        hub.apply(vec![Fetched { id: a, result: Ok(feed(vec![parsed("a1", 1), parsed("a2", 2)])), etag: None, last_modified: None }, Fetched { id: b, result: Ok(feed(vec![parsed("b1", 3)])), etag: None, last_modified: None }], 10);
         assert!(hub.mark_read(Some(a), None));
         assert_eq!((hub.unread(a), hub.unread(b)), (0, 1));
         assert!(!hub.mark_read(Some(a), None), "nothing left to change");
@@ -586,7 +714,7 @@ mod tests {
     #[test]
     fn the_ui_json_has_counts_sorted_items_and_plain_values() {
         let (mut hub, id) = hub_with_one();
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("old", 5), parsed("new", 9)])) }], 100);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("old", 5), parsed("new", 9)])), etag: None, last_modified: None }], 100);
         let json: serde_json::Value = serde_json::from_str(&hub.json(100)).unwrap();
         assert_eq!(json["unread"], 2);
         assert_eq!(json["feeds"][0]["title"], "Blog");
@@ -598,7 +726,7 @@ mod tests {
     #[test]
     fn forgetting_the_reading_keeps_the_subscriptions() {
         let (mut hub, id) = hub_with_one();
-        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 1)])) }], 100);
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 1)])), etag: None, last_modified: None }], 100);
         hub.forget_reading();
         assert!(hub.has_subs() && hub.items.is_empty());
         assert_eq!(hub.start_round(101, false).len(), 1, "read again at the next round");
@@ -606,7 +734,7 @@ mod tests {
 
     #[test]
     fn loaded_files_are_checked_before_they_are_trusted() {
-        let sub = |id: u32, url: &str| Sub { id, url: url.into(), title: "t\u{7}\n".into(), checked: 0, failed: false, loaded: true };
+        let sub = |id: u32, url: &str| Sub { id, url: url.into(), title: "t\u{7}\n".into(), checked: 0, failed: false, loaded: true, etag: None, last_modified: None };
         let stored = |key: &str, url: &str| Stored { key: key.into(), title: "x".into(), url: url.into(), time: 1, summary: String::new(), read: false };
         let mut items = HashMap::new();
         items.insert(1, vec![stored("k1", "javascript:alert(1)"), stored("", "https://a.example/"), stored("k3", "https://a.example/3")]);
