@@ -39,10 +39,17 @@ where
     S: AsRef<str>,
 {
     let mut out = CliLaunch::default();
+    let mut skip_value = false;
     for raw in args {
         let a = raw.as_ref();
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
         match a {
-            "--native-ui" | "--webview-ui" => {}
+            "--native-ui" | "--webview-ui" | "--metrics" | "--measure" => {}
+            "--measure-actions" => skip_value = true,
+            _ if a.starts_with("--measure-actions=") => {}
             "--new-tab" => out.new_tab = true,
             "--new-window" => out.new_window = true,
             "--private" => out.private = true,

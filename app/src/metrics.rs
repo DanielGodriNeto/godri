@@ -3,6 +3,7 @@
 //! no-op unless enabled by `GODRI_METRICS=1` or the `--metrics`/`--measure*` flags.
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -110,9 +111,8 @@ pub fn action_begin(name: &'static str) {
     if !enabled() {
         return;
     }
-    if recorder().current.is_some() {
-        action_end();
-    }
+    let open = recorder().current.is_some();
+    if open { action_end(); }
     // Snapshot the tree before reading app counters so measurement allocations cancel out.
     let tree = tree_snapshot();
     let app = app_counters();
@@ -337,3 +337,243 @@ pub fn tree_snapshot() -> TreeSnapshot {
     snap
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MeasureAction {
+    NewTab(Option<String>),
+    Navigate(String),
+    Select(u32),
+    Close(u32),
+    Reload,
+    Wait(u64),
+}
+
+#[derive(Debug, Default)]
+pub struct CliOptions {
+    pub enabled: bool,
+    pub driver: bool,
+    pub actions: Vec<MeasureAction>,
+    pub out: Option<PathBuf>,
+}
+
+static CLI: OnceLock<CliOptions> = OnceLock::new();
+
+fn env_enabled(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| {
+        let v = v.to_string_lossy();
+        !v.is_empty() && v != "0"
+    })
+}
+
+fn action_arg<'a>(verb: &str, arg: Option<&'a str>) -> Result<&'a str, String> {
+    arg.filter(|a| !a.is_empty()).ok_or_else(|| format!("{verb} needs an argument"))
+}
+
+fn id_arg(verb: &str, arg: &str) -> Result<u32, String> {
+    arg.parse::<u32>().map_err(|_| format!("{verb} needs a tab id"))
+}
+
+/// Parses a comma-separated script such as `new-tab,select:1,wait:250,close:2`.
+pub fn parse_action_spec(spec: &str) -> Result<Vec<MeasureAction>, String> {
+    let mut out = Vec::new();
+    for raw in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (verb, arg) = raw.split_once(':').map_or((raw, None), |(v, a)| (v, Some(a)));
+        match verb {
+            "new-tab" => out.push(MeasureAction::NewTab(arg.filter(|a| !a.is_empty()).map(str::to_string))),
+            "open" => out.push(MeasureAction::NewTab(Some(action_arg("open", arg)?.to_string()))),
+            "navigate" => out.push(MeasureAction::Navigate(action_arg("navigate", arg)?.to_string())),
+            "select" => out.push(MeasureAction::Select(id_arg("select", action_arg("select", arg)?)?)),
+            "close" => out.push(MeasureAction::Close(id_arg("close", action_arg("close", arg)?)?)),
+            "reload" => {
+                if arg.is_some() {
+                    return Err("reload takes no argument".into());
+                }
+                out.push(MeasureAction::Reload);
+            }
+            "wait" => {
+                let ms = action_arg("wait", arg)?.parse::<u64>().map_err(|_| "wait needs milliseconds".to_string())?;
+                out.push(MeasureAction::Wait(ms));
+            }
+            other => return Err(format!("unknown action \"{other}\"")),
+        }
+    }
+    Ok(out)
+}
+
+/// Parses measurement flags and environment (`GODRI_METRICS`, `GODRI_METRICS_OUT`).
+pub fn parse_cli(args: &[String], env_enabled: bool, env_out: Option<PathBuf>) -> Result<CliOptions, String> {
+    let mut opts = CliOptions { enabled: env_enabled, out: env_out, ..Default::default() };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--metrics" => opts.enabled = true,
+            "--measure" => (opts.enabled, opts.driver) = (true, true),
+            "--measure-actions" => {
+                opts.actions = parse_action_spec(args.get(i + 1).ok_or_else(|| "--measure-actions needs an action list".to_string())?)?;
+                (opts.enabled, opts.driver) = (true, true);
+                i += 1;
+            }
+            _ if arg.starts_with("--measure-actions=") => {
+                opts.actions = parse_action_spec(&arg["--measure-actions=".len()..])?;
+                (opts.enabled, opts.driver) = (true, true);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+/// Configures measurement once at startup; unknown `--measure-actions` errors are user-facing.
+pub fn configure(args: &[String]) -> Result<(), String> {
+    let out = std::env::var_os("GODRI_METRICS_OUT").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let opts = parse_cli(args, env_enabled("GODRI_METRICS"), out)?;
+    if !opts.enabled {
+        return Ok(());
+    }
+    let _ = START.set(Instant::now());
+    let _ = CLI.set(opts);
+    ENABLED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+/// True when the CLI is driving scripted actions and should print JSON then exit.
+pub fn cli_driver() -> bool {
+    CLI.get().is_some_and(|opts| opts.driver)
+}
+
+pub fn driver_actions() -> &'static [MeasureAction] {
+    CLI.get().map_or(&[], |opts| opts.actions.as_slice())
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    actions: &'a [ActionRecord],
+    marks: &'a [Mark],
+}
+
+/// JSON report of all finalized actions and the global timing marks.
+pub fn report_json() -> String {
+    let rec = recorder();
+    serde_json::to_string(&Report { actions: &rec.actions, marks: &rec.marks })
+        .unwrap_or_else(|_| "{\"actions\":[],\"marks\":[]}".into())
+}
+
+/// Finalizes any open action and writes `GODRI_METRICS_OUT` when configured.
+pub fn finish() {
+    action_end();
+    let Some(path) = CLI.get().and_then(|opts| opts.out.as_ref()) else { return };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{}\n", report_json()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as TestMutex;
+
+    static TEST_LOCK: TestMutex<()> = TestMutex::new(());
+
+    struct EnabledGuard;
+    impl Drop for EnabledGuard {
+        fn drop(&mut self) {
+            ENABLED.store(false, Ordering::Relaxed);
+            *recorder() = Recorder::new();
+        }
+    }
+
+    fn enable() -> (std::sync::MutexGuard<'static, ()>, EnabledGuard) {
+        let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = START.set(Instant::now());
+        ENABLED.store(true, Ordering::Relaxed);
+        (guard, EnabledGuard)
+    }
+
+    #[test]
+    fn off_by_default_and_cheap_hot_paths() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ENABLED.store(false, Ordering::Relaxed);
+        wakeup();
+        frame();
+        action_begin("ignored");
+        action_end();
+        mark("ignored");
+        let rec = recorder();
+        assert!(rec.actions.is_empty() && rec.marks.is_empty() && rec.current.is_none());
+    }
+
+    #[test]
+    fn tree_snapshot_includes_this_process_with_counters() {
+        let snap = tree_snapshot();
+        assert!(snap.processes >= 1);
+        assert!(snap.private_bytes > 0);
+        assert!(snap.cycles > 0);
+        let snap2 = tree_snapshot();
+        assert!(snap2.cycles >= snap.cycles);
+    }
+
+    #[test]
+    fn descendants_follow_children_and_ignore_cycles() {
+        let procs = [(10, 1), (20, 10), (21, 10), (30, 20), (40, 1), (50, 40)];
+        let mut got = descendants(10, &procs);
+        got.sort_unstable();
+        assert_eq!(got, vec![20, 21, 30]);
+        assert!(descendants(99, &[(10, 20), (20, 10)]).is_empty());
+    }
+
+    #[test]
+    fn action_records_load_independent_counters_marks_and_bytes() {
+        let (_lock, _guard) = enable();
+        action_begin("startup");
+        mark("first");
+        wakeup();
+        wakeup();
+        frame();
+        let tree = tree_snapshot();
+        std::hint::black_box(&tree);
+        action_end();
+        let rec = recorder();
+        let action = rec.actions.last().expect("action recorded");
+        assert_eq!(action.name, "startup");
+        assert!(action.private_bytes > 0);
+        assert!(action.processes >= 1);
+        assert!(action.wakeups >= 2);
+        assert!(action.frames_drawn >= 1);
+        assert!(action.marks.iter().any(|m| m.label == "first"));
+        assert!(action.end_ns >= action.start_ns);
+        assert!(action.wall_ms >= 0.0);
+        drop(rec);
+        let json = report_json();
+        assert!(json.contains("\"actions\""));
+        assert!(json.contains("\"framesDrawn\""));
+        assert!(json.contains("\"first\""));
+    }
+
+    #[test]
+    fn parses_action_specs_and_rejects_bad_ones() {
+        let got = parse_action_spec("new-tab, open:https://a.test/, navigate:godri://start, select:2, wait:250, reload, close:3").unwrap();
+        assert_eq!(got, vec![
+            MeasureAction::NewTab(None), MeasureAction::NewTab(Some("https://a.test/".into())),
+            MeasureAction::Navigate("godri://start".into()), MeasureAction::Select(2),
+            MeasureAction::Wait(250), MeasureAction::Reload, MeasureAction::Close(3),
+        ]);
+        assert!(parse_action_spec("navigate").is_err() && parse_action_spec("select:x").is_err());
+        assert!(parse_action_spec("bogus").is_err() && parse_action_spec("reload:1").is_err());
+    }
+
+    #[test]
+    fn parses_cli_flags_and_env_without_enabling_normal_runs() {
+        let none = parse_cli(&[], false, None).unwrap();
+        assert!(!none.enabled && !none.driver && none.actions.is_empty());
+        let live = parse_cli(&["--metrics".into()], false, None).unwrap(); assert!(live.enabled && !live.driver);
+        let env_live = parse_cli(&[], true, Some(PathBuf::from("out.json"))).unwrap();
+        assert!(env_live.enabled && !env_live.driver && env_live.out.is_some());
+        let drive = parse_cli(&["--measure-actions".into(), "select:1,wait:5".into()], false, None).unwrap();
+        assert!(drive.enabled && drive.driver && drive.actions == [MeasureAction::Select(1), MeasureAction::Wait(5)]);
+        let eq = parse_cli(&["--measure-actions=close:2".into()], false, None).unwrap();
+        assert_eq!(eq.actions, vec![MeasureAction::Close(2)]);
+        assert!(parse_cli(&["--measure-actions".into()], false, None).is_err());
+    }
+}
