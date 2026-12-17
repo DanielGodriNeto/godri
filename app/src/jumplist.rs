@@ -187,6 +187,19 @@ mod tests {
     }
 
     #[test]
+    fn cli_launch_ignores_measurement_flags_and_action_list() {
+        let parsed = parse_cli_launch([
+            "--measure-actions",
+            "new-tab,wait:10",
+            "--metrics",
+            "--measure-actions=select:1,close:2",
+            "https://example.com/",
+        ]);
+        assert_eq!(parsed.urls, vec!["https://example.com/".to_string()]);
+        assert!(!parsed.new_tab && !parsed.private && !parsed.new_window);
+    }
+
+    #[test]
     fn tasks_cover_tab_window_and_private_window() {
         let tasks = build_tasks();
         assert_eq!(tasks.len(), 3);

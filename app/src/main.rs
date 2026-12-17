@@ -121,7 +121,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowId};
 
@@ -223,8 +223,6 @@ pub enum UserEvent {
     PrewarmServo,
     /// Runs the next scripted measurement action (CLI driver).
     MeasureStep,
-    /// A measurement `wait` action finished on its timer thread.
-    MeasureWaitDone,
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -346,6 +344,8 @@ struct Browser {
     measure_actions: Vec<metrics::MeasureAction>,
     measure_next: usize,
     measure_await_paint: bool,
+    measure_wait_until: Option<Instant>,
+    measure_paint_deadline: Option<Instant>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -442,7 +442,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, measure_actions, measure_next: 0, measure_await_paint: false, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -474,9 +474,12 @@ impl Browser {
             .iter()
             .map(|b| (b.title.clone(), b.url.clone()))
             .collect();
-        jumplist::install_async(bms);
-        self.schedule_idle_prewarm();
-        self.schedule_measure_next();
+        if metrics::cli_driver() {
+            self.schedule_measure_next();
+        } else {
+            jumplist::install_async(bms);
+            self.schedule_idle_prewarm();
+        }
     }
 
     fn schedule_measure_next(&self) {
@@ -485,10 +488,24 @@ impl Browser {
         }
     }
 
+    fn start_measure_wait(&mut self) {
+        self.measure_await_paint = true;
+        if metrics::cli_driver() {
+            self.measure_paint_deadline = Some(Instant::now() + std::time::Duration::from_millis(1500));
+        }
+    }
+
+    fn finish_measure_paint(&mut self) {
+        self.measure_await_paint = false;
+        self.measure_paint_deadline = None;
+        metrics::action_end();
+        self.schedule_measure_next();
+    }
+
     fn finish_measured_dispatch(&mut self, toast: Option<String>) {
         self.push_state();
         if metrics::enabled() && self.native.is_some() {
-            self.measure_await_paint = true;
+            self.start_measure_wait();
         } else {
             metrics::action_end();
             self.schedule_measure_next();
@@ -508,6 +525,7 @@ impl Browser {
         if self.measure_next >= self.measure_actions.len() {
             metrics::action_end();
             let json = metrics::report_json();
+            metrics::finish();
             println!("{json}");
             let _ = std::io::Write::flush(&mut std::io::stdout());
             event_loop.exit();
@@ -518,11 +536,7 @@ impl Browser {
         match action {
             metrics::MeasureAction::Wait(ms) => {
                 metrics::action_begin("wait");
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                    let _ = proxy.send_event(UserEvent::MeasureWaitDone);
-                });
+                self.measure_wait_until = Some(Instant::now() + std::time::Duration::from_millis(ms));
             }
             metrics::MeasureAction::Reload => self.run_ui_action(UiCommand::Reload, "reload"),
             metrics::MeasureAction::NewTab(url) => self.run_ui_action(UiCommand::NewTab { url }, "new_tab"),
@@ -802,7 +816,7 @@ impl Browser {
         self.native_toast = self.model.dispatch(cmd, unix_now());
         self.push_state();
         if metrics::enabled() && self.native.is_some() {
-            self.measure_await_paint = true;
+            self.start_measure_wait();
         } else {
             metrics::action_end();
             self.schedule_measure_next();
@@ -1280,6 +1294,39 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if !metrics::cli_driver() {
+            return;
+        }
+        let Self::Running(b) = self else { return };
+        if b.exiting {
+            return;
+        }
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        if let Some(due) = b.measure_wait_until {
+            if now >= due {
+                b.measure_wait_until = None;
+                metrics::action_end();
+                b.schedule_measure_next();
+            } else {
+                next = Some(due);
+            }
+        }
+        if let Some(due) = b.measure_paint_deadline {
+            if now >= due {
+                if b.measure_await_paint {
+                    b.finish_measure_paint();
+                } else {
+                    b.measure_paint_deadline = None;
+                }
+            } else if next.is_none_or(|n| due < n) {
+                next = Some(due);
+            }
+        }
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let _scope = event_scope::Scope::enter(event_loop);
         metrics::wakeup();
@@ -1384,7 +1431,6 @@ impl ApplicationHandler<UserEvent> for App {
                 b.model.tabs.prewarm_servo();
             }
             UserEvent::MeasureStep => b.run_measure_step(event_loop),
-            UserEvent::MeasureWaitDone => { metrics::action_end(); b.schedule_measure_next(); }
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
             UserEvent::Agent(job) => {
                 let effects = agent::execute(&mut b.model.tabs, &mut b.model.settings, job, unix_now());
@@ -1424,9 +1470,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 b.on_first_paint();
                 if b.measure_await_paint {
-                    b.measure_await_paint = false;
-                    metrics::action_end();
-                    b.schedule_measure_next();
+                    b.finish_measure_paint();
                 }
             }
             WindowEvent::ModifiersChanged(m) => {
