@@ -16,6 +16,8 @@ use crate::assistant_model::ModelError;
 const CHUNK_CHARS: usize = 1_800;
 /// At most this many calls for one page; the rest is left out and the user is told.
 const MAX_CHUNKS: usize = 12;
+/// How many chunks may be sent to the provider at the same time.
+const MAX_CONCURRENCY: usize = 3;
 const MAX_LABEL_CHARS: usize = 200;
 /// A translated passage longer than this is cut (the model should never need more).
 const MAX_OUT_CHARS: usize = 4_000;
@@ -117,20 +119,36 @@ pub struct Translation {
     pub truncated: bool,
 }
 
-/// Translates `page` into `language` (a name from `language_name`). `ask(system, user)` is one model call.
+/// Translates `page` into `language` (a name from `language_name`). `ask(system, user)` is one
+/// model call; chunks are sent in bounded parallel batches and assembled in page order.
 pub fn translate(
     page: &Page,
     language: &str,
     nonce: &str,
-    mut ask: impl FnMut(&str, &str) -> Result<String, ModelError>,
+    ask: impl Fn(&str, &str) -> Result<String, ModelError> + Sync,
 ) -> Result<Translation, ModelError> {
     let (chunks, truncated) = plan(page);
     let texts: Vec<&str> = std::iter::once(page.title.as_str()).chain(page.passages.iter().map(String::as_str)).collect();
     let mut done: HashMap<usize, String> = HashMap::new();
-    for chunk in &chunks {
-        let lines: Vec<(usize, &str)> = chunk.iter().map(|n| (*n, texts[*n])).collect();
-        let (system, user) = build_prompt(language, &lines, nonce);
-        done.extend(read_reply(&ask(&system, &user)?, chunk));
+    for batch in chunks.chunks(MAX_CONCURRENCY) {
+        let results: Vec<Result<HashMap<usize, String>, ModelError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|chunk| {
+                    let lines: Vec<(usize, &str)> = chunk.iter().map(|n| (*n, texts[*n])).collect();
+                    let (system, user) = build_prompt(language, &lines, nonce);
+                    let ask = &ask;
+                    scope.spawn(move || ask(&system, &user).map(|raw| read_reply(&raw, chunk)))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or_else(|_| Err(ModelError::Provider(crate::ai_chat::AiError::Network))))
+                .collect()
+        });
+        for result in results {
+            done.extend(result?);
+        }
     }
     let covered = chunks.iter().flatten().copied().max().map_or(0, |last| last + 1);
     let pick = |n: usize| done.get(&n).cloned().unwrap_or_else(|| texts[n].to_string());
@@ -200,15 +218,16 @@ mod tests {
 
     #[test]
     fn translating_keeps_the_original_for_lines_the_model_skipped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let page = page(&["First.", "Second."]);
-        let mut calls = 0;
+        let calls = AtomicUsize::new(0);
         let out = translate(&page, "Brazilian Portuguese", "n0nce", |_, user| {
-            calls += 1;
+            calls.fetch_add(1, Ordering::SeqCst);
             assert!(user.contains("[0] Hello") && user.contains("[2] Second."));
             Ok("[0] Olá\n[1] Primeiro.".to_string())
         })
         .unwrap();
-        assert_eq!(calls, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(out.title, "Olá");
         assert_eq!(out.paragraphs, vec!["Primeiro.", "Second."]);
         assert!(!out.truncated);
@@ -223,16 +242,40 @@ mod tests {
 
     #[test]
     fn a_page_cut_short_is_marked_and_only_the_sent_part_comes_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let many: Vec<String> = (0..40).map(|i| format!("{i} {}", "c".repeat(1_700))).collect();
         let page = Page { passages: many, ..page(&[]) };
-        let mut seen = 0;
+        let seen = AtomicUsize::new(0);
         let out = translate(&page, "English", "n", |_, _| {
-            seen += 1;
+            seen.fetch_add(1, Ordering::SeqCst);
             Ok(String::new())
         })
         .unwrap();
-        assert_eq!(seen, MAX_CHUNKS);
+        assert_eq!(seen.load(Ordering::SeqCst), MAX_CHUNKS);
         assert!(out.truncated && out.paragraphs.len() < 40);
+    }
+
+    #[test]
+    fn chunks_are_bounded_and_assembled_in_page_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let longest: Vec<String> = (0..6).map(|i| format!("{i}{}", "x".repeat(1_199))).collect();
+        let refs: Vec<&str> = longest.iter().map(String::as_str).collect();
+        let page = Page { title: String::new(), ..page(&refs) };
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let out = translate(&page, "English", "n", |_, user| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            active.fetch_sub(1, Ordering::SeqCst);
+            let line = user.lines().find(|l| l.starts_with('[')).unwrap_or("[0] ");
+            let n = line.trim_start_matches('[').split_once(']').map(|(n, _)| n).unwrap_or("0");
+            Ok(format!("[{n}] t{n}"))
+        })
+        .unwrap();
+        assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENCY);
+        assert!(peak.load(Ordering::SeqCst) > 1, "chunks should overlap");
+        assert_eq!(out.paragraphs, (1..7).map(|i| format!("t{i}")).collect::<Vec<_>>());
     }
 
     #[test]
