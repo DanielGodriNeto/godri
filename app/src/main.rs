@@ -51,6 +51,7 @@ mod http_get;
 mod hibernate;
 mod instance;
 mod ipc_gate;
+mod jumplist;
 mod library;
 mod list_rules;
 mod memory;
@@ -454,6 +455,14 @@ impl Browser {
             return;
         }
         self.first_paint_done = true;
+        let bms: Vec<(String, String)> = self
+            .model
+            .library
+            .bookmarks
+            .iter()
+            .map(|b| (b.title.clone(), b.url.clone()))
+            .collect();
+        jumplist::install_async(bms);
         self.schedule_idle_prewarm();
     }
 
@@ -1145,18 +1154,27 @@ fn build_model(
     };
     let mut tabs = Tabs::new(factory);
     startup_trace::mark("tabs created");
-    if restore && settings.restore_session() {
+    let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
+    if restore && settings.restore_session() && !launch.private && !launch.new_window {
         tabs.restore(&session::load(), &settings);
     }
     startup_trace::mark("session restored");
-    for arg in std::env::args()
-        .skip(1)
-        .filter(|a| a != "--native-ui" && a != "--webview-ui")
-    {
-        tabs.open(&arg, &settings);
+    for arg in &launch.urls {
+        if launch.private {
+            tabs.open_private(arg, &settings);
+        } else {
+            tabs.open(arg, &settings);
+        }
+    }
+    if launch.new_tab && launch.urls.is_empty() {
+        tabs.open(tabs::START_PAGE, &settings);
     }
     if tabs.is_empty() {
-        tabs.open(tabs::START_PAGE, &settings);
+        if launch.private {
+            tabs.open_private(tabs::START_PAGE, &settings);
+        } else {
+            tabs.open(tabs::START_PAGE, &settings);
+        }
     }
     Model::new(model::ModelParts {
         tabs,
