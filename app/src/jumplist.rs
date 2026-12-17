@@ -105,7 +105,11 @@ fn make_shell_link(exe: &str, entry: &JumpEntry) -> windows::core::Result<IShell
             inner.vt = VT_LPWSTR;
             inner.Anonymous.pwszVal = PWSTR(wide.as_mut_ptr());
         }
-        store.SetValue(&PKEY_Title, &pv)?;
+        // SetValue copies the string; the Rust Vec keeps ownership, so do not let
+        // PROPVARIANT's Drop free the same buffer (double free).
+        let set = store.SetValue(&PKEY_Title, &pv);
+        std::mem::forget(pv);
+        set?;
         store.Commit()?;
         Ok(link)
     }
