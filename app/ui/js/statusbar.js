@@ -2,7 +2,7 @@
   "use strict";
   const { h, mount } = T.dom, S = T.store, U = T.util;
   const el = {};
-  let dragging = false, pending = 0;
+  let dragging = false, pending = 0, clockTimer = 0;
 
   const tipOf = (name, id) => T.actions.tip(name, id);
   const iconBtn = (title, icon, onClick) => h("button", { class: "ibtn", title, "aria-label": title, onClick }, T.icon(icon, 16));
@@ -47,7 +47,16 @@
         iconBtn("Lado a lado", "layout", tilingMenu), el.page, el.zoomBox, el.clock));
     wire();
     tick();
-    setInterval(tick, 15000);
+    scheduleClock();
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { tick(); scheduleClock(); } });
+  }
+
+  /* Wakes only on the next minute boundary while the clock is on screen. */
+  function scheduleClock() {
+    clearTimeout(clockTimer);
+    clockTimer = 0;
+    if (document.hidden || !el.clock || !el.clock.isConnected) return;
+    clockTimer = setTimeout(() => { tick(); scheduleClock(); }, 60000 - (Date.now() % 60000) + 5);
   }
 
   function wire() {

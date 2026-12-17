@@ -1,6 +1,32 @@
 (function (T) {
   "use strict";
   const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let themeTimer = 0;
+
+  /* Follows the light/dark schedule by waking at the next transition (or at midnight to
+     refresh sun times), never by polling every minute. */
+  function scheduleTheme(s) {
+    clearTimeout(themeTimer);
+    themeTimer = 0;
+    const sch = s && s.themeSchedule;
+    if (!sch || !sch.enabled) return;
+    const now = new Date();
+    const [light, dark] = scheduleMinutes(sch, now);
+    if (light == null || dark == null || light === dark) return;
+    const cur = now.getHours() * 3600000 + now.getMinutes() * 60000 + now.getSeconds() * 1000 + now.getMilliseconds();
+    let wait = Infinity;
+    for (const m of [light, dark]) {
+      const target = Math.round(m) * 60000;
+      let delta = ((target - cur) % 86400000 + 86400000) % 86400000;
+      if (delta <= 0) delta += 86400000;
+      wait = Math.min(wait, delta);
+    }
+    if (sch.mode === "sun") {
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 5);
+      wait = Math.min(wait, midnight - now);
+    }
+    themeTimer = setTimeout(() => { themeTimer = 0; apply(T.store.settings()); }, Math.max(1000, Math.ceil(wait) + 50));
+  }
 
   function inkFor(hex) {
     const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
@@ -86,6 +112,7 @@
   let lastApplyKey = null;
 
   function apply(s) {
+    scheduleTheme(s);
     const dark = isDark(s, new Date());
     const accent = accentFor(s);
     const style = s.themeStyle === "warm" ? "warm" : "vivaldi";
@@ -116,7 +143,6 @@
 
   function watchSystem() {
     if (mq) mq.addEventListener("change", () => apply(T.store.settings()));
-    setInterval(() => apply(T.store.settings()), 60000); // follows the theme schedule
   }
 
   T.theme = { apply, applyIcon, iconSrc, watchSystem, inkFor, scheduledDark, sunTimes };
