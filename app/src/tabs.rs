@@ -219,6 +219,8 @@ pub struct Tabs {
     reuse: Reuse,
     /// Last visibility/bounds given to each live view, so sync only sends changes.
     views: ViewStates,
+    /// Last background working-set trim, for the trim cooldown.
+    last_trim: Option<Instant>,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -247,6 +249,7 @@ impl Tabs {
             popups: Vec::new(),
             reuse: reuse::load(),
             views: ViewStates::default(),
+            last_trim: None,
         }
     }
 
@@ -686,7 +689,6 @@ impl Tabs {
         let tiled = if self.tile.ids().is_empty() { Vec::new() } else { self.shown_views() };
         let single = if self.tile.ids().is_empty() { self.single_shown() } else { None };
         let mut servo_shown = false;
-        let mut hidden_any = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(engine) = &tab.engine else { continue };
             let kind = engine.kind();
@@ -703,16 +705,10 @@ impl Tabs {
             }
             if change.visible {
                 engine.set_visible(change.show);
-                if !change.show {
-                    hidden_any = true;
-                }
             }
             if bounds.is_some() && kind == EngineKind::Servo {
                 servo_shown = true;
             }
-        }
-        if hidden_any {
-            self.trim_background_memory();
         }
         if servo_shown {
             self.views.servo_shown = true;
@@ -1302,7 +1298,7 @@ impl Tabs {
         let ids: Vec<u32> = self.candidates().iter().filter(|c| c.unloadable()).map(|c| c.id).collect();
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         unloaded
     }
@@ -1317,7 +1313,7 @@ impl Tabs {
         let ids = hibernate::inactive_due(&candidates, Instant::now(), max_idle);
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         unloaded
     }
@@ -1342,20 +1338,26 @@ impl Tabs {
         for id in plan.unload {
             any |= self.hibernate(id);
         }
-        if ceiling_mb > 0 && used_mb > ceiling_mb {
+        let over_ceiling = ceiling_mb > 0 && used_mb > ceiling_mb;
+        if over_ceiling {
             self.factory.clear_warm();
         }
         if hibernate::should_trim(&candidates, used_mb, ceiling_mb, suspended_any, any) {
-            self.trim_background_memory();
+            self.trim_background_memory(over_ceiling);
         }
         any
     }
 
-    /// Integration hook for trimming background process working sets after reclamation or
-    /// under memory/tab-count pressure.
-    fn trim_background_memory(&self) {
+    /// Trims background process working sets after reclamation or memory pressure, at most once
+    /// per cooldown. Clears Servo's HTTP cache only under real pressure (above the ceiling).
+    fn trim_background_memory(&mut self, clear_http_cache: bool) {
+        let now = Instant::now();
+        if !hibernate::trim_due(self.last_trim, now) {
+            return;
+        }
+        self.last_trim = Some(now);
         if let Some(host) = self.factory.servo.get() {
-            host.trim_memory();
+            host.trim_memory(clear_http_cache);
         }
         let _ = crate::memory::trim_tree_working_set();
     }
@@ -1557,6 +1559,34 @@ impl Tabs {
 
     pub fn session(&self) -> Session {
         session_of(&self.tabs, self.active, &self.workspaces)
+    }
+
+    /// Cheap fingerprint of the fields `session()` serializes, to skip serialization when
+    /// nothing about the saved session changed.
+    pub fn session_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let mut saved_active = 0usize;
+        let mut idx = 0usize;
+        for t in self.tabs.iter().filter(|t| t.agent.is_none() && t.persists()) {
+            if Some(t.id) == active_id {
+                saved_active = idx;
+            }
+            t.url.hash(&mut h);
+            t.title.hash(&mut h);
+            t.pinned.hash(&mut h);
+            t.group.hash(&mut h);
+            t.group_suggested.hash(&mut h);
+            t.group_locked.hash(&mut h);
+            t.workspace.hash(&mut h);
+            idx += 1;
+        }
+        saved_active.hash(&mut h);
+        for w in self.workspaces.iter().filter(|w| **w != scope::WORKSPACE) {
+            w.hash(&mut h);
+        }
+        h.finish()
     }
 
     /// Recreates saved tabs; all but the active one start hibernated.

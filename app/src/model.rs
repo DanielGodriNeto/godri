@@ -117,22 +117,23 @@ impl Model {
         downloads.set_reveal_when_done(self.settings.reveal_downloads());
     }
 
-    /// Hibernates idle tabs and renews old filter lists; true when any engine was unloaded.
+    /// Hibernates idle tabs and renews old filter lists; true when the UI needs a new snapshot.
     pub fn tick(&mut self) -> bool {
         self.flush_history();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
+        let expired_any = !expired.is_empty();
         crate::permissions::deny_all(expired);
         if self.settings.adblock_mode() != blocker::Mode::Off && filter_lists::recheck_due(self.blocker_checked, Instant::now()) {
             self.load_blocker_rules();
         }
         let downloading = self.downloads.borrow().any_running();
-        self.tabs.save_reuse();
-        self.tabs.hibernate_idle(
+        let unloaded = self.tabs.hibernate_idle(
             self.settings.hibernate_minutes(),
-            crate::memory::tree_megabytes(),
+            crate::memory::cached_tree_megabytes(),
             self.settings.memory_ceiling_mb(),
             downloading,
-        )
+        );
+        unloaded || expired_any
     }
 
     /// Opens a page asked for by the page menu of the Chromium view `view_id`.

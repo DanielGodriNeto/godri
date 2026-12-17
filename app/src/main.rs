@@ -321,6 +321,8 @@ struct Browser {
     state_cache: state::StateCache,
     /// Last session JSON written, to skip identical writes.
     saved_session: String,
+    /// Last session fingerprint serialized, to skip serialization when unchanged.
+    saved_session_hash: Option<u64>,
     /// Background writer for `session.json`: the event loop never waits on disk.
     session_writer: Option<std::sync::mpsc::Sender<String>>,
     session_thread: Option<std::thread::JoinHandle<()>>,
@@ -342,6 +344,7 @@ struct Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        self.model.tabs.save_reuse();
         self.session_writer.take();
         if let Some(handle) = self.session_thread.take() {
             let _ = handle.join();
@@ -431,7 +434,7 @@ impl Browser {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -567,6 +570,10 @@ impl Browser {
         if self.exiting {
             return;
         }
+        let hash = self.model.tabs.session_hash();
+        if self.saved_session_hash == Some(hash) {
+            return;
+        }
         let session = self.model.tabs.session();
         let Ok(json) = serde_json::to_string(&session) else { return };
         if json != self.saved_session {
@@ -577,6 +584,7 @@ impl Browser {
             }
             self.saved_session = json;
         }
+        self.saved_session_hash = Some(hash);
     }
 
     fn sync_native(&mut self) {
@@ -1230,8 +1238,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::StateChanged => b.push_state_only(),
             UserEvent::Tick => {
                 b.feeds_tick();
-                b.model.tick();
-                b.push_state();
+                if b.model.tick() {
+                    b.push_state();
+                }
             }
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {

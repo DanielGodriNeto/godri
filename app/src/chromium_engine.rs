@@ -7,9 +7,7 @@ use std::sync::{mpsc, Arc};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2_19, ICoreWebView2_3,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2_3,
 };
 use webview2_com::{
     wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
@@ -324,22 +322,6 @@ pub fn shared_environment(user_data_dir: Option<&Path>) -> Option<ICoreWebView2E
         });
     }
     Some(env)
-}
-
-fn memory_target_level(normal: bool) -> COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL {
-    if normal {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-    } else {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-    }
-}
-
-fn set_memory_usage_target(view: &wry::WebView, normal: bool) {
-    let Ok(core19) = view.webview().cast::<ICoreWebView2_19>() else {
-        return;
-    };
-    // SAFETY: `core19` is a live `ICoreWebView2_19` interface on this view.
-    let _ = unsafe { core19.SetMemoryUsageTargetLevel(memory_target_level(normal)) };
 }
 
 fn should_suspend_on_hide(active: bool, audible: bool, loading: bool, role: ViewRole) -> bool {
@@ -674,11 +656,10 @@ impl ChromiumEngine {
         })
     }
 
-    /// Hides the view, lowers its memory target, and suspends loaded, silent user tabs.
+    /// Hides the view and suspends loaded, silent user tabs (no memory target mixing).
     pub fn hide(&self) {
         self.visible.set(false);
         let _ = self.view.set_visible(false);
-        set_memory_usage_target(&self.view, false);
         let (audible, loading) = {
             let info = self.info.borrow();
             (info.audible, info.loading)
@@ -688,11 +669,10 @@ impl ChromiumEngine {
         }
     }
 
-    /// Resumes any suspended renderer, restores the Normal memory target, and shows the view.
+    /// Resumes any suspended renderer and shows the view.
     pub fn show(&self) {
         self.clear_suspended_and_resume();
         self.visible.set(true);
-        set_memory_usage_target(&self.view, true);
         let _ = self.view.set_visible(true);
     }
 
@@ -934,12 +914,6 @@ mod tests {
 
         let bad_port = build_browser_args(Some("80"), None);
         assert!(!bad_port.contains("--remote-debugging-port"));
-    }
-
-    #[test]
-    fn memory_target_levels_match_webview2_constants() {
-        assert_eq!(memory_target_level(true), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-        assert_eq!(memory_target_level(false), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
     }
 
     #[test]
