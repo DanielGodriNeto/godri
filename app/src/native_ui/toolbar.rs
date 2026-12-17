@@ -208,8 +208,11 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.round_rect(l.engine, 4.0, engine_fill, None);
     let eng_color = engine_color(state.snap.engine_label, theme);
     c.text(c.fonts.small, state.snap.engine_label, l.engine, eng_color, Align::Center);
+}
 
-    // Autocomplete dropdown preview.
+/// Autocomplete dropdown, drawn after page content so it floats above it.
+pub fn draw_suggestions(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let l = layout(rect, state, theme);
     if let Some(dd) = l.suggest {
         c.round_rect(dd, 6.0, theme.bg2, Some(theme.line_strong));
         for (i, s) in state.suggestions.iter().enumerate() {

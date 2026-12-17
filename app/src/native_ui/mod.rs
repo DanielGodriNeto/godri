@@ -277,6 +277,7 @@ pub struct ChromeState {
     pub panel_scroll: ScrollState,
     pub open_menu: Option<menus::OpenMenu>,
     pub suggestions: Vec<String>,
+    pub suggest_seq: u64,
     pub menu_selected: Option<usize>,
     pub blocker_mode: &'static str,
     pub last_click: Option<(std::time::Instant, HitTarget)>,
@@ -299,6 +300,7 @@ impl Default for ChromeState {
             panel_scroll: ScrollState::default(),
             open_menu: None,
             suggestions: Vec::new(),
+            suggest_seq: 0,
             menu_selected: None,
             blocker_mode: "ads",
             last_click: None,
@@ -351,8 +353,14 @@ impl ChromeState {
             return tabbar::hit_test(tb_r, self, theme, x, y);
         }
         let nav_r = Rect::new(0.0, theme.tabbar_h(), width, theme.toolbar_h());
+        if y >= nav_r.y {
+            let hit = toolbar::hit_test(nav_r, self, theme, x, y);
+            if hit != HitTarget::None {
+                return hit;
+            }
+        }
         if nav_r.contains(x, y) {
-            return toolbar::hit_test(nav_r, self, theme, x, y);
+            return HitTarget::None;
         }
         let sb_top = (height - theme.statusbar_h()).max(nav_r.bottom());
         let sb_r = Rect::new(0.0, sb_top, width, theme.statusbar_h());
@@ -425,8 +433,12 @@ impl ChromeState {
             return NativeAction::Redraw;
         }
 
-        if target != HitTarget::Omnibox && self.omnibox.focused {
+        if target != HitTarget::Omnibox
+            && !matches!(target, HitTarget::SuggestItem(_))
+            && self.omnibox.focused
+        {
             self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+            self.suggestions.clear();
         }
 
         match target {
@@ -446,6 +458,15 @@ impl ChromeState {
             HitTarget::Omnibox | HitTarget::StartSearch => {
                 self.omnibox.focus_with(Self::display_url(&self.snap.active_url));
                 NativeAction::FocusOmnibox
+            }
+            HitTarget::SuggestItem(i) => {
+                if let Some(text) = self.suggestions.get(i).cloned() {
+                    self.omnibox.blur_with(&text);
+                    self.suggestions.clear();
+                    NativeAction::Navigate(text)
+                } else {
+                    NativeAction::Redraw
+                }
             }
             HitTarget::BlockerShield => NativeAction::CycleBlocker,
             HitTarget::SiteActions => {
@@ -619,10 +640,12 @@ impl ChromeState {
                 let q = self.omnibox.text.trim().to_string();
                 self.omnibox.focused = false;
                 self.omnibox.select_all = false;
+                self.suggestions.clear();
                 if q.is_empty() { NativeAction::Redraw } else { NativeAction::Navigate(q) }
             }
             Key::Named(NamedKey::Escape) => {
                 self.omnibox.blur_with(Self::display_url(&self.snap.active_url));
+                self.suggestions.clear();
                 NativeAction::Redraw
             }
             Key::Named(NamedKey::Backspace) => {
@@ -771,6 +794,7 @@ impl NativeChrome {
                 c.fill_rect(cr, theme.bg1);
             }
             statusbar::draw(c, sb_r, state, theme);
+            toolbar::draw_suggestions(c, nav_r, state, theme);
             if let Some(menu) = &state.open_menu {
                 menus::draw(c, menu, state, theme);
             }
@@ -831,5 +855,23 @@ mod tests {
         );
         assert_eq!(esc, NativeAction::Redraw);
         assert!(state.open_menu.is_none());
+    }
+
+    #[test]
+    fn suggestion_click_navigates_and_clears_dropdown() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        state.omnibox.focused = true;
+        state.omnibox.text = "rus".into();
+        state.suggestions = vec!["rust".into(), "ruby".into()];
+        let (w, h) = (1200.0, 800.0);
+        // Toolbar is 40px tall below the 42px tab bar; suggestions start 4px under it.
+        let (x, y) = (300.0, 42.0 + 40.0 + 4.0 + 4.0 + 15.0);
+        assert_eq!(state.hit_test(w, h, &theme, x, y), HitTarget::SuggestItem(0));
+        let act = state.on_mouse_button(w, h, &theme, x, y, MouseButton::Left, ElementState::Pressed);
+        assert_eq!(act, NativeAction::Navigate("rust".into()));
+        assert!(state.suggestions.is_empty());
+        assert!(!state.omnibox.focused);
+        assert_eq!(state.omnibox.text, "rust");
     }
 }

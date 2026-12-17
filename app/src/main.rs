@@ -1013,7 +1013,17 @@ impl Browser {
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenu && window.godri.onPageMenu({json})"));
     }
 
-    fn suggestions(&self, seq: u64, list: &[String]) {
+    fn suggestions(&mut self, seq: u64, list: &[String]) {
+        let mut redraw = false;
+        if let Some(native) = &mut self.native {
+            if native.state.suggest_seq == seq {
+                native.state.suggestions = list.to_vec();
+                redraw = true;
+            }
+        }
+        if redraw {
+            self.window.request_redraw();
+        }
         let Some(ui) = &self.ui else { return };
         let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
         let script = format!("window.godri && window.godri.onSuggest && window.godri.onSuggest({seq},{json})");
@@ -1420,17 +1430,39 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
-                if let Some(native) = &mut b.native {
+                let mut query: Option<(u64, String)> = None;
+                let mut redraw = false;
+                let act = if let Some(native) = &mut b.native {
+                    let before = native.state.omnibox.text.clone();
                     let act = native.state.on_winit_key(
                         &event.logical_key,
                         event.physical_key,
                         event.text.as_deref(),
                         native.modifiers,
                     );
-                    if b.handle_native_action(act) {
-                        b.clear_before_exit();
-                        event_loop.exit();
+                    if native.state.omnibox.focused && native.state.omnibox.text != before {
+                        native.state.suggest_seq += 1;
+                        let seq = native.state.suggest_seq;
+                        let text = native.state.omnibox.text.trim().to_string();
+                        native.state.suggestions.clear();
+                        if !text.is_empty() {
+                            query = Some((seq, text));
+                        }
+                        redraw = true;
                     }
+                    act
+                } else {
+                    native_ui::NativeAction::None
+                };
+                if redraw {
+                    b.window.request_redraw();
+                }
+                if let Some((seq, text)) = query {
+                    b.model.suggest(&text, seq);
+                }
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
                 }
             }
             _ => {}
