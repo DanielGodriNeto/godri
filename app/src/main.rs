@@ -222,6 +222,10 @@ pub enum UserEvent {
     PrewarmWebView,
     /// Pre-warms the hidden Servo host on idle after first paint.
     PrewarmServo,
+    /// Builds the engine of the active tab opened lazily from the command line.
+    LoadActiveTab,
+    /// Masked API key hints read from the Credential Manager on a worker thread.
+    AiKeyHints(std::collections::BTreeMap<&'static str, String>),
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -335,6 +339,8 @@ struct Browser {
     /// A research task is running (one at a time).
     obscura_busy: bool,
     feeds: feeds::Hub,
+    /// False until the feed files are read on first use (keeps disk I/O off startup).
+    feeds_loaded: bool,
     /// The translation in progress: request, start time, language tag.
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
@@ -394,9 +400,10 @@ fn app_icon() -> Option<winit::window::Icon> {
 }
 
 impl Browser {
-    fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>) -> Self {
+    fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>, boot_settings: settings::Settings) -> Self {
         let attrs = Window::default_attributes()
             .with_title("Godri")
+            .with_visible(false)
             .with_decorations(false)
             .with_undecorated_shadow(true)
             .with_window_icon(app_icon())
@@ -405,7 +412,6 @@ impl Browser {
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
         startup_trace::mark("main window created");
         let (ui, native, ui_hwnd, shared_env) = if use_native_ui() {
-            let boot_settings = settings::load();
             match native_ui::NativeChrome::new(&window, &boot_settings) {
                 Ok(native) => {
                     startup_trace::mark("native chrome built");
@@ -421,7 +427,8 @@ impl Browser {
             (Some(u), None, hwnd, Some(env))
         };
         let restore = clear_left_over(ui.as_ref());
-        let mut model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()), restore, shared_env);
+        let agent_mode = boot_settings.agent_mode();
+        let mut model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), agent_mode), restore, shared_env, boot_settings);
         if let Some(n) = &native {
             model.tabs.set_layout(n.content_bounds());
         }
@@ -433,7 +440,7 @@ impl Browser {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -447,6 +454,14 @@ impl Browser {
         browser.lower_ui();
         browser.sync_native();
         startup_trace::mark("browser ready");
+        // Native chrome: draw the first frame into the hidden window, then show it from
+        // `on_first_paint`; the legacy UI waits for its JS `Ready`.
+        if browser.native.is_some() {
+            if let Some(native) = &mut browser.native {
+                native.paint();
+            }
+            browser.on_first_paint();
+        }
         browser
     }
 
@@ -457,6 +472,17 @@ impl Browser {
             return;
         }
         self.first_paint_done = true;
+        startup_trace::mark("first paint done");
+        self.window.set_visible(true);
+        self.window.focus_window();
+        self.window.request_redraw();
+        // Revive the active lazy CLI tab and read the AI key hints after the frame is up.
+        let _ = self.proxy.send_event(UserEvent::LoadActiveTab);
+        let hints_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
+            let _ = hints_proxy.send_event(UserEvent::AiKeyHints(hints));
+        });
         let bms: Vec<(String, String)> = self
             .model
             .library
@@ -1190,8 +1216,8 @@ fn build_model(
     agent: Option<Arc<agent::Gateway>>,
     restore: bool,
     env: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
+    settings: settings::Settings,
 ) -> Model {
-    let settings = settings::load();
     let model_proxy = proxy.clone();
     let blocker = Arc::new(blocker::Blocker::default());
     let bounds = window_bounds(window);
@@ -1224,11 +1250,13 @@ fn build_model(
         tabs.restore(&session::load(), &settings);
     }
     startup_trace::mark("session restored");
+    // CLI URLs are created hibernated: no engine is built before the first frame. The active
+    // tab is revived after `first paint done`; the others stay hibernated until selected.
     for arg in &launch.urls {
         if launch.private {
-            tabs.open_private(arg, &settings);
+            tabs.open_private_lazy(arg, &settings);
         } else {
-            tabs.open(arg, &settings);
+            tabs.open_lazy(arg, &settings);
         }
     }
     if launch.new_tab && launch.urls.is_empty() {
@@ -1258,15 +1286,19 @@ fn build_model(
 }
 
 enum App {
-    Initial(EventLoopProxy<UserEvent>),
+    Initial { proxy: EventLoopProxy<UserEvent>, settings: settings::Settings },
     Running(Box<Browser>),
 }
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let _scope = event_scope::Scope::enter(event_loop);
-        if let Self::Initial(proxy) = self {
-            *self = Self::Running(Box::new(Browser::new(event_loop, proxy.clone())));
+        let init = match self {
+            Self::Initial { proxy, settings } => Some((proxy.clone(), settings.clone())),
+            Self::Running(_) => None,
+        };
+        if let Some((proxy, settings)) = init {
+            *self = Self::Running(Box::new(Browser::new(event_loop, proxy, settings)));
         }
     }
 
@@ -1371,6 +1403,15 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PrewarmWebView => b.model.tabs.prewarm_chromium(),
             UserEvent::PrewarmServo => {
                 b.model.tabs.prewarm_servo();
+            }
+            UserEvent::LoadActiveTab => {
+                if b.model.tabs.load_active(&b.model.settings) {
+                    b.push_state();
+                }
+            }
+            UserEvent::AiKeyHints(hints) => {
+                b.model.ai_key_hints = hints;
+                b.push_state();
             }
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
             UserEvent::Agent(job) => {
@@ -1483,10 +1524,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "crypto provider already installed")?;
-    net_proxy::init(settings::load().net_proxy());
+    let boot_settings = settings::load();
+    net_proxy::init(boot_settings.net_proxy());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     startup_trace::mark("event loop built");
-    let mut app = App::Initial(event_loop.create_proxy());
+    let mut app = App::Initial { proxy: event_loop.create_proxy(), settings: boot_settings };
     Ok(event_loop.run_app(&mut app)?)
 }
 
