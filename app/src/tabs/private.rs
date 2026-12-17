@@ -35,6 +35,7 @@ pub(super) mod tests {
             last_active: Instant::now(),
             used_at: None,
             last_thumb: None,
+            scroll: (0.0, 0.0),
             agent: None,
             reader: None,
             private,

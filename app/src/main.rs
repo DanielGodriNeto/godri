@@ -89,6 +89,7 @@ mod servo_engine;
 mod servo_fallback;
 mod servo_menu;
 mod scriptlets;
+mod scroll_memory;
 mod secret_store;
 mod session;
 mod site_actions;
