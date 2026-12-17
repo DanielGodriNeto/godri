@@ -346,3 +346,37 @@ pub fn begin_frame<F: FnOnce(&Canvas<'_>)>(
         let _ = ReleaseDC(Some(hwnd), screen_dc);
     }
 }
+
+/// Redraws just `region` into the existing backbuffer and blits that rectangle to the window.
+/// Returns false when there is no matching backbuffer yet (a full paint is still pending).
+pub fn redraw_region<F: FnOnce(&Canvas<'_>)>(
+    hwnd: HWND,
+    px_size: (i32, i32),
+    scale: f64,
+    fonts: &Fonts,
+    backbuffer: &mut Option<GdiBackbuffer>,
+    region: Rect,
+    draw: F,
+) -> bool {
+    let Some(buf) = backbuffer.as_mut().filter(|b| b.size == px_size) else { return false };
+    let left = (region.x * scale).round() as i32;
+    let top = (region.y * scale).round() as i32;
+    let right = ((region.x + region.w) * scale).round() as i32;
+    let bottom = ((region.y + region.h) * scale).round() as i32;
+    let (w, h) = (right - left, bottom - top);
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    unsafe {
+        let screen_dc = GetDC(Some(hwnd));
+        if screen_dc.is_invalid() {
+            return false;
+        }
+        let _ = SetBkMode(buf.mem_dc, TRANSPARENT);
+        let canvas = Canvas { dc: buf.mem_dc, fonts, scale };
+        draw(&canvas);
+        let _ = BitBlt(screen_dc, left, top, w, h, Some(buf.mem_dc), left, top, SRCCOPY);
+        let _ = ReleaseDC(Some(hwnd), screen_dc);
+    }
+    true
+}

@@ -657,6 +657,34 @@ impl NativeChrome {
         self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state)
     }
 
+    /// Repaints only the start-page clock card when its text changed. False when nothing
+    /// needed repainting (clock not visible, unchanged, or no backbuffer yet).
+    pub fn refresh_clock(&mut self, hm: &str, date: &str) -> bool {
+        if self.state.snap.clock_hm == hm && self.state.snap.clock_date == date {
+            return false;
+        }
+        self.state.snap.clock_hm.clear();
+        self.state.snap.clock_hm.push_str(hm);
+        self.state.snap.clock_date.clear();
+        self.state.snap.clock_date.push_str(date);
+        if !self.state.snap.active_url.starts_with("godri://") {
+            return false;
+        }
+        if self.state.open_menu.is_some() {
+            // A menu may overlap the card; let the next full paint redraw both.
+            return false;
+        }
+        let (lw, lh) = self.logical_size();
+        let cb = self.state.content_bounds(lw, lh, &self.theme);
+        let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+        let Some(card) = startpage::clock_card_rect(cr, &self.state) else { return false };
+        let px = (self.px_size.0.max(1) as i32, self.px_size.1.max(1) as i32);
+        let (fonts, theme, state, backbuffer) = (&self.fonts, &self.theme, &self.state, &mut self.backbuffer);
+        canvas::redraw_region(self.hwnd, px, self.scale, fonts, backbuffer, card, |c| {
+            startpage::draw_clock_card(c, cr, state, theme);
+        })
+    }
+
     pub fn paint(&mut self) {
         let px_w = self.px_size.0.max(1) as i32;
         let px_h = self.px_size.1.max(1) as i32;

@@ -221,6 +221,42 @@ fn draw_list_card(
     }
 }
 
+/// Card rect of the clock widget when the start page is active.
+pub fn clock_card_rect(rect: Rect, state: &ChromeState) -> Option<Rect> {
+    state.snap.active_url.starts_with("godri://").then(|| layout(rect, state).cards[2])
+}
+
+/// Draws the clock card alone (also used to repaint just that card when the minute changes).
+pub fn draw_clock_card(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    if !state.snap.active_url.starts_with("godri://") {
+        return;
+    }
+    let clock_card = layout(rect, state).cards[2];
+    draw_card(c, clock_card, theme);
+    draw_header(c, clock_card, Some(Icon::History), "Relógio", false, theme);
+    let hm = if state.snap.clock_hm.trim().is_empty() {
+        CLOCK_DEFAULT
+    } else {
+        state.snap.clock_hm.as_str()
+    };
+    let hm_r = Rect::new(
+        clock_card.x + 14.0,
+        clock_card.y + 36.0,
+        (clock_card.w - 28.0).max(0.0),
+        48.0,
+    );
+    c.text(c.fonts.hero, hm, hm_r, theme.text, Align::Left);
+    if !state.snap.clock_date.trim().is_empty() {
+        let date_r = Rect::new(
+            clock_card.x + 14.0,
+            clock_card.y + 86.0,
+            (clock_card.w - 28.0).max(0.0),
+            18.0,
+        );
+        c.text(c.fonts.small, &state.snap.clock_date, date_r, theme.text3, Align::Left);
+    }
+}
+
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.fill_rect(rect, theme.bg1);
     let l = layout(rect, state);
@@ -292,30 +328,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     );
 
     // Clock card.
-    let clock_card = l.cards[2];
-    draw_card(c, clock_card, theme);
-    draw_header(c, clock_card, Some(Icon::History), "Relógio", false, theme);
-    let hm = if state.snap.clock_hm.trim().is_empty() {
-        CLOCK_DEFAULT
-    } else {
-        state.snap.clock_hm.as_str()
-    };
-    let hm_r = Rect::new(
-        clock_card.x + 14.0,
-        clock_card.y + 36.0,
-        (clock_card.w - 28.0).max(0.0),
-        48.0,
-    );
-    c.text(c.fonts.hero, hm, hm_r, theme.text, Align::Left);
-    if !state.snap.clock_date.trim().is_empty() {
-        let date_r = Rect::new(
-            clock_card.x + 14.0,
-            clock_card.y + 86.0,
-            (clock_card.w - 28.0).max(0.0),
-            18.0,
-        );
-        c.text(c.fonts.small, &state.snap.clock_date, date_r, theme.text3, Align::Left);
-    }
+    draw_clock_card(c, rect, state, theme);
 
     // Weather card.
     let weather_card = l.cards[3];
