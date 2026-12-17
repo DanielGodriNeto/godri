@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::rc::Rc;
 
@@ -29,8 +30,38 @@ use crate::site_actions::drops_for_site;
 use crate::site_prefs::SitePrefs;
 use crate::UserEvent;
 
+const MAX_WARM_VIEWS: usize = 1;
+const HTTP_MEMORY_CACHE_ENTRIES: u64 = 1024;
+const HTTP_DISK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const SESSION_HISTORY_LIMIT: i64 = 6;
+const ASYNC_RUNTIME_WORKERS_MAX: u64 = 4;
+const CANVAS_WORKERS_MAX: u64 = 2;
+
+/// Coalesces bursts of background wakeups into one pending `UserEvent::ServoWake`.
+#[derive(Clone, Default)]
+struct WakeGate(Arc<AtomicBool>);
+
+impl WakeGate {
+    fn try_arm(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+
+    fn reset(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone)]
-pub struct Waker(pub EventLoopProxy<UserEvent>);
+pub struct Waker {
+    proxy: EventLoopProxy<UserEvent>,
+    gate: WakeGate,
+}
+
+impl Waker {
+    fn new(proxy: EventLoopProxy<UserEvent>, gate: WakeGate) -> Self {
+        Self { proxy, gate }
+    }
+}
 
 impl EventLoopWaker for Waker {
     fn clone_box(&self) -> Box<dyn EventLoopWaker> {
@@ -38,7 +69,74 @@ impl EventLoopWaker for Waker {
     }
 
     fn wake(&self) {
-        let _ = self.0.send_event(UserEvent::ServoWake);
+        if self.gate.try_arm() && self.proxy.send_event(UserEvent::ServoWake).is_err() {
+            self.gate.reset();
+        }
+    }
+}
+
+/// Fixed-capacity LIFO pool of pre-warmed blank views.
+struct WarmPool<T> {
+    max: usize,
+    items: Vec<T>,
+}
+
+impl<T> WarmPool<T> {
+    fn new(max: usize) -> Self {
+        Self { max, items: Vec::with_capacity(max) }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn needs_replenish(&self) -> bool {
+        self.items.len() < self.max
+    }
+
+    fn push(&mut self, item: T) -> bool {
+        if self.items.len() >= self.max {
+            return false;
+        }
+        self.items.push(item);
+        true
+    }
+
+    fn take_if(&mut self, pred: impl FnOnce(&T) -> bool) -> Option<T> {
+        let ready = self.items.last().is_some_and(pred);
+        ready.then(|| self.items.pop()).flatten()
+    }
+
+    #[cfg(test)]
+    fn take(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+
+    fn drain_all(&mut self) -> Vec<T> {
+        std::mem::take(&mut self.items)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlankHistoryAction {
+    KeepWaiting,
+    Clear,
+    StopTracking,
+}
+
+/// Decides when a warm `about:blank` view's initial history entry can be pruned after navigating.
+fn warm_blank_history_action(entries: &[Url], current: usize) -> BlankHistoryAction {
+    if entries.len() == 1 && current == 0 && entries[0].as_str() == "about:blank" {
+        BlankHistoryAction::KeepWaiting
+    } else if entries.len() == 2
+        && current == 1
+        && entries[0].as_str() == "about:blank"
+        && entries[1].as_str() != "about:blank"
+    {
+        BlankHistoryAction::Clear
+    } else {
+        BlankHistoryAction::StopTracking
     }
 }
 
@@ -56,6 +154,14 @@ struct Delegate {
     menu: RefCell<Option<PendingMenu>>,
     /// Numbers the menus, so a late answer about the selection cannot reach a newer menu.
     menu_seq: Cell<u64>,
+    /// Currently visible active WebViewId; frames and hover/menus for hidden views are skipped.
+    active_id: Cell<Option<servo::WebViewId>>,
+    /// Pre-warmed hidden blank views awaiting claim; delegate events for these are suppressed.
+    warm_ids: RefCell<Vec<servo::WebViewId>>,
+    /// Warm views whose initial `about:blank` load completed so `load(url)` will not race.
+    ready_warm_ids: RefCell<Vec<servo::WebViewId>>,
+    /// Views claimed from the warm pool whose initial `about:blank` history entry should be trimmed.
+    claimed_warm: RefCell<Vec<servo::WebViewId>>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -71,7 +177,26 @@ struct PendingMenu {
 /// Asks the page for the selected text, capped; empty when nothing is selected.
 const SELECTION_SCRIPT: &str = "(function(){var s=String(window.getSelection?window.getSelection():'');return s.length>2000?s.slice(0,2000):s})()";
 
-/// Servo's preferences: the defaults, plus the network proxy of this run when the settings
+/// Bounds in-memory caches, session history pipelines, worker pools, and SpiderMonkey GC
+/// growth, and disables unused XR/gamepad features while keeping CSS/JS fast paths enabled.
+fn tune_preferences(preferences: &mut servo::Preferences) {
+    preferences.network_http_cache_size = HTTP_MEMORY_CACHE_ENTRIES;
+    preferences.network_http_disk_cache_size = HTTP_DISK_CACHE_BYTES;
+    preferences.session_history_max_length = SESSION_HISTORY_LIMIT;
+    preferences.thread_pool_async_runtime_workers_max = ASYNC_RUNTIME_WORKERS_MAX;
+    preferences.thread_pool_canvas_workers = CANVAS_WORKERS_MAX;
+    preferences.js_mem_gc_empty_chunk_count_min = 0;
+    preferences.js_mem_gc_high_frequency_low_limit_mb = 64;
+    preferences.js_mem_gc_high_frequency_high_limit_mb = 256;
+    preferences.js_mem_gc_malloc_threshold_base_mb = 24;
+    preferences.dom_webxr_enabled = false;
+    preferences.dom_webxr_glwindow_enabled = false;
+    preferences.dom_webxr_hands_enabled = false;
+    preferences.dom_webxr_openxr_enabled = false;
+    preferences.dom_gamepad_enabled = false;
+}
+
+/// Servo's preferences: tuned defaults, plus the network proxy of this run when the settings
 /// chose one (Servo's own default reads the proxy variables, which "system" keeps).
 ///
 /// Known limit: Servo's proxy connector tunnels every request with `CONNECT`, and for a plain
@@ -79,6 +204,7 @@ const SELECTION_SCRIPT: &str = "(function(){var s=String(window.getSelection?win
 /// https pages only; http pages need Chromium.
 fn servo_preferences() -> servo::Preferences {
     let mut preferences = servo::Preferences::default();
+    tune_preferences(&mut preferences);
     if let Some((http, https)) = crate::net_proxy::current().servo_uris() {
         preferences.network_http_proxy_uri = http;
         preferences.network_https_proxy_uri = https;
@@ -192,15 +318,87 @@ impl Delegate {
     fn count(&self, webview: servo::WebViewId) -> u32 {
         self.blocked.borrow().get(&webview).copied().unwrap_or(0)
     }
+
+    fn is_warm(&self, id: servo::WebViewId) -> bool {
+        self.warm_ids.borrow().contains(&id)
+    }
+
+    fn mark_warm(&self, id: servo::WebViewId) {
+        let mut warm = self.warm_ids.borrow_mut();
+        if !warm.contains(&id) {
+            warm.push(id);
+        }
+    }
+
+    fn mark_warm_ready(&self, id: servo::WebViewId) {
+        let mut ready = self.ready_warm_ids.borrow_mut();
+        if !ready.contains(&id) {
+            ready.push(id);
+        }
+    }
+
+    fn is_warm_ready(&self, id: servo::WebViewId) -> bool {
+        self.ready_warm_ids.borrow().contains(&id)
+    }
+
+    fn unmark_warm(&self, id: servo::WebViewId) {
+        self.warm_ids.borrow_mut().retain(|x| *x != id);
+        self.ready_warm_ids.borrow_mut().retain(|x| *x != id);
+    }
+
+    fn mark_claimed_warm(&self, id: servo::WebViewId) {
+        let mut claimed = self.claimed_warm.borrow_mut();
+        if !claimed.contains(&id) {
+            claimed.push(id);
+        }
+    }
+
+    fn clear_hover(&self, id: servo::WebViewId) {
+        self.hover.borrow_mut().remove(&id);
+    }
+
+    fn clear_menu_for(&self, id: servo::WebViewId) {
+        let mut pending = self.menu.borrow_mut();
+        if pending.as_ref().is_some_and(|p| p.webview == id) {
+            *pending = None;
+        }
+    }
+
+    fn release_view(&self, id: servo::WebViewId) {
+        if self.active_id.get() == Some(id) {
+            self.active_id.set(None);
+        }
+        self.clear_hover(id);
+        self.blocked.borrow_mut().remove(&id);
+        self.clear_menu_for(id);
+        self.unmark_warm(id);
+        self.claimed_warm.borrow_mut().retain(|x| *x != id);
+    }
+
+    fn trim_caches(&self) {
+        let active = self.active_id.get();
+        let mut hover = self.hover.borrow_mut();
+        hover.retain(|id, _| Some(*id) == active);
+        hover.shrink_to_fit();
+        drop(hover);
+        self.blocked.borrow_mut().shrink_to_fit();
+        self.warm_ids.borrow_mut().shrink_to_fit();
+        self.claimed_warm.borrow_mut().shrink_to_fit();
+    }
 }
 
 impl WebViewDelegate for Delegate {
     fn notify_status_text_changed(&self, webview: WebView, status: Option<String>) {
+        let id = webview.id();
+        if self.is_warm(id) || self.active_id.get() != Some(id) {
+            self.clear_hover(id);
+            return;
+        }
         let link = status.as_deref().and_then(crate::hover::clean);
         let mut hover = self.hover.borrow_mut();
         match link {
-            Some(link) => hover.insert(webview.id(), link),
-            None => hover.remove(&webview.id()),
+            Some(link) => hover.insert(id, link),
+            None => hover.remove(&id),
         };
         drop(hover);
         let _ = self.proxy.send_event(UserEvent::StateChanged);
@@ -209,6 +407,9 @@ impl WebViewDelegate for Delegate {
     /// Drops the images of sites with images off, and ad and tracker requests; the page's own
     /// load only restarts the count.
     fn load_web_resource(&self, webview: WebView, load: servo::WebResourceLoad) {
+        if self.is_warm(webview.id()) {
+            return;
+        }
         if load.request.is_for_main_frame {
             self.blocked.borrow_mut().remove(&webview.id());
             return;
@@ -230,11 +431,15 @@ impl WebViewDelegate for Delegate {
 
     /// Right-click menus go to Godri's own menu (`servo_menu`); other controls keep Servo's defaults.
     fn show_embedder_control(&self, webview: WebView, control: servo::EmbedderControl) {
+        let id = webview.id();
+        if self.is_warm(id) || self.active_id.get() != Some(id) {
+            return;
+        }
         let servo::EmbedderControl::ContextMenu(menu) = control else { return };
         let seq = self.menu_seq.get() + 1;
         self.menu_seq.set(seq);
         let input = menu_input(&menu);
-        *self.menu.borrow_mut() = Some(PendingMenu { seq, webview: webview.id(), menu, input, entries: Vec::new() });
+        *self.menu.borrow_mut() = Some(PendingMenu { seq, webview: id, menu, input, entries: Vec::new() });
         let proxy = self.proxy.clone();
         webview.evaluate_javascript(SELECTION_SCRIPT, move |result| {
             let _ = proxy.send_event(UserEvent::ServoMenu { seq, selection: selection_of(&result) });
@@ -248,29 +453,70 @@ impl WebViewDelegate for Delegate {
         }
     }
 
-    fn notify_new_frame_ready(&self, _: WebView) {
-        let _ = self.proxy.send_event(UserEvent::ServoFrame);
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        let id = webview.id();
+        if !self.is_warm(id) && self.active_id.get() == Some(id) {
+            let _ = self.proxy.send_event(UserEvent::ServoFrame);
+        }
     }
 
-    fn notify_url_changed(&self, _: WebView, _: Url) {
-        let _ = self.proxy.send_event(UserEvent::PageChanged);
+    fn notify_url_changed(&self, webview: WebView, _: Url) {
+        if !self.is_warm(webview.id()) {
+            let _ = self.proxy.send_event(UserEvent::PageChanged);
+        }
     }
 
-    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {
-        let _ = self.proxy.send_event(UserEvent::PageChanged);
+    fn notify_page_title_changed(&self, webview: WebView, _: Option<String>) {
+        if !self.is_warm(webview.id()) {
+            let _ = self.proxy.send_event(UserEvent::PageChanged);
+        }
+    }
+
+    fn notify_history_changed(&self, webview: WebView, entries: Vec<Url>, current: usize) {
+        let id = webview.id();
+        if self.is_warm(id) {
+            return;
+        }
+        let tracked = self.claimed_warm.borrow().contains(&id);
+        if tracked {
+            match warm_blank_history_action(&entries, current) {
+                BlankHistoryAction::Clear => {
+                    self.claimed_warm.borrow_mut().retain(|x| *x != id);
+                    webview.clear_session_history();
+                }
+                BlankHistoryAction::StopTracking => {
+                    self.claimed_warm.borrow_mut().retain(|x| *x != id);
+                }
+                BlankHistoryAction::KeepWaiting => {}
+            }
+        }
     }
 
     fn notify_crashed(&self, webview: WebView, _: String, _: Option<String>) {
-        let _ = self.proxy.send_event(UserEvent::ServoFailed(webview.id(), "travou"));
+        let id = webview.id();
+        if self.is_warm(id) {
+            self.unmark_warm(id);
+            return;
+        }
+        let _ = self.proxy.send_event(UserEvent::ServoFailed(id, "travou"));
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if self.is_warm(webview.id()) {
+            if status == LoadStatus::Complete {
+                self.mark_warm_ready(webview.id());
+            }
+            return;
+        }
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
             run_scriptlets(&webview, &self.blocker);
             hide_elements(&webview, &self.blocker, true);
         }
         if status != LoadStatus::Complete {
+            return;
+        }
+        if webview.url().is_none_or(|u| u.as_str() == "about:blank") {
             return;
         }
         // The head pass can fail while the document is still changing, so the site rules go again.
@@ -298,6 +544,8 @@ pub struct ServoHost {
     context: Rc<WindowRenderingContext>,
     delegate: Rc<Delegate>,
     active: RefCell<Option<WebView>>,
+    warm: RefCell<WarmPool<WebView>>,
+    wake_gate: WakeGate,
     cursor: Cell<PhysicalPosition<f64>>,
     modifiers: Cell<Modifiers>,
     frames: Cell<u32>,
@@ -331,17 +579,33 @@ impl ServoHost {
                 .expect("servo rendering context"),
         );
         let _ = context.make_current();
+        let wake_gate = WakeGate::default();
         let servo = ServoBuilder::default()
             .preferences(servo_preferences())
-            .event_loop_waker(Box::new(Waker(proxy.clone())))
+            .event_loop_waker(Box::new(Waker::new(proxy.clone(), wake_gate.clone())))
             .build();
         servo.setup_logging();
         Rc::new(Self {
             window,
             servo,
             context,
-            delegate: Rc::new(Delegate { notifier: Notifier::new(proxy.clone()), proxy, blocker, sites, blocked: RefCell::new(HashMap::new()), hover: RefCell::new(HashMap::new()), menu: RefCell::new(None), menu_seq: Cell::new(0) }),
+            delegate: Rc::new(Delegate {
+                notifier: Notifier::new(proxy.clone()),
+                proxy,
+                blocker,
+                sites,
+                blocked: RefCell::new(HashMap::new()),
+                hover: RefCell::new(HashMap::new()),
+                menu: RefCell::new(None),
+                menu_seq: Cell::new(0),
+                active_id: Cell::new(None),
+                warm_ids: RefCell::new(Vec::new()),
+                ready_warm_ids: RefCell::new(Vec::new()),
+                claimed_warm: RefCell::new(Vec::new()),
+            }),
             active: RefCell::new(None),
+            warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
+            wake_gate,
             cursor: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             modifiers: Cell::new(Modifiers::empty()),
             frames: Cell::new(0),
@@ -350,14 +614,68 @@ impl ServoHost {
     }
 
     pub fn spin(&self) {
+        self.wake_gate.reset();
         self.servo.spin_event_loop();
     }
 
-    pub fn paint(&self) {
-        if let Some(view) = self.active.borrow().as_ref() {
-            view.paint();
-            self.debug_snapshot();
+    /// Pre-warms up to `MAX_WARM_VIEWS` hidden blank `WebView` so the next Servo tab
+    /// can navigate immediately instead of paying fresh `WebViewBuilder::new` cost.
+    pub fn prewarm_blank(&self) {
+        if !self.warm.borrow().needs_replenish() {
+            return;
         }
+        let blank = Url::parse("about:blank").expect("static");
+        let view = WebViewBuilder::new(&self.servo, self.context.clone())
+            .url(blank)
+            .hidpi_scale_factor(Scale::new(self.window.scale_factor() as f32))
+            .delegate(self.delegate.clone())
+            .build();
+        view.hide();
+        view.set_focused(false);
+        let id = view.id();
+        self.delegate.mark_warm(id);
+        if !self.warm.borrow_mut().push(view) {
+            self.delegate.unmark_warm(id);
+        }
+    }
+
+    fn take_warm(&self) -> Option<WebView> {
+        let view = self.warm.borrow_mut().take_if(|v| self.delegate.is_warm_ready(v.id()))?;
+        self.delegate.unmark_warm(view.id());
+        Some(view)
+    }
+
+    fn set_active(&self, view: WebView) {
+        self.delegate.active_id.set(Some(view.id()));
+        *self.active.borrow_mut() = Some(view);
+    }
+
+    fn clear_active_if(&self, id: servo::WebViewId) {
+        let mut active = self.active.borrow_mut();
+        if active.as_ref().map(WebView::id) == Some(id) {
+            *active = None;
+            if self.delegate.active_id.get() == Some(id) {
+                self.delegate.active_id.set(None);
+            }
+        }
+    }
+
+    /// Releases idle warm views, clears Servo's in-memory HTTP cache, and shrinks
+    /// delegate maps. `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
+    pub fn trim_memory(&self) {
+        for view in self.warm.borrow_mut().drain_all() {
+            self.delegate.unmark_warm(view.id());
+        }
+        self.servo.network_manager().clear_cache();
+        self.delegate.trim_caches();
+    }
+
+    pub fn paint(&self) {
+        let active = self.active.borrow();
+        let Some(view) = active.as_ref() else { return };
+        view.paint();
+        self.debug_snapshot();
+        drop(active);
         self.context.present();
     }
 
@@ -396,8 +714,8 @@ impl ServoHost {
         self.context.resize(size);
         if let Some(view) = self.active.borrow().as_ref() {
             view.resize(size);
+            self.window.request_redraw();
         }
-        self.window.request_redraw();
     }
 
     /// The page has said what is selected: builds the lines of menu `seq`. False (and the menu is
@@ -593,12 +911,32 @@ impl ServoEngine {
                 store.set_cookie_for_url(url.clone(), cookie, None);
             }
         }
-        let view = WebViewBuilder::new(&host.servo, host.context.clone())
-            .url(url)
-            .hidpi_scale_factor(Scale::new(host.window.scale_factor() as f32))
-            .delegate(host.delegate.clone())
-            .build();
+        let view = if let Some(warm) = host.take_warm() {
+            warm.set_hidpi_scale_factor(Scale::new(host.window.scale_factor() as f32));
+            if url.as_str() != "about:blank" {
+                host.delegate.mark_claimed_warm(warm.id());
+                warm.load(url);
+            }
+            warm
+        } else {
+            WebViewBuilder::new(&host.servo, host.context.clone())
+                .url(url)
+                .hidpi_scale_factor(Scale::new(host.window.scale_factor() as f32))
+                .delegate(host.delegate.clone())
+                .build()
+        };
+        let _ = host.delegate.proxy.send_event(UserEvent::PrewarmServo);
         Self { host, view }
+    }
+
+    /// Hides and unfocuses this view, clearing transient hover/menu state and releasing
+    /// the host's active slot if this view held it.
+    pub fn hide(&self) {
+        self.view.hide();
+        self.view.set_focused(false);
+        self.host.clear_active_if(self.view.id());
+        self.host.delegate.clear_hover(self.view.id());
+        self.host.delegate.clear_menu_for(self.view.id());
     }
 }
 
@@ -667,15 +1005,19 @@ impl Engine for ServoEngine {
 
     fn set_visible(&self, visible: bool) {
         if !visible {
-            self.view.hide();
+            self.hide();
             return;
         }
         self.view.show();
         self.view.resize(self.host.window.inner_size());
         self.view.set_focused(true);
-        *self.host.active.borrow_mut() = Some(self.view.clone());
+        self.host.set_active(self.view.clone());
         self.host.window.set_visible(true);
         self.host.window.request_redraw();
+    }
+
+    fn suspend(&self) {
+        self.hide();
     }
 
     fn set_bounds(&self, bounds: Bounds) {
@@ -740,13 +1082,104 @@ mod tests {
         assert_eq!(physical_code(&PhysicalKey::Code(KeyCode::Digit1)), Code::Digit1);
         assert_eq!(physical_code(&PhysicalKey::Code(KeyCode::ArrowLeft)), Code::ArrowLeft);
     }
+
+    #[test]
+    fn warm_pool_enforces_max_capacity_and_replenishes() {
+        let mut pool = WarmPool::new(MAX_WARM_VIEWS);
+        assert_eq!(pool.len(), 0);
+        assert!(pool.needs_replenish());
+
+        assert!(pool.push("blank-1"));
+        assert_eq!(pool.len(), 1);
+        assert!(!pool.needs_replenish());
+        assert!(!pool.push("blank-2"));
+        assert_eq!(pool.len(), 1);
+
+        assert_eq!(pool.take(), Some("blank-1"));
+        assert_eq!(pool.len(), 0);
+        assert!(pool.needs_replenish());
+        assert_eq!(pool.take(), None);
+
+        assert!(pool.push("blank-3"));
+        assert_eq!(pool.drain_all(), vec!["blank-3"]);
+        assert_eq!(pool.len(), 0);
+        assert!(pool.needs_replenish());
+    }
+
+    #[test]
+    fn wake_gate_coalesces_until_reset() {
+        let gate = WakeGate::default();
+        assert!(gate.try_arm());
+        assert!(!gate.try_arm());
+        assert!(!gate.try_arm());
+        gate.reset();
+        assert!(gate.try_arm());
+        assert!(!gate.try_arm());
+    }
+
+    #[test]
+    fn warm_blank_history_action_prunes_only_initial_blank_entry() {
+        let blank = Url::parse("about:blank").unwrap();
+        let site = Url::parse("https://example.com").unwrap();
+        let next = Url::parse("https://example.com/2").unwrap();
+
+        assert_eq!(
+            warm_blank_history_action(&[blank.clone()], 0),
+            BlankHistoryAction::KeepWaiting
+        );
+        assert_eq!(
+            warm_blank_history_action(&[blank.clone(), site.clone()], 1),
+            BlankHistoryAction::Clear
+        );
+        assert_eq!(
+            warm_blank_history_action(&[site.clone()], 0),
+            BlankHistoryAction::StopTracking
+        );
+        assert_eq!(
+            warm_blank_history_action(&[site, next], 1),
+            BlankHistoryAction::StopTracking
+        );
+    }
+
+    #[test]
+    fn tuned_preferences_bound_caches_and_disable_unused_subsystems() {
+        let mut prefs = servo::Preferences::default();
+        tune_preferences(&mut prefs);
+
+        assert_eq!(prefs.network_http_cache_size, HTTP_MEMORY_CACHE_ENTRIES);
+        assert_eq!(prefs.network_http_disk_cache_size, HTTP_DISK_CACHE_BYTES);
+        assert_eq!(prefs.session_history_max_length, SESSION_HISTORY_LIMIT);
+        assert_eq!(prefs.thread_pool_async_runtime_workers_max, ASYNC_RUNTIME_WORKERS_MAX);
+        assert_eq!(prefs.thread_pool_canvas_workers, CANVAS_WORKERS_MAX);
+        assert_eq!(prefs.js_mem_gc_empty_chunk_count_min, 0);
+        assert_eq!(prefs.js_mem_gc_high_frequency_low_limit_mb, 64);
+        assert_eq!(prefs.js_mem_gc_high_frequency_high_limit_mb, 256);
+        assert_eq!(prefs.js_mem_gc_malloc_threshold_base_mb, 24);
+        assert!(!prefs.dom_webxr_enabled);
+        assert!(!prefs.dom_webxr_glwindow_enabled);
+        assert!(!prefs.dom_webxr_hands_enabled);
+        assert!(!prefs.dom_webxr_openxr_enabled);
+        assert!(!prefs.dom_gamepad_enabled);
+        assert!(prefs.dom_parallel_css_parsing_enabled);
+        assert!(prefs.layout_style_sharing_cache_enabled);
+        assert!(prefs.js_offthread_compilation_enabled);
+    }
+}
+
+impl Drop for ServoHost {
+    fn drop(&mut self) {
+        if let Some(view) = self.active.borrow_mut().take() {
+            self.delegate.release_view(view.id());
+        }
+        for view in self.warm.borrow_mut().drain_all() {
+            self.delegate.release_view(view.id());
+        }
+    }
 }
 
 impl Drop for ServoEngine {
     fn drop(&mut self) {
-        let mut active = self.host.active.borrow_mut();
-        if active.as_ref().map(WebView::id) == Some(self.view.id()) {
-            *active = None;
-        }
+        self.host.clear_active_if(self.view.id());
+        self.host.delegate.release_view(self.view.id());
     }
 }

@@ -31,6 +31,8 @@ extern "system" {
     fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
     fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn K32EmptyWorkingSet(process: Handle) -> i32;
+    fn SetProcessWorkingSetSize(process: Handle, min: usize, max: usize) -> i32;
 }
 
 /// `PROCESSENTRY32W` from tlhelp32.h.
@@ -55,7 +57,9 @@ fn close(handle: Handle) {
 }
 
 const TH32CS_SNAPPROCESS: u32 = 0x2;
+const PROCESS_SET_QUOTA: u32 = 0x0100;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const TRIM_ACCESS: u32 = PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION;
 
 fn to_megabytes(bytes: usize) -> u64 {
     (bytes as u64) / (1024 * 1024)
@@ -87,6 +91,47 @@ pub fn tree_megabytes() -> u64 {
     let children: usize = pids.iter().filter_map(|pid| private_bytes_of(*pid)).sum();
     let own_bytes = private_bytes(unsafe { GetCurrentProcess() }).unwrap_or(0);
     to_megabytes(own_bytes.saturating_add(children))
+}
+
+/// Asks Windows to trim the working set of the process behind `handle`.
+fn trim_handle(handle: Handle) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    // SAFETY: `handle` is a live process handle (or current process pseudo-handle) with
+    // PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION. `-1isize as usize` asks the OS
+    // to remove as many pages as possible from the working set.
+    unsafe {
+        SetProcessWorkingSetSize(handle, -1isize as usize, -1isize as usize) != 0
+            || K32EmptyWorkingSet(handle) != 0
+    }
+}
+
+fn trim_process(pid: u32) -> bool {
+    // SAFETY: the handle is checked for null and closed before returning.
+    unsafe {
+        let handle = OpenProcess(TRIM_ACCESS, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let trimmed = trim_handle(handle);
+        close(handle);
+        trimmed
+    }
+}
+
+/// Trims the working set of this process and every descendant process (such as WebView2
+/// browser and renderer processes), returning how many processes were trimmed cleanly.
+pub fn trim_tree_working_set() -> usize {
+    // SAFETY: plain Win32 queries/trims on this process and its live descendants.
+    let own = unsafe { GetCurrentProcessId() };
+    let mut trimmed = usize::from(trim_handle(unsafe { GetCurrentProcess() }));
+    for pid in descendants(own, &process_parents()) {
+        if trim_process(pid) {
+            trimmed += 1;
+        }
+    }
+    trimmed
 }
 
 fn private_bytes_of(pid: u32) -> Option<usize> {
@@ -174,5 +219,20 @@ mod tests {
         let procs = [(10, 20), (20, 10), (30, 30)];
         assert_eq!(descendants(10, &procs), vec![20]);
         assert!(descendants(99, &procs).is_empty());
+    }
+
+    #[test]
+    fn trim_handle_rejects_null_handle() {
+        assert!(!trim_handle(std::ptr::null_mut()));
+    }
+
+    #[test]
+    fn trim_access_mask_includes_quota_and_limited_query() {
+        assert_eq!(TRIM_ACCESS, 0x0100 | 0x1000);
+    }
+
+    #[test]
+    fn trim_tree_working_set_trims_at_least_this_process() {
+        assert!(trim_tree_working_set() >= 1);
     }
 }

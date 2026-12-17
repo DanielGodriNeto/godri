@@ -6,12 +6,17 @@
   /* What the core says about the active tab's site: {host, zoom, images, scripts, scriptsSupported}. */
   const site = () => S.get().site || null;
   const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts);
+  let lastPaintKey = null;
 
   function paint(btn, internal) {
     const s = site();
+    const c = custom(s);
+    const key = (internal || !s ? "0" : "1") + "|" + (s ? s.host : "") + "|" + (c ? "1" : "0");
+    if (key === lastPaintKey) return;
+    lastPaintKey = key;
     btn.style.display = internal || !s ? "none" : "";
-    btn.classList.toggle("on", custom(s));
-    btn.title = s ? (custom(s) ? "Ações de " + s.host + " (com ajustes)" : "Ações de " + s.host) : "Ações deste site";
+    btn.classList.toggle("on", c);
+    btn.title = s ? (c ? "Ações de " + s.host + " (com ajustes)" : "Ações de " + s.host) : "Ações deste site";
   }
 
   function menu(anchor) {

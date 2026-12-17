@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<pre id="metrics"></pre>
+<script>
+// Benchmark: start-page widgets (render, click, menu/edit, sheet, clock tick).
+// Measures sync action time (ms) and mutated DOM nodes; requires every action < 100 ms
+// and no unnecessary widget subtree rebuilds. Runs synchronously after window load so
+// the real clock is used (same approach as lists-perf.html).
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const q = (s) => d.querySelector(s);
+  const qa = (s) => Array.from(d.querySelectorAll(s));
+
+  // Keep weather offline/deterministic: pending fetch leaves the widget in its loading state.
+  w.fetch = () => new Promise(() => {});
+  const raw = JSON.parse(JSON.stringify(S.get()));
+  raw.tabs.forEach((t) => { t.active = t.url === 'godri://start'; });
+  raw.settings.showTechDetails = false;
+  Object.assign(raw.settings.startPage, { city: 'Salvador', showClock: true, showWeather: true, showBookmarks: true, showHistory: true });
+  S.setState(raw);
+  T.content.render();
+
+  const widgetsEl = () => q('.start .widgets');
+  const measure = (target, fn) => {
+    const obs = new w.MutationObserver(() => {});
+    obs.observe(target, { childList: true, subtree: true });
+    const t0 = performance.now();
+    const out = fn();
+    const ms = performance.now() - t0;
+    const recs = obs.takeRecords();
+    obs.disconnect();
+    const nodes = recs.reduce((n, r) => n + r.addedNodes.length + r.removedNodes.length, 0);
+    return { ms: Math.round(ms * 1000) / 1000, recs: recs.length, nodes, out };
+  };
+  const metrics = {};
+  const problems = [];
+  const limit = (name, ms, max) => { if (ms > max) problems.push(name + ' too slow: ' + ms + 'ms'); };
+  const snapshot = (mut) => {
+    const r = JSON.parse(JSON.stringify(S.get()));
+    r.tabs.forEach((t) => { t.active = t.url === 'godri://start'; });
+    if (mut) mut(r);
+    return r;
+  };
+  const wgBy = (needle) => qa('.wg').find((n) => (n.querySelector('h3') || {}).textContent && n.querySelector('h3').textContent.indexOf(needle) >= 0);
+  const keep = () => ({
+    clock: wgBy('Relógio'), weather: wgBy('Clima'), bookmarks: wgBy('Favoritos'), history: wgBy('Recentes'),
+  });
+  const stillThere = (prev, allowed, label) => {
+    for (const k of Object.keys(prev)) {
+      if (!prev[k] || (allowed && allowed.indexOf(k) >= 0)) continue;
+      if (qa('.wg').indexOf(prev[k]) < 0) problems.push(label + ' rebuilt unrelated widget: ' + k);
+    }
+  };
+
+  const base0 = keep();
+  if (!base0.clock || !base0.weather || !base0.bookmarks || !base0.history) problems.push('all widgets rendered (missing: ' + Object.keys(base0).filter((k) => !base0[k]).join(',') + ')');
+
+  // 1) Full widget render (all widgets rebuilt after data change).
+  S.setState(snapshot((r) => { r.history = r.history.map((x, i) => ({ id: x.id, url: x.url, title: x.title + '!', time: x.time - i })); }));
+  const beforeFull = keep();
+  const full = measure(widgetsEl(), () => T.startpage.update());
+  metrics.fullRender = full;
+  limit('full render', full.ms, 100);
+  stillThere(beforeFull, ['history'], 'history update');
+  if (full.nodes > 2) problems.push('history update rebuilt more than history widget: ' + full.nodes + ' nodes');
+
+  // 2) No-op update: cheap and no DOM mutations.
+  const noop = measure(q('.start'), () => T.startpage.update());
+  metrics.noop = noop;
+  limit('noop update', noop.ms, 15);
+  if (noop.nodes !== 0) problems.push('noop update mutated DOM: ' + noop.nodes + ' nodes');
+
+  // 3) Unrelated state change while on start (memory/tab stats), stats widget hidden: no widget rebuild.
+  const beforeUnrelated = keep();
+  S.setState(snapshot((r) => { r.memory = { appMB: 1234, liveTabs: 9, hibernatedTabs: 7 }; }));
+  const unrelated = measure(widgetsEl(), () => T.startpage.update());
+  metrics.unrelated = unrelated;
+  limit('unrelated state update', unrelated.ms, 100);
+  if (unrelated.nodes !== 0) problems.push('unrelated state rebuilt widgets: ' + unrelated.nodes + ' nodes');
+  stillThere(beforeUnrelated, [], 'unrelated state');
+
+  // 4) Clicking a widget row opens it: fast and no widget rebuild.
+  const row = q('.wg.wl .wl-row');
+  assert(row, 'bookmark widget row');
+  const rowClick = measure(widgetsEl(), () => row.click());
+  metrics.widgetClick = rowClick;
+  limit('widget row click', rowClick.ms, 100);
+  if (rowClick.nodes !== 0) problems.push('widget row click rebuilt widgets: ' + rowClick.nodes + ' nodes');
+
+  // 5) Widget "open panel" button: fast and no widget rebuild.
+  const panelBtn = q('.wg .ibtn.sm');
+  assert(panelBtn, 'widget panel button');
+  const panelClick = measure(widgetsEl(), () => panelBtn.click());
+  metrics.panelClick = panelClick;
+  limit('widget panel button click', panelClick.ms, 100);
+  if (panelClick.nodes !== 0) problems.push('panel button click rebuilt widgets: ' + panelClick.nodes + ' nodes');
+  S.ui.panel = null;
+
+  // 6) Widget menu in the footer: open, toggle a widget off, re-render, toggle it back.
+  const widgetBtn = qa('.st-foot button').find((b) => /Widget/.test(b.textContent));
+  assert(widgetBtn, 'footer widget button');
+  const menuOpen = measure(d.getElementById('overlay-root'), () => widgetBtn.click());
+  metrics.menuOpen = menuOpen;
+  limit('widget menu open', menuOpen.ms, 100);
+  if (!q('.menu')) problems.push('widget menu opened');
+  const beforeToggle = keep();
+  const clockItem = qa('.menu .mi').find((b) => /Relógio/.test(b.textContent));
+  assert(clockItem, 'clock menu item');
+  const toggleClick = measure(d.getElementById('overlay-root'), () => clockItem.click());
+  metrics.toggleClick = toggleClick;
+  limit('toggle widget from menu', toggleClick.ms, 100);
+  if (q('.menu')) problems.push('widget menu closed after pick');
+  const toggleRender = measure(widgetsEl(), () => T.startpage.update());
+  metrics.toggleRender = toggleRender;
+  limit('widget toggle re-render', toggleRender.ms, 100);
+  stillThere(beforeToggle, ['clock'], 'widget toggle');
+  if (q('.wg') && wgBy('Relógio')) problems.push('clock widget hidden after toggle');
+  if (toggleRender.nodes > 2) problems.push('toggle rebuilt more than clock widget: ' + toggleRender.nodes + ' nodes');
+  widgetBtn.click();
+  qa('.menu .mi').find((b) => /Relógio/.test(b.textContent)).click();
+  const toggleBack = measure(widgetsEl(), () => T.startpage.update());
+  metrics.toggleBack = toggleBack;
+  limit('widget toggle back re-render', toggleBack.ms, 100);
+  assert(wgBy('Relógio'), 'clock widget back');
+  if (q('.menu')) problems.push('menu closed after re-enable');
+
+  // 7) Edit shortcut dialog: open and cancel fast.
+  const editBtn = qa('.dial .tile .tools .ibtn')[0];
+  assert(editBtn, 'tile edit button');
+  const editOpen = measure(d.getElementById('overlay-root'), () => editBtn.click());
+  metrics.editOpen = editOpen;
+  limit('tile edit dialog open', editOpen.ms, 100);
+  if (!q('.dlg')) problems.push('edit dialog opened');
+  const editClose = measure(d.getElementById('overlay-root'), () => T.dialog.cancelCurrent());
+  metrics.editClose = editClose;
+  limit('tile edit dialog close', editClose.ms, 100);
+  if (q('.dlg')) problems.push('edit dialog closed');
+
+  // 8) Quick settings sheet: open, toggle a widget, re-render, close.
+  const gear = q('.st-gear');
+  const sheetOpen = measure(q('.start'), () => gear.click());
+  metrics.sheetOpen = sheetOpen;
+  limit('sheet open', sheetOpen.ms, 100);
+  if (!q('.qs')) problems.push('sheet opened');
+  const toggle = q('.qs .toggle');
+  const sheetToggle = measure(d.getElementById('overlay-root'), () => toggle.click());
+  metrics.sheetToggle = sheetToggle;
+  limit('sheet toggle click', sheetToggle.ms, 100);
+  const beforeSheetRender = keep();
+  const sheetRender = measure(widgetsEl(), () => T.startpage.update());
+  metrics.sheetRender = sheetRender;
+  limit('sheet toggle re-render', sheetRender.ms, 100);
+  if (!q('.qs')) problems.push('sheet stayed open after toggle');
+  stillThere(beforeSheetRender, [], 'sheet toggle');
+  gear.click();
+  if (q('.qs')) problems.push('sheet closed');
+
+  // 9) Clock minute rollover: only the clock text changes; other widgets stay mounted.
+  const beforeTick = keep();
+  const OrigDate = w.Date;
+  const offset = 2 * 24 * 60 * 60 * 1000 + 7 * 60 * 1000;
+  w.Date = class extends OrigDate {
+    constructor(...a) { if (a.length === 0) super(OrigDate.now() + offset); else super(...a); }
+    static now() { return OrigDate.now() + offset; }
+  };
+  const clockTick = measure(widgetsEl(), () => T.startpage.update());
+  w.Date = OrigDate;
+  metrics.clockTick = clockTick;
+  limit('clock minute tick', clockTick.ms, 100);
+  stillThere(beforeTick, ['clock'], 'clock tick');
+  if (clockTick.nodes > 2) problems.push('clock tick rebuilt more than clock widget: ' + clockTick.nodes + ' nodes');
+
+  const summary = Object.keys(metrics).map((k) => k + '=' + metrics[k].ms + 'ms/' + metrics[k].nodes + 'n').join(' ');
+  document.getElementById('metrics').textContent = summary;
+  if (problems.length) throw new Error(problems.join('; ') + ' || ' + summary);
+});
+</script>
+</body></html>

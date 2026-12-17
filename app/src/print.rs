@@ -88,12 +88,6 @@ pub fn is_reserved_name(name: &str) -> bool {
         || ["COM", "LPT"].iter().any(|port| upper.strip_prefix(port).is_some_and(|rest| rest.chars().count() == 1 && rest.chars().all(|c| SUPERSCRIPT_DIGITS.contains(&c))))
 }
 
-/// A safe `*.pdf` file name for a page title: no path or reserved characters, no reserved
-/// device names, bounded length, `pagina.pdf` when nothing usable is left.
-pub fn pdf_name(title: &str) -> String {
-    format!("{}.pdf", pdf_stem(title))
-}
-
 fn pdf_stem(title: &str) -> String {
     let cleaned: String = title.chars().map(|c| if c.is_control() || FORBIDDEN.contains(&c) { ' ' } else { c }).collect();
     let words = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -140,6 +134,10 @@ pub fn saved_message(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pdf_name(title: &str) -> String {
+        format!("{}.pdf", pdf_stem(title))
+    }
 
     #[test]
     fn titles_become_safe_file_names() {

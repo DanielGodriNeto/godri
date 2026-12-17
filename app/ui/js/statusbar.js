@@ -77,17 +77,28 @@
     return h("span", { class: "st-hover" + (url ? " on" : ""), title: url }, url);
   }
 
+  const prev = { zoomOff: null, zoomVal: null, loading: null, info: null, page: null, memShow: null, memText: null };
+
   function render() {
     const t = S.activeTab(), st = S.get(), m = st.memory;
     const internal = !t || t.engine === "internal";
-    el.zoomBox.classList.toggle("off", internal);
-    if (!dragging) paintZoom(internal ? (S.settings().defaultZoom || 1) : t.zoom || 1);
-    el.progress.classList.toggle("on", !!(t && t.loading));
+    if (internal !== prev.zoomOff) { el.zoomBox.classList.toggle("off", internal); prev.zoomOff = internal; }
+    const zVal = internal ? (S.settings().defaultZoom || 1) : (t.zoom || 1);
+    if (!dragging && zVal !== prev.zoomVal) { paintZoom(zVal); prev.zoomVal = zVal; }
+    const loading = !!(t && t.loading);
+    if (loading !== prev.loading) { el.progress.classList.toggle("on", loading); prev.loading = loading; }
     const tech = !!S.settings().showTechDetails;
-    mount(el.info, hoverSpan(t), tech ? engineLabel(t, internal) : null);
-    el.page.style.display = internal || !st.site ? "none" : "";
-    el.mem.style.display = tech ? "" : "none";
-    el.mem.textContent = m.appMB + " MB" + (m.hibernatedTabs ? " · " + m.hibernatedTabs + (m.hibernatedTabs === 1 ? " hibernada" : " hibernadas") : "");
+    const hoverUrl = t && typeof t.hoverUrl === "string" ? t.hoverUrl : "";
+    const infoKey = [hoverUrl, tech ? 1 : 0, internal ? 1 : 0, t ? t.engine : ""].join("|");
+    if (infoKey !== prev.info) {
+      prev.info = infoKey;
+      mount(el.info, hoverSpan(t), tech ? engineLabel(t, internal) : null);
+    }
+    const hidePage = internal || !st.site;
+    if (hidePage !== prev.page) { el.page.style.display = hidePage ? "none" : ""; prev.page = hidePage; }
+    if (tech !== prev.memShow) { el.mem.style.display = tech ? "" : "none"; prev.memShow = tech; }
+    const memText = m.appMB + " MB" + (m.hibernatedTabs ? " · " + m.hibernatedTabs + (m.hibernatedTabs === 1 ? " hibernada" : " hibernadas") : "");
+    if (memText !== prev.memText) { el.mem.textContent = memText; prev.memText = memText; }
   }
 
   function engineLabel(t, internal) {

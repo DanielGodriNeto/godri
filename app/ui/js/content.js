@@ -49,7 +49,6 @@
       mockPage(tab);
     }
     mock.classList.toggle("held", held);
-    T.layout.sync();
   }
 
   function init() {

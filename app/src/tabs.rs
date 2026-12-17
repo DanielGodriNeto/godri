@@ -1,6 +1,7 @@
 //! Tab list: lifecycle, organization, hibernation and which engine view is
 //! visible. Internal pages (`godri://…`) and hibernated tabs have no engine.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::agent::rules as scope;
@@ -16,14 +17,16 @@ use crate::router::{pick_engine, to_url};
 use crate::rules::{self, Rules};
 use crate::servo_engine::ServoHost;
 use crate::session::{Session, SessionTab};
-use crate::settings::Settings;
+use crate::settings::{EnginePolicy, Settings};
 use crate::state::{GroupView, TabView, TileView};
 use crate::tile::{self, Tile};
-use crate::grouping::{self, GroupModel};
+use crate::grouping::{self, GroupModel, Source};
 use crate::tab_policy::{self, Remaining};
 use crate::tab_meta::{group_color, initial_title, is_internal};
 
 mod agent;
+#[cfg(test)]
+mod invariants;
 mod private;
 
 pub use agent::{AgentInfo, AgentTab};
@@ -98,6 +101,96 @@ pub struct Refresh {
     pub loaded: Vec<u32>,
 }
 
+/// What a page view currently has applied, so `sync_views` only calls the engine
+/// for real changes (hidden tabs are not toggled or resized on every tab switch).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ViewApplied {
+    visible: bool,
+    bounds: Option<Bounds>,
+}
+
+impl ViewApplied {
+    /// A newly created engine starts visible only in Chromium (`with_bounds` creates it
+    /// shown); Servo's host window starts hidden until the tab is shown.
+    fn new(kind: EngineKind, bounds: Option<Bounds>) -> Self {
+        match kind {
+            EngineKind::Chromium => Self { visible: true, bounds },
+            EngineKind::Servo => Self { visible: false, bounds: None },
+        }
+    }
+
+    fn want_visible(&mut self, visible: bool) -> bool {
+        if self.visible == visible {
+            false
+        } else {
+            self.visible = visible;
+            true
+        }
+    }
+
+    fn want_bounds(&mut self, bounds: Bounds) -> bool {
+        if self.bounds == Some(bounds) {
+            false
+        } else {
+            self.bounds = Some(bounds);
+            true
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ViewChange {
+    bounds: bool,
+    visible: bool,
+    /// Desired visibility when `visible` is true.
+    show: bool,
+}
+
+#[derive(Default)]
+struct ViewStates {
+    tabs: HashMap<u32, ViewApplied>,
+    panels: HashMap<u32, ViewApplied>,
+    servo_shown: bool,
+}
+
+impl ViewStates {
+    fn tab_spawned(&mut self, id: u32, kind: EngineKind, bounds: Bounds) {
+        self.tabs.insert(id, ViewApplied::new(kind, Some(bounds)));
+    }
+
+    fn panel_spawned(&mut self, id: u32, bounds: Bounds) {
+        self.panels.insert(id, ViewApplied { visible: false, bounds: Some(bounds) });
+    }
+
+    fn tab_change(&mut self, id: u32, kind: EngineKind, shown: Option<Bounds>) -> ViewChange {
+        let applied = self.tabs.entry(id).or_insert_with(|| ViewApplied::new(kind, None));
+        let mut change = ViewChange::default();
+        match shown {
+            Some(bounds) => {
+                change.bounds = applied.want_bounds(bounds);
+                change.visible = applied.want_visible(true);
+                change.show = true;
+            }
+            None => change.visible = applied.want_visible(false),
+        }
+        change
+    }
+
+    fn panel_change(&mut self, id: u32, rect: Option<Bounds>) -> ViewChange {
+        let applied = self.panels.entry(id).or_insert(ViewApplied { visible: false, bounds: None });
+        let mut change = ViewChange::default();
+        match rect {
+            Some(bounds) => {
+                change.bounds = applied.want_bounds(bounds);
+                change.visible = applied.want_visible(true);
+                change.show = true;
+            }
+            None => change.visible = applied.want_visible(false),
+        }
+        change
+    }
+}
+
 pub struct Tabs {
     factory: EngineFactory,
     rules: Rules,
@@ -124,6 +217,8 @@ pub struct Tabs {
     popups: Vec<Bounds>,
     /// How likely the user is to come back to each site's tabs (local, counters only).
     reuse: Reuse,
+    /// Last visibility/bounds given to each live view, so sync only sends changes.
+    views: ViewStates,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -151,6 +246,7 @@ impl Tabs {
             overlay: false,
             popups: Vec::new(),
             reuse: reuse::load(),
+            views: ViewStates::default(),
         }
     }
 
@@ -159,12 +255,25 @@ impl Tabs {
         self.factory.servo.get().map(|h| &**h)
     }
 
-    fn hide_servo(&self) {
-        if let Some(host) = self.servo_host() {
-            host.window.set_visible(false);
-        }
+    pub fn prewarm_chromium(&self) {
+        self.factory.prewarm();
     }
 
+    pub fn request_chromium_prewarm(&self) {
+        self.factory.request_prewarm();
+    }
+
+    pub fn prewarm_servo(&self) -> bool {
+        self.factory.prewarm_servo()
+    }
+
+    pub fn needs_prewarm(&self) -> bool {
+        !self.factory.has_warm()
+    }
+
+    pub fn needs_servo_prewarm(&self) -> bool {
+        !self.factory.has_servo()
+    }
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }
@@ -289,6 +398,9 @@ impl Tabs {
     }
 
     pub fn select(&mut self, id: u32, settings: &Settings) {
+        if self.is_active(id) {
+            return;
+        }
         if let Some(i) = self.position(id) {
             self.note_switch(i);
             self.activate(i, settings);
@@ -337,6 +449,7 @@ impl Tabs {
     fn close_tab(&mut self, id: u32, settings: &Settings, remember: bool) {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
+        self.views.tabs.remove(&tab.id);
         self.tile.remove(id);
         if let Some(entry) = closed_entry(&tab, remember) {
             self.closed.push(entry);
@@ -408,17 +521,26 @@ impl Tabs {
     // ---- engines ----
 
     /// Makes `index` the active tab, reviving it if needed.
+    /// Switching between already-live tabs is pure-Rust and only toggles the two changing views.
     fn activate(&mut self, index: usize, settings: &Settings) {
-        self.touch_shown();
+        if index >= self.tabs.len() {
+            return;
+        }
+        let now = Instant::now();
+        self.touch_shown_at(now);
         self.active = index;
         if let Some(tab) = self.tabs.get_mut(index) {
-            tab.last_active = Instant::now();
-            tab.used_at = Some(tab.last_active);
+            tab.last_active = now;
+            tab.used_at = Some(now);
         }
         self.ensure_engine(index, settings);
         self.sync_views();
-        if let Some(tab) = self.tabs.get(index).filter(|t| t.engine.is_some()) {
-            self.schedule_thumb(tab.id);
+        if let Some(tab) = self.tabs.get(index).filter(|t| {
+            t.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) && may_thumbnail(t)
+        }) {
+            if !tab.last_thumb.is_some_and(|t| now.saturating_duration_since(t) < THUMB_GAP) {
+                self.schedule_thumb(tab.id);
+            }
         }
     }
 
@@ -470,6 +592,8 @@ impl Tabs {
     /// Replaces the engine of tab `index` with a new one of `kind` on its URL.
     /// False when the view could not be created; the tab then keeps what it had.
     fn spawn_engine(&mut self, index: usize, kind: EngineKind, cookies: &[String]) -> bool {
+        let _span = crate::startup_trace::span("tabs::spawn_engine");
+        let spawn_bounds = self.factory.bounds.get();
         let Some(tab) = self.tabs.get_mut(index) else { return false };
         let kind = engine_for(tab, kind);
         let cookies = carried_cookies(tab, cookies);
@@ -488,6 +612,7 @@ impl Tabs {
         tab.engine = Some(engine);
         tab.kind = kind;
         tab.hibernated = false;
+        self.views.tab_spawned(id, kind, spawn_bounds);
         true
     }
 
@@ -514,62 +639,104 @@ impl Tabs {
 
     /// Marks every tab on screen as used now, so idle time counts from when it leaves the screen.
     fn touch_shown(&mut self) {
-        let now = Instant::now();
+        self.touch_shown_at(Instant::now());
+    }
+
+    fn touch_shown_at(&mut self, now: Instant) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.last_active = now;
         }
-        for (i, _) in self.shown_views() {
-            self.tabs[i].last_active = now;
+        if self.tile.ids().is_empty() {
+            return;
         }
+        let members = self.tile_members();
+        if members.contains(&self.active) {
+            for i in members {
+                self.tabs[i].last_active = now;
+            }
+        }
+    }
+
+    fn single_shown(&self) -> Option<(usize, Bounds)> {
+        let area = self.layout.filter(|_| !self.page_hidden())?;
+        self.tabs
+            .get(self.active)
+            .filter(|t| t.reader.is_none() && t.engine.is_some())
+            .map(|_| (self.active, area))
     }
 
     /// Tabs on screen now with the rect each one fills.
     fn shown_views(&self) -> Vec<(usize, Bounds)> {
+        if self.tile.ids().is_empty() {
+            return self.single_shown().into_iter().collect();
+        }
         let Some(area) = self.layout.filter(|_| !self.page_hidden()) else { return Vec::new() };
         let members = self.tile_members();
         if members.contains(&self.active) {
             let rects = tile::layout(area, members.len(), &self.tile.split_for(members.len()));
             return members.into_iter().zip(rects).collect();
         }
-        let page = self.tabs.get(self.active).filter(|t| t.reader.is_none() && t.engine.is_some());
-        page.map(|_| vec![(self.active, area)]).unwrap_or_default()
+        self.single_shown().into_iter().collect()
     }
 
     /// Shows the engines of the tabs on screen inside the UI's layout rect and
-    /// hides everything else, including the Servo window.
-    fn sync_views(&self) {
+    /// hides everything else, including the Servo window. Only changed views are touched.
+    fn sync_views(&mut self) {
         self.sync_panel();
-        let shown = self.shown_views();
+        let tiled = if self.tile.ids().is_empty() { Vec::new() } else { self.shown_views() };
+        let single = if self.tile.ids().is_empty() { self.single_shown() } else { None };
+        let mut servo_shown = false;
+        let mut hidden_any = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(engine) = &tab.engine else { continue };
-            if !shown.iter().any(|(j, _)| *j == i) {
-                engine.set_visible(false);
+            let kind = engine.kind();
+            let bounds = if let Some((active, area)) = single {
+                (i == active).then_some(area)
+            } else {
+                tiled.iter().find(|(j, _)| *j == i).map(|(_, b)| *b)
+            };
+            let change = self.views.tab_change(tab.id, kind, bounds);
+            if change.bounds {
+                if let Some(bounds) = bounds {
+                    engine.set_bounds(bounds);
+                }
+            }
+            if change.visible {
+                engine.set_visible(change.show);
+                if !change.show {
+                    hidden_any = true;
+                }
+            }
+            if bounds.is_some() && kind == EngineKind::Servo {
+                servo_shown = true;
             }
         }
-        if shown.is_empty() {
-            self.hide_servo();
-            return;
+        if hidden_any {
+            self.trim_background_memory();
         }
-        for (i, bounds) in shown {
-            let Some(engine) = self.tabs[i].engine.as_ref() else { continue };
-            engine.set_bounds(bounds);
-            if engine.kind() == EngineKind::Chromium {
-                self.hide_servo();
+        if servo_shown {
+            self.views.servo_shown = true;
+        } else if self.views.servo_shown {
+            if let Some(host) = self.servo_host() {
+                host.window.set_visible(false);
             }
-            engine.set_visible(true);
+            self.views.servo_shown = false;
         }
     }
 
     /// Shows the web panel view in the rect the UI reported, or hides it.
-    fn sync_panel(&self) {
+    fn sync_panel(&mut self) {
         let rect = self.panel_rect.filter(|r| !self.page_hidden() && r.width >= 1.0 && r.height >= 1.0);
         for panel in &self.panels {
-            match rect.filter(|_| self.panel_open == Some(panel.id)) {
-                Some(rect) => {
+            let wanted = rect.filter(|_| self.panel_open == Some(panel.id));
+            let change = self.views.panel_change(panel.id, wanted);
+            if change.bounds {
+                if let Some(rect) = wanted {
                     panel.engine.set_bounds(rect);
-                    panel.engine.set_visible(true);
                 }
-                None => panel.engine.set_visible(false),
+            }
+            if change.visible {
+                panel.engine.set_visible(change.show);
             }
         }
     }
@@ -578,11 +745,13 @@ impl Tabs {
     /// (on `url`, with its saved zoom and phone layout). False when the view
     /// could not be created.
     pub fn open_panel(&mut self, id: u32, url: &str, zoom: f64, mobile: bool) -> bool {
+        let bounds = self.factory.bounds.get();
         if !self.panels.iter().any(|p| p.id == id) {
             let Ok(engine) = self.factory.create(EngineKind::Chromium, url, &[], ViewRole::Panel) else { return false };
             engine.set_visible(false);
             Self::style_panel(engine.as_ref(), zoom, mobile);
             self.panels.push(PanelView { id, engine });
+            self.views.panel_spawned(id, bounds);
         }
         self.panel_open = Some(id);
         self.sync_panel();
@@ -609,12 +778,14 @@ impl Tabs {
     /// Destroys every page view: tab engines, web panels and agent tabs. The tab list stays (the
     /// session was saved before). True only when every engine confirmed it ended its page.
     pub fn destroy_views(&mut self) -> bool {
+        self.factory.clear_warm();
         self.panel_open = None;
         self.panel_rect = None;
         let mut all = true;
         for panel in self.panels.drain(..) {
             all &= panel.engine.destroy();
         }
+        self.views.panels.clear();
         for tab in &mut self.tabs {
             if let Some(engine) = tab.engine.take() {
                 all &= engine.destroy();
@@ -622,12 +793,14 @@ impl Tabs {
             tab.hibernated = true;
             tab.loading = false;
         }
+        self.views.tabs.clear();
         all
     }
 
     /// Ends panel `id`'s view for good (the panel was removed).
     pub fn drop_panel(&mut self, id: u32) {
         self.panels.retain(|p| p.id != id);
+        self.views.panels.remove(&id);
         if self.panel_open == Some(id) {
             self.close_panel();
         }
@@ -828,11 +1001,6 @@ impl Tabs {
     /// Page views are hidden by a full overlay, or by a popup the UI layer cannot be raised over (Servo).
     fn page_hidden(&self) -> bool {
         self.overlay || (!self.popups.is_empty() && self.active_engine() == Some(EngineKind::Servo))
-    }
-
-    /// Re-applies the last known layout (window resized).
-    pub fn reapply_layout(&self) {
-        self.sync_views();
     }
 
     /// Manual swap of the active tab; the choice is remembered for the site.
@@ -1106,12 +1274,14 @@ impl Tabs {
 
     fn unload(&mut self, index: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
-        if tab.engine.is_none() || !tab.persists() {
+        if !may_unload(tab) {
             return false;
         }
         tab.engine = None;
         tab.hibernated = true;
         tab.loading = false;
+        let id = tab.id;
+        self.views.tabs.remove(&id);
         true
     }
 
@@ -1130,18 +1300,39 @@ impl Tabs {
             return 0;
         }
         let ids: Vec<u32> = self.candidates().iter().filter(|c| c.unloadable()).map(|c| c.id).collect();
-        ids.into_iter().filter(|&id| self.hibernate(id)).count()
+        let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
+        if unloaded > 0 {
+            self.trim_background_memory();
+        }
+        unloaded
+    }
+
+    /// Unloads background tabs idle for at least `max_idle` while respecting all protections
+    /// (active, pinned, tiled, private, agent, audible, dirty forms, active downloads).
+    pub fn drop_inactive(&mut self, max_idle: Duration, downloading: bool) -> usize {
+        if downloading {
+            return 0;
+        }
+        let candidates = self.candidates();
+        let ids = hibernate::inactive_due(&candidates, Instant::now(), max_idle);
+        let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
+        if unloaded > 0 {
+            self.trim_background_memory();
+        }
+        unloaded
     }
 
     /// Pauses hidden tabs and unloads the ones `hibernate::plan` picks: idle longer than
-    /// `minutes`, or the longest idle when `used_mb` is over `ceiling_mb`. Tabs with sound or
-    /// unsent form text stay, and so does everything while a download runs. True when any
-    /// engine was unloaded.
+    /// `minutes`, over `SOFT_LIVE_TAB_CAP`, or under memory pressure (`used_mb` vs `ceiling_mb`).
+    /// Tabs with sound or unsent form text stay, and so does everything while a download runs.
+    /// True when any engine was unloaded.
     pub fn hibernate_idle(&mut self, minutes: u64, used_mb: u64, ceiling_mb: u64, downloading: bool) -> bool {
         // Idle time counts from when a tab left the screen, not from when it was opened.
-        self.touch_shown();
+        let now = Instant::now();
+        self.touch_shown_at(now);
         let candidates = self.candidates();
-        let plan = hibernate::plan(&candidates, Instant::now(), minutes, used_mb, ceiling_mb, downloading);
+        let plan = hibernate::plan(&candidates, now, minutes, used_mb, ceiling_mb, downloading);
+        let suspended_any = !plan.suspend.is_empty();
         for id in plan.suspend {
             if let Some(engine) = self.position(id).and_then(|i| self.tabs[i].engine.as_ref()) {
                 engine.suspend();
@@ -1151,7 +1342,22 @@ impl Tabs {
         for id in plan.unload {
             any |= self.hibernate(id);
         }
+        if ceiling_mb > 0 && used_mb > ceiling_mb {
+            self.factory.clear_warm();
+        }
+        if hibernate::should_trim(&candidates, used_mb, ceiling_mb, suspended_any, any) {
+            self.trim_background_memory();
+        }
         any
+    }
+
+    /// Integration hook for trimming background process working sets after reclamation or
+    /// under memory/tab-count pressure.
+    fn trim_background_memory(&self) {
+        if let Some(host) = self.factory.servo.get() {
+            host.trim_memory();
+        }
+        let _ = crate::memory::trim_tree_working_set();
     }
 
     /// (tabs with a live engine, hibernated tabs).
@@ -1190,7 +1396,8 @@ impl Tabs {
         let teaches = teaches_grouping(tab);
         if teaches {
             let from = tab.group.as_deref().filter(|_| tab.group_suggested);
-            self.model.relocate(&tab.url, &tab.title, from, group.as_deref());
+            let source = grouping_source(tab.group_suggested, from, group.as_deref());
+            self.model.relocate_from(&tab.url, &tab.title, from, group.as_deref(), source);
         }
         tab.group = group;
         tab.group_suggested = false;
@@ -1247,18 +1454,37 @@ impl Tabs {
 
     // ---- page changes ----
 
-    /// Pulls URL, title and loading state from every engine.
-    pub fn refresh(&mut self) -> Refresh {
+    /// Pulls URL, title and loading state from every engine. If a Servo tab navigates or
+    /// redirects to a site routed to Chromium under `policy`, moves it immediately instead
+    /// of waiting for Servo to finish failing.
+    pub fn refresh(&mut self, policy: EnginePolicy) -> Refresh {
         let mut out = Refresh::default();
         let in_reader = self.tabs.iter().filter(|t| t.reader.is_some()).count();
         let sites = self.factory.sites.borrow();
-        for tab in &mut self.tabs {
+        let mut handoffs: Vec<usize> = Vec::new();
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
             let from = tab.url.clone();
             refresh_tab(tab, &mut out);
             apply_site_zoom(tab, &from, &sites);
+            if tab.url != from
+                && tab.kind == EngineKind::Servo
+                && tab.agent.is_none()
+                && tab.persists()
+                && pick_engine(&tab.url, &self.rules, policy) == EngineKind::Chromium
+            {
+                handoffs.push(i);
+            }
         }
         drop(sites);
-        if self.tabs.iter().filter(|t| t.reader.is_some()).count() != in_reader {
+        let handed_off = !handoffs.is_empty();
+        for i in handoffs {
+            if let Some(tab) = self.tabs.get(i) {
+                let cookies = tab.engine.as_ref().map(|e| crate::cookie_transfer::scoped_for(&tab.url, &e.cookies(&tab.url))).unwrap_or_default();
+                self.spawn_engine(i, EngineKind::Chromium, &cookies);
+            }
+            out.changed = true;
+        }
+        if self.tabs.iter().filter(|t| t.reader.is_some()).count() != in_reader || handed_off {
             self.sync_views();
         }
         for id in out.loaded.clone() {
@@ -1293,8 +1519,8 @@ impl Tabs {
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
                 hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),
-                can_back: t.engine.as_ref().is_none_or(|e| e.can_go_back()),
-                can_forward: t.engine.as_ref().is_none_or(|e| e.can_go_forward()),
+                can_back: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_back()),
+                can_forward: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_forward()),
                 audible: t.engine.as_ref().is_some_and(|e| e.audible()),
                 muted: t.engine.as_ref().is_some_and(|e| e.muted()),
                 blocked: t.engine.as_ref().map_or(0, |e| e.blocked()),
@@ -1372,6 +1598,10 @@ impl Tabs {
     }
 }
 
+fn may_unload(tab: &Tab) -> bool {
+    tab.engine.is_some() && tab.persists() && tab.agent.is_none()
+}
+
 /// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to
 /// come back from a normal profile (and its address would sit in a hibernated tab).
 fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
@@ -1385,6 +1615,11 @@ fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
         dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
         reuse,
     }
+}
+
+/// Where a `set_group` call's label came from: keeping a suggested group accepts it.
+fn grouping_source(was_suggested: bool, from: Option<&str>, to: Option<&str>) -> Source {
+    if was_suggested && to.is_some() && from == to { Source::Accepted } else { Source::Manual }
 }
 
 /// True when the grouping model may learn from, and suggest groups for, this tab: a web tab
@@ -1536,4 +1771,239 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
     } else {
         PageEvent::Retitled { url, title }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(x: f64, width: f64) -> Bounds {
+        Bounds { x, y: 0.0, width, height: 100.0 }
+    }
+
+    #[test]
+    fn switching_tabs_only_touches_the_two_views_that_change() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        for id in 1..=8 {
+            views.tab_spawned(id, EngineKind::Chromium, area);
+        }
+
+        // First sync shows tab 1: the 7 background Chromium views are hidden once; tab 1
+        // already matches its Chromium creation bounds/visibility.
+        let mut visible_calls = 0;
+        let mut bounds_calls = 0;
+        for id in 1..=8 {
+            let change = views.tab_change(id, EngineKind::Chromium, (id == 1).then_some(area));
+            visible_calls += change.visible as usize;
+            bounds_calls += change.bounds as usize;
+            assert!(!(id == 1 && change.visible));
+        }
+        assert_eq!((visible_calls, bounds_calls), (7, 0));
+
+        // Repeating the same sync sends nothing.
+        let mut repeat = 0;
+        for id in 1..=8 {
+            let change = views.tab_change(id, EngineKind::Chromium, (id == 1).then_some(area));
+            repeat += change.visible as usize + change.bounds as usize;
+        }
+        assert_eq!(repeat, 0);
+
+        // Switching 1 -> 2 hides tab 1 and shows tab 2 once each; bounds are unchanged.
+        let mut visible = 0;
+        let mut bounds_changed = 0;
+        let mut shown_bounds = None;
+        for id in 1..=8 {
+            let want = (id == 2).then_some(area);
+            let change = views.tab_change(id, EngineKind::Chromium, want);
+            visible += change.visible as usize;
+            bounds_changed += change.bounds as usize;
+            if let Some(b) = want.filter(|_| change.bounds) {
+                shown_bounds = Some(b);
+            }
+        }
+        assert_eq!((visible, bounds_changed, shown_bounds), (2, 0, None));
+
+        // Resizing the content rect updates only the one view on screen.
+        let resized = bounds(10.0, 900.0);
+        let mut visible = 0;
+        let mut bounds_changed = 0;
+        let mut applied = Vec::new();
+        for id in 1..=8 {
+            let want = (id == 2).then_some(resized);
+            let change = views.tab_change(id, EngineKind::Chromium, want);
+            visible += change.visible as usize;
+            bounds_changed += change.bounds as usize;
+            if change.bounds {
+                applied.push((id, want.unwrap()));
+            }
+        }
+        assert_eq!((visible, bounds_changed), (0, 1));
+        assert_eq!(applied, vec![(2, resized)]);
+
+        // Switching back to tab 1 shows it at the new bounds (stale hidden bounds applied once),
+        // hides tab 2, and does nothing to the 6 other hidden tabs.
+        let mut visible = 0;
+        let mut bounds_changed = 0;
+        for id in 1..=8 {
+            let want = (id == 1).then_some(resized);
+            let change = views.tab_change(id, EngineKind::Chromium, want);
+            visible += change.visible as usize;
+            bounds_changed += change.bounds as usize;
+        }
+        assert_eq!((visible, bounds_changed), (2, 1));
+    }
+
+    #[test]
+    fn fifty_tab_switch_and_resize_stay_constant_after_first_show() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        for id in 1..=50 {
+            views.tab_spawned(id, EngineKind::Chromium, area);
+        }
+        // First sync: only the 49 background Chromium views need their first hide.
+        let mut calls = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 1).then_some(area));
+            calls += c.visible as usize + c.bounds as usize;
+        }
+        assert_eq!(calls, 49);
+
+        // One tab switch with 50 open tabs: hide old + show new = 2 engine calls, no bounds.
+        let mut visible = 0usize;
+        let mut bounds_changed = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 2).then_some(area));
+            visible += c.visible as usize;
+            bounds_changed += c.bounds as usize;
+        }
+        assert_eq!((visible, bounds_changed), (2, 0));
+
+        // A resize after the switch: only the visible view gets set_bounds; hidden views
+        // are not hidden again and are not resized.
+        let resized = bounds(0.0, 1000.0);
+        let mut visible = 0usize;
+        let mut bounds_changed = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 2).then_some(resized));
+            visible += c.visible as usize;
+            bounds_changed += c.bounds as usize;
+        }
+        assert_eq!((visible, bounds_changed), (0, 1));
+
+        // A repeated sync (e.g. duplicate resize path) is a no-op.
+        let mut repeat = 0usize;
+        for id in 1..=50 {
+            let c = views.tab_change(id, EngineKind::Chromium, (id == 2).then_some(resized));
+            repeat += c.visible as usize + c.bounds as usize;
+        }
+        assert_eq!(repeat, 0);
+    }
+
+    #[test]
+    fn servo_view_starts_hidden_and_is_shown_with_its_bounds() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        views.tab_spawned(1, EngineKind::Servo, area);
+
+        let show = views.tab_change(1, EngineKind::Servo, Some(area));
+        assert!(show.bounds && show.visible && show.show);
+        let again = views.tab_change(1, EngineKind::Servo, Some(area));
+        assert!(!again.bounds && !again.visible);
+        let hide = views.tab_change(1, EngineKind::Servo, None);
+        assert!(hide.visible && !hide.show);
+        let hidden = views.tab_change(1, EngineKind::Servo, None);
+        assert!(!hidden.visible);
+    }
+
+    #[test]
+    fn panel_bounds_and_visibility_are_cached() {
+        let content = bounds(0.0, 800.0);
+        let panel = bounds(100.0, 300.0);
+        let mut views = ViewStates::default();
+        views.panel_spawned(5, content);
+
+        let show = views.panel_change(5, Some(panel));
+        assert!(show.bounds && show.visible && show.show);
+        let again = views.panel_change(5, Some(panel));
+        assert!(!again.bounds && !again.visible);
+        let hide = views.panel_change(5, None);
+        assert!(hide.visible && !hide.show);
+        let hidden = views.panel_change(5, None);
+        assert!(!hidden.visible);
+        let reshow = views.panel_change(5, Some(panel));
+        assert!(!reshow.bounds && reshow.visible && reshow.show);
+    }
+
+    #[test]
+    fn switching_between_live_chromium_and_servo_tabs_only_touches_changing_views() {
+        let area = bounds(0.0, 900.0);
+        let mut views = ViewStates::default();
+        views.tab_spawned(1, EngineKind::Chromium, area);
+        views.tab_spawned(2, EngineKind::Servo, area);
+        views.tab_spawned(3, EngineKind::Chromium, area);
+
+        // Show tab 1 (Chromium) first; background Chromium tab 3 hides once.
+        let _ = views.tab_change(1, EngineKind::Chromium, Some(area));
+        let _ = views.tab_change(2, EngineKind::Servo, None);
+        let _ = views.tab_change(3, EngineKind::Chromium, None);
+
+        // Switch 1 -> 2 (Chromium -> Servo): tab 1 hides, tab 2 shows with bounds, tab 3 untouched.
+        let c1 = views.tab_change(1, EngineKind::Chromium, None);
+        let c2 = views.tab_change(2, EngineKind::Servo, Some(area));
+        let c3 = views.tab_change(3, EngineKind::Chromium, None);
+        assert!(c1.visible && !c1.show && !c1.bounds);
+        assert!(c2.visible && c2.show && c2.bounds);
+        assert!(!c3.visible && !c3.bounds);
+
+        // Switch 2 -> 1 (Servo -> Chromium): tab 2 hides, tab 1 shows without re-applying bounds.
+        let c1 = views.tab_change(1, EngineKind::Chromium, Some(area));
+        let c2 = views.tab_change(2, EngineKind::Servo, None);
+        assert!(c1.visible && c1.show && !c1.bounds);
+        assert!(c2.visible && !c2.show && !c2.bounds);
+    }
+
+    #[test]
+    fn inactive_reclaim_candidates_spare_protected_tabs_and_respect_idle_threshold() {
+        let now = Instant::now();
+        let make = |id: u32, idle_secs: u64, private: bool| {
+            let mut t = crate::tabs::private::tests::blank(id, &format!("https://t{id}.example/"), private);
+            t.last_active = now - Duration::from_secs(idle_secs);
+            t.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://x.example/", title: "X" }));
+            t
+        };
+        let active = make(1, 600, false);
+        let mut pinned = make(2, 600, false);
+        pinned.pinned = true;
+        let private = make(3, 600, true);
+        let recent = make(4, 30, false);
+        let stale = make(5, 300, false);
+        let cands = [
+            candidate_of(&active, true, false, crate::reuse::NEUTRAL),
+            candidate_of(&pinned, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&private, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&recent, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&stale, false, false, crate::reuse::NEUTRAL),
+        ];
+        assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
+    }
+}
+
+#[cfg(test)]
+mod grouping_source_tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_tab_teaches_manual_and_accepting_a_suggestion_teaches_accepted() {
+        let (url, title) = ("https://www.youtube.com/watch?v=1", "Cool clip");
+        let mut model = GroupModel::with_seeds();
+        let moved = grouping_source(false, None, Some("Dev"));
+        assert_eq!(moved, Source::Manual);
+        model.relocate_from(url, title, None, Some("Dev"), moved);
+        assert!(!model.to_json().contains("accepted_counts"), "manual move must not mark accepted");
+        let accepted = grouping_source(true, Some("Lazer"), Some("Lazer"));
+        assert_eq!(accepted, Source::Accepted);
+        model.relocate_from(url, title, Some("Lazer"), Some("Lazer"), accepted);
+        assert!(model.to_json().contains("accepted_counts"), "accepted suggestion must be marked");
+    }
 }

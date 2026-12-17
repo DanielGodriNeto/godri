@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function noPreferenceTokens(d) {
+  const css = (await (await fetch('../css/tokens.css')).text()).split('@media')[0];
+  const names = ['--dur-fast', '--dur-med', '--dur-slow', '--dur-pop', '--dur-pop-o', '--ease-out'];
+  const vals = {};
+  names.forEach((n) => { const m = css.match(new RegExp(n + ':\\s*([^;}]+)')); vals[n] = m[1].trim(); });
+  const st = d.createElement('style');
+  st.textContent = ':root{' + names.map((n) => n + ':' + vals[n]).join(';') + '}';
+  d.head.appendChild(st);
+  return vals;
+}
+
+function writeMetrics(obj) {
+  const pre = document.createElement('pre');
+  pre.id = 'metrics';
+  pre.textContent = JSON.stringify(obj);
+  document.body.appendChild(pre);
+}
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(800);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  await noPreferenceTokens(d);
+  T.util.reducedMotion = () => false;
+
+  // Ensure enough unpinned tabs exist (including an active one we will close).
+  for (let i = 0; i < 4; i++) T.actions.newTab('https://example.org/' + i);
+  await wait(120);
+  T.tabs.render();
+
+  const bar = d.getElementById('tabbar');
+  const tabsBefore = T.store.wsTabs();
+  const victim = T.store.activeTab();
+  assert(victim && !victim.pinned, 'active tab is unpinned');
+
+  const neighborIds = tabsBefore.filter((t) => t.id !== victim.id).map((t) => t.id);
+  const neighborNodesBefore = new Map(neighborIds.map((id) => [id, bar.querySelector('.tab[data-id="' + id + '"]')]));
+  assert([...neighborNodesBefore.values()].every(Boolean), 'all neighbor DOM nodes present');
+
+  const sent = [];
+  const origSend = T.ipc.send;
+  let closeSentMs = null;
+  const t0 = performance.now();
+  T.ipc.send = (c, p) => {
+    if (c === 'close' && closeSentMs === null) {
+      closeSentMs = performance.now() - t0;
+      sent.push([c, p]);
+      // Delay mock core's close handling by 50ms to simulate real IPC latency and test stale snapshots in-flight.
+      setTimeout(() => origSend(c, p), 50);
+      return;
+    }
+    sent.push([c, p]);
+    return origSend(c, p);
+  };
+
+  // Close via close button click on the active tab
+  const victimEl = bar.querySelector('.tab[data-id="' + victim.id + '"]');
+  victimEl.querySelector('.x').click();
+
+  // Simulate an in-flight stale state snapshot arriving from core before close is confirmed: closed tab must not flash back.
+  const staleSnap = JSON.parse(JSON.stringify(T.store.get()));
+  staleSnap.tabs.push(Object.assign({}, victim, { active: false }));
+  w.godri.onState(staleSnap);
+  T.tabs.render();
+  assert(!T.store.wsTabs().some((t) => t.id === victim.id), 'stale in-flight snapshot does not resurrect closing tab');
+
+  // Optimistic update + IPC must happen immediately (< 40ms), NOT after 200ms animation.
+  await wait(35);
+  const optimisticElapsed = performance.now() - t0;
+  const activeNow = T.store.activeTab();
+  const stillInStore = T.store.wsTabs().some((t) => t.id === victim.id);
+  const neighborPreservedImmediate = neighborIds.filter((id) => bar.querySelector('.tab[data-id="' + id + '"]') === neighborNodesBefore.get(id)).length;
+
+  // Wait past --dur-slow (200ms) to ensure no flash / reappearance and neighbor preservation after shrink completes.
+  await wait(260);
+  T.tabs.render();
+  const neighborPreservedAfter = neighborIds.filter((id) => bar.querySelector('.tab[data-id="' + id + '"]') === neighborNodesBefore.get(id)).length;
+  const victimStillInDom = !!bar.querySelector('.tab[data-id="' + victim.id + '"]');
+  T.ipc.send = origSend;
+
+  writeMetrics({
+    closeSentMs: closeSentMs == null ? null : Math.round(closeSentMs * 100) / 100,
+    optimisticElapsed: Math.round(optimisticElapsed * 100) / 100,
+    stillInStoreAt35ms: stillInStore,
+    activeSwitchedAt35ms: !!(activeNow && activeNow.id !== victim.id),
+    neighborCount: neighborIds.length,
+    neighborPreservedImmediate,
+    neighborPreservedAfter,
+    victimStillInDomAfter295ms: victimStillInDom,
+  });
+
+  assert(closeSentMs !== null && closeSentMs < 40, 'close IPC sent immediately (<40ms), got ' + closeSentMs + 'ms');
+  assert(!stillInStore, 'store removed closed tab optimistically within 35ms');
+  assert(activeNow && activeNow.id !== victim.id, 'active tab switched optimistically within 35ms');
+  assert(neighborPreservedImmediate === neighborIds.length, 'neighbors preserved during close: ' + neighborPreservedImmediate + '/' + neighborIds.length);
+  assert(neighborPreservedAfter === neighborIds.length, 'neighbors preserved after close animation: ' + neighborPreservedAfter + '/' + neighborIds.length);
+  assert(!victimStillInDom, 'closed tab node removed from DOM after shrink animation');
+});
+</script>
+</body></html>

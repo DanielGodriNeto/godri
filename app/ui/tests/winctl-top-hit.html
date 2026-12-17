@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:700px;border:0}</style></head>
+<body>
+<iframe id="wframe" style="width:900px;height:300px;border:0"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+T_TEST(async () => {
+  const wf = document.getElementById('wframe');
+  const wd = wf.contentDocument, ww = wf.contentWindow;
+  wd.open();
+  wd.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
+    <link rel="stylesheet" href="../css/tokens.css">
+    <link rel="stylesheet" href="../css/base.css">
+    <link rel="stylesheet" href="../css/app.css">
+    <link rel="stylesheet" href="../css/tabs.css">
+    <script src="../js/dom.js"><\/script>
+    <script src="../js/icons.js"><\/script>
+    <script>
+      window.ipc = { postMessage: function(raw) { window.__msgs.push(JSON.parse(raw)); } };
+      window.__msgs = [];
+    <\/script>
+    <script src="../js/ipc.js"><\/script>
+    <script src="../js/window.js"><\/script>
+  </head><body>
+    <div id="app" data-tabpos="top">
+      <header id="tabbar">
+        <div class="tabs-wrap">
+          <div class="tabs-scroll" role="tablist">
+            <div class="tab" data-id="77" role="tab" style="width:160px"><span class="tt">Test</span></div>
+          </div>
+        </div>
+        <div class="tabs-spacer"></div>
+      </header>
+    </div>
+  </body></html>`);
+  wd.close();
+  await wait(150);
+
+  ww.T.windowFrame.init();
+  const wedgeN = wd.querySelector('.wedge.n');
+  const winctl = wd.getElementById('winctl');
+  assert(wedgeN && winctl, '#winctl and .wedge.n mounted when unmaximized');
+
+  // Wedge still covers the bar background away from the controls.
+  const tab77 = wd.querySelector('.tab[data-id="77"]');
+  const tr = tab77.getBoundingClientRect();
+  const tabHit = wd.elementFromPoint(Math.round(tr.left + tr.width / 2), 0);
+  assert(tabHit && tabHit.classList.contains('wedge') && tabHit.classList.contains('n'),
+    'y=0 over tab still hits .wedge.n, got ' + (tabHit && tabHit.className));
+
+  const expected = { min: 'window_minimize', max: 'window_toggle_maximize', close: 'window_close' };
+  for (const [name, cmd] of Object.entries(expected)) {
+    const btn = winctl.querySelector('.winbtn.' + name);
+    assert(btn, 'button ' + name + ' present');
+    const r = btn.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    for (const y of [0, 2, 3]) {
+      const hit = wd.elementFromPoint(x, y);
+      assert(hit && hit.closest('.winbtn.' + name) === btn,
+        'y=' + y + ' on .winbtn.' + name + ' hits button, got ' + (hit && hit.className));
+    }
+
+    ww.__msgs.length = 0;
+    const hit = wd.elementFromPoint(x, 0);
+    hit.dispatchEvent(new ww.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 0 }));
+    hit.dispatchEvent(new ww.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 0 }));
+    hit.dispatchEvent(new ww.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 0 }));
+    hit.dispatchEvent(new ww.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 0 }));
+    assert(ww.__msgs.some((m) => m.cmd === cmd), 'left click at y=0 on .winbtn.' + name + ' sends ' + cmd + ', got ' + JSON.stringify(ww.__msgs));
+    assert(!ww.__msgs.some((m) => m.cmd === 'window_resize' || m.cmd === 'window_drag'),
+      'no window_resize/window_drag on .winbtn.' + name + ': ' + JSON.stringify(ww.__msgs));
+  }
+});
+</script>
+</body></html>

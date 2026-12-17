@@ -87,15 +87,21 @@
     return score;
   }
 
+  const DAY_FMT = new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+  const HHMM_FMT = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const dayCache = new Map();
   function dayLabel(ts) {
     const d = new Date(ts * 1000), n = new Date();
     const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
     const diff = Math.round((day(n) - day(d)) / 864e5);
     if (diff <= 0) return "Hoje";
     if (diff === 1) return "Ontem";
-    return d.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+    const key = d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+    let label = dayCache.get(key);
+    if (!label) { label = DAY_FMT.format(d); if (dayCache.size > 64) dayCache.clear(); dayCache.set(key, label); }
+    return label;
   }
-  const hhmm = (ts) => new Date(ts * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const hhmm = (ts) => HHMM_FMT.format(new Date(ts * 1000));
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const baseName = (p) => String(p || "").split(/[\\/]/).pop();
 

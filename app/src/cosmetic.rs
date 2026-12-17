@@ -2,6 +2,11 @@
 //! names and ids a page uses, and putting a style sheet into it. Pure text work; running the
 //! scripts is up to each engine.
 
+use std::borrow::Cow;
+use std::io::Write;
+
+use serde::Deserialize;
+
 /// Script that answers with the class names and ids the page uses, as JSON text.
 pub const COLLECT_SCRIPT: &str = r"JSON.stringify({c:Array.from(new Set(Array.from(document.querySelectorAll('[class]')).flatMap(function(e){return String(e.getAttribute('class')).split(/\s+/)}))).slice(0,5000),i:Array.from(new Set(Array.from(document.querySelectorAll('[id]')).map(function(e){return e.id}))).slice(0,5000)})";
 
@@ -13,29 +18,49 @@ const MAX_NAMES: usize = 5000;
 /// could be refused by the page's content security policy). `slot` keeps the site's own
 /// rules and the generic rules apart, so each pass replaces only its earlier sheet.
 pub fn inject_script(slot: u8, css: &str) -> String {
-    let literal = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".into());
-    format!(
-        "(function(){{try{{var k=Symbol.for('godri.cosmetic.{slot}');var d=document;var s=new CSSStyleSheet();s.replaceSync({literal});\
-         var l=Array.from(d.adoptedStyleSheets).filter(function(x){{return x!==d[k]}});l.push(s);d.adoptedStyleSheets=l;d[k]=s;}}catch(e){{}}}})()"
-    )
+    let mut buf = Vec::with_capacity(css.len() + 256);
+    let _ = write!(
+        buf,
+        "(function(){{try{{var k=Symbol.for('godri.cosmetic.{slot}');var d=document;var s=new CSSStyleSheet();s.replaceSync("
+    );
+    if serde_json::to_writer(&mut buf, css).is_err() {
+        buf.extend_from_slice(b"\"\"");
+    }
+    buf.extend_from_slice(
+        b");var l=Array.from(d.adoptedStyleSheets).filter(function(x){return x!==d[k]});l.push(s);d.adoptedStyleSheets=l;d[k]=s;}}catch(e){}})()",
+    );
+    // SAFETY: prefix, suffix, and `serde_json::to_writer` output are all valid UTF-8.
+    unsafe { String::from_utf8_unchecked(buf) }
+}
+
+#[derive(Deserialize)]
+struct RawNames<'a> {
+    #[serde(borrow, default)]
+    c: Vec<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    i: Vec<Cow<'a, str>>,
+}
+
+fn clean_names<'a>(items: Vec<Cow<'a, str>>) -> Vec<String> {
+    items
+        .into_iter()
+        .filter(|n| !n.is_empty() && n.len() <= MAX_NAME && !n.chars().any(char::is_whitespace))
+        .take(MAX_NAMES)
+        .map(|n| n.into_owned())
+        .collect()
 }
 
 /// Reads the names `COLLECT_SCRIPT` produced, as the JSON text it returns. Names that are
 /// empty, too long or contain whitespace are dropped, and the lists are capped.
 pub fn parse_names(json: &str) -> Option<(Vec<String>, Vec<String>)> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let names = |key: &str| -> Vec<String> {
-        let list = value.get(key).and_then(serde_json::Value::as_array);
-        let all = list.into_iter().flatten().filter_map(serde_json::Value::as_str);
-        all.filter(|n| !n.is_empty() && n.len() <= MAX_NAME && !n.chars().any(char::is_whitespace)).take(MAX_NAMES).map(String::from).collect()
-    };
-    Some((names("c"), names("i")))
+    let raw: RawNames<'_> = serde_json::from_str(json).ok()?;
+    Some((clean_names(raw.c), clean_names(raw.i)))
 }
 
 /// Like `parse_names`, for an engine that reports a script result as JSON text of a string
 /// (WebView2 does): JSON text inside JSON text.
 pub fn parse_collected(answer: &str) -> Option<(Vec<String>, Vec<String>)> {
-    let inner: String = serde_json::from_str(answer).ok()?;
+    let inner: Cow<'_, str> = serde_json::from_str(answer).ok()?;
     parse_names(&inner)
 }
 

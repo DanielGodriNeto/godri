@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Godri bench fixture</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; background: #101418; color: #e6edf3; }
+  #box { width: 96px; height: 96px; margin: 40px; background: #2f81f7; animation: spin 1.2s linear infinite; }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<h1>Local benchmark fixture</h1>
+<div id="box"></div>
+<p id="stats">starting</p>
+<script>
+  const frames = [];
+  const stats = document.getElementById('stats');
+  function tick(t) {
+    frames.push(t);
+    while (frames.length > 120) frames.shift();
+    if (frames.length > 1) {
+      const span = frames[frames.length - 1] - frames[0];
+      stats.textContent = `${((frames.length - 1) * 1000 / span).toFixed(1)} fps`;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+</script>
+</body>
+</html>

@@ -328,13 +328,21 @@ pub fn context_of(raw: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Load {
     Load::Resource(kind)
 }
 
-/// Asks `decide(uri, context)` about every request the page makes; when it says
-/// true the request is answered with an empty 403 and never reaches the network.
-/// Runs on the event-loop thread. False when the view cannot filter requests.
-pub fn on_requests(view: &wry::WebView, decide: impl Fn(&str, Load) -> bool + 'static) -> bool {
+/// Asks `decide(uri, context)` about every request the page makes; when `is_active()` is false
+/// it returns immediately without reading the request URI from COM. When `decide` says true the
+/// request is answered with an empty 403 and never reaches the network. Runs on the event-loop
+/// thread. False when the view cannot filter requests.
+pub fn on_requests(
+    view: &wry::WebView,
+    is_active: impl Fn() -> bool + 'static,
+    decide: impl Fn(&str, Load) -> bool + 'static,
+) -> bool {
     let core = view.webview();
     let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return false };
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        if !is_active() {
+            return Ok(());
+        }
         let Some(args) = args else { return Ok(()) };
         let mut raw = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(0);
         let mut uri = PWSTR::null();
@@ -473,13 +481,20 @@ fn remove_script(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebV
 /// opens (main frame navigations, redirects included; the script is registered when the
 /// navigation starts, which WebView2 has time to finish before the page's document exists,
 /// but does not promise). Runs on the event-loop thread.
-pub fn on_page_script(view: &wry::WebView, script_for: impl Fn(&str) -> Option<String> + 'static) {
+pub fn on_page_script(
+    view: &wry::WebView,
+    is_active: impl Fn() -> bool + 'static,
+    script_for: impl Fn(&str) -> Option<String> + 'static,
+) {
     let core = view.webview();
     let slot = std::rc::Rc::new(std::cell::RefCell::new(ScriptSlot::default()));
     on_navigation_start(view, move |uri| {
         let (navigation, old) = slot.borrow_mut().begin();
         if let Some(old) = old {
             remove_script(&core, &old);
+        }
+        if !is_active() {
+            return;
         }
         let Some(script) = script_for(uri) else { return };
         let (page, slot) = (core.clone(), slot.clone());
@@ -537,22 +552,32 @@ fn hide_elements(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebV
 /// rules for what scripts added since). An observer in the page asks for another generic pass
 /// when nodes or class and id attributes change, at most every 1.5 seconds and 40 times per
 /// document. Runs on the event-loop thread.
-pub fn on_cosmetics(view: &wry::WebView, css_for: impl Fn(&str, Option<(&[String], &[String])>) -> Option<String> + 'static) {
+pub fn on_cosmetics(
+    view: &wry::WebView,
+    is_active: impl Fn() -> bool + 'static,
+    css_for: impl Fn(&str, Option<(&[String], &[String])>) -> Option<String> + 'static,
+) {
     let core = view.webview();
     let css_for: CssFor = std::rc::Rc::new(css_for);
+    let is_active: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(is_active);
     if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
-        let (page, rules) = (core.clone(), css_for.clone());
+        let (page, rules, active) = (core.clone(), css_for.clone(), is_active.clone());
         let parsed = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-            hide_elements(&page, &rules, true);
+            if active() {
+                hide_elements(&page, &rules, true);
+            }
             Ok(())
         }));
         let mut token = 0i64;
         // SAFETY: the handler is reference counted by WebView2 for the life of the view.
         let _ = unsafe { core2.add_DOMContentLoaded(&parsed, &mut token) };
     }
-    let (page, rules) = (core.clone(), css_for.clone());
+    let (page, rules, active) = (core.clone(), css_for.clone(), is_active.clone());
     let throttle = std::cell::RefCell::new(Throttle::new(std::time::Duration::from_secs(1)));
     let changed = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        if !active() {
+            return Ok(());
+        }
         let Some(args) = args else { return Ok(()) };
         let mut text = PWSTR::null();
         // SAFETY: out-parameter read on the event args; take_pwstr frees the string. The call fails
@@ -568,7 +593,9 @@ pub fn on_cosmetics(view: &wry::WebView, css_for: impl Fn(&str, Option<(&[String
     let _ = unsafe { core.add_WebMessageReceived(&changed, &mut changed_token) };
     let (page, rules) = (core.clone(), css_for);
     let loaded = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-        hide_elements(&page, &rules, false);
+        if is_active() {
+            hide_elements(&page, &rules, false);
+        }
         Ok(())
     }));
     let mut token = 0i64;

@@ -20,7 +20,9 @@ pub fn can_switch_scripts(engine: Option<EngineKind>) -> bool {
 /// images off: an image request of a page the user switched images off for. Documents are
 /// never dropped, so the page itself (or an image opened on its own) still loads.
 pub fn drops_for_site(prefs: &SitePrefs, page: Option<&str>, load: Load) -> bool {
-    load == Load::Resource(Kind::Image) && page.is_some_and(|page| prefs.for_url(page).no_images)
+    load == Load::Resource(Kind::Image)
+        && prefs.has_no_images()
+        && page.is_some_and(|page| prefs.for_url(page).no_images)
 }
 
 /// The toast that refuses a site preference made in a private tab (nothing is kept for it).

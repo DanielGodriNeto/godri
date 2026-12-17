@@ -132,6 +132,7 @@ impl Tile {
         &self.ids
     }
 
+    #[cfg(test)]
     pub fn split(&self) -> &Split {
         &self.split
     }

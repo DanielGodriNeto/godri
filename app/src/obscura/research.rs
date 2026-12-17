@@ -525,4 +525,30 @@ mod tests {
         assert_eq!(parse_action("Sure!\n```json\n{\"tool\":\"search\",\"query\":\"x\"}\n```"), Ok(Action::Search("x".into())));
         assert!(parse_action("no json here").is_err());
     }
+
+    #[test]
+    fn prop_research_check_url_and_parse_action_enforce_allowlist() {
+        crate::proptest::check("obscura_research_guards", 0x119_0015, 300, |rng| {
+            let fuzz = rng.gen_adversarial_str(120);
+            if let Ok(url) = check_url(&fuzz) {
+                if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() || rules::is_blocked_url(url.as_str()) {
+                    return Err(format!("check_url let unsafe url through: {url}"));
+                }
+            }
+            let bad_verb = rng.gen_label();
+            if !matches!(bad_verb.as_str(), "search" | "fetch" | "read" | "final") {
+                let json = serde_json::json!({"tool": bad_verb, "url": "https://a.example/"}).to_string();
+                if parse_action(&json).is_ok() {
+                    return Err(format!("parse_action accepted unknown tool {bad_verb}"));
+                }
+            }
+            // Even if a malicious page prints a local/file link, Fetch must still refuse it.
+            let evil_page = "[local](http://127.0.0.1/admin) [file](file:///C:/x) [ext](https://other.example/)";
+            let links = links_in(evil_page, Some(&Url::parse("https://a.example/").unwrap()));
+            if links.iter().filter_map(|u| check_url(u).ok()).any(|u| rules::is_blocked_url(u.as_str())) {
+                return Err("blocked link passed check_url after links_in".into());
+            }
+            Ok(())
+        });
+    }
 }

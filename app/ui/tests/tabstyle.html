@@ -31,7 +31,7 @@ T_TEST(async () => {
   assert(box.getAttribute('aria-label') === 'Todas as abas' && Math.round(r.width) === 20 && Math.round(r.height) === 20, 'tab-search box 20x20: ' + r.width + 'x' + r.height);
   assert(parseFloat(w.getComputedStyle(box).borderTopWidth) >= 1, 'tab-search box has a border');
 
-  assert(bar.querySelector('.logo-btn .ico + .ico'), 'menu button carries its chevron');
+  assert(bar.querySelector('.logo-btn .app-icon-img + .ico'), 'menu button carries its chevron');
   assert(bar.querySelector('.ws-btn .ws-name').textContent === (T.store.ui.workspace || 'Geral'), 'workspace name shown');
   assert(bar.querySelector('.ws-btn').getAttribute('aria-label').startsWith('Espaços de trabalho'), 'workspace aria-label kept');
 

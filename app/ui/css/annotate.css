@@ -1,8 +1,6 @@
-/* Capture annotation editor overlay. Colours come from tokens.css. */
 .annot-overlay{position:fixed;inset:0;z-index:9000;display:flex;flex-direction:column;background:color-mix(in srgb,var(--bg0) 92%,transparent);font-family:var(--font-ui);color:var(--text)}
-.annot-toolbar{display:flex;align-items:center;gap:.375rem;flex-wrap:wrap;padding:.5rem .75rem;background:var(--bg2);border-bottom:1px solid var(--line)}
+.annot-toolbar{flex-wrap:wrap;padding:.5rem .75rem;background:var(--bg2);border-bottom:1px solid var(--line)}
 .annot-btn{height:var(--btn-size);padding:0 .75rem;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--bg3);color:var(--text);font:inherit;cursor:pointer}
-.annot-btn:hover{background:var(--bg4)}
 .annot-btn[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent-line)}
 .annot-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .annot-swatch{width:var(--btn-size);height:var(--btn-size);border:2px solid var(--bg2);border-radius:var(--r-sm);cursor:pointer}

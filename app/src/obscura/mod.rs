@@ -213,4 +213,26 @@ mod tests {
     fn this_build_reports_an_unpinned_binary() {
         assert_eq!(binary_state(None), "unpinned");
     }
+
+    #[test]
+    fn prop_clean_task_and_result_json_enforce_caps_and_redaction() {
+        crate::proptest::check("obscura_clean_task_and_json", 0x119_0010, 300, |rng| {
+            let raw = rng.gen_adversarial_str(MAX_TASK_CHARS + 200);
+            if let Some(cleaned) = clean_task(&raw) {
+                if cleaned.is_empty() || cleaned.chars().count() > MAX_TASK_CHARS {
+                    return Err("clean_task violated emptiness or length bound".into());
+                }
+                if cleaned.chars().any(|c| c.is_control() && c != '\n') {
+                    return Err("clean_task kept disallowed control char".into());
+                }
+            }
+            let secret = format!("secret-{}", rng.next_u64());
+            let pin_err = Err(StartError::Pin(pin::PinError::Mismatch(secret.clone())));
+            let json_text = result_json(rng.next_u64(), &pin_err);
+            if json_text.contains(&secret) {
+                return Err("result_json leaked pin filename".into());
+            }
+            Ok(())
+        });
+    }
 }

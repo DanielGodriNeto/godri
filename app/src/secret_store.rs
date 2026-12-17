@@ -1,7 +1,9 @@
 //! API keys live only in the Windows Credential Manager (the I/O edge for secrets).
 //! A key is never written to `settings.json`, logs, traces or IPC: the UI gets `hint()` only.
 
+#[cfg(test)]
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::Mutex;
 
 use windows::core::{HSTRING, PWSTR};
@@ -153,9 +155,11 @@ impl SecretStore for CredentialManager {
 }
 
 /// An in-memory store for tests of the code above it.
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemoryStore(Mutex<HashMap<String, Secret>>);
 
+#[cfg(test)]
 impl SecretStore for MemoryStore {
     fn get(&self, account: &str) -> Option<Secret> {
         self.0.lock().ok()?.get(account).cloned()

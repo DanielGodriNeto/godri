@@ -37,14 +37,34 @@ impl SitePref {
 
 /// The key for the page at `url`: its host, lowercase, without `www.`. `None` for anything
 /// but an http(s) page with a plausible host name (internal pages, IP literals in brackets).
-pub fn key_of(url: &str) -> Option<String> {
+pub fn with_key_of<R>(url: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
+    if let Some(raw_host) = crate::rules::ascii_http_host(url) {
+        let mut host_buf = [0u8; 253];
+        let lower: &str = if !raw_host.bytes().any(|b| b.is_ascii_uppercase()) {
+            raw_host
+        } else if raw_host.len() <= 253 {
+            for (dst, &src) in host_buf[..raw_host.len()].iter_mut().zip(raw_host.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            // SAFETY: `raw_host` is valid ASCII.
+            unsafe { std::str::from_utf8_unchecked(&host_buf[..raw_host.len()]) }
+        } else {
+            return None;
+        };
+        let host = lower.strip_prefix("www.").unwrap_or(lower);
+        return crate::settings::is_host_name(host).then(|| f(host));
+    }
     let parsed = url::Url::parse(url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
     let host = parsed.host_str()?.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    crate::settings::is_host_name(host).then(|| host.to_string())
+    crate::settings::is_host_name(host).then(|| f(host))
+}
+
+pub fn key_of(url: &str) -> Option<String> {
+    with_key_of(url, str::to_string)
 }
 
 /// A zoom level inside the limits, to two decimals; `None` for NaN or infinity.
@@ -57,6 +77,8 @@ pub struct SitePrefs {
     sites: BTreeMap<String, SitePref>,
     /// Zoom of a site without its own (from Settings, not saved here); 0.0 until set means 100%.
     default_zoom: f64,
+    no_images_count: usize,
+    no_scripts_count: usize,
 }
 
 impl SitePrefs {
@@ -65,7 +87,18 @@ impl SitePrefs {
         let valid = |(key, pref): &(String, SitePref)| {
             crate::settings::is_host_name(key) && !key.starts_with("www.") && !pref.is_default() && pref.zoom.is_none_or(|z| clamp_zoom(z) == Some(z))
         };
-        Self { sites: map.into_iter().filter(valid).take(MAX_SITES).collect(), default_zoom: 1.0 }
+        let sites: BTreeMap<String, SitePref> = map.into_iter().filter(valid).take(MAX_SITES).collect();
+        let no_images_count = sites.values().filter(|p| p.no_images).count();
+        let no_scripts_count = sites.values().filter(|p| p.no_scripts).count();
+        Self { sites, default_zoom: 1.0, no_images_count, no_scripts_count }
+    }
+
+    pub fn has_no_images(&self) -> bool {
+        self.no_images_count > 0
+    }
+
+    pub fn has_no_scripts(&self) -> bool {
+        self.no_scripts_count > 0
     }
 
     /// Sets the zoom a site gets when it has none of its own; invalid values mean 100%.
@@ -79,7 +112,10 @@ impl SitePrefs {
 
     /// The zoom a page opens with: the site's own, else the default; 100% for non-web pages.
     pub fn zoom_for_url(&self, url: &str) -> f64 {
-        key_of(url).map_or(1.0, |key| self.get(&key).zoom.unwrap_or_else(|| self.default_zoom()))
+        if self.sites.is_empty() {
+            return with_key_of(url, |_| self.default_zoom()).unwrap_or(1.0);
+        }
+        with_key_of(url, |key| self.sites.get(key).and_then(|p| p.zoom).unwrap_or_else(|| self.default_zoom())).unwrap_or(1.0)
     }
 
     pub fn get(&self, key: &str) -> SitePref {
@@ -88,20 +124,38 @@ impl SitePrefs {
 
     /// The preference for the page at `url`; the default when the site has none.
     pub fn for_url(&self, url: &str) -> SitePref {
-        key_of(url).map(|key| self.get(&key)).unwrap_or_default()
+        if self.sites.is_empty() {
+            return SitePref::default();
+        }
+        with_key_of(url, |key| self.get(key)).unwrap_or_default()
     }
 
     /// Changes `key`'s preference with `change`; an entry that ends up with nothing set is
     /// removed. False (nothing changed) when `key` is new and the list is full.
     pub fn update(&mut self, key: &str, change: impl FnOnce(&mut SitePref)) -> bool {
-        if !self.sites.contains_key(key) && self.sites.len() >= MAX_SITES {
+        let old = self.sites.get(key).cloned();
+        if old.is_none() && self.sites.len() >= MAX_SITES {
             return false;
         }
-        let mut pref = self.get(key);
+        let mut pref = old.clone().unwrap_or_default();
         change(&mut pref);
+        if let Some(prev) = old {
+            if prev.no_images {
+                self.no_images_count = self.no_images_count.saturating_sub(1);
+            }
+            if prev.no_scripts {
+                self.no_scripts_count = self.no_scripts_count.saturating_sub(1);
+            }
+        }
         if pref.is_default() {
             self.sites.remove(key);
         } else {
+            if pref.no_images {
+                self.no_images_count += 1;
+            }
+            if pref.no_scripts {
+                self.no_scripts_count += 1;
+            }
             self.sites.insert(key.to_string(), pref);
         }
         true
@@ -116,21 +170,32 @@ impl SitePrefs {
 
     /// Forgets everything about the site.
     pub fn reset(&mut self, key: &str) {
-        self.sites.remove(key);
+        if let Some(prev) = self.sites.remove(key) {
+            if prev.no_images {
+                self.no_images_count = self.no_images_count.saturating_sub(1);
+            }
+            if prev.no_scripts {
+                self.no_scripts_count = self.no_scripts_count.saturating_sub(1);
+            }
+        }
     }
 
     /// The zoom a tab at `current` zoom should switch to when it moves from `from` to `to`:
     /// the new site's remembered zoom, or 100%. `None` when the site stays the same, the new
     /// address is not a web page, or the zoom is right already.
     pub fn zoom_on_arrival(&self, from: &str, to: &str, current: f64) -> Option<f64> {
-        let target = key_of(to)?;
-        if key_of(from).as_deref() == Some(target.as_str()) {
-            return None;
-        }
-        let wanted = self.get(&target).zoom.unwrap_or_else(|| self.default_zoom());
-        (wanted != current).then_some(wanted)
+        with_key_of(to, |target| {
+            let same = with_key_of(from, |f| f == target).unwrap_or(false);
+            if same {
+                return None;
+            }
+            let wanted = self.sites.get(target).and_then(|p| p.zoom).unwrap_or_else(|| self.default_zoom());
+            (wanted != current).then_some(wanted)
+        })
+        .flatten()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.sites.len()
     }

@@ -9,7 +9,13 @@
     send("new_tab", url ? { url } : {});
   }
   const selectTab = (id) => send("select", { id });
-  const closeTab = (id) => T.tabs.animateClose(id).then((go) => { if (go) send("close", { id }); });
+  function closeTab(id) {
+    if (T.tabs.isClosing && T.tabs.isClosing(id)) return Promise.resolve(false);
+    const p = T.tabs.animateClose(id);
+    S.optimisticClose(id);
+    send("close", { id });
+    return p;
+  }
 
   function openInternal(url, cat) {
     if (cat) S.setUi({ settingsCat: cat });

@@ -117,32 +117,65 @@ Depois: o restante de segurança (#6, #9 a #14), as telas de IA (#17 a #20), pri
 | #94 | Perguntar à IA direto da barra de endereço (prefixo ?) | `area:ai`, `area:ui`, `type:feature`, `priority:high`, `wave:5` | - |
 | #95 | Roteamento de links por workspace (regras por domínio) | `area:ui`, `type:feature`, `priority:medium`, `wave:5` | - |
 | #96 | Assistente por grupo de abas: resumir e perguntar ao grupo | `area:ai`, `area:ui`, `type:feature`, `priority:medium`, `wave:5` | - |
+| #97 | Agente: cancelar navegação principal para site fora da tarefa e avisar no status | `area:security`, `area:ai`, `type:bug`, `priority:medium` | - |
+| #98 | Agente: janelas novas (window.open, target=_blank) fora do controle do agente | `area:security`, `area:ai`, `type:bug`, `priority:medium` | - |
+| #99 | click do agente: verbos destrutivos e controles sem rótulo de botão | `area:security`, `area:ai`, `type:bug`, `priority:medium` | - |
+| #100 | Caixa do eval avisa quando o código usa timer, async, dispatchEvent ou location | `area:security`, `area:ai`, `type:feature`, `priority:low` | - |
+| #101 | ai-guard: fixtures locais e medição das 7 lacunas (matriz medida) | `area:tooling`, `area:security`, `type:feature`, `priority:medium` | #97, #98 (opcional) |
+| #102 | M1b: comando local de avaliação do agrupamento com dados reais (sem exportar) | `area:perf`, `type:feature`, `priority:low` | #45 |
+| #103 | M1b: registrar a origem do rótulo do agrupamento (manual x aceito da sugestão) | `area:perf`, `type:feature`, `priority:low` | #102 |
+| #104 | Servo: permissões por site e autenticação HTTP (request_permission, request_authentication) | `area:engine`, `area:security`, `type:bug`, `priority:medium` | - |
+| #105 | Servo: link de download cai para o Chromium | `area:engine`, `type:feature`, `priority:low` | - |
+| #106 | Servo: ações indisponíveis aparecem com explicação e "Abrir no Chromium" | `area:engine`, `area:ui`, `type:feature`, `priority:low` | - |
+| #107 | Servo: medir a paridade por recurso (estende compat.ps1) | `area:engine`, `area:tooling`, `type:feature`, `priority:low` | - |
+| #108 | Atualizar o Servo de 0.8.0 para 0.9.0 | `area:engine`, `type:feature`, `priority:low`, `needs-decision` | - |
+| #109 | Fechar aba pisca a interface e tem resposta lenta | `area:ui`, `type:bug`, `priority:high` | - |
+| #110 | Clique com botão do meio no topo da tela não fecha a aba (Fitts's Law) | `area:ui`, `type:bug`, `priority:medium` | - |
+| #111 | Lentidão severa ao abrir sites (ex.: YouTube): medir baseline e acelerar 100x | `area:perf`, `area:engine`, `type:bug`, `priority:high` | - |
+| #112 | Prewarm de WebView2 e criação preguiçosa do Servo para abertura instantânea | `area:perf`, `area:engine`, `type:feature`, `priority:high` | #111 |
+| #113 | Eliminar rebuild total de DOM e reduzir serialização IPC no loop de abas/navegação | `area:perf`, `area:ui`, `type:feature`, `priority:high` | #109, #111 |
+| #114 | Otimizar hot path do bloqueador, roteador e regras por domínio (latência sub-ms) | `area:perf`, `area:network`, `type:feature`, `priority:high` | #111 |
+| #115 | Auditoria e remoção de código morto, warnings e módulos órfãos em app/src/ | `area:tooling`, `area:engine`, `type:feature`, `priority:medium` | - |
+| #116 | Consolidar e enxugar app/ui/js/ e app/ui/css/ removendo duplicação sem quebrar testes | `area:ui`, `area:tooling`, `type:feature`, `priority:medium` | - |
+| #117 | Enxugar dependências e features do Cargo.toml para reduzir binário e tempo de build | `area:perf`, `area:tooling`, `type:feature`, `priority:medium` | #42 |
+| #118 | Property tests para invariantes de abas privadas e agente (histórico, sessão, hibernação, zoom, reuse) | `area:security`, `area:engine`, `type:feature`, `priority:high` | #25 |
+| #119 | Property tests para IPC gate, rede (net_guard), proxy e limites do Obscura | `area:security`, `area:network`, `type:feature`, `priority:high` | - |
+| #120 | Property tests e fuzzing de estado da UI (state.js, abas, pilhas, mods, configurações) | `area:ui`, `type:feature`, `priority:medium` | - |
+| #121 | Mapear e testar invariantes implícitas de abas, ciclo de vida e troca de motor | `area:engine`, `area:research`, `type:research`, `priority:high` | - |
+| #122 | Mapear e buscar contraexemplos nas invariantes de segurança do agente IA e permissões | `area:security`, `area:ai`, `type:research`, `priority:high` | #97, #98, #99, #101 |
+| #123 | Playtest automatizado de estresse (100+ abas, YouTube, troca rápida, hibernação e fechamento em rajada) | `area:engine`, `area:perf`, `type:research`, `priority:medium` | #109, #111 |
+
+## Pesquisas concluídas
+
+- #10 ai-guard restante: [docs/research/ai-guard-restante.md](../research/ai-guard-restante.md). Derivadas: #97, #98, #99, #100, #101 (e comentários em #11 e #12).
+- #48 M1b com dados reais: [docs/research/m1b-sessoes-reais.md](../research/m1b-sessoes-reais.md). Derivadas: #102, #103.
+- #53 paridade Servo x Chromium: [docs/research/servo-chromium-parity.md](../research/servo-chromium-parity.md). Derivadas: #104 a #108.
 
 ## Contagem por label
 
 | Label | Issues |
 |---|---|
-| `area:ai` | 22 |
-| `area:engine` | 10 |
-| `area:network` | 10 |
-| `area:perf` | 12 |
-| `area:research` | 6 |
-| `area:security` | 32 |
-| `area:tooling` | 4 |
-| `area:ui` | 44 |
-| `needs-decision` | 1 |
-| `priority:high` | 14 |
-| `priority:low` | 45 |
-| `priority:medium` | 37 |
-| `type:bug` | 15 |
-| `type:feature` | 75 |
-| `type:research` | 6 |
+| `area:ai` | 27 |
+| `area:engine` | 21 |
+| `area:network` | 12 |
+| `area:perf` | 20 |
+| `area:research` | 7 |
+| `area:security` | 41 |
+| `area:tooling` | 9 |
+| `area:ui` | 50 |
+| `needs-decision` | 2 |
+| `priority:high` | 23 |
+| `priority:low` | 52 |
+| `priority:medium` | 48 |
+| `type:bug` | 22 |
+| `type:feature` | 92 |
+| `type:research` | 9 |
 | `wave:2` | 10 |
 | `wave:3` | 16 |
 | `wave:4` | 2 |
 | `wave:5` | 17 |
 
-Total: 96 issues.
+Total: 123 issues.
 
 ## Specs
 

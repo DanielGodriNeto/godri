@@ -1,7 +1,7 @@
 //! Plain text on the Windows clipboard, for "copy link address" in the page menu.
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
 /// The clipboard format for UTF-16 text (`CF_UNICODETEXT`).
@@ -33,6 +33,34 @@ pub fn set_text(text: &str) -> bool {
         })();
         let _ = CloseClipboard();
         stored.is_some()
+    }
+}
+
+/// Reads plain UTF-16 text from the Windows clipboard (`None` when absent or busy).
+pub fn get_text() -> Option<String> {
+    // SAFETY: opens clipboard, locks handle as NUL-terminated UTF-16 if present, always closes.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return None;
+        }
+        let result = (|| {
+            let handle = GetClipboardData(UNICODE_TEXT).ok()?;
+            let block = HGLOBAL(handle.0);
+            let ptr = GlobalLock(block).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while len < 16_384 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(block);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        result
     }
 }
 

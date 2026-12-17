@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1100px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+
+  w.localStorage.removeItem('tandem.mods.v1');
+  T.mods.disableAll();
+
+  const items = T.mods.list();
+  assert(items.length === 5, 'five builtin mods exist: ' + items.length);
+  assert(items.every((m) => !m.enabled), 'all mods start disabled');
+  assert(!d.getElementById('godri-mods-style'), 'no style tag before activation');
+
+  // Open settings -> Mods
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('mods');
+  await wait(300);
+
+  const cards = d.querySelectorAll('.mod-card');
+  assert(cards.length === 5, 'settings page shows 5 mod cards: ' + cards.length);
+
+  // Activate a CSS + settings mod via click
+  const zenBtn = d.querySelector('[data-mod-toggle="tabs-zen-rail"]');
+  assert(zenBtn, 'tabs-zen-rail toggle button exists');
+  zenBtn.click();
+  await wait(150);
+
+  assert(S.settings().tabPosition === 'left', 'tabs-zen-rail sets tabPosition=left');
+  assert(S.settings().stackStyle === 'two', 'tabs-zen-rail sets stackStyle=two');
+  const styleEl = d.getElementById('godri-mods-style');
+  assert(styleEl && styleEl.textContent.includes('mod:tabs-zen-rail'), 'style tag injected with active mod css');
+
+  // Deactivate mod
+  d.querySelector('[data-mod-toggle="tabs-zen-rail"]').click();
+  await wait(150);
+  assert(!d.getElementById('godri-mods-style'), 'style tag removed when all mods disabled');
+
+  // Create/import custom mod (with potential HTML in name, verifying text escaping)
+  const imported = T.mods.importMod(JSON.stringify({
+    name: '<img src=x onerror=1>Custom Barra',
+    category: 'Taskbar',
+    desc: 'Mod importado de teste',
+    settings: { density: 'compact' },
+    css: '#toolbar{opacity:0.98;}',
+  }));
+  assert(imported && imported.id, 'custom mod imported');
+  assert(S.settings().density === 'compact', 'imported mod applies settings');
+  assert(d.getElementById('godri-mods-style').textContent.includes('#toolbar{opacity:0.98;}'), 'imported mod css applied');
+
+  // Verify settings re-render shows custom mod safely as text (no injected <img>)
+  T.settingsPage.update(true);
+  await wait(150);
+  assert(d.querySelectorAll('.mod-card').length === 6, 'custom mod card rendered');
+  assert(d.querySelectorAll('.mod-name img').length === 0, 'mod name rendered safely as text node');
+
+  // Export & disableAll & remove
+  const json = T.mods.exportMod(imported.id);
+  assert(json && json.includes('Custom Barra'), 'exportMod produces valid json string');
+  T.mods.disableAll();
+  assert(!d.getElementById('godri-mods-style'), 'disableAll removes injected style tag');
+  assert(T.mods.remove(imported.id), 'custom mod removed');
+  assert(T.mods.list().length === 5, 'back to 5 builtin mods');
+});
+</script>
+</body></html>

@@ -116,7 +116,17 @@
 .keys .k{display:flex;justify-content:space-between;align-items:center;padding:.4375rem 0;border-bottom:1px solid var(--line);color:var(--text-2)}
 .set-empty{padding:3rem 0;color:var(--text-3)}
 .hit{background:var(--accent-soft);border-radius:2px}
-.about-mark{width:3rem;height:3rem;border-radius:.875rem;background:linear-gradient(135deg,var(--servo) 50%,var(--chromium) 50%)}
+.about-mark{width:3rem;height:3rem;border-radius:.875rem;overflow:hidden;display:grid;place-items:center}
+.app-icon-img{image-rendering:pixelated;object-fit:contain;display:block}
+.logo-icon-img{width:1.125rem;height:1.125rem;border-radius:.25rem}
+.about-icon-img{width:3rem;height:3rem}
+.icon-picker{display:flex;flex-direction:column;gap:.625rem;width:100%}
+.icon-opts{display:flex;flex-wrap:wrap;gap:.5rem}
+.icon-opt{display:inline-flex;align-items:center;gap:.5rem;padding:.4375rem .75rem;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--bg2);color:var(--text-2);font-size:.8125rem;cursor:pointer;transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease)}
+.icon-opt:hover{border-color:var(--text-3);color:var(--text)}
+.icon-opt[aria-pressed=true]{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-fg);box-shadow:inset 0 0 0 1px var(--accent-line)}
+.icon-opt img{width:1.75rem;height:1.75rem;border-radius:.3125rem;image-rendering:pixelated;object-fit:contain}
+.icon-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 .mono-note{font:.75rem var(--font-mono);color:var(--text-3)}
 
 /* mock page (QA stand-in for native web content) */

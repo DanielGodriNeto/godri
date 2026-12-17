@@ -19,7 +19,9 @@ impl Drop for Free {
 
 impl Browser {
     fn ai_test_reply(&self, json: &str) {
-        let _ = self.ui.evaluate_script(&format!("window.godri && window.godri.onAiTest && window.godri.onAiTest({json})"));
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAiTest && window.godri.onAiTest({json})"));
+        }
     }
 
     /// Tests the saved provider. Without one, nothing is sent and the user is told so.

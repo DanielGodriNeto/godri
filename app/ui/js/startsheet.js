@@ -10,7 +10,10 @@
   const setPage = (key, value) => S.updateSettings((s) => { s.startPage[key] = value; });
 
   /* Everything the sheet shows; the start page repaints it when this changes. */
-  const stateKey = () => JSON.stringify([sp().background, sp().columns, sp().showSearch, widgets().map(([k]) => sp()[k])]);
+  const stateKey = () => {
+    const p = sp();
+    return [p.background, p.columns, p.showSearch, p.showClock, p.showWeather, p.showBookmarks, p.showHistory, p.showStats, S.settings().showTechDetails].join("|");
+  };
 
   function toggleRow(label, key) {
     const b = h("button", { class: "toggle", role: "switch", "aria-label": label, "aria-checked": String(sp()[key] !== false) });
