@@ -32,6 +32,10 @@ impl Handle {
     }
 }
 
+// WinHTTP handles are opaque OS handles; a handle is only ever used by one call at a time
+// (the AI pool hands each pooled session/connection to a single caller while it is checked out).
+unsafe impl Send for Handle {}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: `self.0` came from a WinHTTP open call and is closed once, here.

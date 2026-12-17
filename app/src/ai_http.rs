@@ -4,6 +4,7 @@
 //! Nothing here logs or returns the request or response text in an error.
 
 use std::net::{IpAddr, ToSocketAddrs};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
@@ -17,6 +18,20 @@ use crate::winhttp::{read_body, status_code, Handle, ReadError};
 
 /// Wait for each WinHTTP phase (resolve, connect, send, receive) in a normal model call.
 pub const TIMEOUT_MS: i32 = 120_000;
+
+/// Closed or idle sessions kept for reuse; a few are enough for translation/assistant workers.
+const MAX_POOLED: usize = 8;
+
+/// A WinHTTP session and connection that can be reused for calls to the same endpoint.
+struct PooledConnection {
+    host: String,
+    port: u16,
+    https: bool,
+    connection: Handle,
+    session: Handle,
+}
+
+static POOL: OnceLock<Mutex<Vec<PooledConnection>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpError {
@@ -35,6 +50,37 @@ fn open_handle(raw: *mut std::ffi::c_void) -> Result<Handle, HttpError> {
     Handle::open(raw).ok_or(HttpError::Network)
 }
 
+fn take_pooled(host: &str, endpoint: &Endpoint, timeout_ms: i32) -> Result<PooledConnection, HttpError> {
+    let pool = POOL.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut list) = pool.lock() {
+        if let Some(pos) = list.iter().position(|c| c.host == host && c.port == endpoint.port && c.https == endpoint.https) {
+            let pooled = list.swap_remove(pos);
+            // SAFETY: the pooled session is owned exclusively by this call until it is returned.
+            let _ = unsafe { WinHttpSetTimeouts(pooled.session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms) };
+            return Ok(pooled);
+        }
+    }
+    let access = if endpoint.https { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY };
+    // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle`, every pointer outlives its call.
+    let (session, connection) = unsafe {
+        let session = open_handle(WinHttpOpen(&HSTRING::from("Godri"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        let connection = open_handle(WinHttpConnect(session.0, &HSTRING::from(host), endpoint.port, 0))?;
+        (session, connection)
+    };
+    Ok(PooledConnection { host: host.to_string(), port: endpoint.port, https: endpoint.https, connection, session })
+}
+
+fn return_pooled(pooled: PooledConnection) {
+    let pool = POOL.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut list) = pool.lock() {
+        if list.len() < MAX_POOLED {
+            list.push(pooled);
+            return;
+        }
+    }
+}
+
 /// The host to connect to. HTTPS: the name as given. Plain HTTP: a loopback IP, never a name
 /// left to the connection layer: a literal must itself be loopback, and `localhost` is resolved
 /// here once, every answer checked, and the connection goes to that IP.
@@ -50,32 +96,32 @@ fn connect_host(endpoint: &Endpoint) -> Result<String, HttpError> {
 }
 
 /// `POST endpoint + path` with `headers` (name, value) and `body`; the answer's status and body.
-/// `timeout_ms` bounds each WinHTTP phase.
+/// `timeout_ms` bounds each WinHTTP phase. Session/connection are pooled per endpoint.
 pub fn post(endpoint: &Endpoint, path: &str, headers: &[(String, String)], body: &[u8], max_response: usize, timeout_ms: i32) -> Result<Response, HttpError> {
     let host = connect_host(endpoint)?;
     let header_text: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     let wide: Vec<u16> = header_text.encode_utf16().collect();
-    let access = if endpoint.https { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY };
     let flags = if endpoint.https { WINHTTP_FLAG_SECURE } else { Default::default() };
-    // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle`, every pointer outlives its call.
+    let pooled = take_pooled(&host, endpoint, timeout_ms)?;
+    // SAFETY: plain WinHTTP calls; the pooled session/connection are checked out exclusively to
+    // this call, and the request handle is owned by `Handle` until it is dropped below.
     let request = unsafe {
-        let session = open_handle(WinHttpOpen(&HSTRING::from("Godri"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
-        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-        let connection = open_handle(WinHttpConnect(session.0, &HSTRING::from(host.as_str()), endpoint.port, 0))?;
-        let request = open_handle(WinHttpOpenRequest(connection.0, &HSTRING::from("POST"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
+        let request = open_handle(WinHttpOpenRequest(pooled.connection.0, &HSTRING::from("POST"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS).to_ne_bytes();
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).map_err(|_| HttpError::Network)?;
         let length = body.len() as u32;
         WinHttpSendRequest(request.0, Some(&wide), Some(body.as_ptr().cast()), length, length, 0).map_err(|_| HttpError::Network)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|_| HttpError::Network)?;
-        (session, connection, request)
+        request
     };
-    // SAFETY: `request.2` has received its response above.
-    let status = unsafe { status_code(&request.2) }.ok_or(HttpError::Network)?;
-    let body = unsafe { read_body(&request.2, max_response, None) }.map_err(|e| match e {
+    // SAFETY: `request` has received its response above.
+    let status = unsafe { status_code(&request) }.ok_or(HttpError::Network)?;
+    let body = unsafe { read_body(&request, max_response, None) }.map_err(|e| match e {
         ReadError::Network => HttpError::Network,
         ReadError::TooBig => HttpError::TooBig,
     })?;
+    drop(request);
+    return_pooled(pooled);
     Ok(Response { status, body })
 }
 
