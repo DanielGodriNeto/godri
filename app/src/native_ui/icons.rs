@@ -224,20 +224,23 @@ fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
             }
         }
         let Some(c) = cmd else {
-            reader.pos += 1;
-            continue;
+            if reader.pos >= reader.bytes.len() {
+                break;
+            }
+            panic!("icon path: unexpected data at byte {} in `{path}`", reader.pos);
         };
         match c {
             b'M' | b'm' => {
                 let (Some(x), Some(y)) = (reader.number(), reader.number()) else { break };
-                cur = (x, y);
+                cur = if c == b'm' { (cur.0 + x, cur.1 + y) } else { (x, y) };
                 start = cur;
-                cmd = Some(b'L');
+                cmd = Some(if c == b'm' { b'l' } else { b'L' });
             }
             b'L' | b'l' => {
                 let (Some(x), Some(y)) = (reader.number(), reader.number()) else { break };
-                segments.push((cur.0, cur.1, x, y));
-                cur = (x, y);
+                let next = if c == b'l' { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                segments.push((cur.0, cur.1, next.0, next.1));
+                cur = next;
             }
             b'Q' | b'q' => {
                 let (Some(cx), Some(cy), Some(x), Some(y)) =
@@ -245,12 +248,14 @@ fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
                 else {
                     break;
                 };
+                let ctrl = if c == b'q' { (cur.0 + cx, cur.1 + cy) } else { (cx, cy) };
+                let end = if c == b'q' { (cur.0 + x, cur.1 + y) } else { (x, y) };
                 let mut pts = vec![cur];
-                quad(&mut pts, cur, (cx, cy), (x, y));
+                quad(&mut pts, cur, ctrl, end);
                 for w in pts.windows(2) {
                     segments.push((w[0].0, w[0].1, w[1].0, w[1].1));
                 }
-                cur = (x, y);
+                cur = end;
             }
             b'C' | b'c' => {
                 let (Some(c1x), Some(c1y), Some(c2x), Some(c2y), Some(x), Some(y)) = (
@@ -263,21 +268,17 @@ fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
                 ) else {
                     break;
                 };
+                let rel = |px: f64, py: f64| if c == b'c' { (cur.0 + px, cur.1 + py) } else { (px, py) };
+                let (c1, c2, end) = (rel(c1x, c1y), rel(c2x, c2y), rel(x, y));
                 let mut pts = vec![cur];
-                cubic(&mut pts, cur, (c1x, c1y), (c2x, c2y), (x, y));
+                cubic(&mut pts, cur, c1, c2, end);
                 for w in pts.windows(2) {
                     segments.push((w[0].0, w[0].1, w[1].0, w[1].1));
                 }
-                cur = (x, y);
+                cur = end;
             }
-            b'Z' | b'z' => {
-                segments.push((cur.0, cur.1, start.0, start.1));
-                cur = start;
-                cmd = None;
-            }
-            _ => {
-                reader.pos += 1;
-            }
+            b'Z' | b'z' => unreachable!("handled above"),
+            other => panic!("icon path: unsupported command `{}` in `{path}`", other as char),
         }
     }
     segments
@@ -365,5 +366,34 @@ mod tests {
         let mask = coverage(Icon::Close, 24, 24, 1.6);
         assert_eq!(mask.len(), 24 * 24);
         assert!(mask.iter().any(|&a| a > 0));
+    }
+
+    #[test]
+    fn canonical_table_uses_only_supported_commands_and_parses() {
+        for (name, path) in ICON_PATHS {
+            for c in path.bytes().filter(|b| b.is_ascii_alphabetic()) {
+                assert!(
+                    matches!(c, b'M' | b'm' | b'L' | b'l' | b'C' | b'c' | b'Q' | b'q' | b'Z' | b'z'),
+                    "{name}: unsupported command `{}`",
+                    c as char
+                );
+            }
+            assert!(!flatten(path).is_empty(), "{name}: path produced no segments");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported command")]
+    fn unsupported_command_fails_loudly() {
+        let _ = flatten("M0 0A10 10 0 0 1 5 5");
+    }
+
+    #[test]
+    fn relative_commands_are_relative_to_current_point() {
+        let absolute = flatten("M10 10L15 12");
+        let relative = flatten("M10 10l5 2");
+        assert_eq!(relative.len(), 1);
+        assert_eq!(relative[0], (10.0, 10.0, 15.0, 12.0));
+        assert_eq!(absolute, relative);
     }
 }

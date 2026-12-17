@@ -215,6 +215,10 @@ impl Drop for IconBitmap {
     }
 }
 
+/// Upper bound on cached text widths; the cache is cleared when reached so dynamic
+/// strings (such as the omnibox) cannot grow it without limit.
+const MAX_TEXT_WIDTHS: usize = 1024;
+
 /// Per-window GDI resource cache: brushes, pens, text widths and anti-aliased
 /// icon masks. Cleared on DPI/scale changes and on drop.
 #[derive(Default)]
@@ -415,7 +419,11 @@ impl<'a> Canvas<'a> {
             SelectObject(self.dc, old_font);
             size.cx as f64 / self.scale
         };
-        self.cache.borrow_mut().text_w.insert(key, w);
+        let mut cache = self.cache.borrow_mut();
+        if cache.text_w.len() >= MAX_TEXT_WIDTHS {
+            cache.text_w.clear();
+        }
+        cache.text_w.insert(key, w);
         w
     }
 
