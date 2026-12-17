@@ -4,8 +4,9 @@
 use std::ffi::c_void;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget,
+    ICoreWebView2, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2_22, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget,
     ICoreWebView2Environment9, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2Settings2, ICoreWebView2Settings4, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
@@ -328,19 +329,60 @@ pub fn context_of(raw: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Load {
     Load::Resource(kind)
 }
 
-/// Asks `decide(uri, context)` about every request the page makes; when `is_active()` is false
-/// it returns immediately without reading the request URI from COM. When `decide` says true the
-/// request is answered with an empty 403 and never reaches the network. Runs on the event-loop
-/// thread. False when the view cannot filter requests.
+/// Adds and removes the WebView2 request filter as blocking turns on and off. Only a view with
+/// the filter attached sees `WebResourceRequested` events (and WebView2's Service Worker static
+/// routing bug is avoided while the filter is off).
+pub struct RequestFilter {
+    core: ICoreWebView2,
+    attached: std::cell::Cell<bool>,
+    is_active: std::rc::Rc<dyn Fn() -> bool>,
+}
+
+impl RequestFilter {
+    /// Re-evaluates whether the filter must be attached. Uses the source-kind API when the
+    /// runtime has `ICoreWebView2_22` (covers OOPIFs, shared and service workers), else the
+    /// original filter call.
+    pub fn sync(&self) {
+        let wanted = (self.is_active)();
+        if wanted == self.attached.get() {
+            return;
+        }
+        let changed = if wanted {
+            if let Ok(core22) = self.core.cast::<ICoreWebView2_22>() {
+                // SAFETY: the filter targets a live view on the event-loop thread.
+                unsafe { core22.AddWebResourceRequestedFilterWithRequestSourceKinds(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL) }.is_ok()
+            } else {
+                // SAFETY: as above; older runtimes only have the original filter call.
+                unsafe { self.core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) }.is_ok()
+            }
+        } else if let Ok(core22) = self.core.cast::<ICoreWebView2_22>() {
+            // SAFETY: as above.
+            unsafe { core22.RemoveWebResourceRequestedFilterWithRequestSourceKinds(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL) }.is_ok()
+        } else {
+            // SAFETY: as above.
+            unsafe { self.core.RemoveWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) }.is_ok()
+        };
+        if changed {
+            self.attached.set(wanted);
+        }
+    }
+}
+
+/// Asks `decide(uri, context)` about every request the page makes while `is_active()` is true;
+/// the filter is attached only then, and removed again when it turns false. When `decide` says
+/// true the request is answered with an empty 403 and never reaches the network. Runs on the
+/// event-loop thread. `None` when the view cannot filter requests.
 pub fn on_requests(
     view: &wry::WebView,
     is_active: impl Fn() -> bool + 'static,
     decide: impl Fn(&str, Load) -> bool + 'static,
-) -> bool {
+) -> Option<std::rc::Rc<RequestFilter>> {
     let core = view.webview();
-    let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return false };
+    let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return None };
+    let active: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(is_active);
+    let handler_active = active.clone();
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-        if !is_active() {
+        if !handler_active() {
             return Ok(());
         }
         let Some(args) = args else { return Ok(()) };
@@ -361,9 +403,12 @@ pub fn on_requests(
     }));
     let mut token = 0i64;
     // SAFETY: the handler is reference counted by WebView2 for the life of the view.
-    unsafe {
-        core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL).is_ok() && core.add_WebResourceRequested(&handler, &mut token).is_ok()
+    if unsafe { core.add_WebResourceRequested(&handler, &mut token) }.is_err() {
+        return None;
     }
+    let filter = std::rc::Rc::new(RequestFilter { core: core.clone(), attached: std::cell::Cell::new(false), is_active: active });
+    filter.sync();
+    Some(filter)
 }
 
 /// Lets the view's pages run scripts or not. WebView2 applies it to the next navigation, so

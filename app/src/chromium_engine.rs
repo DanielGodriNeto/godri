@@ -164,16 +164,39 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
 /// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
 /// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
 #[allow(clippy::too_many_arguments)]
-fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) {
+fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> Option<Rc<crate::webview2_ext::RequestFilter>> {
     if !role.is_user_tab() {
-        return;
+        return None;
     }
+    let notifier = Notifier::new(proxy);
+    let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active.clone());
+    let (decide_blocker, decide_sites, decide_guard) = (blocker.clone(), sites.clone(), guard.clone());
+    let requests = crate::webview2_ext::on_requests(
+        view,
+        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
+        move |uri, load| {
+            let info_ref = info.borrow();
+            let page = info_ref.url.as_deref();
+            if crate::site_actions::drops_for_site(&decide_sites.borrow(), page, load) {
+                return true;
+            }
+            let dropped = decide_guard.should_drop(&decide_blocker, uri, page, load);
+            if dropped {
+                notifier.wake();
+            }
+            dropped
+        },
+    );
     // Weak: WebView2 owns this handler, so a strong reference would make the view live forever.
-    let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites.clone(), guard.clone(), active.clone());
+    let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites, guard, active.clone());
+    let nav_filter = requests.clone();
     let scripts_enabled = Cell::new(true);
     crate::webview2_ext::on_navigation_start(view, move |uri| {
         if !nav_active.get() {
             return;
+        }
+        if let Some(filter) = &nav_filter {
+            filter.sync();
         }
         nav_guard.navigating(uri);
         let prefs = script_sites.borrow();
@@ -189,36 +212,19 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             }
         }
     });
-    let notifier = Notifier::new(proxy);
     let (cosmetic, cosmetic_active, cos_on) = (blocker.clone(), blocker.clone(), active.clone());
     crate::webview2_ext::on_cosmetics(
         view,
         move || cos_on.get() && cosmetic_active.mode() == crate::blocker::Mode::Ads && cosmetic_active.ready(),
         move |uri, found| cosmetic.cosmetic_css(uri, found),
     );
-    let (scriptlets, scriptlets_active, scr_on) = (blocker.clone(), blocker.clone(), active.clone());
+    let (scriptlets, scriptlets_active, scr_on) = (blocker.clone(), blocker, active);
     crate::webview2_ext::on_page_script(
         view,
         move || scr_on.get() && scriptlets_active.mode() == crate::blocker::Mode::Ads && scriptlets_active.ready(),
         move |uri| scriptlets.scriptlet_js(uri),
     );
-    let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active);
-    crate::webview2_ext::on_requests(
-        view,
-        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
-        move |uri, load| {
-            let info_ref = info.borrow();
-            let page = info_ref.url.as_deref();
-            if crate::site_actions::drops_for_site(&sites.borrow(), page, load) {
-                return true;
-            }
-            let dropped = guard.should_drop(&blocker, uri, page, load);
-            if dropped {
-                notifier.wake();
-            }
-            dropped
-        },
-    );
+    requests
 }
 
 /// Only normal user tabs (`ViewRole::Tab`) may claim or populate a pre-warmed WebView2.
@@ -387,6 +393,8 @@ pub struct ChromiumEngine {
     form_dirty: Rc<Cell<bool>>,
     /// Prompts this view raised are denied when it goes away.
     permissions: crate::permissions::Shared,
+    /// Attached WebView2 request filter, toggled with the blocker and site preferences.
+    request_filter: Option<Rc<crate::webview2_ext::RequestFilter>>,
 }
 
 impl ChromiumEngine {
@@ -629,7 +637,7 @@ impl ChromiumEngine {
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
-        with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
+        let request_filter = with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
         if !cookies.is_empty() {
             for raw in cookies {
                 if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
@@ -653,6 +661,7 @@ impl ChromiumEngine {
             guard,
             form_dirty,
             permissions,
+            request_filter,
         })
     }
 
@@ -674,6 +683,7 @@ impl ChromiumEngine {
         self.clear_suspended_and_resume();
         self.visible.set(true);
         let _ = self.view.set_visible(true);
+        self.sync_request_filter();
     }
 
     fn try_suspend_view(&self) {
@@ -875,6 +885,12 @@ impl Engine for ChromiumEngine {
 
     fn set_password_autofill(&self, on: bool) {
         crate::webview2_ext::set_password_autofill(&self.view, on);
+    }
+
+    fn sync_request_filter(&self) {
+        if let Some(filter) = &self.request_filter {
+            filter.sync();
+        }
     }
 
     fn set_muted(&self, muted: bool) {

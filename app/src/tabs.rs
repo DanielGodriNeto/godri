@@ -314,6 +314,15 @@ impl Tabs {
         }
     }
 
+    /// Re-evaluates each view's network request filter after a blocker or site preference change.
+    pub fn sync_request_filters(&self) {
+        for tab in &self.tabs {
+            if let Some(engine) = &tab.engine {
+                engine.sync_request_filter();
+            }
+        }
+    }
+
     pub fn gestures_on(&self) -> bool {
         self.factory.gestures.get()
     }

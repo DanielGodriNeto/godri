@@ -74,6 +74,7 @@ impl Model {
         if reset {
             self.tabs.set_zoom(self.settings.default_zoom());
         }
+        self.tabs.sync_request_filters();
         if reload {
             self.tabs.with_active(|engine| engine.reload());
         }

@@ -414,21 +414,25 @@ impl WebViewDelegate for Delegate {
             self.blocked.borrow_mut().remove(&webview.id());
             return;
         }
-        let Some(page) = webview.url() else { return };
-        let kind = blocker::servo_kind(load.request.destination.as_str());
-        if drops_for_site(&self.sites.borrow(), Some(page.as_str()), Load::Resource(kind)) {
-            let url = load.request.url.as_url().clone();
-            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+        let mode = self.blocker.mode();
+        if mode == blocker::Mode::Off && !self.sites.borrow().has_no_images() {
             return;
         }
-        let blocked = self.blocker.mode() != blocker::Mode::Off
-            && self.blocker.blocks(load.request.url.as_url().as_str(), page.as_str(), kind);
-        if !blocked {
+        let Some(page) = webview.url() else { return };
+        let kind = blocker::servo_kind(load.request.destination.as_str());
+        let url = load.request.url.as_url();
+        if drops_for_site(&self.sites.borrow(), Some(page.as_str()), Load::Resource(kind)) {
+            let response = servo::WebResourceResponse::new(url.clone());
+            load.intercept(response).cancel();
+            return;
+        }
+        if mode == blocker::Mode::Off || !self.blocker.blocks(url.as_str(), page.as_str(), kind) {
             return;
         }
         let url = load.request.url.as_url().clone();
         *self.blocked.borrow_mut().entry(webview.id()).or_insert(0) += 1;
-        load.intercept(servo::WebResourceResponse::new(url)).cancel();
+        let response = servo::WebResourceResponse::new(url.clone());
+        load.intercept(response).cancel();
         self.notifier.wake();
     }
 
@@ -663,14 +667,14 @@ impl ServoHost {
         }
     }
 
-    /// Releases idle warm views and shrinks delegate maps. Clears Servo's in-memory HTTP cache
-    /// only under real memory pressure (`clear_http_cache`), to avoid refetching in hidden tabs.
-    /// `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
-    pub fn trim_memory(&self, clear_http_cache: bool) {
+    /// Releases idle warm views, optionally clears Servo's in-memory HTTP cache (only under
+    /// real memory pressure), and shrinks delegate maps. `servo 0.8.0` exposes no public JS GC
+    /// hook on `servo::Servo`.
+    pub fn trim_memory(&self, clear_cache: bool) {
         for view in self.warm.borrow_mut().drain_all() {
             self.delegate.unmark_warm(view.id());
         }
-        if clear_http_cache {
+        if clear_cache {
             self.servo.network_manager().clear_cache();
         }
         self.delegate.trim_caches();
