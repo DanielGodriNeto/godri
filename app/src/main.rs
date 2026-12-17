@@ -327,6 +327,8 @@ struct Browser {
     state_cache: state::StateCache,
     /// Last session JSON written, to skip identical writes.
     saved_session: String,
+    /// Last session fingerprint serialized, to skip serialization when unchanged.
+    saved_session_hash: Option<u64>,
     /// Background writer for `session.json`: the event loop never waits on disk.
     session_writer: Option<std::sync::mpsc::Sender<String>>,
     session_thread: Option<std::thread::JoinHandle<()>>,
@@ -345,11 +347,14 @@ struct Browser {
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
     first_paint_done: bool,
+    /// Last app memory MB published to the UI (status-bar RAM readout).
+    last_app_mb: u64,
     proxy: EventLoopProxy<UserEvent>,
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        self.model.tabs.save_reuse();
         self.session_writer.take();
         if let Some(handle) = self.session_thread.take() {
             let _ = handle.join();
@@ -440,7 +445,7 @@ impl Browser {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, last_app_mb: memory::app_megabytes(), proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -595,6 +600,10 @@ impl Browser {
         if self.exiting {
             return;
         }
+        let hash = self.model.tabs.session_hash();
+        if self.saved_session_hash == Some(hash) {
+            return;
+        }
         let session = self.model.tabs.session();
         let Ok(json) = serde_json::to_string(&session) else { return };
         if json != self.saved_session {
@@ -605,6 +614,7 @@ impl Browser {
             }
             self.saved_session = json;
         }
+        self.saved_session_hash = Some(hash);
     }
 
     fn sync_native(&mut self) {
@@ -1327,8 +1337,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::StateChanged => b.push_state_only(),
             UserEvent::Tick => {
                 b.feeds_tick();
-                b.model.tick();
-                b.push_state();
+                let app_mb = memory::app_megabytes();
+                let memory_changed = app_mb != b.last_app_mb;
+                if b.model.tick() || memory_changed {
+                    b.last_app_mb = app_mb;
+                    b.push_state();
+                }
             }
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {

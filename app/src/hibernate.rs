@@ -12,14 +12,11 @@ const TICK: Duration = Duration::from_secs(30);
 /// Hidden pages are paused (not unloaded) after this many seconds, whatever the user setting.
 pub const SUSPEND_SECONDS: u64 = 30;
 
-/// Soft cap on simultaneously live web tabs before idle background tabs are reclaimed early.
+/// Soft cap on simultaneously live web tabs before background tabs are reclaimed early.
 pub const SOFT_LIVE_TAB_CAP: usize = 6;
 
-/// Idle time under which the tab-cap policy leaves a recently used tab alive.
-const CAP_MIN_IDLE: Duration = Duration::from_secs(2 * 60);
-
-/// Idle time under which memory pressure leaves a tab alone: the user has just left it.
-const PRESSURE_MIN_IDLE: Duration = Duration::from_secs(3 * 60);
+/// Minimum gap between background memory trims after suspend/unload/pressure.
+pub const TRIM_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Percentage of `ceiling_mb` where soft pressure starts reclaiming idle background tabs
 /// and trimming working sets before hitting the hard ceiling.
@@ -97,8 +94,8 @@ pub fn plan(tabs: &[Candidate], now: Instant, minutes: u64, used_mb: u64, ceilin
         return Plan { suspend, unload: Vec::new() };
     }
     let mut unload = due(tabs, now, minutes);
-    if let Some(id) = over_budget(tabs, now, used_mb, ceiling_mb)
-        .or_else(|| soft_over_budget(tabs, now, used_mb, ceiling_mb))
+    unload.extend(over_budget_all(tabs, now, used_mb, ceiling_mb, &unload));
+    if let Some(id) = soft_over_budget(tabs, now, used_mb, ceiling_mb)
         .filter(|id| !unload.contains(id))
     {
         unload.push(id);
@@ -112,6 +109,13 @@ pub fn plan(tabs: &[Candidate], now: Instant, minutes: u64, used_mb: u64, ceilin
 /// Reuse chances closer than this (per thousand) count as equal; then idle time decides.
 const REUSE_BAND: u32 = 100;
 
+/// Unloadable tabs ordered by reclaim priority: least likely reuse, then longest idle, then id.
+fn victims<'a>(tabs: &'a [Candidate], skip: &[u32]) -> Vec<&'a Candidate> {
+    let mut out: Vec<&Candidate> = tabs.iter().filter(|t| t.unloadable() && !skip.contains(&t.id)).collect();
+    out.sort_by_key(|t| (t.reuse / REUSE_BAND, t.last_active, t.id));
+    out
+}
+
 fn pick_victim(tabs: &[Candidate], now: Instant, min_idle: Duration, skip: &[u32]) -> Option<u32> {
     tabs.iter()
         .filter(|t| t.unloadable() && !skip.contains(&t.id))
@@ -120,14 +124,21 @@ fn pick_victim(tabs: &[Candidate], now: Instant, min_idle: Duration, skip: &[u32
         .map(|t| t.id)
 }
 
-/// The tab to unload to get under the memory ceiling: the one least likely to be reused, and
-/// among similar chances the one idle the longest (past `PRESSURE_MIN_IDLE`). None when memory
-/// is fine or nothing may be unloaded.
-pub fn over_budget(tabs: &[Candidate], now: Instant, used_mb: u64, ceiling_mb: u64) -> Option<u32> {
+/// All unloadable background tabs to unload to get under the memory ceiling, in reclaim
+/// priority order. Newly opened tabs are eligible immediately; protections still apply.
+pub fn over_budget_all(tabs: &[Candidate], now: Instant, used_mb: u64, ceiling_mb: u64, skip: &[u32]) -> Vec<u32> {
+    let _ = now;
     if ceiling_mb == 0 || used_mb <= ceiling_mb {
-        return None;
+        return Vec::new();
     }
-    pick_victim(tabs, now, PRESSURE_MIN_IDLE, &[])
+    victims(tabs, skip).into_iter().map(|t| t.id).collect()
+}
+
+/// The first tab to unload to get under the memory ceiling: the one least likely to be reused,
+/// and among similar chances the one idle the longest. None when memory is fine or nothing may
+/// be unloaded.
+pub fn over_budget(tabs: &[Candidate], now: Instant, used_mb: u64, ceiling_mb: u64) -> Option<u32> {
+    over_budget_all(tabs, now, used_mb, ceiling_mb, &[]).into_iter().next()
 }
 
 /// Soft memory pressure (75%–100% of `ceiling_mb`): reclaims one idle background tab
@@ -143,27 +154,21 @@ fn soft_over_budget(tabs: &[Candidate], now: Instant, used_mb: u64, ceiling_mb: 
 }
 
 /// When more than `SOFT_LIVE_TAB_CAP` web tabs are live, reclaims excess unloadable
-/// background tabs idle at least `CAP_MIN_IDLE`, lowest reuse likelihood first.
+/// background tabs in one batch (newly opened included), lowest reuse likelihood first.
 fn reclaim_over_cap(tabs: &[Candidate], now: Instant, unload: &mut Vec<u32>) {
+    let _ = now;
     let live_count = tabs.iter().filter(|t| t.live_web).count();
     let excess = live_count.saturating_sub(SOFT_LIVE_TAB_CAP).saturating_sub(unload.len());
     if excess == 0 {
         return;
     }
-    let mut eligible: Vec<&Candidate> = tabs
-        .iter()
-        .filter(|t| t.unloadable() && !unload.contains(&t.id))
-        .filter(|t| now.saturating_duration_since(t.last_active) >= CAP_MIN_IDLE)
-        .collect();
-    eligible.sort_by_key(|t| (t.reuse / REUSE_BAND, t.last_active, t.id));
-    for t in eligible.into_iter().take(excess) {
+    for t in victims(tabs, unload).into_iter().take(excess) {
         unload.push(t.id);
     }
 }
 
 /// True when process working sets should be trimmed back to the OS: a tab was suspended or
-/// unloaded this tick, background memory reached the soft pressure threshold, or more than
-/// `SOFT_LIVE_TAB_CAP` web tabs are live.
+/// unloaded this tick, or background memory reached the soft pressure threshold.
 pub fn should_trim(
     tabs: &[Candidate],
     used_mb: u64,
@@ -171,21 +176,28 @@ pub fn should_trim(
     suspended_any: bool,
     unloaded_any: bool,
 ) -> bool {
+    let _ = tabs;
     if suspended_any || unloaded_any {
-        return true;
-    }
-    if tabs.iter().filter(|t| t.live_web).count() > SOFT_LIVE_TAB_CAP {
         return true;
     }
     ceiling_mb > 0 && used_mb.saturating_mul(100) >= ceiling_mb.saturating_mul(SOFT_PRESSURE_PCT)
 }
 
-/// Sends `UserEvent::Tick` every 30 s until the event loop is gone.
+/// True when enough time passed since the last trim (or none happened yet).
+pub fn trim_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= TRIM_COOLDOWN)
+}
+
+/// Samples memory off the event loop and sends `UserEvent::Tick` every 30 s until the loop is gone.
 pub fn spawn_ticker(proxy: EventLoopProxy<UserEvent>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(TICK);
-        if proxy.send_event(UserEvent::Tick).is_err() {
-            return;
+    std::thread::spawn(move || {
+        crate::memory::refresh_tree_megabytes();
+        loop {
+            std::thread::sleep(TICK);
+            crate::memory::refresh_tree_megabytes();
+            if proxy.send_event(UserEvent::Tick).is_err() {
+                return;
+            }
         }
     });
 }
@@ -281,22 +293,22 @@ mod tests {
     }
 
     #[test]
-    fn over_the_ceiling_the_longest_idle_tab_goes_first_one_per_tick() {
+    fn over_the_ceiling_unloads_background_tabs_in_batch() {
         let now = Instant::now();
         let tabs = [tab(1, 5, now), tab(2, 9, now), tab(3, 7, now)];
         assert_eq!(over_budget(&tabs, now, 3000, 2048), Some(2));
-        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![2]);
+        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![2, 3, 1]);
     }
 
     #[test]
     fn pressure_does_not_double_count_a_tab_the_timer_already_picked() {
         let now = Instant::now();
         let tabs = [tab(1, 30, now), tab(2, 5, now)];
-        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![1]);
+        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![1, 2]);
     }
 
     #[test]
-    fn pressure_spares_recent_protected_pinned_and_active_tabs() {
+    fn pressure_spares_protected_pinned_and_active_tabs() {
         let now = Instant::now();
         let mut loud = tab(1, 60, now);
         loud.audible = true;
@@ -306,8 +318,10 @@ mod tests {
         pinned.pinned = true;
         let mut active = tab(4, 60, now);
         active.active = true;
-        let fresh = tab(5, 2, now);
-        assert_eq!(over_budget(&[loud, typing, pinned, active, fresh], now, 9000, 2048), None);
+        assert_eq!(over_budget(&[loud, typing, pinned, active], now, 9000, 2048), None);
+        // A newly opened background tab is eligible immediately under the hard ceiling.
+        let fresh = tab(5, 0, now);
+        assert_eq!(over_budget(&[fresh], now, 9000, 2048), Some(5));
     }
 
     #[test]
@@ -378,8 +392,8 @@ mod tests {
         let now = Instant::now();
         let mut active = tab(1, 0, now);
         active.active = true;
-        // 8 live web tabs (> SOFT_LIVE_TAB_CAP = 6): 2 excess tabs should be reclaimed.
-        // Tab 2 is too fresh (1 min < CAP_MIN_IDLE); tabs 3..=8 are 3..=8 min idle (< 10 min).
+        // 8 live web tabs (> SOFT_LIVE_TAB_CAP = 6): 2 excess tabs should be reclaimed in batch,
+        // lowest reuse / longest idle first; tabs 3..=8 are 3..=8 min idle (< 10 min).
         let fresh = tab(2, 1, now);
         let tabs = [
             active,
@@ -422,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn should_trim_triggers_on_reclaim_high_memory_or_tab_cap() {
+    fn should_trim_triggers_on_reclaim_or_high_memory_not_live_tab_count() {
         let now = Instant::now();
         let few = [tab(1, 0, now), tab(2, 0, now)];
         assert!(!should_trim(&few, 1000, 2048, false, false));
@@ -430,7 +444,28 @@ mod tests {
         assert!(should_trim(&few, 1000, 2048, false, true));
         assert!(should_trim(&few, 1536, 2048, false, false));
         let many: Vec<Candidate> = (1..=7).map(|id| tab(id, 0, now)).collect();
-        assert!(should_trim(&many, 500, 2048, false, false));
+        assert!(!should_trim(&many, 500, 2048, false, false));
+    }
+
+    #[test]
+    fn newly_opened_tabs_over_cap_are_unloaded_in_one_batch() {
+        let now = Instant::now();
+        let mut active = tab(1, 0, now);
+        active.active = true;
+        let tabs: Vec<Candidate> = std::iter::once(active)
+            .chain((2..=100).map(|id| tab(id, 0, now)))
+            .collect();
+        let p = plan(&tabs, now, 15, 500, 2048, false);
+        assert_eq!(p.unload.len(), 94);
+        assert!(!p.unload.contains(&1));
+    }
+
+    #[test]
+    fn trim_cooldown_blocks_repeated_trims() {
+        let now = Instant::now();
+        assert!(trim_due(None, now));
+        assert!(!trim_due(Some(now), now + Duration::from_secs(30)));
+        assert!(trim_due(Some(now), now + Duration::from_secs(60)));
     }
 
     #[test]
