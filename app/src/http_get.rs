@@ -1,11 +1,12 @@
-//! A blocking HTTPS GET through Windows' WinHTTP (no extra crate). Certificates are checked by
-//! the system, redirects are followed but never from HTTPS down to HTTP (the WinHTTP default),
-//! and the body is capped. Call it from a worker thread, never the event loop.
+//! Blocking HTTPS GET. `get` goes through Windows' WinHTTP: certificates are checked by the system,
+//! redirects are followed but never from HTTPS down to HTTP (the WinHTTP default), and the body is
+//! capped. `get_no_redirect` uses `pinned_get` instead (the connection goes to an address checked by
+//! `net_guard`). Call both from a worker thread, never the event loop.
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
-    WinHttpConnect, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_LOCATION,
+    WinHttpConnect, WinHttpOpenRequest, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_FLAG_SECURE,
 };
 
 use crate::winhttp::{read_body, status_code, Handle, ReadError};
@@ -39,26 +40,31 @@ fn send(request: &Handle) -> Result<(), HttpError> {
     }
 }
 
-fn location_of(request: &Handle) -> Option<String> {
-    let mut buffer = vec![0u16; 2_048];
-    let mut size = (buffer.len() * 2) as u32;
-    // SAFETY: `buffer` is `size` writable bytes.
-    unsafe { WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, PCWSTR::null(), Some(buffer.as_mut_ptr().cast()), &mut size, std::ptr::null_mut()) }.ok()?;
-    String::from_utf16(&buffer[..(size as usize / 2).min(buffer.len())]).ok()
-}
-
-/// Fetches `https://host/path_and_query` and returns the body of a 200 answer. WinHTTP follows redirects.
+/// Fetches `https://host/path_and_query` and returns the body of a 200 answer. WinHTTP follows redirects
+/// and resolves the name itself: use it only for fixed, trusted hosts.
 pub fn get(host: &str, path_and_query: &str, max: usize) -> Result<Vec<u8>, HttpError> {
-    request(host, path_and_query, max, true)
+    request(host, path_and_query, max)
 }
 
 /// Like `get`, but never follows a redirect: a 301, 302, 303, 307 or 308 answer is `Redirect(location)`,
-/// so the caller can check the new address before asking for it.
+/// so the caller can check the new address before asking for it. The name is resolved by `net_guard`
+/// and the connection goes to the checked address (`pinned_get`); a name that resolves to a
+/// non-public address is `Blocked` before any socket is opened.
 pub fn get_no_redirect(host: &str, path_and_query: &str, max: usize) -> Result<Vec<u8>, HttpError> {
-    request(host, path_and_query, max, false)
+    let answer = crate::pinned_get::get(host, path_and_query, &crate::net_guard::SystemResolver, max)?;
+    answer_body(answer)
 }
 
-fn request(host: &str, path_and_query: &str, max: usize, follow: bool) -> Result<Vec<u8>, HttpError> {
+/// What `get_no_redirect` makes of a finished answer.
+fn answer_body(answer: crate::pinned_get::Response) -> Result<Vec<u8>, HttpError> {
+    match answer.status {
+        200 => Ok(answer.body),
+        301 | 302 | 303 | 307 | 308 => Err(answer.location.map_or(HttpError::Status(302), HttpError::Redirect)),
+        other => Err(HttpError::Status(u32::from(other))),
+    }
+}
+
+fn request(host: &str, path_and_query: &str, max: usize) -> Result<Vec<u8>, HttpError> {
     // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle` and closed on drop.
     let (_session, _connection, request) = unsafe {
         let session = open_handle(crate::net_proxy::open_winhttp_session(&HSTRING::from("Godri")))?;
@@ -67,10 +73,6 @@ fn request(host: &str, path_and_query: &str, max: usize, follow: bool) -> Result
         let request = open_handle(WinHttpOpenRequest(connection.0, &HSTRING::from("GET"), &HSTRING::from(path_and_query), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
         (session, connection, request)
     };
-    if !follow {
-        // SAFETY: the option value is a 4-byte flag, as WinHTTP expects.
-        unsafe { WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes())) }.map_err(|_| HttpError::Network)?;
-    }
     send(&request)?;
     // SAFETY: `request` has received its response from `send`.
     match unsafe { status_code(&request) }.ok_or(HttpError::Network)? {
@@ -78,7 +80,35 @@ fn request(host: &str, path_and_query: &str, max: usize, follow: bool) -> Result
             ReadError::Network => HttpError::Network,
             ReadError::TooBig => HttpError::TooBig,
         }),
-        301 | 302 | 303 | 307 | 308 if !follow => Err(location_of(&request).map_or(HttpError::Status(302), HttpError::Redirect)),
         other => Err(HttpError::Status(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pinned_get::Response;
+
+    fn answer(status: u16, location: Option<&str>) -> Response {
+        Response { status, location: location.map(str::to_string), body: b"x".to_vec() }
+    }
+
+    #[test]
+    fn a_200_answer_gives_its_body() {
+        assert_eq!(answer_body(answer(200, None)), Ok(b"x".to_vec()));
+    }
+
+    #[test]
+    fn every_redirect_status_is_returned_not_followed() {
+        for status in [301, 302, 303, 307, 308] {
+            assert_eq!(answer_body(answer(status, Some("/next"))), Err(HttpError::Redirect("/next".into())), "{status}");
+        }
+        assert_eq!(answer_body(answer(301, None)), Err(HttpError::Status(302)));
+    }
+
+    #[test]
+    fn other_statuses_are_errors() {
+        assert_eq!(answer_body(answer(404, None)), Err(HttpError::Status(404)));
+        assert_eq!(answer_body(answer(500, None)), Err(HttpError::Status(500)));
     }
 }
