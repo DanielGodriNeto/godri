@@ -339,6 +339,8 @@ struct Browser {
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
     first_paint_done: bool,
+    /// Last app memory MB published to the UI (status-bar RAM readout).
+    last_app_mb: u64,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -434,7 +436,7 @@ impl Browser {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, last_app_mb: memory::app_megabytes(), proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -1238,7 +1240,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::StateChanged => b.push_state_only(),
             UserEvent::Tick => {
                 b.feeds_tick();
-                if b.model.tick() {
+                let app_mb = memory::app_megabytes();
+                let memory_changed = app_mb != b.last_app_mb;
+                if b.model.tick() || memory_changed {
+                    b.last_app_mb = app_mb;
                     b.push_state();
                 }
             }
