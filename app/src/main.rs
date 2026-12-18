@@ -7,6 +7,7 @@ mod agent;
 mod ai_chat;
 mod ai_http;
 mod ai_nl;
+mod ai_nl_host;
 mod ai_provider;
 mod ai_service;
 mod ai_skills;
@@ -1404,6 +1405,10 @@ impl Browser {
         }
         if matches!(cmd, UiCommand::AiTest) {
             self.ai_test();
+            return;
+        }
+        if let UiCommand::NlCommand { text } = cmd {
+            self.nl_command(&text);
             return;
         }
 

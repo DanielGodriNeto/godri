@@ -159,6 +159,9 @@ pub enum UiCommand {
     /// "Testar conexão": one short request to the chosen model with a 15 s limit. The result
     /// comes back with `onAiTest(json)`.
     AiTest,
+    /// Local natural-language command (PT/EN): deterministic parser, no model. The result
+    /// comes back with `onNlCommand(json)`.
+    NlCommand { text: String },
     /// The global stealth switch for the research helper. Turning it on needs
     /// `accept_version`, the version of the notice text the user ticked the box for.
     ObscuraStealth { on: bool, accept_version: Option<u32> },
@@ -212,6 +215,8 @@ impl Model {
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
             C::AiTest => {}
+            // Handled by `Browser::nl_command` before the model sees it.
+            C::NlCommand { .. } => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
@@ -853,6 +858,8 @@ mod tests {
 
     #[test]
     fn ai_commands_parse_and_need_their_fields() {
+        assert!(matches!(parse(r#"{"cmd":"nl_command","text":"nova aba"}"#), Some(UiCommand::NlCommand { ref text }) if text == "nova aba"));
+        assert!(parse(r#"{"cmd":"nl_command"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"ai_provider_set","kind":"ollama","model":"llama3"}"#), Some(UiCommand::AiProviderSet { base_url: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_set","kind":"openai","base_url":"https://a.example.com","model":"m"}"#), Some(UiCommand::AiProviderSet { base_url: Some(_), .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_clear"}"#), Some(UiCommand::AiProviderClear)));

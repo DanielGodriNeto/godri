@@ -96,6 +96,7 @@ impl UiCommand {
             | C::AiKeySet { .. }
             | C::AiKeyClear { .. }
             | C::AiTest
+            | C::NlCommand { .. }
             | C::ObscuraStealth { .. }
             | C::ObscuraRun { .. } => false,
         }
@@ -166,6 +167,7 @@ mod tests {
         r#"{"cmd":"agent_stop"}"#,
         r#"{"cmd":"assistant_ask","req":1,"mode":"summary","ids":[1]}"#,
         r#"{"cmd":"translate","req":1,"id":1,"lang":"pt-BR"}"#,
+        r#"{"cmd":"nl_command","text":"nova aba"}"#,
         r#"{"cmd":"history_clear"}"#,
         r#"{"cmd":"history_remove","id":1}"#,
         r#"{"cmd":"history_remove_url","url":"https://a.test"}"#,
