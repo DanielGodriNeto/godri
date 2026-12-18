@@ -67,9 +67,9 @@ function err(e){var m='';try{m=String(e&&e.name||e||'');}catch(x){}done({status:
 try{
 if(typeof d.pictureInPictureEnabled!=='boolean'||!d.pictureInPictureEnabled||typeof HTMLVideoElement==='undefined'||typeof HTMLVideoElement.prototype.requestPictureInPicture!=='function')return {status:'unsupported'};
 var cur=d.pictureInPictureElement;
-if(cur&&typeof cur.exitPictureInPicture==='function'){
+if(cur&&typeof d.exitPictureInPicture==='function'){
 try{window.__godriPip={status:'pending'};}catch(e){}
-try{Promise.resolve(cur.exitPictureInPicture()).then(function(){done({status:'exited'});},err);}catch(e){err(e);return {status:'error',message:String(e&&e.name||e)};}
+try{Promise.resolve(d.exitPictureInPicture()).then(function(){done({status:'exited'});},err);}catch(e){err(e);return {status:'error',message:String(e&&e.name||e)};}
 return {status:'pending'};
 }
 var vs=d.querySelectorAll('video'),v=null,i;
@@ -142,7 +142,8 @@ mod tests {
     fn script_toggles_picture_in_picture_and_polls_the_result() {
         assert!(SCRIPT.contains("pictureInPictureEnabled"), "{SCRIPT}");
         assert!(SCRIPT.contains("pictureInPictureElement"), "{SCRIPT}");
-        assert!(SCRIPT.contains("exitPictureInPicture"), "{SCRIPT}");
+        assert!(SCRIPT.contains("d.exitPictureInPicture"), "exit is called on document: {SCRIPT}");
+        assert!(!SCRIPT.contains("cur.exitPictureInPicture"), "video elements have no exitPictureInPicture: {SCRIPT}");
         assert!(SCRIPT.contains("requestPictureInPicture"), "{SCRIPT}");
         assert!(SCRIPT.contains("querySelectorAll('video')"), "{SCRIPT}");
         assert!(SCRIPT.contains("__godriPip"), "{SCRIPT}");
