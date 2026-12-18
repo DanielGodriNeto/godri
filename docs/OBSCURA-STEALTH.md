@@ -56,6 +56,8 @@ O subagente lida com a internet inteira. Por isso ele é o alvo principal de inj
 - Uma página ainda pode tentar injeção de prompt no texto que o agente lê. A defesa é estrutural: o agente não tem ferramentas de ação, e o ai-guard marca o texto como não confiável. Uma injeção bem-sucedida pode, no pior caso, distorcer o texto devolvido.
 - O Obscura é um projeto de terceiros. A fixação por hash protege contra troca do binário, mas não contra um defeito na versão fixada.
 - O limite de velocidade deixa a pesquisa em massa mais lenta. Aceitamos isso em troca de não sobrecarregar sites.
+- Sem proxy, o auxiliar resolve o nome de novo por conta própria: um DNS rebinding entre a checagem do Godri e a conexão do auxiliar ainda pode atingir um endereço interno. A conferência antes e depois reduz o risco, mas não fecha essa janela.
+- Uma página que redirecione por JavaScript depois do `navigate` e antes do `browser_markdown` não tem a URL final reconferida; o texto só é lido depois da conferência da URL devolvida pelo `navigate`.
 
 ## Estado
 
@@ -75,11 +77,11 @@ Decisão tomada em 2026-12-10. Implementada em 2026-12-11 (branch `feat/obscura`
 - **Pasta e cópia:** além dos arquivos fixados, a pasta do `obscura.exe` não pode ter outro `.exe`, `.dll`, `.sys`, `.bat`, `.cmd`, `.ps1` etc. (subpastas são ignoradas); se tiver, nada executa. O auxiliar não roda dessa pasta: o Godri copia os arquivos fixados para uma pasta nova só do usuário, confere os hashes da cópia, mantém a cópia aberta sem troca e a apaga no fim da tarefa. O diretório de trabalho do auxiliar é o perfil temporário vazio.
 - **Auxiliar:** `process.rs` inicia `obscura mcp --http --host 127.0.0.1 --port <aleatória>` sem janela, com ambiente limpo (sem variáveis herdadas), token de acesso aleatório e perfil temporário `godri-obscura-<hex>`. Depois de iniciar, o Godri manda um pedido sem token: se o auxiliar não responder 401/403, ele é recusado (não impõe o token). Um Job Object com kill-on-close mata o processo se o Godri morrer. O perfil é apagado ao fim da tarefa e restos antigos são varridos.
 - **Escolha do MCP:** o Obscura oferece muitas ferramentas (clique, formulário, `evaluate`, cookies, storage). O cliente (`mcp.rs`) só sabe chamar `browser_navigate` e `browser_markdown`: o enum `Tool` é a lista inteira. `web_search` do Obscura não é usada (exige serviço de terceiros); `search` abre a página HTML do DuckDuckGo.
-- **Agente:** `research.rs` expõe ao modelo só `search`, `fetch`, `read` e `final`, como JSON em texto. O parser é a lista de permitidos: qualquer outra palavra (click, fill, eval, download, cookies, login...) é recusada e nada executa; três recusas seguidas encerram a tarefa. Um `fetch` só abre endereço que está na tarefa ou em resultado anterior (impede que a página induza o modelo a montar um endereço que vaza dados). Endereços locais, privados, com credenciais ou fora de http(s) são recusados. Limites: 10 passos, 8 páginas, 6000 caracteres por trecho.
+- **Agente:** `research.rs` expõe ao modelo só `search`, `fetch`, `read` e `final`, como JSON em texto. O parser é a lista de permitidos: qualquer outra palavra (click, fill, eval, download, cookies, login...) é recusada e nada executa; três recusas seguidas encerram a tarefa. Um `fetch` só abre endereço que está na tarefa ou em resultado anterior (impede que a página induza o modelo a montar um endereço que vaza dados). Endereços locais, privados, com credenciais ou fora de http(s) são recusados. Antes de abrir, o host é resolvido e a navegação é recusada se não resolver ou se qualquer endereço não for público. Depois de navegar, a URL final devolvida pelo auxiliar passa pelas mesmas checagens; se for bloqueada ou não confirmada, o texto é descartado sem pedir o markdown e a tarefa termina com erro. Limites: 10 passos, 8 páginas, 6000 caracteres por trecho.
 - **Texto da página** vai ao modelo dentro do delimitador de dado não confiável (`agent::guard`).
 - **CAPTCHA:** frases típicas de verificação humana encerram a tarefa na hora e o usuário é avisado.
 - **Velocidade:** 3 s no mínimo entre pedidos ao mesmo domínio registrável (`rate.rs`).
-- **Auditoria:** `obscura-audit.log` guarda só hora e host; "limpar histórico" e "limpar ao fechar" o apagam.
+- **Auditoria:** `obscura-audit.log` guarda só hora e host; "limpar histórico" e "limpar ao fechar" o apagam. Quando um redirecionamento autorizado muda o host, o host final também é registrado.
 - **Interruptor:** `consent.rs`, arquivo próprio `obscura-consent.json`. Desligado por padrão; ligar exige marcar o aceite da versão atual do texto, e mudar o texto (`NOTICE_VERSION`) pede de novo. Ligado, o Godri passa `--stealth` ao Obscura.
 - **Interface:** painel "Pesquisa" (`app/ui/js/obscura.js`) com o interruptor, o aviso, o campo da tarefa e o resultado como texto puro. Comandos `obscura_stealth` e `obscura_run`, retorno `onObscura` (docs/IPC.md).
 
@@ -87,4 +89,10 @@ Decisão tomada em 2026-12-10. Implementada em 2026-12-11 (branch `feat/obscura`
 
 Os testes usam um servidor MCP falso em loopback (`obscura/fake.rs`), porque o binário real não está disponível sem download. O binário real nunca rodou com o Godri: o protocolo MCP, os nomes das ferramentas e a forma das respostas vêm da documentação do Obscura 0.2.9 e precisam de um teste de ponta a ponta quando o binário estiver instalado.
 
-Riscos que sobram: defeito dentro da versão fixada do Obscura; redirecionamentos para outro host não aparecem no log (ele registra o host pedido); sites veem os endereços que o agente abre (mitigado pela regra de origem do `fetch`).
+Riscos que sobram: defeito dentro da versão fixada do Obscura; DNS rebinding entre a checagem do Godri e a conexão do auxiliar enquanto não houver proxy; redirecionamento por JavaScript entre o `navigate` e o `browser_markdown`; sites veem os endereços que o agente abre (mitigado pela regra de origem do `fetch`).
+
+### Proxy no auxiliar (spike)
+
+O binário real do Obscura 0.2.9 não está instalado neste ambiente (`%LOCALAPPDATA%\Godri\obscura` ausente e `pin.json` sem hashes), então `obscura --help` e `obscura mcp --help` não puderam ser executados localmente. A documentação upstream da versão 0.2.9 lista `--proxy <URL>` (HTTP/SOCKS5) para `obscura mcp`; isso ainda precisa ser confirmado no binário fixado antes de ser usado.
+
+Falta para fechar o rebinding: baixar e fixar o binário, confirmar `--proxy` no `--help` real, subir um proxy local em 127.0.0.1 que resolva e confira cada conexão e passar `--proxy` em `process::obscura_launch`. Sem isso, o rebinding fica como risco aceito e documentado.

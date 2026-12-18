@@ -7,6 +7,10 @@
 .start.has-img{background-color:var(--bg1);background-image:linear-gradient(color-mix(in srgb,var(--bg1) 55%,transparent),color-mix(in srgb,var(--bg1) 55%,transparent)),var(--start-img);background-size:cover;background-position:center}
 .st-gear{position:absolute;top:1rem;right:1rem;color:var(--text-2)}
 .st-gear:hover{background:var(--bg3);color:var(--text)}
+.st-priv-note{width:min(45.375rem,100%);display:flex;align-items:flex-start;gap:.75rem;padding:.75rem 1rem;border-radius:.75rem;background:color-mix(in srgb,var(--private) 16%,var(--bg2));border:1px solid color-mix(in srgb,var(--private) 55%,transparent);color:var(--text);text-align:left}
+.st-priv-note .ico{flex:none;margin-top:.125rem;color:var(--private)}
+.st-priv-note b{display:block;margin-bottom:.25rem;font-size:.875rem}
+.st-priv-note p{margin:0;font-size:.8125rem;color:var(--text-2);line-height:1.4}
 .st-search{position:relative;width:min(45.375rem,100%)}
 .st-search[hidden]{display:none}
 .st-search .ico{position:absolute;left:1rem;top:50%;transform:translateY(-50%);color:var(--text-3)}

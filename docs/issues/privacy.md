@@ -22,9 +22,23 @@ flowchart TD
 Onde ler a marca (lista que o subagente deve percorrer com o codegraph): `library.rs` (histórico), `omnibox.rs`, `session.rs`, `saved_sessions.rs`, `reuse.rs`, `grouping.rs`, `suggest.rs`, `downloads.rs` (aviso, o arquivo continua no disco), `closed.rs` (reabrir aba fechada), `thumbs.js`, `assistant.rs`.
 
 ## clear-on-close
-Código: `clear_on_close.rs` (plano, marcador `pending-clear.json`, arquivos), `clear_run.rs` (`clear_engine_blocking`), saída em `main.rs`. Lacunas: popups do WebView2 (`NewWindowRequested` sem tratamento), DevTools soltos e janelas de extensões não passam por `Tabs`, então sobrevivem ao fechamento das views; "dados de sites" também apaga o `localStorage` da UI (temas, fundo, layout), porque o WebView2 limpa o perfil todo.
+Codigo: `clear_on_close.rs` (plano, matriz de armazenamento por origem, marcador `pending-clear.json`, arquivos, limpeza de extensoes), `clear_run.rs` (`clear_engine_blocking`), saida em `main.rs`, opcoes em `settings.rs` e na UI.
 
-Solução do `ui-state-to-core`: a UI grava o que quer manter em `ui-state.json` (Rust, `store::save`) e relê na partida; o `localStorage` vira cache. Mantém a origem `tandem.localhost` e o prefixo `tandem.` (ver HANDOFF) e deixa a origem trocável no futuro.
+Matriz de armazenamentos por origem (`Plan::clears`, `Origin`, `StorageKind`):
+
+| Origem | cookies | cache | history | siteData | permissions | extensions |
+|---|---|---|---|---|---|---|
+| normal, popups, DevTools | `cookies` | `cache` | `history` | `siteData` | `permissions` | nao |
+| extensoes | `extensions` | `extensions` | nao | `extensions` | nao | `extensions` |
+| UI (`http://tandem.localhost/`) | nao | nao | nao | nao | nao | nao |
+| desconhecida | nao | nao | nao | nao | nao | nao |
+
+- Popups de paginas sao negados no `NewWindowRequested` e viram aba normal; DevTools fecha com a aba; ambos usam o mesmo perfil padrao e entram nos tipos do `ClearBrowsingData`.
+- A origem da UI (`tandem.localhost`, correspondencia exata) fica de fora: antes de limpar `siteData`, o `localStorage` da UI e lido (`UI_SNAPSHOT_JS`) e restaurado depois que o WebView2 termina (`ui_storage_restore_script`). Temas, fundo e layout continuam.
+- A opcao separada `extensions` limpa so o armazenamento das extensoes: `Local Extension Settings`, `Sync Extension Settings`, `Extension State`, `Extension Rules`, `Extension Activity` e entradas `chrome-extension_`/`edge-extension_` em `IndexedDB`, dentro do perfil `EBWebView\Default` (ou `Profile N`) do proprio Godri. O perfil e validado contra a pasta de dados do WebView2 do app antes de qualquer remocao; nunca apaga a pasta do perfil, dados de sites, a origem da UI, pastas desconhecidas nem outro perfil.
+- Se o WebView2 nao terminar ou o perfil nao for o esperado, a limpeza falha, o marcador `pending-clear.json` fica e a proxima abertura tenta de novo antes de restaurar a sessao.
+
+Solucao do `ui-state-to-core` (issue #29): a UI grava o que quer manter em `ui-state.json` (Rust, `store::save`) e rele na partida; o `localStorage` vira cache. Mantem a origem `tandem.localhost` e o prefixo `tandem.` (ver HANDOFF) e deixa a origem trocavel no futuro.
 
 ## bloqueador
 `blocker.rs`, `filter_lists.rs`, `list_rules.rs`, `cosmetic.rs`, `scriptlets*.rs`. O cache serializado (8 MB, `engine_cache_timing`) é lido sem verificação do flatbuffer pelo adblock 0.13.6: quem escreve em `%APPDATA%` injeta regras. Correção: gravar um selo (SHA-256 do cache + versão do adblock + hash das listas) num arquivo separado com o mesmo ACL e recusar cache sem selo.

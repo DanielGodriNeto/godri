@@ -248,7 +248,7 @@ impl Settings {
             return None;
         }
         let flag = |name: &str| section.get(name).and_then(Value::as_bool).unwrap_or(false);
-        let plan = crate::clear_on_close::Plan { cookies: flag("cookies"), cache: flag("cache"), history: flag("history"), site_data: flag("siteData"), permissions: flag("permissions") };
+        let plan = crate::clear_on_close::Plan { cookies: flag("cookies"), cache: flag("cache"), history: flag("history"), site_data: flag("siteData"), permissions: flag("permissions"), extensions: flag("extensions") };
         (!plan.is_empty()).then_some(plan)
     }
 

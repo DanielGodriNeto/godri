@@ -133,6 +133,7 @@ mod tests {
         assert!(swallow(&press(0x25, false, false, true)));
         assert!(swallow(&press(0x53, true, true, false)));
         assert!(swallow(&press(0x41, true, true, false)));
+        assert!(swallow(&press(0x4E, true, true, false)), "Ctrl+Shift+N opens a private tab");
         assert!(swallow(&press(0x50, true, false, false)));
         assert!(swallow(&press(0x52, true, false, false)));
         assert!(!swallow(&press(0x53, true, false, false)));
@@ -150,6 +151,11 @@ mod tests {
         assert_eq!(
             replay_script(&press),
             "window.godri&&window.godri.onKey&&window.godri.onKey({key:\"l\",ctrlKey:true,shiftKey:false,altKey:false})"
+        );
+        let private = translate(0x4E, true, true, false).unwrap();
+        assert_eq!(
+            replay_script(&private),
+            "window.godri&&window.godri.onKey&&window.godri.onKey({key:\"n\",ctrlKey:true,shiftKey:true,altKey:false})"
         );
     }
 }

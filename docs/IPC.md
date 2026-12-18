@@ -33,7 +33,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `swap` | | active tab to the other engine |
 | `back` / `forward` / `reload` / `stop` | | active tab |
 | `zoom` | `level` (0.25–5.0) | active tab; also saved for the tab's site (`site_prefs.json`), so the site opens with it next time |
-| `site_pref` | `images?, scripts?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `reset` clears zoom and both switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
+| `site_pref` | `images?, scripts?, never_hibernate?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `never_hibernate` true keeps the site's tabs from being hibernated, `reset` clears zoom and all switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
 | `pick_downloads_dir` | | opens the system folder picker; the choice reaches the core only (never as text from the UI), is checked again and saved as `downloadDir`, and a toast says where downloads go |
 | `find` | `text, backwards?, clear?` | find in page, active tab. Chromium uses `window.find`; Servo walks the text and wraps matches in `<mark>` (a match split across elements is missed). Hibernated and internal tabs get a toast. `clear` drops the selection and the marks |
 | `reader` | `on?` | reader view of the active tab; `on` omitted toggles. Chromium only with a page open: others get a toast. Asks the page for its article (validated in `reader.rs`), then pushes `onReader` |
@@ -180,7 +180,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "ai": { "configured": false, "ready": false, "kind": null, "baseUrl": null, "model": null, "needsKey": false, "keyHints": { "openai": "••••1234" } },   // never a key, only masks
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
-  "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
+  "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
   "settings": { /* see below */ }
 }
 ```
@@ -229,7 +229,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 ## Privacidade: limpar ao fechar e permissões por site
 
 **Limpar ao fechar** (`clearOnClose`, desligado por padrão). Ao fechar, o núcleo salva a sessão (só se o histórico não está marcado), grava `pending-clear.json`, esconde a janela, destrói todas as views (abas, painéis e abas da IA) e só então pede ao WebView2 `ClearBrowsingData`, esperando até 6 s. O marcador só some quando a limpeza termina de verdade; se as views não puderem ser destruídas ou o motor não terminar, ele fica e a próxima abertura limpa, antes de qualquer aba carregar (espera até 20 s; se falhar, a sessão não é restaurada e o marcador fica). Não roda se outro Godri usa o mesmo perfil.
-- `cookies`: cookies. `cache`: cache em disco e Cache Storage. `siteData`: localStorage, IndexedDB, WebSQL, FileSystem e service workers de **todos** os sites, incluindo o localStorage da própria interface do Godri (fundo da página inicial, preferências do leitor, recentes da paleta voltam ao padrão).
+- `cookies`: cookies. `cache`: cache em disco e Cache Storage. `siteData`: localStorage, IndexedDB, WebSQL, FileSystem e service workers de todos os sites. O `localStorage` da propria interface do Godri (origem `http://tandem.localhost/`, com temas, fundo e layout) e preservado: ele e lido antes da limpeza e restaurado depois. `extensions`: armazenamento das extensoes instaladas, em opcao separada (as extensoes continuam instaladas).
 - `history`: apaga `history.json`, o histórico do WebView2, o arquivo de reuso, a sessão anterior (`session.json`, com `.tmp` e `.corrupt`; as abas não voltam) as escolhas de motor por site (`engine-rules.json`) e o registro de ações da IA (`agent.log` e `agent.log.1`, que guardam o host de cada ação). A lista de abas fechadas só existe na memória. Ficam: favoritos, notas, lista de leitura, sessões e layouts salvos, painéis, `site_prefs.json` (zoom e ajustes por site, escolhas explícitas), e grupos de abas.
 - `permissions`: também apaga as decisões de permissões por site (só se marcado).
 - Nunca apaga senhas salvas, preenchimento automático, histórico de downloads, configurações nem nada fora do perfil do Godri.
@@ -243,6 +243,19 @@ UI para o núcleo: `ext_list`, `ext_install {text}` (ID ou link da Chrome Web St
 `ext_set {id, enabled}`, `ext_remove {id}`. Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled}])`
 e `onToast`. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
 A opção `passwords` (padrão `true`) liga o salvar/preencher senhas do Chromium nas abas do usuário.
+
+## Importar de outro navegador
+
+Seção "Importar de outro navegador" em Configurações (`app/src/import_browser.rs`). Tudo local, sem rede: o fluxo não usa cliente HTTP. A detecção de perfis (Vivaldi, Chrome, Edge, Brave sob `%LOCALAPPDATA%`) é somente leitura de nomes de pasta. Toda leitura de dados sensíveis (preferências, extensões, senhas, cookies) exige confirmação explícita na UI e `confirm: true` no comando; sem isso o núcleo responde `ConsentRequired` sem abrir arquivo.
+
+UI para o núcleo:
+- `import_browsers`: devolve `window.godri.onImport({ kind: "browsers", ok: true, profiles: [{browser, profile}] })`.
+- `import_preferences {browser, profile, confirm}`: lê só chaves da allowlist (`PREF_ALLOWLIST`) de `Preferences`; o resto é ignorado. Aplica apenas `homePage` (http/https ou `godri://start`) e `showHomeButton`.
+- `import_extensions {browser, profile, confirm}`: lista extensões locais (`Extensions/<id>/<versao>/manifest.json`), valida ids/versões e passa cada uma pelo fluxo normal de extensões (`ext_install::prepare_folder` + caixa nativa com permissões). Pacotes locais passam por `zip_check`.
+- `import_passwords {csv, confirm}`: aceita CSV exportado do Chrome/Vivaldi/Edge (`name,url,username,password,...`) ou Firefox (`url,username,password,...`), ignora linhas inválidas e grava cada senha no Windows Credential Manager (DPAPI) em `Godri/import/<hash de url+usuário>`, nunca em texto puro. A resposta traz só contagens.
+- `import_cookies {data, confirm}`: recebe JSON exportado; usa `cookie_transfer::scoped_for` para nunca ampliar o escopo do cookie e grava no perfil WebView2 via `ICoreWebView2CookieManager`. Blobs `v20` (App-Bound Encryption) e `v10` não são descriptografados: são contados e a resposta avisa que o site exigirá novo login.
+
+Resposta do núcleo para a UI: `window.godri.onImport({kind, ok, message[, profiles]})`. Mensagens e relatórios nunca incluem senhas, cookies, linhas de CSV ou caminhos. Origem: só a UI embutida (`ipc_gate` recusa qualquer outra origem).
 
 ## Origem das mensagens
 

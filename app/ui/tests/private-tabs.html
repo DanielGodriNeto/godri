@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Private tabs: Ctrl+Shift+N, menu item, icon+colour mark in top and vertical lists, own dark theme and start-page note.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  // Headless frames throttle rAF, so repaint explicitly after a state change (same as the other UI tests).
+  const refresh = async () => { T.tabs.render(); T.content.render(); await wait(40); };
+  const q = (s) => d.querySelector(s);
+  const tabNode = (id) => q('.tab[data-id="' + id + '"]');
+
+  assert(T.actions.bindings().get('Ctrl+Shift+N') === 'new-private-tab', 'Ctrl+Shift+N is bound to the private-tab action');
+  const flat = [];
+  const walk = (items) => items.forEach((i) => { if (i.sub) walk(i.sub); else flat.push(i); });
+  walk(T.mainmenu.items({ id: 1, url: 'https://example.com/', title: 'x' }, false));
+  const menuItem = flat.find((i) => i.label === 'Nova aba privada');
+  assert(menuItem && menuItem.kbd === 'Ctrl+Shift+N' && menuItem.icon === 'lock', 'menu carries the private-tab item with shortcut and lock');
+
+  const normal = tabNode(3);
+  assert(normal && !normal.classList.contains('private') && !normal.querySelector('.priv-badge'), 'normal tab has no private mark');
+  const normalShadow = w.getComputedStyle(normal).boxShadow;
+
+  // The shortcut the core forwards when a page has focus.
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'n', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  await wait(120);
+  await refresh();
+  const active = S.activeTab();
+  assert(active && active.private === true, 'Ctrl+Shift+N opens a private tab');
+  assert(active.url === 'godri://start', 'private tab starts on the new-tab page: ' + active.url);
+  const priv = tabNode(active.id);
+  assert(priv && priv.classList.contains('private'), 'private tab has its own class');
+  assert(/\(aba privada\)/.test(priv.getAttribute('aria-label')), 'aria-label names the private tab: ' + priv.getAttribute('aria-label'));
+  const badge = priv.querySelector('.priv-badge');
+  assert(badge && badge.getAttribute('aria-label') === 'Aba privada' && badge.querySelector('svg path'), 'lock icon marks the tab, not colour alone');
+  const badgeStyle = w.getComputedStyle(badge);
+  assert(badgeStyle.backgroundColor !== 'rgba(0, 0, 0, 0)', 'badge carries the private colour');
+  const privShadow = w.getComputedStyle(priv).boxShadow;
+  assert(privShadow !== 'none' && privShadow !== normalShadow, 'private tab looks distinct from a normal tab: ' + privShadow);
+
+  // Own dark theme + short privacy note on the new-tab page.
+  assert(q('.start') && q('.start').dataset.private === '1', 'start page knows it is private');
+  assert(d.getElementById('app').dataset.private === '1', 'app uses the private theme');
+  assert(w.getComputedStyle(d.getElementById('app')).getPropertyValue('--bg0').trim() === '#0f0d1a', 'private theme overrides the palette');
+  const note = q('.st-priv-note');
+  assert(note && note.getAttribute('aria-label') === 'Nota de privacidade', 'privacy note shown on private new tab');
+  const noteText = note.textContent;
+  assert(/não guarda histórico/.test(noteText) && /Downloads continuam/.test(noteText), 'note says what it does and does not save: ' + noteText);
+
+  // The vertical tab list carries the same mark.
+  S.updateSettings((s) => { s.tabPosition = 'left'; });
+  await wait(120);
+  await refresh();
+  const vpriv = q('#vtabs .vt-list .tab.private[data-id="' + active.id + '"]');
+  const vnormal = q('#vtabs .vt-list .tab[data-id="3"]');
+  assert(vpriv && vpriv.querySelector('.priv-badge svg path'), 'vertical list marks the private tab');
+  assert(vnormal && !vnormal.classList.contains('private') && !vnormal.querySelector('.priv-badge'), 'vertical list keeps normal tabs unmarked');
+
+  // A normal new tab has no private mark or privacy note.
+  T.actions.newTab();
+  await wait(120);
+  await refresh();
+  const normalStart = S.activeTab();
+  assert(normalStart && !normalStart.private, 'normal new tab is not private');
+  const nnode = q('.tab[data-id="' + normalStart.id + '"]');
+  assert(nnode && !nnode.classList.contains('private') && !nnode.querySelector('.priv-badge'), 'normal new tab has no badge');
+  assert(!q('.st-priv-note'), 'privacy note is absent on a normal new tab');
+  assert(q('.start').dataset.private === '0' && d.getElementById('app').dataset.private === '0', 'normal tab returns to the normal theme');
+});
+</script>
+</body></html>

@@ -406,6 +406,11 @@ impl Hub {
         self.items.get(&id).map_or(0, |l| l.iter().filter(|i| !i.read).count())
     }
 
+    /// Rows for the native sidebar: each subscription's title and address.
+    pub fn sidebar_rows(&self) -> Vec<(String, String)> {
+        self.subs.iter().map(|s| (s.title.clone(), s.url.clone())).collect()
+    }
+
     /// The JSON for `onFeeds`.
     pub fn json(&self, now: i64) -> String {
         let feeds: Vec<_> = self
@@ -540,6 +545,18 @@ mod tests {
         assert_eq!(hub.start_round(20 + REFRESH_SECS, false).len(), 1);
         hub.apply(vec![Fetched { id, result: Err(Failure::Status(503)) }], 30);
         assert_eq!(hub.next_due(30), Some(30 + RETRY_SECS));
+    }
+
+    #[test]
+    fn sidebar_rows_list_the_subscriptions_title_and_url() {
+        let mut hub = Hub::default();
+        assert!(hub.sidebar_rows().is_empty());
+        let id = hub.add("https://blog.example/feed.xml").unwrap();
+        assert_eq!(hub.sidebar_rows(), vec![("blog.example".to_string(), "https://blog.example/feed.xml".to_string())]);
+        hub.subs[0].title = "Blog".into();
+        assert_eq!(hub.sidebar_rows(), vec![("Blog".to_string(), "https://blog.example/feed.xml".to_string())]);
+        assert!(hub.remove(id));
+        assert!(hub.sidebar_rows().is_empty());
     }
 
     #[test]

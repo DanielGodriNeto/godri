@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::commands::{UiCommand, WindowCommand};
 use crate::extensions::ExtCommand;
+use crate::import_browser::ImportCommand;
 
 impl UiCommand {
     /// True when a message from an origin other than the embedded UI may run this command.
@@ -149,6 +150,9 @@ fn foreign_may_send(body: &str) -> bool {
     if let Some(cmd) = ExtCommand::parse(body) {
         return cmd.foreign_origin_may_send();
     }
+    if let Some(cmd) = ImportCommand::parse(body) {
+        return cmd.foreign_origin_may_send();
+    }
     WindowCommand::parse(body).is_some_and(|cmd| cmd.foreign_origin_may_send())
 }
 
@@ -205,6 +209,11 @@ mod tests {
         r#"{"cmd":"ext_install_folder"}"#,
         r#"{"cmd":"ext_set","id":"x","enabled":true}"#,
         r#"{"cmd":"ext_remove","id":"x"}"#,
+        r#"{"cmd":"import_browsers"}"#,
+        r#"{"cmd":"import_preferences","browser":"chrome","profile":"Default","confirm":true}"#,
+        r#"{"cmd":"import_extensions","browser":"chrome","profile":"Default","confirm":true}"#,
+        r#"{"cmd":"import_passwords","csv":"","confirm":true}"#,
+        r#"{"cmd":"import_cookies","data":"[]","confirm":true}"#,
         r#"{"cmd":"window_close"}"#,
         r#"{"cmd":"window_minimize"}"#,
         "not json",
@@ -222,7 +231,10 @@ mod tests {
     #[test]
     fn the_guarded_bodies_are_real_commands() {
         for body in GUARDED.iter().filter(|b| **b != "not json") {
-            let known = UiCommand::parse(body).is_some() || ExtCommand::parse(body).is_some() || WindowCommand::parse(body).is_some();
+            let known = UiCommand::parse(body).is_some()
+                || ExtCommand::parse(body).is_some()
+                || ImportCommand::parse(body).is_some()
+                || WindowCommand::parse(body).is_some();
             assert!(known, "{body} is not a command: the test would prove nothing");
         }
     }

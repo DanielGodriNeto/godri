@@ -41,9 +41,10 @@ impl Model {
     }
 
     /// Applies the choice to the site of the active tab: `images` and `scripts` say whether
-    /// the site may load them, `reset` forgets everything about the site (zoom included).
-    /// The page reloads when it has to, so the choice shows. Returns a toast, if any.
-    pub fn site_pref(&mut self, images: Option<bool>, scripts: Option<bool>, reset: bool) -> Option<String> {
+    /// the site may load them, `never_hibernate` keeps its tabs loaded, and `reset` forgets
+    /// everything about the site (zoom included). The page reloads when it has to, so the
+    /// choice shows. Returns a toast, if any.
+    pub fn site_pref(&mut self, images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: bool) -> Option<String> {
         if let Some(refusal) = private_refusal(self.tabs.active_persists()) {
             return Some(refusal.into());
         }
@@ -64,6 +65,9 @@ impl Model {
                 }
                 if let Some(allow) = scripts {
                     pref.no_scripts = !allow;
+                }
+                if let Some(keep) = never_hibernate {
+                    pref.never_hibernate = keep;
                 }
             });
             if !kept {
@@ -90,6 +94,7 @@ impl Model {
             zoom: pref.zoom,
             images: !pref.no_images,
             scripts: !pref.no_scripts,
+            never_hibernate: pref.never_hibernate,
             scripts_supported: can_switch_scripts(self.tabs.active_engine()),
         })
     }

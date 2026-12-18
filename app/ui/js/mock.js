@@ -98,7 +98,7 @@
   ].map((r, i) => ({ id: i + 1, url: r[0], title: r[1], time: now - i * 2400 - (i > 7 ? 86400 : 0) }));
 
   function tab(id, url, title, engine, o) {
-    return Object.assign({ id, url, title, engine, active: false, pinned: false, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1, reader: false, canBack: true, canForward: false, audible: false, muted: false, blocked: 0 }, o);
+    return Object.assign({ id, url, title, engine, active: false, pinned: false, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1, reader: false, canBack: true, canForward: false, audible: false, muted: false, blocked: 0, private: false }, o);
   }
   function bm(id, url, title, folder) { return { id, url, title, folder }; }
 
@@ -153,7 +153,7 @@
   function openIn(t, text) {
     const url = resolve(text);
     t.reader = false; t.url = url; t.engine = engineFor(url); t.title = titleFor(url, text); t.hibernated = false;
-    addHistory(url, t.title);
+    if (!t.private) addHistory(url, t.title);
     if (!U.isInternal(url)) load(t);
   }
 
@@ -178,14 +178,14 @@
     if (!U.isInternal(u)) { addHistory(u, t.title); load(t); }
   }
 
-  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts}. */
+  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate}. */
   const sitePrefs = {};
   const siteKey = (t) => (t && !T.util.isInternal(t.url) ? T.util.host(t.url).replace(/^www\./, "") : null);
   function siteView(t) {
     const key = siteKey(t);
     if (!key) return null;
     const p = sitePrefs[key] || {};
-    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, scriptsSupported: t.engine === "chromium" };
+    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
   }
 
   function recompute() {
@@ -233,6 +233,11 @@
     ext_remove(m) { mockExtensions = mockExtensions.filter((x) => x.id !== m.id); toast("Extensão removida."); this.ext_list(); },
     ext_install() { toast("Instalação de extensões só funciona no app."); },
     ext_install_folder() { toast("Instalação de extensões só funciona no app."); },
+    import_browsers() { setTimeout(() => window.godri && window.godri.onImport({ kind: "browsers", ok: true, profiles: [] }), 0); },
+    import_preferences() { setTimeout(() => window.godri && window.godri.onImport({ kind: "preferences", ok: true, message: "Preferências importadas (simulado)." }), 0); },
+    import_extensions() { setTimeout(() => window.godri && window.godri.onImport({ kind: "extensions", ok: true, message: "Nenhuma extensão encontrada (simulado)." }), 0); },
+    import_passwords() { setTimeout(() => window.godri && window.godri.onImport({ kind: "passwords", ok: true, message: "Senhas importadas: 0 gravadas (simulado)." }), 0); },
+    import_cookies() { setTimeout(() => window.godri && window.godri.onImport({ kind: "cookies", ok: true, message: "Cookies importados: 0 (simulado)." }), 0); },
     pick_downloads_dir() {
       S.settings.downloadDir = "C:\\Users\\exemplo\\Documentos\\Godri";
       T.toast.show("Downloads agora vão para " + S.settings.downloadDir);
@@ -296,6 +301,13 @@
     layout(m) { T.content && T.content.onLayout(m); },
     navigate(m) { const t = active(); t ? openIn(t, m.text) : newTab(resolve(m.text)); },
     new_tab(m) { newTab(m.url); },
+    new_private_tab(m) {
+      const u = m.url || "godri://start";
+      const t = tab(nextId++, u, titleFor(u, u), engineFor(u), { private: true });
+      S.tabs.push(t);
+      setActive(t.id);
+      if (!U.isInternal(u)) load(t);
+    },
     select(m) { setActive(m.id); },
     close(m) { closeTab(m.id); },
     reopen_closed() { const t = closed.pop(); if (!t) return toast("Nenhuma aba fechada"); t.id = nextId++; S.tabs.push(t); setActive(t.id); },
@@ -474,6 +486,7 @@
       const p = (sitePrefs[key] = sitePrefs[key] || {});
       if (m.images != null) p.images = m.images;
       if (m.scripts != null) p.scripts = m.scripts;
+      if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
       load(t);
     },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
@@ -530,7 +543,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];

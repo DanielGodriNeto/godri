@@ -122,6 +122,8 @@ fn empty_message(kind: PanelKind) -> Option<&'static str> {
         PanelKind::Downloads => Some("Nenhum download nesta sessão"),
         PanelKind::Notes => Some("Nenhuma nota ainda"),
         PanelKind::Reading => Some("Nenhum item de leitura ainda"),
+        PanelKind::Feeds => Some("Nenhum feed assinado ainda"),
+        PanelKind::Ai => Some("Nenhuma conversa ainda"),
         _ => None,
     }
 }
@@ -133,22 +135,14 @@ fn live_list<'a>(state: &'a ChromeState, kind: PanelKind) -> Option<&'a [(String
         PanelKind::Downloads => Some(&state.snap.downloads),
         PanelKind::Notes => Some(&state.snap.notes),
         PanelKind::Reading => Some(&state.snap.reading),
+        PanelKind::Feeds => Some(&state.snap.feeds),
+        PanelKind::Ai => Some(&state.snap.ai),
         _ => None,
     }
 }
 
 fn static_rows(kind: PanelKind) -> &'static [(&'static str, &'static str)] {
     match kind {
-        PanelKind::Feeds => &[
-            ("Novidades da semana", "blog.exemplo.com · não lido"),
-            ("Atualizações do projeto", "godri.dev · não lido"),
-            ("Boletim técnico", "noticias.exemplo.com"),
-        ],
-        PanelKind::Ai => &[
-            ("Resumir a página atual", "Pergunta rápida"),
-            ("Explicar seleção", "Sem seleção"),
-            ("Sugerir próximos passos", "Com base no histórico"),
-        ],
         PanelKind::Settings => &[
             ("Aparência", "Tema, densidade e cor de destaque"),
             ("Privacidade", "Bloqueador, cookies e dados"),
@@ -301,6 +295,14 @@ mod tests {
             ("Leitura A".into(), "https://r1.example".into()),
             ("Leitura B".into(), "https://r2.example".into()),
         ];
+        state.snap.feeds = vec![
+            ("Feed A".into(), "https://f1.example/feed".into()),
+            ("Feed B".into(), "https://f2.example/feed".into()),
+        ];
+        state.snap.ai = vec![
+            ("Conversa A".into(), "Pergunta rápida".into()),
+            ("Conversa B".into(), "Explicar seleção".into()),
+        ];
     }
 
     fn fixture(kind: Option<PanelKind>) -> (Theme, ChromeState, Rect) {
@@ -381,8 +383,46 @@ mod tests {
     }
 
     #[test]
+    fn feeds_and_ai_show_real_rows_when_present() {
+        let (_, state, _) = live_fixture(PanelKind::Feeds);
+        assert_eq!(panel_rows(&state, PanelKind::Feeds)[0], ("Feed A", "https://f1.example/feed"));
+        let (_, state, _) = live_fixture(PanelKind::Ai);
+        assert_eq!(panel_rows(&state, PanelKind::Ai)[0], ("Conversa A", "Pergunta rápida"));
+    }
+
+    #[test]
+    fn feeds_and_ai_empty_panels_have_honest_messages_without_demo_rows() {
+        const DEMO: &[&str] = &[
+            "Novidades da semana",
+            "Atualizações do projeto",
+            "Boletim técnico",
+            "Resumir a página atual",
+            "Explicar seleção",
+            "Sugerir próximos passos",
+            "blog.exemplo.com",
+            "noticias.exemplo.com",
+        ];
+        for kind in [PanelKind::Feeds, PanelKind::Ai] {
+            let (theme, state, rect) = fixture(Some(kind));
+            let rows = panel_rows(&state, kind);
+            assert!(rows.is_empty(), "{kind:?} has no demo rows");
+            assert!(empty_message(kind).is_some(), "{kind:?} has an honest empty message");
+            for text in DEMO {
+                assert!(!rows.iter().any(|(t, s)| t.contains(text) || s.contains(text)), "unexpected demo row {text}");
+            }
+            let panel = panel_rect(rect, &state, &theme).unwrap();
+            let body_y = list_top(panel) + 20.0;
+            assert_eq!(
+                hit_test(rect, &state, &theme, panel.x + panel.w / 2.0, body_y),
+                HitTarget::None
+            );
+            assert_eq!(panel_item_url(&state, 0), None);
+        }
+    }
+
+    #[test]
     fn empty_lists_render_helpful_message_and_click_none() {
-        for kind in [PanelKind::Bookmarks, PanelKind::History, PanelKind::Downloads, PanelKind::Notes, PanelKind::Reading] {
+        for kind in [PanelKind::Bookmarks, PanelKind::History, PanelKind::Downloads, PanelKind::Notes, PanelKind::Reading, PanelKind::Feeds, PanelKind::Ai] {
             let (theme, state, rect) = fixture(Some(kind));
             assert!(panel_rows(&state, kind).is_empty());
             assert!(empty_message(kind).is_some());

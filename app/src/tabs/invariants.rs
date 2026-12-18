@@ -297,7 +297,7 @@ fn prop_reuse_zoom_and_hibernation_respect_isolation() {
             if private || agent || tiled || pinned || i == active_idx {
                 protected_ids.push(id);
             }
-            cands.push(candidate_of(&t, i == active_idx, tiled, crate::reuse::NEUTRAL));
+            cands.push(candidate_of(&t, i == active_idx, tiled, crate::reuse::NEUTRAL, &sites));
         }
         let downloading = rng.gen_bool();
         let plan = hibernate::plan(&cands, now, 10, 4096, 1024, downloading);

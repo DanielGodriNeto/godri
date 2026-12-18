@@ -14,6 +14,8 @@ use windows::Win32::Security::Credentials::{
 /// Credential Manager's own limit for a blob.
 const MAX_SECRET_BYTES: usize = 2560;
 const TARGET_PREFIX: &str = "Godri/ai/";
+/// Imported passwords live under their own namespace, never mixed with AI keys.
+const IMPORT_PREFIX: &str = "Godri/import/";
 /// Where keys were stored before the rename; read once, then moved to `TARGET_PREFIX`.
 const LEGACY_TARGET_PREFIX: &str = "Tandem/ai/";
 
@@ -28,6 +30,12 @@ impl Secret {
         let text = text.trim();
         let printable = text.chars().all(|c| c.is_ascii_graphic());
         (!text.is_empty() && text.len() <= MAX_SECRET_BYTES && printable).then(|| Self(text.to_string()))
+    }
+
+    /// A password imported from another browser (or a CSV export): keeps spaces and
+    /// symbols as-is, but refuses empty, oversized or NUL-containing text. Never printed.
+    pub fn new_password(text: &str) -> Option<Self> {
+        (!text.is_empty() && text.len() <= MAX_SECRET_BYTES && !text.contains('\0')).then(|| Self(text.to_string()))
     }
 
     /// The raw text. Call it only where the key goes out in an `Authorization` header.
@@ -95,14 +103,15 @@ pub struct CredentialManager;
 
 struct WinCred;
 
-impl Raw for WinCred {
-    fn read(&self, target: &str) -> Option<Secret> {
+impl WinCred {
+    /// Raw UTF-8 blob of `target` from the Credential Manager; no validation yet.
+    fn read_text(target: &str) -> Option<String> {
         let name = HSTRING::from(target);
         let mut found: *mut CREDENTIALW = std::ptr::null_mut();
         // SAFETY: `name` outlives the call; on success `found` points to a block we free below.
         unsafe { CredReadW(&name, CRED_TYPE_GENERIC, None, &mut found) }.ok()?;
         // SAFETY: CredReadW succeeded, so `found` is valid and its blob has `CredentialBlobSize` bytes.
-        let text = unsafe {
+        unsafe {
             let cred = &*found;
             let empty = cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0;
             let text = if empty {
@@ -112,8 +121,13 @@ impl Raw for WinCred {
             };
             CredFree(found.cast());
             text
-        };
-        Secret::new(&text?)
+        }
+    }
+}
+
+impl Raw for WinCred {
+    fn read(&self, target: &str) -> Option<Secret> {
+        Secret::new(&WinCred::read_text(target)?)
     }
 
     fn write(&self, target: &str, secret: &Secret) -> Result<(), SecretError> {
@@ -137,6 +151,24 @@ impl Raw for WinCred {
     fn remove(&self, target: &str) -> bool {
         // SAFETY: plain call with an owned string.
         unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None) }.is_ok()
+    }
+}
+
+impl CredentialManager {
+    /// Stores an imported password under `Godri/import/<account>`; the WebView2/Chromium
+    /// credential vault is Windows Credential Manager (DPAPI-protected), never plain disk text.
+    pub fn set_imported(&self, account: &str, secret: &Secret) -> Result<(), SecretError> {
+        WinCred.write(&format!("{IMPORT_PREFIX}{account}"), secret)
+    }
+
+    /// Reads back an imported password (keeps spaces/symbols; API keys keep `Secret::new`).
+    pub fn get_imported(&self, account: &str) -> Option<Secret> {
+        Secret::new_password(&WinCred::read_text(&format!("{IMPORT_PREFIX}{account}"))?)
+    }
+
+    /// Removes an imported password (used by tests and a future "forget" action).
+    pub fn delete_imported(&self, account: &str) -> bool {
+        WinCred.remove(&format!("{IMPORT_PREFIX}{account}"))
     }
 }
 
@@ -208,6 +240,28 @@ mod tests {
         assert_eq!(store.get("openai"), Some(secret));
         assert!(store.delete("openai"));
         assert!(store.get("openai").is_none());
+    }
+
+    #[test]
+    fn password_keeps_spaces_but_still_hides_in_debug() {
+        let secret = Secret::new_password("p@ss word,with \"quotes\"").unwrap();
+        assert_eq!(secret.expose(), "p@ss word,with \"quotes\"");
+        assert!(!format!("{secret:?}").contains("word"));
+        assert!(Secret::new_password("").is_none());
+        assert!(Secret::new_password("a\0b").is_none());
+        assert!(Secret::new_password(&"a".repeat(MAX_SECRET_BYTES + 1)).is_none());
+    }
+
+    #[test]
+    fn imported_password_round_trips_and_cleans_up() {
+        let (store, account) = (CredentialManager, "unit-test-import-only");
+        let _ = store.delete_imported(account); // leftover from an interrupted run
+        let secret = Secret::new_password("senha de teste 0042").unwrap();
+        assert!(store.get_imported(account).is_none());
+        store.set_imported(account, &secret).unwrap();
+        assert_eq!(store.get_imported(account), Some(secret));
+        assert!(store.delete_imported(account));
+        assert!(store.get_imported(account).is_none());
     }
 
     #[test]

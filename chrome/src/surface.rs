@@ -59,6 +59,11 @@ pub trait Surface {
     fn circle(&self, cx: f64, cy: f64, r: f64, fill: Option<Color>, stroke: Option<(Color, f64)>);
     fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: Color, width: f64);
 
+    /// Restricts drawing to `r` for the duration of `f` when the backend supports it.
+    fn with_clip<F: FnOnce()>(&self, _r: Rect, f: F) {
+        f();
+    }
+
     /// Draws a canonical vector icon inside `bounds`. The default flattens the
     /// icon path into polylines; backends may override with a raster mask.
     fn draw_icon(&self, icon: Icon, bounds: Rect, color: Color) {

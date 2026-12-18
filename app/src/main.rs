@@ -58,6 +58,7 @@ mod https_only;
 mod http_get;
 mod http_wire;
 mod hibernate;
+mod import_browser;
 mod instance;
 mod ipc_gate;
 mod jumplist;
@@ -780,6 +781,7 @@ impl Browser {
     }
 
     fn sync_native(&mut self) {
+        self.ensure_feeds_loaded();
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
             let mut snap = native_ui::snapshot_from_tabs(
@@ -828,6 +830,7 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
+            snap.feeds = self.feeds.sidebar_rows();
             snap.memory_mb = memory::app_megabytes();
             snap.workspaces = self.model.tabs.workspaces().to_vec();
 
@@ -940,6 +943,7 @@ impl Browser {
                 return false;
             }
             A::FocusOmnibox => {
+                self.window.set_ime_allowed(true);
                 if self.model.settings.engine_policy() != crate::settings::EnginePolicy::Servo {
                     self.model.tabs.request_chromium_prewarm();
                 } else if self.model.tabs.needs_servo_prewarm() {
@@ -1416,8 +1420,118 @@ impl Browser {
             }
             return false;
         }
+        if let Some(cmd) = import_browser::ImportCommand::parse(body) {
+            self.on_import(cmd);
+            return false;
+        }
         self.on_model_command(body);
         false
+    }
+
+    /// Handles browser-import commands. The core gate (`confirm`) runs before any read; replies
+    /// carry counts and safe messages only, never passwords, cookies or file contents.
+    fn on_import(&mut self, cmd: import_browser::ImportCommand) {
+        use import_browser::{ImportCommand as C, ImportError};
+        let local = import_browser::local_app_data();
+        match cmd {
+            C::ImportBrowsers => {
+                let profiles = local.as_deref().map(import_browser::detect_browsers).unwrap_or_default();
+                self.import_reply(serde_json::json!({"kind": "browsers", "ok": true, "profiles": profiles}));
+            }
+            C::ImportPreferences { browser, profile, confirm } => {
+                let result = local
+                    .ok_or(ImportError::Io)
+                    .and_then(|root| import_browser::read_preferences_from(&root, &browser, &profile, confirm));
+                match result {
+                    Ok(prefs) => {
+                        if !prefs.settings.is_empty() {
+                            let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+                            for (key, value) in &prefs.settings {
+                                obj.insert(key.clone(), value.clone());
+                            }
+                            let _ = self.model.dispatch(
+                                UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+                                unix_now(),
+                            );
+                            self.push_state();
+                        }
+                        let message = format!(
+                            "Preferências importadas: {} reconhecida(s), {} aplicada(s).",
+                            prefs.values.len(),
+                            prefs.settings.len()
+                        );
+                        self.import_reply(serde_json::json!({"kind": "preferences", "ok": true, "message": message}));
+                    }
+                    Err(error) => self.import_error_reply("preferences", error),
+                }
+            }
+            C::ImportExtensions { browser, profile, confirm } => {
+                let result = local.ok_or(ImportError::Io).and_then(|root| {
+                    import_browser::import_extension_folders(&root, &browser, &profile, confirm)
+                });
+                match result {
+                    Ok(folders) => {
+                        if let Some(ui) = &self.ui {
+                            for folder in &folders {
+                                extensions::folder_picked(folder, ui, &self.proxy);
+                            }
+                        }
+                        let message = if folders.is_empty() {
+                            "Nenhuma extensão encontrada neste perfil.".to_string()
+                        } else {
+                            format!("{} extensão(ões) encontrada(s). Confirme cada uma para instalar.", folders.len())
+                        };
+                        self.import_reply(serde_json::json!({"kind": "extensions", "ok": true, "message": message}));
+                    }
+                    Err(error) => self.import_error_reply("extensions", error),
+                }
+            }
+            C::ImportPasswords { csv, confirm } => {
+                match import_browser::import_passwords(&csv, confirm, &crate::secret_store::CredentialManager) {
+                    Ok(report) => {
+                        let message = format!(
+                            "Senhas: {} gravada(s) protegida(s), {} ignorada(s), {} falha(s).",
+                            report.imported, report.skipped, report.failed
+                        );
+                        self.import_reply(serde_json::json!({"kind": "passwords", "ok": true, "message": message}));
+                    }
+                    Err(error) => self.import_error_reply("passwords", error),
+                }
+            }
+            C::ImportCookies { data, confirm } => match import_browser::plan_cookies(&data, confirm) {
+                Ok(plan) => {
+                    let applied = match &self.ui {
+                        Some(ui) => import_browser::apply_cookies(ui, &plan, confirm),
+                        None => Err(ImportError::Storage),
+                    };
+                    match applied {
+                        Ok(added) => {
+                            let ignored = plan.skipped + plan.importable.len().saturating_sub(added);
+                            let mut message = format!("Cookies importados: {} adicionado(s), {} ignorado(s).", added, ignored);
+                            if let Some(warning) = plan.warning() {
+                                message.push(' ');
+                                message.push_str(&warning);
+                            }
+                            self.import_reply(serde_json::json!({"kind": "cookies", "ok": true, "message": message}));
+                        }
+                        Err(error) => self.import_error_reply("cookies", error),
+                    }
+                }
+                Err(error) => self.import_error_reply("cookies", error),
+            },
+        }
+    }
+
+    fn import_error_reply(&self, kind: &str, error: import_browser::ImportError) {
+        self.import_reply(serde_json::json!({"kind": kind, "ok": false, "message": error.message()}));
+    }
+
+    fn import_reply(&self, value: serde_json::Value) {
+        let Some(ui) = &self.ui else { return };
+        let json = serde_json::to_string(&value).unwrap_or_else(|_| "{}".into());
+        let _ = ui.evaluate_script(&format!(
+            "window.godri && window.godri.onImport && window.godri.onImport({json})"
+        ));
     }
 
     fn on_model_command(&mut self, body: &str) {
@@ -1611,7 +1725,7 @@ fn clear_left_over(ui: Option<&wry::WebView>) -> bool {
     match at_start_in(&marker, instance::is_first()) {
         StartAction::Normal | StartAction::Wait => true,
         StartAction::ClearFirst(plan) => {
-            if engine_kinds(&plan) != 0 && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
+            if (engine_kinds(&plan) != 0 || plan.extensions) && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
                 return false;
             }
             if !erase_files(&plan) {
@@ -1890,17 +2004,27 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let mut ime_focus = None;
                 if let Some(native) = &mut b.native {
+                    let was = native.state.omnibox.focused;
                     let act = native.mouse_button(button, state);
+                    let now = native.state.omnibox.focused;
+                    if was != now {
+                        ime_focus = Some(now);
+                    }
                     if b.handle_native_action(act) {
                         b.clear_before_exit();
                         event_loop.exit();
                     }
                 }
+                if let Some(focused) = ime_focus {
+                    b.window.set_ime_allowed(focused);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
                 let mut query: Option<(u64, String)> = None;
                 let mut redraw = false;
+                let mut ime_focus = None;
                 let act = if let Some(native) = &mut b.native {
                     let had_menu = native.state.open_menu.is_some();
                     let was_focused = native.state.omnibox.focused;
@@ -1911,6 +2035,7 @@ impl ApplicationHandler<UserEvent> for App {
                         event.text.as_deref(),
                         native.modifiers,
                     );
+                    native.refresh_omnibox_scroll();
                     let changed = native.state.omnibox.focused && native.state.omnibox.text != before_text;
                     if changed {
                         if !native.state.suggestions.is_empty() {
@@ -1926,6 +2051,9 @@ impl ApplicationHandler<UserEvent> for App {
                         redraw = true;
                     }
                     let blurred = was_focused && !native.state.omnibox.focused;
+                    if was_focused != native.state.omnibox.focused {
+                        ime_focus = Some(native.state.omnibox.focused);
+                    }
                     let closed_menu = had_menu && native.state.open_menu.is_none();
                     let menu_redraw = had_menu && act == native_ui::NativeAction::Redraw;
                     if act == native_ui::NativeAction::Redraw || changed || blurred || closed_menu || menu_redraw {
@@ -1939,6 +2067,9 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     native_ui::NativeAction::None
                 };
+                if let Some(focused) = ime_focus {
+                    b.window.set_ime_allowed(focused);
+                }
                 if redraw {
                     b.window.request_redraw();
                 }
@@ -1962,6 +2093,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 None
                             };
                             let act = native.state.on_ime_commit(&text);
+                            native.refresh_omnibox_scroll();
                             let changed = native.state.omnibox.focused
                                 && before.as_deref() != Some(native.state.omnibox.text.as_str());
                             if changed {
@@ -1986,7 +2118,22 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             act
                         }
-                        _ => native_ui::NativeAction::None,
+                        winit::event::Ime::Preedit(text, _) => {
+                            let act = native.state.on_ime_preedit(&text);
+                            native.refresh_omnibox_scroll();
+                            if act == native_ui::NativeAction::Redraw {
+                                redraw = true;
+                            }
+                            act
+                        }
+                        winit::event::Ime::Disabled => {
+                            let act = native.state.on_ime_disabled();
+                            if act == native_ui::NativeAction::Redraw {
+                                redraw = true;
+                            }
+                            act
+                        }
+                        winit::event::Ime::Enabled => native_ui::NativeAction::None,
                     }
                 } else {
                     native_ui::NativeAction::None

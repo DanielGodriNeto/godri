@@ -159,18 +159,19 @@ pub(super) mod tests {
 
     #[test]
     fn a_private_or_agent_tab_is_never_picked_for_hibernation() {
+        let sites = crate::site_prefs::SitePrefs::default();
         let mut private = blank(1, "https://secret.test/", true);
         private.engine = Some(Box::new(Fake { url: "https://secret.test/", title: "S" }));
-        assert!(!candidate_of(&private, false, false, 500).unloadable());
+        assert!(!candidate_of(&private, false, false, 500, &sites).unloadable());
         let mut agent = blank(2, "https://agent.test/", false);
         agent.agent = Some(AgentTab::default());
         agent.engine = Some(Box::new(Fake { url: "https://agent.test/", title: "Ag" }));
-        assert!(!candidate_of(&agent, false, false, 500).unloadable());
+        assert!(!candidate_of(&agent, false, false, 500, &sites).unloadable());
         assert!(!may_unload(&private));
         assert!(!may_unload(&agent));
         let mut normal = blank(3, "https://a.test/", false);
         normal.engine = Some(Box::new(Fake { url: "https://a.test/", title: "A" }));
-        assert!(candidate_of(&normal, false, false, 500).unloadable());
+        assert!(candidate_of(&normal, false, false, 500, &sites).unloadable());
         assert!(may_unload(&normal));
     }
 

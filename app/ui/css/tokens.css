@@ -7,6 +7,7 @@
 
   --servo:#e8743b;
   --chromium:#4fa3a5;
+  --private:#8b7cf6;
   --ok:#8fb36a;
   --warn:#d9a441;
   --danger:#e0604f;
@@ -68,6 +69,7 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --text-2:#b8c0c4;
   --text-3:#a7b4ba;
   --agent:#b0508a;
+  --private:#a78bfa;
   --accent:#ef7d42;
   --accent-ink:#1a120c;
   --accent-fg:color-mix(in srgb,var(--accent) 86%,white);
@@ -122,6 +124,7 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --text-2:#b8ad9d;
   --text-3:#a39886;
   --agent:#b0508a;
+  --private:#c084fc;
   --accent:#e8743b;
   --accent-ink:#1a120c;
   --accent-fg:color-mix(in srgb,var(--accent) 86%,white);
@@ -151,6 +154,7 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --text-2:#445057;
   --text-3:#4c585e;
   --agent:#b0508a;
+  --private:#6d4fd6;
   --accent:#b8501c;
   --accent-ink:#ffffff;
   --accent-fg:color-mix(in srgb,var(--accent) 60%,black);
@@ -173,6 +177,7 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --text:#2a241c;
   --text-2:#554b3f;
   --text-3:#625849;
+  --private:#7c3aed;
   --accent:#b5561f;
   --accent-ink:#ffffff;
   --accent-fg:color-mix(in srgb,var(--accent) 60%,black);
@@ -181,6 +186,29 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --page-bg:#fffdf9;
   --page-ink:#2a241c;
   --page-soft:#e8dfd0;
+}
+/* Private tab: its own dark violet theme, independent of the selected light/dark palette. */
+#app[data-private="1"]{
+  color-scheme:dark;
+  --bg0:#0f0d1a;
+  --bg1:#141122;
+  --bg2:#1a172e;
+  --bg3:#24203e;
+  --bg4:#302b52;
+  --line:#2c2748;
+  --line-strong:#463d72;
+  --sep:#463d72;
+  --text:#eeeaff;
+  --text-2:#c0b9dd;
+  --text-3:#9a92be;
+  --accent:#a78bfa;
+  --accent-ink:#160f2e;
+  --accent-fg:color-mix(in srgb,var(--accent) 86%,white);
+  --menu-bg:#1a172e;
+  --menu-sep:#463d72;
+  --menu-hover:#24203e;
+  --set-nav:#0f0d1a;
+  --set-main:#1a172e;
 }
 @media (prefers-reduced-motion:reduce){
   :root{--dur:0ms;--dur-fast:0ms;--dur-med:0ms;--dur-slow:0ms;--dur-pop:0ms;--dur-pop-o:0ms}

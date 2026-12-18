@@ -120,6 +120,10 @@ pub trait Engine {
     fn audible(&self) -> bool {
         false
     }
+    /// True while the page is in a call (microphone or camera in use).
+    fn in_call(&self) -> bool {
+        false
+    }
     /// True while the page holds text typed into a form that nothing has sent yet (Chromium only).
     fn form_dirty(&self) -> bool {
         false

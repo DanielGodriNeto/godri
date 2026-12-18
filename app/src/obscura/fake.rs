@@ -14,7 +14,12 @@ use serde_json::{json, Value};
 struct Log {
     tools: Vec<String>,
     urls: Vec<String>,
+    requests: Vec<String>,
     last_session: Option<String>,
+}
+
+struct Current {
+    text: String,
 }
 
 pub struct FakeObscura {
@@ -26,18 +31,26 @@ pub struct FakeObscura {
 impl FakeObscura {
     /// Starts the server. An empty `token` makes it accept anyone (a helper that ignores the token). `pages` maps a full URL to the markdown the fake returns for it.
     pub fn start(token: &str, pages: &[(&str, &str)]) -> Self {
+        Self::start_with_redirects(token, pages, &[])
+    }
+
+    /// Like `start`, but `redirects` maps a requested URL to the final URL the fake reports
+    /// from `browser_navigate` (simulating a redirect). The page text is looked up by the
+    /// requested URL first, then by the final URL.
+    pub fn start_with_redirects(token: &str, pages: &[(&str, &str)], redirects: &[(&str, &str)]) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let log = Arc::new(Mutex::new(Log::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let pages: Vec<(String, String)> = pages.iter().map(|(u, t)| (u.to_string(), t.to_string())).collect();
+        let redirects: Vec<(String, String)> = redirects.iter().map(|(u, f)| (u.to_string(), f.to_string())).collect();
         let (token, thread_log, thread_stop) = (token.to_string(), log.clone(), stop.clone());
         std::thread::spawn(move || {
-            let mut current = String::new();
+            let mut current: Option<Current> = None;
             while !thread_stop.load(Ordering::Acquire) {
                 match listener.accept() {
-                    Ok((stream, _)) => serve(stream, &token, &pages, &mut current, &thread_log),
+                    Ok((stream, _)) => serve(stream, &token, &pages, &redirects, &mut current, &thread_log),
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
                 }
             }
@@ -62,6 +75,11 @@ impl FakeObscura {
     pub fn last_session(&self) -> Option<String> {
         self.log.lock().unwrap().last_session.clone()
     }
+
+    /// Every authenticated JSON-RPC request received, in order (`initialize`, `tools/call`, ...).
+    pub fn requests_received(&self) -> Vec<String> {
+        self.log.lock().unwrap().requests.clone()
+    }
 }
 
 impl Drop for FakeObscura {
@@ -70,7 +88,14 @@ impl Drop for FakeObscura {
     }
 }
 
-fn serve(stream: TcpStream, token: &str, pages: &[(String, String)], current: &mut String, log: &Mutex<Log>) {
+fn serve(
+    stream: TcpStream,
+    token: &str,
+    pages: &[(String, String)],
+    redirects: &[(String, String)],
+    current: &mut Option<Current>,
+    log: &Mutex<Log>,
+) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -103,23 +128,34 @@ fn serve(stream: TcpStream, token: &str, pages: &[(String, String)], current: &m
         return respond(&mut out, 401, "{\"error\":\"unauthorized\"}", None);
     }
     let Ok(request) = serde_json::from_slice::<Value>(&body) else { return respond(&mut out, 400, "{}", None) };
-    if session.is_some() {
-        log.lock().unwrap().last_session = session;
-    }
     let method = request["method"].as_str().unwrap_or("");
+    {
+        let mut log = log.lock().unwrap();
+        let label = if method == "tools/call" { format!("tool:{}", request["params"]["name"].as_str().unwrap_or("")) } else { method.to_string() };
+        log.requests.push(label);
+        if session.is_some() {
+            log.last_session = session;
+        }
+    }
     if request.get("id").is_none() {
         return respond(&mut out, 202, "", None);
     }
     let result = match method {
         "initialize" => json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-obscura", "version": "0"}}),
-        "tools/call" => tool_call(&request["params"], pages, current, log),
+        "tools/call" => tool_call(&request["params"], pages, redirects, current, log),
         _ => json!({}),
     };
     let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string();
     respond(&mut out, 200, &reply, (method == "initialize").then_some("sess-1"));
 }
 
-fn tool_call(params: &Value, pages: &[(String, String)], current: &mut String, log: &Mutex<Log>) -> Value {
+fn tool_call(
+    params: &Value,
+    pages: &[(String, String)],
+    redirects: &[(String, String)],
+    current: &mut Option<Current>,
+    log: &Mutex<Log>,
+) -> Value {
     let name = params["name"].as_str().unwrap_or("").to_string();
     log.lock().unwrap().tools.push(name.clone());
     let text_result = |text: &str, is_error: bool| json!({"content": [{"type": "text", "text": text}], "isError": is_error});
@@ -127,15 +163,22 @@ fn tool_call(params: &Value, pages: &[(String, String)], current: &mut String, l
         "browser_navigate" => {
             let url = params["arguments"]["url"].as_str().unwrap_or("").to_string();
             log.lock().unwrap().urls.push(url.clone());
-            if pages.iter().any(|(u, _)| *u == url) {
-                *current = url;
-                text_result("navigated", false)
-            } else {
-                text_result("navigation failed", true)
+            let final_url = redirects.iter().find(|(u, _)| *u == url).map(|(_, f)| f.clone()).unwrap_or_else(|| url.clone());
+            let text = pages
+                .iter()
+                .find(|(u, _)| *u == url)
+                .or_else(|| pages.iter().find(|(u, _)| *u == final_url))
+                .map(|(_, t)| t.clone());
+            match text {
+                Some(text) => {
+                    *current = Some(Current { text });
+                    text_result(&format!("Navigated to {final_url} \u{2014} \"\""), false)
+                }
+                None => text_result("navigation failed", true),
             }
         }
-        "browser_markdown" => match pages.iter().find(|(u, _)| u == current) {
-            Some((_, text)) => text_result(text, false),
+        "browser_markdown" => match current {
+            Some(current) => text_result(&current.text, false),
             None => text_result("no page", true),
         },
         _ => text_result("unknown tool", true),
