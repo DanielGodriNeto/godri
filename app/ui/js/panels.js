@@ -321,7 +321,7 @@
 
   function noteCard(n) {
     const p = h("p", { title: "Clique para editar" }, n.text);
-    const card = h("div", { class: "note" }, p,
+    const card = h("div", { class: "note", "data-note-id": String(n.id) }, p,
       h("div", { class: "meta" },
         n.url ? h("button", { class: "ellipsis grow", style: { color: "var(--accent-fg)", textAlign: "left" }, title: n.url, onClick: () => open(n.url) }, U.host(n.url)) : h("span", { class: "grow" }, "Sem página"),
         h("span", { class: "num" }, U.dayLabel(n.time) + " " + U.hhmm(n.time)),
@@ -484,6 +484,14 @@
     T.layout.sync();
   }
 
+  /* Opens the notes panel and brings the chosen note into view (palette). */
+  function showNote(id) {
+    if (!S.settings().panels.includes("notes")) S.updateSettings((s) => { s.panels = S.PANEL_IDS.filter((p) => p === "notes" || s.panels.includes(p)); });
+    if (S.ui.panel !== "notes") { S.setUi({ panel: "notes" }, "panel"); render(); }
+    const card = document.querySelector('#panel .note[data-note-id="' + Number(id) + '"]');
+    if (card && card.scrollIntoView) card.scrollIntoView({ block: "center" });
+  }
+
   const info = (id) => ({ title: DEFS[id].title, icon: DEFS[id].icon });
-  T.panels = { render, clearHistory, info, showWebPanel, addWebPanel, addWebPanelUrl, removeWebPanel, hibernateIdle, webInitial: wpLead };
+  T.panels = { render, clearHistory, info, showWebPanel, showNote, addWebPanel, addWebPanelUrl, removeWebPanel, hibernateIdle, webInitial: wpLead };
 })((window.T = window.T || {}));

@@ -16,7 +16,9 @@
     const bms = st.bookmarks.map((b) => ({ group: "Favoritos", icon: "star", title: b.title, sub: U.host(b.url), run: () => A.navigate(b.url) }));
     const hist = st.history.slice(0, 120).map((x) => ({ group: "Histórico", icon: "history", title: x.title || x.url, sub: U.host(x.url), run: () => A.navigate(x.url) }));
     const chains = T.chains.list().map((c) => ({ group: "Cadeias", icon: "bolt", title: c.name, sub: c.steps.length + (c.steps.length === 1 ? " passo" : " passos"), run: () => T.chains.run(c) }));
-    return [].concat(tabs, acts, chains, cats, bms, hist);
+    const notes = st.notes.map((n) => ({ group: "Notas", icon: "note", title: n.text.replace(/\s+/g, " ").trim(), sub: n.url ? U.host(n.url) : "Sem p\u00e1gina", run: () => T.panels.showNote(n.id) }));
+    const webs = st.webPanels.map((p) => ({ group: "Pain\u00e9is web", icon: "panel", title: p.title || U.host(p.url), sub: U.host(p.url), run: () => T.panels.showWebPanel(p.id) }));
+    return [].concat(tabs, acts, chains, cats, bms, hist, notes, webs);
   }
 
   /* ---------- matching ---------- */
