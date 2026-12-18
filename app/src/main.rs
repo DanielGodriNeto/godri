@@ -210,6 +210,8 @@ pub enum UserEvent {
     ExtPrepared(Result<ext_install::Prepared, ext_install::InstallError>),
     /// A Chromium view tried to open an `http://` page while "only HTTPS" is on: the view id and the `https://` address to open instead.
     HttpsUpgrade(u64, String),
+    /// A Servo tab was opened as `https://` instead of `http://` by the "only HTTPS" setting.
+    HttpsUpgraded,
     /// A site sent an "only HTTPS" tab back from `https://` to `http://`; the move was cancelled.
     HttpsBounced,
     /// The user picked an unpacked extension folder.
@@ -1683,6 +1685,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.toast("Aberto com HTTPS. Para usar HTTP, digite o endereço de novo.");
                 }
             }
+            UserEvent::HttpsUpgraded => b.toast("Aberto com HTTPS. Para usar HTTP, digite o endereço de novo."),
             UserEvent::HttpsBounced => b.toast("Este site redireciona do HTTPS para o HTTP, então não foi aberto. Para abrir mesmo assim, digite o endereço http:// de novo."),
             UserEvent::DownloadRefused => b.toast("Download cancelado: não há nome livre na pasta Downloads."),
             UserEvent::DownloadDirPicked(path) => {

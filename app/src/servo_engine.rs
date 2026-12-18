@@ -25,6 +25,7 @@ use winit::window::{Window, WindowId};
 
 use crate::blocker::{self, Blocker, Load, Notifier};
 use crate::engine::{Bounds, Engine, EngineKind};
+use crate::https_only::{Upgrader, Verdict};
 use crate::servo_menu::{self, Do, Entry, Native};
 use crate::site_actions::drops_for_site;
 use crate::site_prefs::SitePrefs;
@@ -956,15 +957,36 @@ fn key_location(location: winit::keyboard::KeyLocation) -> Location {
     }
 }
 
+/// The "only HTTPS" decision for a top-level Servo address. Off passes everything through;
+/// on upgrades open-web `http://` and blocks a bounce back right after an upgrade.
+fn servo_verdict(https_only: bool, upgrader: &mut Upgrader, next: &str) -> Verdict {
+    if https_only {
+        upgrader.decide(next)
+    } else {
+        Verdict::Pass
+    }
+}
+
 pub struct ServoEngine {
     host: Rc<ServoHost>,
     view: WebView,
+    https_only: Rc<Cell<bool>>,
+    upgrader: RefCell<Upgrader>,
 }
 
 impl ServoEngine {
     /// `cookies` (Set-Cookie strings) go into Servo's store before the first request.
-    pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String]) -> Self {
-        let url = Url::parse(url).unwrap_or_else(|_| Url::parse("about:blank").expect("static"));
+    pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String], https_only: Rc<Cell<bool>>) -> Self {
+        let mut upgrader = Upgrader::default();
+        let (target, upgraded) = match servo_verdict(https_only.get(), &mut upgrader, url) {
+            Verdict::Upgrade(secure) => (secure, true),
+            Verdict::Pass => (url.to_string(), false),
+            Verdict::Block => ("about:blank".to_string(), false),
+        };
+        if upgraded {
+            let _ = host.delegate.proxy.send_event(UserEvent::HttpsUpgraded);
+        }
+        let url = Url::parse(&target).unwrap_or_else(|_| Url::parse("about:blank").expect("static"));
         let store = host.servo.site_data_manager();
         for raw in cookies {
             if let Ok(cookie) = cookie::Cookie::parse(raw.clone()) {
@@ -986,7 +1008,7 @@ impl ServoEngine {
                 .build()
         };
         let _ = host.delegate.proxy.send_event(UserEvent::PrewarmServo);
-        Self { host, view }
+        Self { host, view, https_only, upgrader: RefCell::new(upgrader) }
     }
 
     /// Hides and unfocuses this view, clearing transient hover/menu state and releasing
@@ -1014,7 +1036,19 @@ impl Engine for ServoEngine {
     }
 
     fn load(&self, url: &str) {
-        if let Ok(url) = Url::parse(url) {
+        let verdict = servo_verdict(self.https_only.get(), &mut self.upgrader.borrow_mut(), url);
+        let target = match verdict {
+            Verdict::Pass => url.to_string(),
+            Verdict::Upgrade(secure) => {
+                let _ = self.host.delegate.proxy.send_event(UserEvent::HttpsUpgraded);
+                secure
+            }
+            Verdict::Block => {
+                let _ = self.host.delegate.proxy.send_event(UserEvent::HttpsBounced);
+                return;
+            }
+        };
+        if let Ok(url) = Url::parse(&target) {
             self.view.load(url);
         }
     }
@@ -1174,6 +1208,16 @@ mod tests {
         q.push((2, "second"));
         assert_eq!(q.take(), vec![(1, "first"), (2, "second")]);
         assert!(q.take().is_empty());
+    }
+
+    #[test]
+    fn servo_https_only_upgrades_open_web_and_blocks_bounces() {
+        let mut up = Upgrader::default();
+        assert_eq!(servo_verdict(false, &mut up, "http://example.com/"), Verdict::Pass);
+        assert_eq!(servo_verdict(true, &mut up, "http://example.com/"), Verdict::Upgrade("https://example.com/".into()));
+        assert_eq!(servo_verdict(true, &mut up, "http://example.com/"), Verdict::Block);
+        assert_eq!(servo_verdict(true, &mut up, "https://example.com/"), Verdict::Pass);
+        assert_eq!(servo_verdict(true, &mut up, "http://127.0.0.1:8080/"), Verdict::Pass);
     }
 
     #[test]
