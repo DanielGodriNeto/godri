@@ -655,17 +655,31 @@ pub fn cycle_active_color() -> Result<ProfileView, &'static str> {
     Ok(view_of(&profile, true))
 }
 
+/// True when `slug` is the profile this process is running on (`None` is the default profile).
+pub fn is_active_profile(active: Option<&str>, slug: &str) -> bool {
+    active.unwrap_or(DEFAULT_SLUG) == slug
+}
+
 /// Abre outro perfil em uma janela/processo novo; a janela atual continua.
 pub fn open_profile_process(slug: &str) -> Result<(), String> {
     if slug != DEFAULT_SLUG {
         validate_slug(slug).map_err(str::to_string)?;
     }
     let exe = std::env::current_exe().map_err(|_| "Nao encontrei o executavel do Godri.".to_string())?;
+    let mut cmd = profile_command(&exe, slug);
+    cmd.spawn().map(|_| ()).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
+}
+
+/// Command for a new profile process. The child must not inherit the parent's
+/// `WEBVIEW2_USER_DATA_FOLDER`: the default profile would then open on the parent's
+/// named-profile folder before `activate` runs.
+pub fn profile_command(exe: &Path, slug: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
+    cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
     if slug != DEFAULT_SLUG {
         cmd.arg("--profile").arg(slug);
     }
-    cmd.spawn().map(|_| ()).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
+    cmd
 }
 
 #[cfg(test)]
@@ -829,6 +843,27 @@ mod tests {
         slugs.sort();
         assert_eq!(slugs, vec!["pessoal".to_string(), "trabalho".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_profile_is_active_when_no_slug_is_set() {
+        assert!(is_active_profile(None, DEFAULT_SLUG));
+        assert!(!is_active_profile(None, "trabalho"));
+        assert!(is_active_profile(Some("trabalho"), "trabalho"));
+        assert!(!is_active_profile(Some("trabalho"), DEFAULT_SLUG));
+    }
+
+    #[test]
+    fn profile_commands_do_not_inherit_the_parent_webview_folder() {
+        let exe = Path::new(r"C:\Godri\godri.exe");
+        let default = profile_command(exe, DEFAULT_SLUG);
+        let envs: Vec<_> = default.get_envs().collect();
+        assert!(envs.iter().any(|(k, v)| k.to_string_lossy() == "WEBVIEW2_USER_DATA_FOLDER" && v.is_none()));
+        assert_eq!(default.get_args().count(), 0);
+        let named = profile_command(exe, "trabalho");
+        let args: Vec<_> = named.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, vec!["--profile", "trabalho"]);
+        assert!(named.get_envs().any(|(k, v)| k.to_string_lossy() == "WEBVIEW2_USER_DATA_FOLDER" && v.is_none()));
     }
 
     #[test]

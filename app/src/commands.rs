@@ -416,7 +416,7 @@ impl Model {
     }
 
     fn open_profile(&mut self, slug: &str) -> Option<String> {
-        if crate::profiles::active_slug().as_deref() == Some(slug) {
+        if crate::profiles::is_active_profile(crate::profiles::active_slug().as_deref(), slug) {
             return Some("Este perfil ja esta aberto.".into());
         }
         crate::profiles::open_profile_process(slug).err()
