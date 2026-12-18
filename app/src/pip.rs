@@ -74,7 +74,7 @@ return {status:'pending'};
 }
 var vs=d.querySelectorAll('video'),v=null,i;
 for(i=0;i<vs.length;i++){if(!vs[i].paused&&!vs[i].ended&&vs[i].readyState>=2){v=vs[i];break;}}
-if(!v){for(i=0;i<vs.length;i++){if(!vs[i].disabled){v=vs[i];break;}}}
+if(!v){for(i=0;i<vs.length;i++){if(vs[i]){v=vs[i];break;}}}
 if(!v)return {status:'no-video'};
 try{window.__godriPip={status:'pending'};}catch(e){}
 try{Promise.resolve(v.requestPictureInPicture()).then(function(){done({status:'entered'});},err);}catch(e){err(e);return {status:'error',message:String(e&&e.name||e)};}
@@ -147,6 +147,7 @@ mod tests {
         assert!(SCRIPT.contains("requestPictureInPicture"), "{SCRIPT}");
         assert!(SCRIPT.contains("querySelectorAll('video')"), "{SCRIPT}");
         assert!(SCRIPT.contains("__godriPip"), "{SCRIPT}");
+        assert!(!SCRIPT.contains(".disabled"), "video has no disabled attribute; fall back to the first video: {SCRIPT}");
         assert!(POLL.contains("__godriPip"), "{POLL}");
         assert!(!SCRIPT.contains("</script"), "script cannot break out of an embed");
     }
