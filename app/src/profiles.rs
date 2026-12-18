@@ -714,6 +714,51 @@ mod tests {
     }
 
     #[test]
+    fn profile_views_serialize_camel_case_and_title_names_named_profiles() {
+        let default = default_view(true);
+        assert_eq!(window_title_for(&default), "Godri");
+        let json = serde_json::to_value(&default).unwrap();
+        assert_eq!(json["slug"], "default");
+        assert_eq!(json["name"], DEFAULT_NAME);
+        assert_eq!(json["initials"], "P");
+        assert_eq!(json["color"], DEFAULT_COLOR);
+        assert_eq!(json["isDefault"], true);
+        assert_eq!(json["active"], true);
+        let mut named = default.clone();
+        named.slug = "trabalho".into();
+        named.name = "Trabalho".into();
+        named.initials = initials(&named.name);
+        named.is_default = false;
+        assert_eq!(named.initials, "T");
+        assert_eq!(window_title_for(&named), "Godri - Trabalho");
+    }
+
+    #[test]
+    fn history_and_cookie_files_of_one_profile_are_invisible_in_the_other() {
+        let root = temp("isolate");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        create_profile_in(&roam, &local, "trabalho", "Trabalho", "#ef7d42", 1).unwrap();
+        create_profile_in(&roam, &local, "pessoal", "Pessoal", "#4fa3a5", 2).unwrap();
+        let (a, b) = (data_root_for(&roam, "trabalho"), data_root_for(&roam, "pessoal"));
+        crate::store::save_to(&a, "history.json", &serde_json::json!([{"url": "https://a.test/"}]));
+        assert!(crate::store::load_from::<serde_json::Value>(&a, "history.json").is_some());
+        assert!(crate::store::load_from::<serde_json::Value>(&b, "history.json").is_none());
+
+        let (wa, wb) = (webview_dir_for(&local, "trabalho"), webview_dir_for(&local, "pessoal"));
+        std::fs::create_dir_all(wa.join("EBWebView").join("Default")).unwrap();
+        std::fs::write(wa.join("EBWebView").join("Default").join("Cookies"), b"cookie-a").unwrap();
+        assert!(!wb.join("EBWebView").join("Default").join("Cookies").exists());
+
+        let sa = servo_dir_for(&local, Some("trabalho")).unwrap();
+        let sb = servo_dir_for(&local, Some("pessoal")).unwrap();
+        std::fs::create_dir_all(&sa).unwrap();
+        std::fs::write(sa.join("cookie_jar.json"), b"{\"a.test\":[]}").unwrap();
+        assert!(!sb.join("cookie_jar.json").exists());
+        assert_ne!(sa, sb);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn creating_profiles_uses_next_color_unique_slug_and_rolls_back_nothing_on_duplicate() {
         let root = temp("create");
         let (roam, local) = (root.join("roaming"), root.join("local"));

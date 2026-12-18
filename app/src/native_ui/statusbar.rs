@@ -1,5 +1,5 @@
 use super::canvas::{Align, Canvas, Rect};
-use super::theme::Theme;
+use super::theme::{parse_hex, Theme};
 use super::{ChromeState, HitTarget};
 
 const PAD: f64 = 8.0;
@@ -10,9 +10,11 @@ const CLUSTER_GAP: f64 = 10.0;
 const ENGINE_W: f64 = 78.0;
 const TABS_W: f64 = 64.0;
 const MEM_W: f64 = 74.0;
+const PROFILE_W: f64 = 104.0;
 
 struct Layout {
     info: Rect,
+    profile: Rect,
     mem: Rect,
     tabs: Rect,
     engine: Rect,
@@ -40,11 +42,12 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     let tabs = Rect::new(x - TABS_W, cy, TABS_W, ch);
     x = tabs.x - CLUSTER_GAP;
     let mem = Rect::new(x - MEM_W, cy, MEM_W, ch);
+    let profile = Rect::new(mem.x - CLUSTER_GAP - PROFILE_W, cy, PROFILE_W, ch);
 
-    let info_w = (mem.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
+    let info_w = (profile.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
     let info = Rect::new(rect.x + PAD, cy, info_w, ch);
     let _ = state;
-    Layout { info, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
+    Layout { info, profile, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
@@ -76,6 +79,35 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         };
         c.text(small, label, l.info, color, Align::Left);
     }
+
+    // Active profile pill: avatar (initials + color) and name.
+    c.round_rect(
+        l.profile,
+        (l.profile.h * 0.5).max(1.0),
+        theme.bg2,
+        Some(theme.line),
+    );
+    let avatar = Rect::new(
+        l.profile.x + 4.0,
+        l.profile.y + (l.profile.h - 16.0) * 0.5,
+        16.0,
+        16.0,
+    );
+    let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
+    c.round_rect(avatar, 8.0, color, None);
+    c.text(small, &state.profile.initials, avatar, theme.bg0, Align::Center);
+    c.text(
+        small,
+        &state.profile.name,
+        Rect::new(
+            avatar.right() + 4.0,
+            l.profile.y,
+            (l.profile.right() - 4.0 - (avatar.right() + 4.0)).max(0.0),
+            l.profile.h,
+        ),
+        theme.text2,
+        Align::Left,
+    );
 
     // Right cluster: memory, tab count.
     let mem_label = format!("{} MB", state.snap.memory_mb);
@@ -187,6 +219,26 @@ mod tests {
         assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::TileToggle);
         assert_eq!(hit_test(rect, &state, &theme, 10.0, 10.0), HitTarget::None);
         assert_eq!(hit_test(rect, &state, &theme, x, rect.bottom() + 20.0), HitTarget::None);
+        // The profile pill is informational and does not steal clicks.
+        let (px, py) = center(l.profile);
+        assert_eq!(hit_test(rect, &state, &theme, px, py), HitTarget::None);
+    }
+
+    #[test]
+    fn profile_pill_shows_named_profile_without_overlap() {
+        let mut state = ChromeState::default();
+        state.profile = crate::profiles::default_view(false);
+        state.profile.name = "Trabalho".into();
+        state.profile.initials = "T".into();
+        state.profile.color = "#ef7d42".into();
+        state.profile.is_default = false;
+        state.profile.active = true;
+        let theme = Theme::vivaldi_dark();
+        let rect = Rect::new(0.0, 0.0, 800.0, theme.statusbar_h());
+        let l = layout(rect, &state);
+        assert_eq!(l.profile.w, PROFILE_W);
+        assert!(l.profile.right() <= l.mem.x);
+        assert!(l.info.w > 200.0);
     }
 
     #[test]
@@ -195,6 +247,9 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 800.0, 32.0);
         let l = layout(rect, &state);
         assert!(l.mem.right() <= l.tabs.x);
+        assert!(l.profile.right() <= l.mem.x);
+        assert!(l.profile.x > 0.0);
+        assert!(l.info.w > 0.0);
         assert!(l.tabs.right() <= l.engine.x);
         assert!(l.engine.right() <= l.tile.x);
         assert!(l.tile.right() <= l.zoom_minus.x);

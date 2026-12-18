@@ -451,6 +451,9 @@ mod tests {
         let parsed_full: serde_json::Value = serde_json::from_str(&full_json).unwrap();
         assert_eq!(parsed_full["tabs"].as_array().unwrap().len(), 20);
         assert_eq!(parsed_full["history"].as_array().unwrap().len(), 50);
+        assert_eq!(parsed_full["profile"]["slug"], "default");
+        assert_eq!(parsed_full["profile"]["isDefault"], true);
+        assert_eq!(parsed_full["profiles"].as_array().unwrap().len(), 1);
 
         // Unchanged state produces None (zero IPC)
         assert_eq!(cache.diff(&make_state(tabs.clone())), None);
