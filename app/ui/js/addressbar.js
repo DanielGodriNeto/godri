@@ -271,6 +271,7 @@
     prev.sec = key;
     el.sec.className = "sec" + (internal ? " int" : secure ? "" : " warn");
     el.sec.replaceChildren(T.icon(internal ? "info" : secure ? "lock" : "warn", 14));
+    if (!internal && !secure) el.sec.appendChild(h("span", { class: "sec-text" }, "Não seguro"));
     el.sec.title = internal ? "Página interna do Godri" : secure ? "Conexão segura (HTTPS)" : "Conexão não segura";
   }
 
