@@ -45,11 +45,17 @@ pub struct HistoryEntry {
     pub typed_count: u32,
 }
 
+/// Longest excerpt of a page kept in a note.
+pub const MAX_NOTE_QUOTE: usize = 2_000;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub id: u64,
     pub text: String,
     pub url: Option<String>,
+    /// Text selected on the page when the note was made, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
     pub time: i64,
 }
 
@@ -81,6 +87,14 @@ pub struct Library {
 }
 
 /// Pages worth remembering: real web or file addresses only.
+/// A selected excerpt: whitespace collapsed, bounded, `None` when blank.
+fn clean_quote(quote: Option<String>) -> Option<String> {
+    let quote = quote?;
+    let words = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bounded: String = words.chars().take(MAX_NOTE_QUOTE).collect();
+    (!bounded.is_empty()).then_some(bounded)
+}
+
 fn is_recordable(url: &str) -> bool {
     !url.is_empty() && url != "about:blank" && !crate::tab_meta::is_internal(url)
 }
@@ -129,16 +143,18 @@ impl Library {
     }
 
     /// Updates note `id` when it exists, otherwise creates a new note.
-    pub fn save_note(&mut self, id: Option<u64>, text: &str, url: Option<String>, now: i64) -> bool {
+    pub fn save_note(&mut self, id: Option<u64>, text: &str, url: Option<String>, quote: Option<String>, now: i64) -> bool {
+        let quote = clean_quote(quote);
         let existing = id.and_then(|id| self.notes.iter_mut().find(|n| n.id == id));
         if let Some(note) = existing {
             note.text = text.into();
             note.url = url;
+            note.quote = quote;
             note.time = now;
             return true;
         }
         let id = self.take_id();
-        self.notes.push(Note { id, text: text.into(), url, time: now });
+        self.notes.push(Note { id, text: text.into(), url, quote, time: now });
         true
     }
 
@@ -432,16 +448,42 @@ mod tests {
     }
 
     #[test]
+    #[test]
     fn notes_create_then_update_by_id() {
         let mut lib = Library::default();
-        lib.save_note(None, "one", None, 1);
+        lib.save_note(None, "one", None, None, 1);
         let id = lib.notes[0].id;
-        lib.save_note(Some(id), "two", Some("https://a.com".into()), 2);
+        lib.save_note(Some(id), "two", Some("https://a.com".into()), None, 2);
         assert_eq!(lib.notes.len(), 1);
         assert_eq!((lib.notes[0].text.as_str(), lib.notes[0].time), ("two", 2));
-        lib.save_note(Some(999), "new", None, 3);
+        lib.save_note(Some(999), "new", None, None, 3);
         assert_eq!(lib.notes.len(), 2);
         assert!(lib.remove_note(id));
+    }
+
+    #[test]
+    fn a_quote_is_cleaned_bounded_and_optional() {
+        let mut lib = Library::default();
+        lib.save_note(None, "", Some("https://a.com/p".into()), Some("  um\n  trecho   da pagina ".into()), 1);
+        assert_eq!(lib.notes[0].quote.as_deref(), Some("um trecho da pagina"));
+        assert_eq!(lib.notes[0].text, "");
+        assert_eq!(lib.notes[0].url.as_deref(), Some("https://a.com/p"));
+        let id = lib.notes[0].id;
+        lib.save_note(Some(id), "comentario", Some("https://a.com/p".into()), Some(" \n ".into()), 2);
+        assert_eq!(lib.notes[0].quote, None, "blank quote clears it");
+        let long = "palavra ".repeat(400);
+        lib.save_note(None, "x", None, Some(long), 3);
+        assert_eq!(lib.notes[1].quote.as_deref().unwrap().chars().count(), MAX_NOTE_QUOTE);
+    }
+
+    #[test]
+    fn old_notes_without_a_quote_still_load() {
+        let note: Note = serde_json::from_str(r#"{"id":1,"text":"livre","url":null,"time":5}"#).unwrap();
+        assert_eq!(note.quote, None);
+        let plain = serde_json::to_string(&note).unwrap();
+        assert!(!plain.contains("quote"), "no quote key when absent: {plain}");
+        let with = Note { quote: Some("trecho".into()), ..note };
+        assert!(serde_json::to_string(&with).unwrap().contains("\"quote\":\"trecho\""));
     }
 
     #[test]

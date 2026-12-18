@@ -679,12 +679,16 @@ impl ChromiumEngine {
         });
         if role.is_user_tab() {
             let menu_proxy = guard_proxy.clone();
+            let note_proxy = guard_proxy.clone();
             let probe_proxy = guard_proxy.clone();
             let probe = std::env::var_os("GODRI_DEVTOOLS_PORT").is_some();
             crate::webview2_ext::on_context_menu(
                 &view,
                 move |placement, goal| {
                     let _ = menu_proxy.send_event(UserEvent::PageMenuOpen(view_id, placement, goal));
+                },
+                move |text| {
+                    let _ = note_proxy.send_event(UserEvent::PageNote(view_id, text));
                 },
                 move |json| {
                     if probe {

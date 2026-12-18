@@ -745,13 +745,15 @@ fn disable_devtools_on_navigation(core: &webview2_com::Microsoft::Web::WebView2:
 }
 
 /// Replaces the page's right-click menu: Godri's entries first, then the native ones it keeps
-/// (`page_menu`). `open` gets the pages the user asks to open. Copy and Inspect run here.
+/// (`page_menu`). `open` gets the pages the user asks to open and `note` the excerpts to save as
+/// notes. Copy and Inspect run here.
 /// Runs on the event-loop thread. False when the view cannot customise its menu.
-pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'static, built: impl Fn(String) + 'static) -> bool {
+pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'static, note: impl Fn(String) + 'static, built: impl Fn(String) + 'static) -> bool {
     let core = view.webview();
     let Ok(menu_core) = core.cast::<ICoreWebView2_11>() else { return false };
     let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }).and_then(|e| e.cast::<ICoreWebView2Environment9>()) else { return false };
     let open = std::rc::Rc::new(open);
+    let note = std::rc::Rc::new(note);
     let built = std::rc::Rc::new(built);
     let page = core.clone();
     let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
@@ -773,13 +775,14 @@ pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'st
                 .map(|custom| environment.CreateContextMenuItem(&HSTRING::from(custom.label.as_str()), None::<&IStream>, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND))
                 .collect::<windows::core::Result<_>>()?;
             for (item, custom) in custom_items.iter().zip(&customs) {
-                let (action, open, page) = (custom.action.clone(), open.clone(), page.clone());
+                let (action, open, note, page) = (custom.action.clone(), open.clone(), note.clone(), page.clone());
                 let selected = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
                     match &action {
                         Action::Open(placement, goal) => open(*placement, goal.clone()),
                         Action::Copy(text) => {
                             crate::clipboard::set_text(text);
                         }
+                        Action::Note(text) => note(text.clone()),
                         Action::Inspect => inspect(&page),
                     }
                     Ok(())

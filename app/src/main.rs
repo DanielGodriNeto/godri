@@ -191,6 +191,8 @@ pub enum UserEvent {
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
     PageMenuOpen(u64, page_menu::Placement, page_menu::Goal),
+    /// The page menu of the Chromium view `u64` asks to save the selected excerpt `String` as a note.
+    PageNote(u64, String),
     /// A Chromium user tab view `u64` requested a popup (`window.open`, `target=_blank`).
     NewWindowOpen(u64, String),
     /// Test probe of the Chromium page menu built for a right-click (devtools/harness only).
@@ -1232,6 +1234,21 @@ impl Browser {
         }
     }
 
+    /// Saves a page excerpt chosen in the Chromium page menu as a note linked to that page.
+    fn page_note(&mut self, view_id: u64, text: &str) {
+        let Some(url) = self.model.tabs.url_of_view(view_id) else { return };
+        if !self.model.library.save_note(None, "", Some(url), Some(text.to_string()), unix_now()) {
+            return;
+        }
+        crate::library::save(&self.model.library, crate::library::Dirty::Notes);
+        self.push_state();
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script("window.T && T.toast && T.toast.show('Trecho salvo em Notas')");
+        } else {
+            self.native_toast = Some("Trecho salvo em Notas".into());
+        }
+    }
+
     fn page_menu_probe(&self, json: &str) {
         let Some(ui) = &self.ui else { return };
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenuProbe && window.godri.onPageMenuProbe({json})"));
@@ -1651,6 +1668,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
+            UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),
             UserEvent::NewWindowOpen(view_id, url) => b.page_menu_open(view_id, page_menu::Placement::Foreground, &page_menu::Goal::Address(url)),
             UserEvent::PageMenuProbe(json) => b.page_menu_probe(&json),
             UserEvent::HttpsUpgrade(view_id, url) => {

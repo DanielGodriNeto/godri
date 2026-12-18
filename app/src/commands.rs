@@ -100,7 +100,14 @@ pub enum UiCommand {
     SettingsSet { settings: Value },
     BookmarkAdd { url: String, title: String, folder: Option<String> },
     BookmarkRemove { id: u64 },
-    NoteSave { id: Option<u64>, text: String, url: Option<String> },
+    NoteSave {
+        id: Option<u64>,
+        text: String,
+        url: Option<String>,
+        /// Text selected on the page, when the note was made from a selection.
+        #[serde(default)]
+        quote: Option<String>,
+    },
     NoteRemove { id: u64 },
     ReadingAdd { url: String, title: String },
     ReadingRemove { id: u64 },
@@ -419,6 +426,13 @@ impl Model {
                 None
             }
             Do::Copy(text) => (!crate::clipboard::set_text(&text)).then(|| "Não foi possível copiar.".to_string()),
+            Do::Note(text) => {
+                let url = self.tabs.url_of_servo(webview);
+                if self.library.save_note(None, "", url, Some(text), crate::unix_now()) {
+                    crate::library::save(&self.library, Dirty::Notes);
+                }
+                None
+            }
             Do::Native(_) => None,
         }
     }
@@ -585,7 +599,7 @@ impl Model {
                 lib.add_bookmark(&url, &title, folder.as_deref()).then_some(Dirty::Bookmarks)
             }
             C::BookmarkRemove { id } => lib.remove_bookmark(id).then_some(Dirty::Bookmarks),
-            C::NoteSave { id, text, url } => lib.save_note(id, &text, url, now).then_some(Dirty::Notes),
+            C::NoteSave { id, text, url, quote } => lib.save_note(id, &text, url, quote, now).then_some(Dirty::Notes),
             C::NoteRemove { id } => lib.remove_note(id).then_some(Dirty::Notes),
             C::ReadingAdd { url, title } => lib.add_reading(&url, &title, now).then_some(Dirty::Reading),
             C::ReadingRemove { id } => lib.remove_reading(id).then_some(Dirty::Reading),
@@ -767,7 +781,11 @@ mod tests {
         ));
         assert!(matches!(
             parse(r#"{"cmd":"note_save","text":"hi"}"#),
-            Some(UiCommand::NoteSave { id: None, .. })
+            Some(UiCommand::NoteSave { id: None, quote: None, .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"note_save","text":"","url":"https://a.com","quote":"trecho"}"#),
+            Some(UiCommand::NoteSave { quote: Some(ref q), .. }) if q == "trecho"
         ));
         assert!(matches!(parse(r#"{"cmd":"group_rename","from":"a","to":"b"}"#), Some(UiCommand::GroupRename { .. })));
         assert!(matches!(parse(r#"{"cmd":"agent_resume","id":4}"#), Some(UiCommand::AgentResume { id: 4 })));
