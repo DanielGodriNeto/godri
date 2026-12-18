@@ -273,6 +273,11 @@ impl<T> Pending<T> {
         hit.into_iter().map(|(p, h, _)| (p, h)).collect()
     }
 
+    /// Earliest prompt expiry (the caller denies those handles).
+    pub fn next_expire(&self) -> Option<Instant> {
+        self.items.iter().map(|(_, _, at)| *at + ASK_TTL).min()
+    }
+
     /// Takes out every prompt older than `ttl`; the caller denies them.
     pub fn expire(&mut self, now: Instant, ttl: Duration) -> Vec<(Prompt, T)> {
         let (old, fresh): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|(_, _, at)| now.duration_since(*at) >= ttl);
@@ -386,6 +391,11 @@ impl<T> Hub<T> {
             self.persist();
         }
         Some((decision, handle))
+    }
+
+    /// When the oldest waiting prompt expires.
+    pub fn next_expire(&self) -> Option<Instant> {
+        self.pending.next_expire()
     }
 
     /// Prompts nobody answered in time: the handles to deny.

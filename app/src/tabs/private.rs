@@ -33,6 +33,7 @@ pub(super) mod tests {
             zoom: 1.0,
             zoom_known: false,
             last_active: Instant::now(),
+            suspended: false,
             used_at: None,
             last_thumb: None,
             scroll: (0.0, 0.0),

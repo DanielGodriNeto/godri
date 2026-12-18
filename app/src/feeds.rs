@@ -309,6 +309,23 @@ impl Hub {
         !self.subs.is_empty()
     }
 
+    /// Unix second when the next subscription is due, or when a lost running round may be
+    /// replaced; `None` without subscriptions or while a fresh round is still running.
+    pub fn next_due(&self, now: i64) -> Option<i64> {
+        if self.subs.is_empty() {
+            return None;
+        }
+        if let Some(since) = self.busy_since {
+            if now - since < STALE_BUSY_SECS {
+                return Some(since + STALE_BUSY_SECS);
+            }
+        }
+        self.subs
+            .iter()
+            .map(|s| if s.checked == 0 { now } else { s.checked + if s.failed { RETRY_SECS } else { REFRESH_SECS } })
+            .min()
+    }
+
     /// Feeds to download now: every one when `all`, else those whose time has come. An empty
     /// list while a round is still running. Marks a round as running when it returns jobs.
     pub fn start_round(&mut self, now: i64, all: bool) -> Vec<Job> {
@@ -500,6 +517,19 @@ mod tests {
         }
         assert!(check_url(&format!("https://a.org/{}", "x".repeat(3_000))).is_err());
         assert!(check_url("https://a.org:443/f").is_ok());
+    }
+
+    #[test]
+    fn next_due_tracks_refresh_retry_and_running_round() {
+        let (mut hub, id) = hub_with_one();
+        assert_eq!(hub.next_due(10), Some(10), "never read: due now");
+        assert_eq!(hub.start_round(10, false).len(), 1);
+        assert_eq!(hub.next_due(10), Some(10 + STALE_BUSY_SECS), "waits for the running round");
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 50)])) }], 20);
+        assert_eq!(hub.next_due(20), Some(20 + REFRESH_SECS));
+        assert_eq!(hub.start_round(20 + REFRESH_SECS, false).len(), 1);
+        hub.apply(vec![Fetched { id, result: Err(Failure::Status(503)) }], 30);
+        assert_eq!(hub.next_due(30), Some(30 + RETRY_SECS));
     }
 
     #[test]

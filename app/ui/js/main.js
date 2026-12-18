@@ -65,7 +65,6 @@
     T.ipc.send("ready");
     T.ipc.send("feeds_get");
     if (T.ipc.isMock) window.godri.onState(T.mock.initial());
-    setInterval(() => { if (document.hidden) return; T.startpage.update(); }, 20000);
   }
 
   document.addEventListener("DOMContentLoaded", boot);

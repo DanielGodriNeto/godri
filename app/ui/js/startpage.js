@@ -3,7 +3,7 @@
   const { h, mount } = T.dom, S = T.store, U = T.util;
   const BGS = [["default", "Liso"], ["brasa", "Brasa"], ["mar", "Mar"], ["duo", "Duo"], ["grade", "Grade"]];
   const slots = {};
-  let root = null, sheetOpen = false;
+  let root = null, sheetOpen = false, clockTimer = 0;
   const wx = { city: "", status: "idle", data: null, place: "", at: 0 };
 
   const sp = () => S.settings().startPage;
@@ -21,7 +21,16 @@
     slots.sheet = h("div", { class: "qs-slot" });
     const gear = h("button", { class: "ibtn st-gear", title: "Ajustes rápidos da página inicial", "aria-label": "Ajustes rápidos da página inicial", onClick: toggleSheet }, T.icon("sliders", 16));
     root = h("div", { class: "start" }, gear, slots.tabs, slots.search, slots.dial, slots.widgets, slots.foot, slots.sheet);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) update(); });
     return root;
+  }
+
+  /* Repaints the clock widget exactly when the minute changes, and only while visible. */
+  function scheduleClock() {
+    clearTimeout(clockTimer);
+    clockTimer = 0;
+    if (!root || !root.isConnected || document.hidden || !sp().showClock) return;
+    clockTimer = setTimeout(update, 60000 - (Date.now() % 60000) + 5);
   }
 
   function quickButtons() {
@@ -65,6 +74,7 @@
     patch("dial", dk, dial);
     updateWidgets();
     patch("foot", [p.showClock, p.showWeather, p.showStats, p.showBookmarks, p.showHistory, S.settings().showTechDetails].join(), foot);
+    scheduleClock();
   }
   let colsKey = null, searchHidden = null, bgKey = null;
 
