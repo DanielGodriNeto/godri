@@ -13,7 +13,7 @@
     const last = keys.pop();
     keys.reduce((o, k) => o[k], obj)[last] = v;
   }
-  const keyOf = () => JSON.stringify([S.settings(), S.get().groups.map((g) => g.name), S.get().permissions]);
+  const keyOf = () => JSON.stringify([S.settings(), S.get().groups.map((g) => g.name), S.get().permissions, S.get().profile, S.get().profiles]);
 
   function set(path, v) {
     S.updateSettings((s) => setIn(s, path, v));
@@ -516,6 +516,73 @@
     return wrap;
   }
 
+  /* Profiles: the same actions as the native settings pane, including rename,
+     remove (never default or active) and optional copy of default bookmarks,
+     history and settings (never passwords, cookies or keys). */
+  function profilesCtl() {
+    const state = S.get();
+    const activeSlug = (state.profile && state.profile.slug) || "default";
+    const fallback = { slug: "default", name: "Padrão", initials: "P", color: "#6f9fd8", isDefault: true, active: true };
+    const list = Array.isArray(state.profiles) && state.profiles.length ? state.profiles : [fallback];
+    const open = (p) => {
+      if (p.slug === activeSlug) return T.toast.show("Este perfil ja esta aberto.");
+      send("profile_open", { slug: p.slug });
+    };
+    const rename = async (p) => {
+      const r = await T.dialog.ask({
+        title: "Renomear perfil",
+        text: "Muda o nome de exibicao e o avatar de iniciais. O slug e as pastas continuam os mesmos.",
+        fields: [{ key: "name", label: "Nome", value: p.name, placeholder: "Nome do perfil" }],
+        ok: "Renomear",
+      });
+      if (!r || !r.name) return;
+      send("profile_rename", { slug: p.slug, name: r.name });
+    };
+    const remove = async (p) => {
+      const ok = await T.dialog.confirm({
+        title: "Remover perfil",
+        text: "Isto apaga as pastas de dados e do WebView2 do perfil \"" + p.name + "\" e ele sai da lista. Nao da para desfazer.",
+        ok: "Remover",
+      });
+      if (ok) send("profile_remove", { slug: p.slug });
+    };
+    const rows = list.map((p) => {
+      const color = /^#[0-9a-f]{6}$/i.test(p.color || "") ? p.color : "#6f9fd8";
+      const active = p.slug === activeSlug || p.active === true;
+      const avatar = h("span", { class: "profile-av", "aria-hidden": "true", style: { width: "1.75rem", height: "1.75rem", borderRadius: "50%", display: "inline-grid", placeItems: "center", background: color, color: "var(--bg0)", fontWeight: "700", fontSize: ".75rem", flex: "none" } }, p.initials || "?");
+      const actions = [];
+      if (!active) actions.push(h("button", { class: "btn sm", "data-profile-action": "open", "data-slug": p.slug, onClick: () => open(p) }, "Abrir"));
+      if (!p.isDefault) {
+        actions.push(h("button", { class: "btn sm", "data-profile-action": "rename", "data-slug": p.slug, "aria-label": "Renomear " + p.name, onClick: () => rename(p) }, T.icon("edit", 12), "Renomear"));
+        if (!active) actions.push(h("button", { class: "btn sm danger", "data-profile-action": "remove", "data-slug": p.slug, "aria-label": "Remover " + p.name, onClick: () => remove(p) }, T.icon("trash", 12), "Remover"));
+      }
+      return h("div", { class: "profile-row", "data-slug": p.slug, style: { display: "flex", gap: ".625rem", alignItems: "center", padding: ".5rem", borderRadius: ".5rem", background: "var(--bg2)", border: "1px solid " + (active ? "var(--accent)" : "var(--line)") } },
+        avatar,
+        h("span", { style: { display: "grid", minWidth: 0, flex: "1 1 auto" } },
+          h("b", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, p.name + (active ? " (atual)" : "")),
+          h("span", { style: { color: "var(--text-3)", fontSize: ".75rem" } }, p.slug)),
+        actions.length ? h("span", { style: { display: "inline-flex", gap: ".375rem", flexWrap: "wrap" } }, actions) : null);
+    });
+    const kids = rows.slice();
+    if (state.profile && !state.profile.isDefault) {
+      kids.push(h("div", { class: "ed" }, h("button", { class: "btn", "data-profile-action": "color", onClick: () => send("profile_color_cycle") }, "Mudar cor do perfil")));
+    }
+    const nameInput = h("input", { class: "field", placeholder: "Novo perfil: digite o nome e Enter", "aria-label": "Nome do novo perfil", spellcheck: false });
+    const copyBox = h("input", { type: "checkbox", checked: true, "aria-label": "Copiar dados do perfil padrao" });
+    const create = () => {
+      const name = nameInput.value.trim();
+      if (!name) return T.toast.show("Digite o nome do novo perfil.");
+      send("profile_create", { name, copy_default: !!copyBox.checked });
+      nameInput.value = "";
+    };
+    nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
+    kids.push(h("div", { class: "profile-create", style: { display: "grid", gap: ".5rem" } },
+      h("div", { class: "ed" }, nameInput, h("button", { class: "btn primary", "data-profile-action": "create", onClick: create }, T.icon("plus", 14), "Criar perfil")),
+      h("label", { style: { display: "flex", gap: ".5rem", alignItems: "flex-start", color: "var(--text-2)", fontSize: ".8125rem" } }, copyBox,
+        h("span", null, h("b", null, "Copiar dados do perfil padrão"), " (favoritos, histórico e configurações). Nunca copia senhas, cookies nem chaves."))));
+    return h("div", { class: "profiles-ui", style: { display: "grid", gap: ".625rem", width: "100%" } }, kids);
+  }
+
   /* Site permissions the user chose to remember; revoking goes back to asking. */
   const PERM_KIND = { camera: "Câmera", microphone: "Microfone", geolocation: "Localização", notifications: "Notificações", clipboard: "Área de transferência" };
   function permissionsCtl() {
@@ -614,6 +681,9 @@
       R({ label: "Restaurar a sessão anterior", desc: "Reabre as abas da última vez ao iniciar.", type: "toggle", path: "restoreSession" }),
       R({ label: "Mostrar botão Página inicial", desc: "Põe o botão de casa na barra de ferramentas, depois de Recarregar.", type: "toggle", path: "showHomeButton", kw: "home casa pagina inicial botao" }),
       R({ label: "Página inicial", desc: "Endereço aberto pelo botão de casa. Use godri://start para a página inicial do Godri.", type: "text", path: "homePage", placeholder: "godri://start" }),
+    ] },
+    { id: "perfis", title: "Perfis", icon: "settings", lead: "Cada perfil tem dados, cookies, senhas, extensões e configurações próprios, em uma janela separada. Chaves de IA e o pipe do agente continuam compartilhados entre os perfis.", rows: [
+      R({ label: "Perfis", desc: "Abra outro perfil em uma nova janela, renomeie (o slug e as pastas ficam iguais), mude a cor do perfil ativo, remova um perfil com confirmação ou crie um novo copiando opcionalmente favoritos, histórico e configurações do perfil padrão. O perfil padrão nunca pode ser removido; senhas, cookies e chaves nunca são copiados.", type: "custom", col: true, kw: "perfil perfis remover renomear copiar avatar cor criar janela", render: profilesCtl }),
     ] },
     { id: "aparencia", title: "Aparência", icon: "paint", lead: "Tema, cor de destaque e densidade da interface.", rows: [
       R({ label: "Layout", desc: "Posição das abas, estilo das pilhas, densidade e barra de status de uma vez. Não muda tema nem cores.", type: "custom", col: true, kw: "layout preset predefinição abas lateral compacto foco", render: presetsCtl }),

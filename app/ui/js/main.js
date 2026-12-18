@@ -15,7 +15,7 @@
     if (full || ch.tabs || ch.memory || ch.site || ch.settings) T.statusbar.render();
     if (full || ch.tabs || ch.agent || ch.permissionPrompt) T.agentbar.render();
     if (full || T.findbar.isOpen() || ch.tabs) T.findbar.render();
-    if (full || ch.tabs || ch.settings) T.content.render();
+    if (full || ch.tabs || ch.settings || ch.profile || ch.profiles) T.content.render();
     if (full || ch.tile || ch.tabs) T.tiling.render();
   }
 

@@ -72,6 +72,11 @@
       { id: 4, url: "https://example.com/fonte.ttf", file: "C:\\Users\\exemplo\\Downloads\\fonte.ttf", state: "done" },
     ],
     memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 },
+    profile: { slug: "default", name: "Padrão", initials: "P", color: "#6f9fd8", isDefault: true, active: true },
+    profiles: [
+      { slug: "default", name: "Padrão", initials: "P", color: "#6f9fd8", isDefault: true, active: true },
+      { slug: "trabalho", name: "Trabalho", initials: "T", color: "#ef7d42", isDefault: false, active: false },
+    ],
     settings: {
       theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
@@ -221,8 +226,61 @@
     setTimeout(() => window.godri && window.godri.onFeeds({ feeds: list, items, unread, busy: false }), 0);
   }
 
+  const PROFILE_COLORS = ["#ef7d42", "#4fa3a5", "#6f9fd8", "#8fb36a", "#d9a441", "#c9788a", "#c27a5a", "#4d7cfe"];
+  const profileInitials = (name) => {
+    let out = "";
+    for (const word of String(name || "").trim().split(/\s+/)) {
+      const c = Array.from(word).find((x) => /[a-z0-9]/i.test(x));
+      if (c && out.length < 2) out += c.toUpperCase();
+    }
+    return out || "?";
+  };
+  const profileSlug = (name) => {
+    const base = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "perfil";
+    let slug = base, n = 2;
+    while (S.profiles.some((p) => p.slug === slug)) slug = base.slice(0, 32 - String(n).length - 1).replace(/-+$/, "") + "-" + n++;
+    return slug;
+  };
   const H = {
     ready() {},
+    profile_create(m) {
+      const name = String(m.name || "").trim() || ("Perfil " + (S.profiles.length + 1));
+      const slug = profileSlug(name);
+      const color = PROFILE_COLORS[S.profiles.length % PROFILE_COLORS.length];
+      S.profiles.push({ slug, name, initials: profileInitials(name), color, isDefault: false, active: false });
+      toast("Perfil \"" + name + "\" criado. Clique nele para abrir em uma nova janela.");
+    },
+    profile_open(m) {
+      if (m.slug === S.profile.slug) toast("Este perfil ja esta aberto.");
+      else toast("Perfil aberto em uma nova janela.");
+    },
+    profile_rename(m) {
+      const p = S.profiles.find((x) => x.slug === m.slug);
+      if (!p || p.isDefault) return toast(p && p.isDefault ? "O perfil padrao nao pode ser renomeado." : "Perfil nao encontrado.");
+      const name = String(m.name || "").trim();
+      if (!name) return toast("Use um nome de 1 a 40 caracteres.");
+      p.name = name;
+      p.initials = profileInitials(name);
+      toast("Perfil renomeado para \"" + name + "\".");
+    },
+    profile_remove(m) {
+      const i = S.profiles.findIndex((x) => x.slug === m.slug);
+      if (i < 0) return toast("Perfil nao encontrado.");
+      const p = S.profiles[i];
+      if (p.isDefault) return toast("O perfil padrao nao pode ser removido.");
+      if (p.slug === S.profile.slug) return toast("Feche este perfil antes de remover.");
+      S.profiles.splice(i, 1);
+      toast("Perfil \"" + p.name + "\" removido.");
+    },
+    profile_color_cycle() {
+      if (S.profile.isDefault) return toast("O perfil padrao nao tem cor propria.");
+      const p = S.profiles.find((x) => x.slug === S.profile.slug);
+      if (!p) return toast("Perfil nao encontrado.");
+      const idx = PROFILE_COLORS.indexOf(p.color);
+      p.color = PROFILE_COLORS[(idx + 1) % PROFILE_COLORS.length];
+      S.profile = Object.assign({}, p);
+      toast("Cor do perfil " + p.name + " atualizada.");
+    },
     print() { if (!active() || active().engine !== "chromium") T.toast.show("Imprimir só funciona em abas Chromium abertas. Troque o motor da aba."); },
     save_pdf() {
       const t = active();

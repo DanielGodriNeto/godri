@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Perfis na UI legada: lista com avatar, abrir, renomear (slug estavel), remover com confirmacao, criar com copia opcional.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('perfis');
+  await wait(300);
+
+  const rows = () => Array.from(d.querySelectorAll('.profiles-ui .profile-row'));
+  const row = (slug) => rows().find((r) => r.dataset.slug === slug);
+  assert(rows().length === 2, 'starts with default and trabalho');
+  assert(row('default') && !row('default').querySelector('[data-profile-action="remove"]'), 'default has no remove');
+  assert(row('default') && !row('default').querySelector('[data-profile-action="rename"]'), 'default has no rename');
+  assert(row('trabalho').querySelector('[data-profile-action="remove"]'), 'named profile can be removed');
+  assert(row('trabalho').querySelector('[data-profile-action="rename"]'), 'named profile can be renamed');
+
+  // Rename: display name and initials change, slug stays.
+  row('trabalho').querySelector('[data-profile-action="rename"]').click();
+  await wait(100);
+  assert(d.querySelector('.dlg'), 'rename dialog opens');
+  d.querySelector('.dlg input').value = 'Meu Perfil';
+  d.querySelector('.dlg .btn.primary').click();
+  await wait(100); T.content.render(); await wait(50);
+  assert(row('trabalho'), 'slug stays trabalho after rename');
+  assert(row('trabalho').textContent.includes('Meu Perfil'), 'display name updated');
+  assert(row('trabalho').querySelector('.profile-av').textContent === 'MP', 'avatar initials updated');
+
+  // Create: optional copy checkbox starts checked and creates a profile through profile_create.
+  const field = d.querySelector('.profiles-ui .profile-create input.field');
+  const copy = d.querySelector('.profiles-ui .profile-create input[type="checkbox"]');
+  assert(field && copy, 'create form present');
+  assert(copy.checked, 'copy default is offered checked');
+  field.value = 'Estudos';
+  d.querySelector('[data-profile-action="create"]').click();
+  await wait(100); T.content.render(); await wait(50);
+  assert(row('estudos'), 'new profile appears in the list');
+  assert(rows().length === 3, 'three profiles now');
+
+  // Remove: asks for confirmation first; cancel keeps it, confirm removes it.
+  row('estudos').querySelector('[data-profile-action="remove"]').click();
+  await wait(100);
+  assert(d.querySelector('.dlg'), 'remove asks for confirmation');
+  d.querySelector('.dlg .btn.ghost').click();
+  await wait(100);
+  assert(row('estudos'), 'cancel keeps the profile');
+  row('estudos').querySelector('[data-profile-action="remove"]').click();
+  await wait(100);
+  d.querySelector('.dlg .btn.primary').click();
+  await wait(100); T.content.render(); await wait(50);
+  assert(!row('estudos'), 'confirmed remove takes the profile out');
+  assert(S.get().profiles.length === 2, 'state list updated');
+});
+</script>
+</body></html>
+
+
+
