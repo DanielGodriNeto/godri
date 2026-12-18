@@ -96,6 +96,9 @@ impl UiCommand {
             | C::AiKeySet { .. }
             | C::AiKeyClear { .. }
             | C::AiTest
+            | C::DefaultBrowserGet
+            | C::DefaultBrowserRegister
+            | C::DefaultBrowserOpenSettings
             | C::ObscuraStealth { .. }
             | C::ObscuraRun { .. } => false,
         }
@@ -156,6 +159,9 @@ mod tests {
         r#"{"cmd":"ai_provider_set","kind":"ollama","model":"m"}"#,
         r#"{"cmd":"ai_key_set","kind":"openai","key":"k"}"#,
         r#"{"cmd":"ai_key_clear","kind":"openai"}"#,
+        r#"{"cmd":"default_browser_get"}"#,
+        r#"{"cmd":"default_browser_register"}"#,
+        r#"{"cmd":"default_browser_open_settings"}"#,
         r#"{"cmd":"settings_set","settings":{}}"#,
         r#"{"cmd":"site_pref","scripts":true}"#,
         r#"{"cmd":"permission_answer","id":1,"allow":true}"#,

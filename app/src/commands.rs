@@ -159,6 +159,14 @@ pub enum UiCommand {
     /// "Testar conexão": one short request to the chosen model with a 15 s limit. The result
     /// comes back with `onAiTest(json)`.
     AiTest,
+    /// Asks for the per-user default-browser registration status; the answer comes back with
+    /// `onDefaultBrowser(json)`.
+    DefaultBrowserGet,
+    /// Registers this executable as a candidate default browser (explicit user action only)
+    /// and answers with `onDefaultBrowser(json)`.
+    DefaultBrowserRegister,
+    /// Opens the Windows default-apps settings page (explicit user action only).
+    DefaultBrowserOpenSettings,
     /// The global stealth switch for the research helper. Turning it on needs
     /// `accept_version`, the version of the notice text the user ticked the box for.
     ObscuraStealth { on: bool, accept_version: Option<u32> },
@@ -174,7 +182,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 
     /// Stable short name used in per-action metrics.
@@ -211,7 +219,7 @@ impl Model {
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
-            C::AiTest => {}
+            C::AiTest | C::DefaultBrowserGet | C::DefaultBrowserRegister | C::DefaultBrowserOpenSettings => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
@@ -860,6 +868,10 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"ai_key_clear","kind":"openai"}"#), Some(UiCommand::AiKeyClear { .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_test"}"#), Some(UiCommand::AiTest)));
         assert!(UiCommand::AiTest.is_silent());
+        assert!(matches!(parse(r#"{"cmd":"default_browser_get"}"#), Some(UiCommand::DefaultBrowserGet)));
+        assert!(matches!(parse(r#"{"cmd":"default_browser_register"}"#), Some(UiCommand::DefaultBrowserRegister)));
+        assert!(matches!(parse(r#"{"cmd":"default_browser_open_settings"}"#), Some(UiCommand::DefaultBrowserOpenSettings)));
+        assert!(UiCommand::DefaultBrowserGet.is_silent() && UiCommand::DefaultBrowserRegister.is_silent() && UiCommand::DefaultBrowserOpenSettings.is_silent());
         assert!(parse(r#"{"cmd":"ai_key_set","kind":"openai"}"#).is_none());
         assert!(parse(r#"{"cmd":"ai_provider_set","kind":"openai"}"#).is_none());
     }

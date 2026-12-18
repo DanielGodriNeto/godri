@@ -25,6 +25,7 @@ mod crx_sig;
 mod cookie_transfer;
 mod cosmetic;
 mod download_dir;
+mod default_browser;
 mod downloads;
 mod download_accel;
 mod devtools;
@@ -1193,6 +1194,29 @@ impl Browser {
         }
     }
 
+    /// Sends the default-browser registration status to the UI with an optional message.
+    fn reply_default_browser(&self, message: Option<&str>) {
+        let mut status = default_browser::status();
+        status.message = message.map(str::to_string);
+        let json = serde_json::to_string(&status).unwrap_or_else(|_| "{}".into());
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!(
+                "window.godri && window.godri.onDefaultBrowser && window.godri.onDefaultBrowser({json})"
+            ));
+        }
+    }
+
+    /// Writes the per-user default-browser registration for this executable.
+    fn default_browser_register(&mut self) {
+        let result = default_browser::current_exe().and_then(|exe| default_browser::register(&exe));
+        match result {
+            Ok(()) => self.reply_default_browser(Some(
+                "Godri registrado. Escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão.",
+            )),
+            Err(e) => self.reply_default_browser(Some(&format!("Não foi possível registrar o Godri: {e}"))),
+        }
+    }
+
     /// The model call of `req` ended; shows the reply unless the request was dropped meanwhile.
     fn assistant_answer(&mut self, req: u64, json: &str) {
         let wanted = self.assistant.is_current(req);
@@ -1402,6 +1426,20 @@ impl Browser {
         }
         if matches!(cmd, UiCommand::AiTest) {
             self.ai_test();
+            return;
+        }
+        if matches!(cmd, UiCommand::DefaultBrowserGet) {
+            self.reply_default_browser(None);
+            return;
+        }
+        if matches!(cmd, UiCommand::DefaultBrowserRegister) {
+            self.default_browser_register();
+            return;
+        }
+        if matches!(cmd, UiCommand::DefaultBrowserOpenSettings) {
+            if default_browser::open_settings().is_err() {
+                self.toast("Não foi possível abrir as Configurações do Windows.");
+            }
             return;
         }
         if self.feed_command(&cmd) {
