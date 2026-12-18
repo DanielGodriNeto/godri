@@ -565,6 +565,19 @@ pub fn list_lines() -> Vec<String> {
         .collect()
 }
 
+/// Window title: plain "Godri" on the default profile, with the profile name otherwise.
+pub fn window_title_for(profile: &ProfileView) -> String {
+    if profile.is_default {
+        "Godri".to_string()
+    } else {
+        format!("Godri - {}", profile.name)
+    }
+}
+
+pub fn window_title() -> String {
+    window_title_for(&current_profile())
+}
+
 pub fn extensions_dir() -> Option<PathBuf> {
     let local = local_dir()?;
     Some(extensions_dir_for(&local, active_slug().as_deref()))

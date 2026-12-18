@@ -143,6 +143,9 @@ pub enum NativeAction {
     CycleTab(bool),
     OpenPanelUrl(String),
     ToggleSetting(usize),
+    OpenProfile(String),
+    CreateProfile(String),
+    CycleProfileColor,
     LayoutChanged,
     Redraw,
     None,
@@ -163,6 +166,9 @@ pub struct ChromeState {
     pub ai_provider: usize,
     pub agent_mode: bool,
     pub mods: Vec<bool>,
+    pub profile: crate::profiles::ProfileView,
+    pub profiles: Vec<crate::profiles::ProfileView>,
+    pub profile_name: godri_chrome::TextInput,
 }
 
 impl Default for ChromeState {
@@ -182,6 +188,9 @@ impl Default for ChromeState {
             ai_provider: 0,
             agent_mode: false,
             mods: vec![false; settings::MOD_NAMES.len()],
+            profile: crate::profiles::default_view(true),
+            profiles: vec![crate::profiles::default_view(true)],
+            profile_name: godri_chrome::TextInput::default(),
         }
     }
 }
@@ -329,6 +338,10 @@ impl ChromeState {
         if button != MouseButton::Left {
             return NativeAction::None;
         }
+        if self.profile_name.focused && !settings::is_profile_create_row(self, &target) {
+            self.profile_name.focused = false;
+            self.profile_name.select_all = false;
+        }
         if self.open_menu.is_some()
             && !matches!(
                 target,
@@ -396,6 +409,18 @@ impl ChromeState {
             }
             HitTarget::PanelItem(idx) => {
                 if self.active_panel == Some(PanelKind::Settings) {
+                    if let Some(row) = settings::profile_action_at(self, idx) {
+                        return match row {
+                            settings::ProfileRow::Open(slug) => NativeAction::OpenProfile(slug),
+                            settings::ProfileRow::CycleColor => NativeAction::CycleProfileColor,
+                            settings::ProfileRow::Create => {
+                                if !self.profile_name.focused {
+                                    self.profile_name.focus_with("");
+                                }
+                                NativeAction::Redraw
+                            }
+                        };
+                    }
                     NativeAction::ToggleSetting(idx)
                 } else if let Some(url) = sidebar::panel_item_url(self, idx) {
                     NativeAction::OpenPanelUrl(url)
@@ -521,6 +546,34 @@ impl ChromeState {
                 _ => {}
             }
         }
+        if self.profile_name.focused {
+            match logical {
+                Key::Named(NamedKey::Enter) => {
+                    let name = self.profile_name.text.trim().to_string();
+                    self.profile_name.blur_with("");
+                    return NativeAction::CreateProfile(name);
+                }
+                Key::Named(NamedKey::Escape) => {
+                    self.profile_name.blur_with("");
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.profile_name.backspace();
+                    return NativeAction::Redraw;
+                }
+                Key::Named(NamedKey::Space) => {
+                    self.profile_name.push_str(" ");
+                    return NativeAction::Redraw;
+                }
+                _ => {
+                    if let Some(t) = text.filter(|t| !t.chars().any(|c| c.is_control())) {
+                        self.profile_name.push_str(t);
+                        return NativeAction::Redraw;
+                    }
+                    return NativeAction::None;
+                }
+            }
+        }
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
         if ctrl || alt || matches!(logical, Key::Named(NamedKey::F4 | NamedKey::F5 | NamedKey::F6)) {
             if self.omnibox.focused && ctrl {
@@ -613,6 +666,10 @@ impl ChromeState {
     }
 
     pub fn on_ime_commit(&mut self, text: &str) -> NativeAction {
+        if self.profile_name.focused && !text.is_empty() {
+            self.profile_name.push_str(text);
+            return NativeAction::Redraw;
+        }
         if !self.omnibox.focused || text.is_empty() {
             return NativeAction::None;
         }
@@ -1013,6 +1070,60 @@ mod tests {
         );
         assert_eq!(esc, NativeAction::Redraw);
         assert!(state.open_menu.is_none());
+    }
+
+    #[test]
+    fn profile_name_input_types_and_submits_a_create_action() {
+        let mut state = ChromeState::default();
+        state.profile_name.focus_with("");
+        let mods = ModifiersState::empty();
+        let act = state.on_winit_key(
+            &Key::Character("T".into()),
+            PhysicalKey::Code(KeyCode::KeyT),
+            Some("T"),
+            mods,
+        );
+        assert_eq!(act, NativeAction::Redraw);
+        assert_eq!(state.profile_name.text, "T");
+        let act = state.on_winit_key(
+            &Key::Named(NamedKey::Space),
+            PhysicalKey::Code(KeyCode::Space),
+            Some(" "),
+            mods,
+        );
+        assert_eq!(act, NativeAction::Redraw);
+        let act = state.on_winit_key(
+            &Key::Character("a".into()),
+            PhysicalKey::Code(KeyCode::KeyA),
+            Some("a"),
+            mods,
+        );
+        assert_eq!(act, NativeAction::Redraw);
+        assert_eq!(state.profile_name.text, "T a");
+        let act = state.on_winit_key(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+            mods,
+        );
+        assert_eq!(act, NativeAction::CreateProfile("T a".into()));
+        assert!(!state.profile_name.focused);
+        assert!(state.profile_name.text.is_empty());
+    }
+
+    #[test]
+    fn profile_name_input_escape_cancels_without_action() {
+        let mut state = ChromeState::default();
+        state.profile_name.focus_with("x");
+        let act = state.on_winit_key(
+            &Key::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(act, NativeAction::Redraw);
+        assert!(!state.profile_name.focused);
+        assert!(state.profile_name.text.is_empty());
     }
 
     #[test]

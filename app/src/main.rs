@@ -509,7 +509,7 @@ fn app_icon(px: u32) -> Option<winit::window::Icon> {
 impl Browser {
     fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>, boot_settings: settings::Settings) -> Self {
         let attrs = Window::default_attributes()
-            .with_title("Godri")
+            .with_title(profiles::window_title())
             .with_decorations(false)
             .with_undecorated_shadow(true)
             .with_window_icon(app_icon(64))
@@ -871,6 +871,8 @@ impl Browser {
                 .collect();
 
             let snap_changed = snap != native.state.snap;
+            let profile = self.model.profile.clone();
+            let profiles = self.model.profiles.clone();
             let state_changed = native.state.blocker_mode != blocker_mode
                 || native.state.https_only != https_only
                 || native.state.clear_on_close != clear_on_close
@@ -878,7 +880,9 @@ impl Browser {
                 || native.state.parallel_downloads != parallel_downloads
                 || native.state.ai_provider != ai_provider
                 || native.state.agent_mode != agent_mode
-                || native.state.mods != mods;
+                || native.state.mods != mods
+                || native.state.profile != profile
+                || native.state.profiles != profiles;
             if !snap_changed && !state_changed {
                 return;
             }
@@ -893,6 +897,8 @@ impl Browser {
             native.state.ai_provider = ai_provider;
             native.state.agent_mode = agent_mode;
             native.state.mods = mods;
+            native.state.profile = profile;
+            native.state.profiles = profiles;
             native.refresh_panel_scroll();
             native.invalidate_full();
             if self.first_paint_done {
@@ -954,6 +960,40 @@ impl Browser {
             }
             A::ToggleSetting(idx) => {
                 self.apply_native_setting(idx);
+                return false;
+            }
+            A::OpenProfile(slug) => {
+                let toast = self.model.dispatch(UiCommand::ProfileOpen { slug }, unix_now());
+                if toast.is_some() {
+                    self.native_toast = toast;
+                }
+                self.sync_native();
+                if self.native.is_some() {
+                    if self.native_toast.is_some() {
+                        self.window.request_redraw();
+                    }
+                } else {
+                    self.push_state_only();
+                }
+                return false;
+            }
+            A::CreateProfile(name) => {
+                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name) }, unix_now());
+                self.native_toast = toast;
+                if let Some(n) = &mut self.native {
+                    n.state.profile_name.blur_with("");
+                }
+                self.sync_native();
+                self.push_state_only();
+                self.window.request_redraw();
+                return false;
+            }
+            A::CycleProfileColor => {
+                let toast = self.model.dispatch(UiCommand::ProfileColorCycle, unix_now());
+                self.native_toast = toast;
+                self.sync_native();
+                self.push_state_only();
+                self.window.request_redraw();
                 return false;
             }
             A::OpenPanelUrl(text) => UiCommand::Navigate { text },
