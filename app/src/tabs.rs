@@ -347,6 +347,11 @@ impl Tabs {
         self.factory.gestures.set(on);
     }
 
+    /// Turns two-button (rocker) gestures on or off. Checked in Rust on every message.
+    pub fn set_rocker(&self, on: bool) {
+        self.factory.rocker.set(on);
+    }
+
     /// Turns "only HTTPS" on or off for the open user tabs and the new ones.
     pub fn set_https_only(&self, on: bool) {
         self.factory.https_only.set(on);
@@ -381,6 +386,10 @@ impl Tabs {
 
     pub fn gestures_on(&self) -> bool {
         self.factory.gestures.get()
+    }
+
+    pub fn rocker_on(&self) -> bool {
+        self.factory.rocker.get()
     }
 
     /// The gesture sender id of the active tab's view, if it has one.

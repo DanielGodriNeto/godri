@@ -187,6 +187,8 @@ pub enum UserEvent {
     Key(shortcut_keys::KeyPress),
     /// A gesture message: the sending view's id and the stroke pattern.
     Gesture(u64, String),
+    /// A two-button (rocker) gesture from the active page: sending view and fixed action.
+    Rocker(u64, gesture::Gesture),
     /// The view of tab `id` took the keyboard focus (a click inside a tile).
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
@@ -1254,6 +1256,22 @@ impl Browser {
         self.push_state();
     }
 
+    /// Runs a two-button (rocker) gesture on the active page. Fixed to back/forward and gated
+    /// by both the mouse-gesture and rocker settings, the active view and the same rate limiter.
+    fn page_rocker(&mut self, sender: u64, gesture: gesture::Gesture) {
+        let command = match gesture {
+            gesture::Gesture::Back => UiCommand::Back,
+            gesture::Gesture::Forward => UiCommand::Forward,
+            _ => return,
+        };
+        let (on, active) = (self.model.tabs.gestures_on() && self.model.tabs.rocker_on(), self.model.tabs.active_view_id());
+        if !self.gestures.admit(on, sender, active, gesture, Instant::now()) {
+            return;
+        }
+        let _ = self.model.dispatch(command, unix_now());
+        self.push_state();
+    }
+
     fn page_menu_open(&mut self, view_id: u64, placement: page_menu::Placement, goal: &page_menu::Goal) {
         if self.model.open_from_view(view_id, goal, placement) {
             self.push_state();
@@ -1566,6 +1584,7 @@ fn build_model(
         proxy,
         bounds: Cell::new(bounds),
         gestures: Cell::new(settings.gestures()),
+        rocker: Cell::new(settings.rocker()),
         passwords: Cell::new(settings.passwords()),
         https_only: Rc::new(Cell::new(settings.https_only())),
         downloads: downloads.clone(),
@@ -1692,6 +1711,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
+            UserEvent::Rocker(sender, gesture) => b.page_rocker(sender, gesture),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
             UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),

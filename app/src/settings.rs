@@ -149,9 +149,15 @@ impl Settings {
         self.0.get("autoGroup").and_then(Value::as_bool).unwrap_or(true)
     }
 
-    /// Right-button mouse gestures in Chromium tabs; on unless the user turned them off.
+    /// Mouse gestures (right-button drags and rocker) in user tabs; on unless turned off.
     pub fn gestures(&self) -> bool {
         self.0.get("gestures").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    /// Two-button (rocker) gestures: hold right and click left = back; hold left and click
+    /// right = forward. On unless the user turned it off.
+    pub fn rocker(&self) -> bool {
+        self.0.get("rocker").and_then(Value::as_bool).unwrap_or(true)
     }
 
     /// What a stroke pattern does. A pattern the user did not set, or set to an unknown name,
@@ -472,6 +478,9 @@ mod tests {
         assert!(settings(json!({})).gestures());
         assert!(settings(json!({"gestures": "no"})).gestures());
         assert!(!settings(json!({"gestures": false})).gestures());
+        assert!(settings(json!({})).rocker());
+        assert!(settings(json!({"rocker": "no"})).rocker());
+        assert!(!settings(json!({"rocker": false})).rocker());
     }
 
     #[test]

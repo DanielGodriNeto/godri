@@ -76,6 +76,8 @@ pub struct EngineFactory {
     pub bounds: Cell<Bounds>,
     /// The user's gesture setting. Kept in Rust only; pages cannot reach it.
     pub gestures: Cell<bool>,
+    /// The user's two-button (rocker) gesture setting, kept in Rust only like `gestures`.
+    pub rocker: Cell<bool>,
     /// The user's "save and fill passwords" setting; only user tabs ever get it.
     pub passwords: Cell<bool>,
     /// The user's "only HTTPS" setting; shared with the navigation handlers of normal tabs.

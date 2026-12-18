@@ -862,17 +862,36 @@ impl ServoHost {
         }
     }
 
-    /// Feeds the right-button drag to the gesture tracker. On release, a valid pattern goes to the
-    /// core as `UserEvent::Gesture` and Servo's context menu for that click is skipped.
+    /// Feeds the right-button drag and the two-button rocker to the gesture tracker. On release,
+    /// a valid pattern goes to the core as `UserEvent::Gesture`; a rocker press goes as
+    /// `UserEvent::Rocker`. In both cases Servo's context menu for that click is skipped.
     fn track_gesture(&self, event: &WindowEvent, view: servo::WebViewId) {
         // winit reports physical pixels; the stroke reducer (like the Chromium page script) works
         // in logical pixels, so a 30 px step means the same on any display scale.
         let scale = self.window.scale_factor().max(0.01);
         let pos = |p: &PhysicalPosition<f64>| (p.x / scale, p.y / scale);
+        let rocker = |gesture: crate::gesture::Gesture| {
+            let Some(id) = self.delegate.gesture_ids.borrow().get(&view).copied() else { return };
+            self.delegate.gesture_ate.set(true);
+            *self.delegate.menu.borrow_mut() = None;
+            let _ = self.delegate.proxy.send_event(UserEvent::Rocker(id, gesture));
+        };
         match event {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
-                self.delegate.gesture_ate.set(false);
-                self.gesture.borrow_mut().press_right(pos(&self.cursor.get()));
+                let gesture = self.gesture.borrow_mut().press_right(pos(&self.cursor.get()));
+                if let Some(gesture) = gesture {
+                    rocker(gesture);
+                } else {
+                    self.delegate.gesture_ate.set(false);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Left, .. } => {
+                if let Some(gesture) = self.gesture.borrow_mut().press_left() {
+                    rocker(gesture);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: winit::event::MouseButton::Left, .. } => {
+                self.gesture.borrow_mut().release_left();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.gesture.borrow_mut().motion((position.x / scale, position.y / scale));
