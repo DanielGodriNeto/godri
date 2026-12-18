@@ -142,6 +142,45 @@ pub fn allows_navigation(url: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavVerdict {
+    Allow,
+    Block,
+}
+
+/// Decides whether a main-frame navigation in an agent tab may proceed without
+/// asking the user first: private/unsafe URLs are always blocked, `about:blank`
+/// and `chrome-error:` pass, and public `http(s)` URLs pass only when their
+/// registrable site is in `task_sites` or `approved`.
+pub fn navigation_verdict(
+    url: &str,
+    task_sites: &crate::agent::guard::TaskSites,
+    approved: &std::collections::HashSet<String>,
+) -> NavVerdict {
+    if !allows_navigation(url) {
+        return NavVerdict::Block;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return NavVerdict::Block;
+    };
+    match parsed.scheme() {
+        "about" | "chrome-error" => NavVerdict::Allow,
+        "http" | "https" => {
+            if !task_sites.needs_question(None, url) {
+                return NavVerdict::Allow;
+            }
+            if let Some(host) = parsed.host_str() {
+                let site = crate::agent::guard::registrable(host);
+                if approved.contains(&site) {
+                    return NavVerdict::Allow;
+                }
+            }
+            NavVerdict::Block
+        }
+        _ => NavVerdict::Block,
+    }
+}
+
 // ---- sensitive fields ----
 
 /// Names that mark a password or code field, however the input is typed.
@@ -420,5 +459,19 @@ mod tests {
         for url in ["http://127.0.0.1./", "http://10.0.0.1./", "http://192.168.1.1./", "http://169.254.169.254./"] {
             assert!(is_blocked_url(url), "{url}");
         }
+    }
+
+    #[test]
+    fn navigation_verdict_enforces_task_and_approved_sites() {
+        let mut task = crate::agent::guard::TaskSites::default();
+        task.allow("https://app.example.com/start");
+        let mut approved = std::collections::HashSet::new();
+        approved.insert("example.org".to_string());
+
+        assert_eq!(navigation_verdict("https://sub.example.com/next", &task, &approved), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("https://docs.example.org/guide", &task, &approved), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("about:blank", &task, &approved), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("https://other.net/leak", &task, &approved), NavVerdict::Block);
+        assert_eq!(navigation_verdict("http://127.0.0.1:8080/", &task, &approved), NavVerdict::Block);
     }
 }
