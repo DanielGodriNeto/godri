@@ -164,7 +164,7 @@ impl Model {
         let downloading = self.downloads.borrow().any_running();
         self.tabs.save_reuse();
         // No live page can be over a memory ceiling: skip the process-tree scan.
-        let used_mb = if live_tabs == 0 { 0 } else { crate::memory::tree_megabytes() };
+        let used_mb = if live_tabs == 0 { 0 } else { crate::memory::cached_tree_megabytes() };
         let unloaded = self.tabs.hibernate_idle(
             self.settings.hibernate_minutes(),
             used_mb,
