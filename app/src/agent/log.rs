@@ -67,22 +67,55 @@ pub fn append(entry: &Entry) {
     append_line(FILE_NAME, &entry.line());
 }
 
+static LOG_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<(String, String)>> = std::sync::OnceLock::new();
+
+fn sender() -> &'static std::sync::mpsc::SyncSender<(String, String)> {
+    LOG_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, String)>(1024);
+        let _ = std::thread::Builder::new().name("agent-log".into()).spawn(move || {
+            use std::collections::HashMap;
+            struct OpenLog {
+                file: std::fs::File,
+                len: u64,
+            }
+            let mut files: HashMap<String, OpenLog> = HashMap::new();
+            while let Ok((file_name, line)) = rx.recv() {
+                let Some(path) = crate::store::path(&file_name) else { continue };
+                let entry = match files.entry(file_name) {
+                    std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+                        let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else {
+                            continue;
+                        };
+                        v.insert(OpenLog { file, len })
+                    }
+                };
+                if entry.len > MAX_BYTES {
+                    let mut old = path.as_os_str().to_owned();
+                    old.push(".1");
+                    let _ = std::fs::rename(&path, old);
+                    if let Ok(new_file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                        entry.file = new_file;
+                        entry.len = 0;
+                    }
+                }
+                if writeln!(entry.file, "{line}").is_ok() {
+                    entry.len = entry.len.saturating_add(line.len() as u64 + 1);
+                }
+            }
+        });
+        tx
+    })
+}
+
 /// Appends `line` to the data file `file_name`, rotating it past 1 MiB. The caller builds the
 /// line from clean parts only. Failures are ignored.
 pub fn append_line(file_name: &str, line: &str) {
-    let Some(path) = crate::store::path(file_name) else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".1");
-        let _ = std::fs::rename(&path, old);
-    }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
-    if let Ok(mut file) = file {
-        let _ = writeln!(file, "{line}");
-    }
+    let _ = sender().try_send((file_name.to_string(), line.to_string()));
 }
 
 #[cfg(test)]

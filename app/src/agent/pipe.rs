@@ -110,7 +110,6 @@ fn serve(connection: File, handler: &Handler) {
         }
     }
     let _ = writer.flush();
-    let _ = connection.sync_all(); // lets the client read the last reply
     drop(done); // wakes the watchdog so it ends with the connection
 }
 
