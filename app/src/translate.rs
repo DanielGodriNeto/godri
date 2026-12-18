@@ -6,9 +6,13 @@
 //! presses "Traduzir", and a tab the agent owns needs one more explicit yes (`assistant::needs_consent`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::ai_chat::AiError;
 use crate::assistant::{tidy, Page};
 use crate::assistant_model::ModelError;
 
@@ -19,6 +23,13 @@ const MAX_CHUNKS: usize = 12;
 const MAX_LABEL_CHARS: usize = 200;
 /// A translated passage longer than this is cut (the model should never need more).
 const MAX_OUT_CHARS: usize = 4_000;
+/// Calls in flight at once while translating a page.
+const POOL_SIZE: usize = 3;
+/// Extra tries for a chunk that hit 429/503 once the pool falls back to sequential calls.
+const RETRY_ATTEMPTS: usize = 2;
+/// First wait before retrying after 429/503; doubled per retry, capped.
+const BACKOFF_BASE: Duration = Duration::from_millis(500);
+const BACKOFF_CAP: Duration = Duration::from_secs(8);
 
 /// The languages offered: code and the English name used in the prompt.
 const LANGUAGES: &[(&str, &str)] = &[
@@ -117,20 +128,132 @@ pub struct Translation {
     pub truncated: bool,
 }
 
+/// Pool size, retry count and backoff, injectable so tests can run without sleeping.
+#[derive(Clone, Copy)]
+struct Options {
+    workers: usize,
+    retries: usize,
+    backoff: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { workers: POOL_SIZE, retries: RETRY_ATTEMPTS, backoff: BACKOFF_BASE }
+    }
+}
+
+enum ChunkOutcome {
+    Pending,
+    Done(HashMap<usize, String>),
+    Failed(ModelError),
+    Throttled(ModelError),
+}
+
+fn is_throttled(error: &ModelError) -> bool {
+    matches!(error, ModelError::Provider(AiError::Status(429 | 503)))
+}
+
 /// Translates `page` into `language` (a name from `language_name`). `ask(system, user)` is one model call.
 pub fn translate(
     page: &Page,
     language: &str,
     nonce: &str,
-    mut ask: impl FnMut(&str, &str) -> Result<String, ModelError>,
+    ask: impl Fn(&str, &str) -> Result<String, ModelError> + Sync,
+) -> Result<Translation, ModelError> {
+    translate_with(page, language, nonce, ask, Options::default())
+}
+
+fn translate_with(
+    page: &Page,
+    language: &str,
+    nonce: &str,
+    ask: impl Fn(&str, &str) -> Result<String, ModelError> + Sync,
+    options: Options,
 ) -> Result<Translation, ModelError> {
     let (chunks, truncated) = plan(page);
     let texts: Vec<&str> = std::iter::once(page.title.as_str()).chain(page.passages.iter().map(String::as_str)).collect();
-    let mut done: HashMap<usize, String> = HashMap::new();
-    for chunk in &chunks {
-        let lines: Vec<(usize, &str)> = chunk.iter().map(|n| (*n, texts[*n])).collect();
+    let outcomes: Mutex<Vec<ChunkOutcome>> = Mutex::new((0..chunks.len()).map(|_| ChunkOutcome::Pending).collect());
+    if !chunks.is_empty() {
+        let next = Mutex::new(0usize);
+        let throttled = AtomicBool::new(false);
+        let workers = options.workers.max(1).min(chunks.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if throttled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let index = {
+                        let mut guard = next.lock().unwrap();
+                        if throttled.load(Ordering::Acquire) || *guard >= chunks.len() {
+                            break;
+                        }
+                        let index = *guard;
+                        *guard += 1;
+                        index
+                    };
+                    let lines: Vec<(usize, &str)> = chunks[index].iter().map(|n| (*n, texts[*n])).collect();
+                    let (system, user) = build_prompt(language, &lines, nonce);
+                    let outcome = match ask(&system, &user) {
+                        Ok(raw) => ChunkOutcome::Done(read_reply(&raw, &chunks[index])),
+                        Err(error) if is_throttled(&error) => {
+                            throttled.store(true, Ordering::Release);
+                            ChunkOutcome::Throttled(error)
+                        }
+                        Err(error) => ChunkOutcome::Failed(error),
+                    };
+                    outcomes.lock().unwrap()[index] = outcome;
+                });
+            }
+        });
+    }
+    let mut outcomes = outcomes.into_inner().unwrap();
+    // A chunk that never finished in the pool (throttled or skipped) is tried alone, with backoff.
+    for index in 0..chunks.len() {
+        if !matches!(outcomes[index], ChunkOutcome::Pending | ChunkOutcome::Throttled(_)) {
+            continue;
+        }
+        let lines: Vec<(usize, &str)> = chunks[index].iter().map(|n| (*n, texts[*n])).collect();
         let (system, user) = build_prompt(language, &lines, nonce);
-        done.extend(read_reply(&ask(&system, &user)?, chunk));
+        let was_throttled = matches!(outcomes[index], ChunkOutcome::Throttled(_));
+        let mut delay = options.backoff;
+        let mut attempt = 0;
+        let outcome = loop {
+            if attempt > 0 || was_throttled {
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                delay = delay.saturating_mul(2).min(BACKOFF_CAP);
+            }
+            match ask(&system, &user) {
+                Ok(raw) => break ChunkOutcome::Done(read_reply(&raw, &chunks[index])),
+                Err(error) if is_throttled(&error) && attempt < options.retries => attempt += 1,
+                Err(error) => break ChunkOutcome::Failed(error),
+            }
+        };
+        outcomes[index] = outcome;
+    }
+    let mut done: HashMap<usize, String> = HashMap::new();
+    let mut any_ok = false;
+    let mut first_error: Option<ModelError> = None;
+    for outcome in outcomes {
+        match outcome {
+            ChunkOutcome::Done(map) => {
+                any_ok = true;
+                done.extend(map);
+            }
+            ChunkOutcome::Failed(error) | ChunkOutcome::Throttled(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            ChunkOutcome::Pending => {}
+        }
+    }
+    if !any_ok {
+        if let Some(error) = first_error {
+            return Err(error);
+        }
     }
     let covered = chunks.iter().flatten().copied().max().map_or(0, |last| last + 1);
     let pick = |n: usize| done.get(&n).cloned().unwrap_or_else(|| texts[n].to_string());
@@ -150,9 +273,151 @@ pub fn done_json(req: u64, t: &Translation, language_tag: &str, url: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     fn page(passages: &[&str]) -> Page {
         Page { tab: 1, url: "https://a.example.com/".into(), title: "Hello".into(), passages: passages.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// A page with one large passage per chunk; numbers are 1..=chunks.
+    fn sized_page(chunks: usize) -> Page {
+        let passages: Vec<String> = (1..=chunks).map(|i| format!("{i} {}", "x".repeat(1_000))).collect();
+        Page { tab: 1, url: "https://a.example.com/".into(), title: String::new(), passages }
+    }
+
+    fn asked_numbers(user: &str) -> Vec<usize> {
+        user.lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix('[')?;
+                let (number, _) = rest.split_once(']')?;
+                number.trim().parse().ok()
+            })
+            .collect()
+    }
+
+    fn translate_numbers(numbers: &[usize]) -> String {
+        numbers.iter().map(|n| format!("[{n}] T{n}")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn chunks_run_in_a_bounded_pool_and_keep_the_original_order() {
+        let run = |chunks: usize| {
+            let active = AtomicUsize::new(0);
+            let max = AtomicUsize::new(0);
+            let calls = AtomicUsize::new(0);
+            let page = sized_page(chunks);
+            let started = Instant::now();
+            let out = translate(&page, "English", "n", |_, user| {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max.fetch_max(now, Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(translate_numbers(&asked_numbers(user)))
+            })
+            .unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(out.paragraphs, (1..=chunks).map(|n| format!("T{n}")).collect::<Vec<_>>());
+            assert_eq!(calls.load(Ordering::SeqCst), chunks);
+            (max.load(Ordering::SeqCst), elapsed)
+        };
+        assert_eq!(run(1).0, 1);
+        let (max6, elapsed6) = run(6);
+        assert_eq!(max6, POOL_SIZE, "pool limit");
+        assert!(elapsed6 >= Duration::from_millis(550), "six chunks take at least two rounds: {elapsed6:?}");
+        assert!(elapsed6 < Duration::from_millis(1_400), "six chunks must not run as six sequential calls: {elapsed6:?}");
+        let (max12, elapsed12) = run(12);
+        assert_eq!(max12, POOL_SIZE, "pool limit");
+        assert!(elapsed12 < Duration::from_millis(2_600), "twelve chunks take four rounds: {elapsed12:?}");
+    }
+
+    #[test]
+    fn a_failed_chunk_keeps_its_original_text_while_others_are_translated() {
+        let page = sized_page(3);
+        let out = translate(&page, "English", "n", |_, user| {
+            let numbers = asked_numbers(user);
+            if numbers == [2] {
+                return Err(ModelError::Provider(crate::ai_chat::AiError::Status(400)));
+            }
+            Ok(translate_numbers(&numbers))
+        })
+        .unwrap();
+        assert_eq!(out.paragraphs[0], "T1");
+        assert_eq!(out.paragraphs[1], page.passages[1]);
+        assert_eq!(out.paragraphs[2], "T3");
+    }
+
+    #[test]
+    fn a_throttled_call_falls_back_to_sequential_calls_without_bursts() {
+        for code in [429u32, 503] {
+            let page = sized_page(6);
+            let active = AtomicUsize::new(0);
+            let calls = AtomicUsize::new(0);
+            let burst = AtomicBool::new(false);
+            let log = Mutex::new(Vec::<(usize, usize)>::new());
+            let tries = Mutex::new(HashMap::<usize, usize>::new());
+            let out = translate_with(
+                &page,
+                "English",
+                "n",
+                |_, user| {
+                    let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    if call > POOL_SIZE && now > 1 {
+                        burst.store(true, Ordering::SeqCst);
+                    }
+                    let number = asked_numbers(user)[0];
+                    log.lock().unwrap().push((call, number));
+                    let attempt = {
+                        let mut map = tries.lock().unwrap();
+                        let t = map.entry(number).or_insert(0);
+                        *t += 1;
+                        *t
+                    };
+                    if number == 1 && attempt == 1 {
+                        for _ in 0..2_000 {
+                            if active.load(Ordering::SeqCst) >= POOL_SIZE {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        return Err(ModelError::Provider(crate::ai_chat::AiError::Status(code)));
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    Ok(format!("[{number}] T{number}"))
+                },
+                Options { workers: POOL_SIZE, retries: 2, backoff: Duration::ZERO },
+            )
+            .unwrap();
+            assert!(!burst.load(Ordering::SeqCst), "no parallel calls after {code}");
+            assert_eq!(out.paragraphs, (1..=6).map(|n| format!("T{n}")).collect::<Vec<_>>());
+            let seen: Vec<usize> = log.lock().unwrap().iter().filter(|(call, _)| *call > POOL_SIZE).map(|(_, n)| *n).collect();
+            assert_eq!(seen, vec![1, 4, 5, 6], "retries and remaining chunks run sequentially after {code}");
+        }
+    }
+
+    #[test]
+    fn repeated_throttling_is_capped_and_surfaces_the_error() {
+        let page = sized_page(2);
+        let calls = AtomicUsize::new(0);
+        let err = translate_with(
+            &page,
+            "English",
+            "n",
+            |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(ModelError::Provider(crate::ai_chat::AiError::Status(429)))
+            },
+            Options { workers: POOL_SIZE, retries: 1, backoff: Duration::ZERO },
+        )
+        .unwrap_err();
+        assert_eq!(err, ModelError::Provider(crate::ai_chat::AiError::Status(429)));
+        // At most the two pool calls plus (1 + retries) sequential attempts per chunk.
+        assert!((5..=6).contains(&calls.load(Ordering::SeqCst)), "calls: {}", calls.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -201,14 +466,14 @@ mod tests {
     #[test]
     fn translating_keeps_the_original_for_lines_the_model_skipped() {
         let page = page(&["First.", "Second."]);
-        let mut calls = 0;
+        let calls = AtomicUsize::new(0);
         let out = translate(&page, "Brazilian Portuguese", "n0nce", |_, user| {
-            calls += 1;
+            calls.fetch_add(1, Ordering::SeqCst);
             assert!(user.contains("[0] Hello") && user.contains("[2] Second."));
             Ok("[0] Olá\n[1] Primeiro.".to_string())
         })
         .unwrap();
-        assert_eq!(calls, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(out.title, "Olá");
         assert_eq!(out.paragraphs, vec!["Primeiro.", "Second."]);
         assert!(!out.truncated);
@@ -225,13 +490,13 @@ mod tests {
     fn a_page_cut_short_is_marked_and_only_the_sent_part_comes_back() {
         let many: Vec<String> = (0..40).map(|i| format!("{i} {}", "c".repeat(1_700))).collect();
         let page = Page { passages: many, ..page(&[]) };
-        let mut seen = 0;
+        let seen = AtomicUsize::new(0);
         let out = translate(&page, "English", "n", |_, _| {
-            seen += 1;
+            seen.fetch_add(1, Ordering::SeqCst);
             Ok(String::new())
         })
         .unwrap();
-        assert_eq!(seen, MAX_CHUNKS);
+        assert_eq!(seen.load(Ordering::SeqCst), MAX_CHUNKS);
         assert!(out.truncated && out.paragraphs.len() < 40);
     }
 
