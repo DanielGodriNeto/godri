@@ -132,8 +132,8 @@ async function filesIn(dir, ext) {
 async function installHooks() {
   await ev(`(()=>{
     if (window.__benchHooks) return true;
-    window.__ev={toasts:[],find:[],aiTest:[],assistant:[],translate:[],capture:[],obscura:[],feeds:[],suggest:[],reader:[],thumbs:[],pageMenu:[],windowState:[],omnibox:[]};
-    const map={onToast:'toasts',onFind:'find',onAiTest:'aiTest',onAssistant:'assistant',onTranslate:'translate',onCapture:'capture',onObscura:'obscura',onFeeds:'feeds',onSuggest:'suggest',onReader:'reader',onThumb:'thumbs',onPageMenu:'pageMenu',onWindowState:'windowState',onOmnibox:'omnibox'};
+    window.__ev={toasts:[],find:[],aiTest:[],assistant:[],translate:[],capture:[],obscura:[],feeds:[],suggest:[],reader:[],thumbs:[],pageMenu:[],pageMenuProbe:[],windowState:[],omnibox:[]};
+    const map={onToast:'toasts',onFind:'find',onAiTest:'aiTest',onAssistant:'assistant',onTranslate:'translate',onCapture:'capture',onObscura:'obscura',onFeeds:'feeds',onSuggest:'suggest',onReader:'reader',onThumb:'thumbs',onPageMenu:'pageMenu',onPageMenuProbe:'pageMenuProbe',onWindowState:'windowState',onOmnibox:'omnibox'};
     Object.keys(map).forEach(k=>{ const g=window.godri; if(!g) return; const orig=g[k]; if(typeof orig!=='function') return; g[k]=function(...a){ try{ window.__ev[map[k]].push(a); }catch(e){} return orig.apply(g,a); }; });
     window.__benchHooks=true; return true;
   })()`);
@@ -491,11 +491,26 @@ add('PG-22', async () => {
   const pc = await connectPage('/page/a?probe=menu', 8000);
   const rect = JSON.parse(await pc.ev(`JSON.stringify((()=>{ const e=document.getElementById('to-b'); if(!e) return null; const r=e.getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2]; })())`));
   if (!rect) throw new Error('link missing');
+  await clearEv('pageMenuProbe');
   await pc.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect[0], y: rect[1] });
   await pc.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect[0], y: rect[1], button: 'right', buttons: 2, clickCount: 1 });
   await pc.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect[0], y: rect[1], button: 'right', buttons: 0, clickCount: 1 });
-  try { await waitFor(() => ev(`T.menus.isOpen()`), 2500, 'page context menu'); } catch (e) { const pm = await evArr('pageMenu'); throw new Error('no menu; pageMenu events=' + pm.length + ' rect=' + JSON.stringify(rect)); }
-  return { open: true };
+  let probe;
+  try {
+    probe = await waitFor(async () => { const a = await evArr('pageMenuProbe'); return a.length ? a[0][0] : null; }, 2500, 'page context menu probe');
+  } catch (e) {
+    const pm = await evArr('pageMenu');
+    throw new Error('no menu probe; pageMenu events=' + pm.length + ' rect=' + JSON.stringify(rect));
+  }
+  // Close the native WebView2 menu so it does not linger over the following actions.
+  try {
+    await pc.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await pc.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  } catch {}
+  const labels = (probe.customs || []).map((c) => c.label);
+  if (!probe.link || !probe.link.includes('/page/b')) throw new Error('wrong target link: ' + JSON.stringify(probe.link));
+  if (!labels.some((l) => l.includes('Abrir link em nova aba'))) throw new Error('missing open-link entry; labels=' + JSON.stringify(labels));
+  return { open: true, customs: labels.length, slots: (probe.slots || []).length, native: (probe.native || []).length };
 });
 add('PG-07', async () => {
   const pc = await connectPage('/tall');

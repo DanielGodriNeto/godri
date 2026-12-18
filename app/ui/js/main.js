@@ -48,6 +48,7 @@
       onPopupDismiss: () => { T.menus.close(); T.addressbar.closeSuggestions(); },
       onKey: (info) => T.shortcuts.replay(info),
       onPageMenu: (m) => T.menus.show(m.items.map((it, i) => (it.sep ? { sep: true } : { label: it.label, disabled: !it.enabled, onClick: () => T.ipc.send("page_menu_pick", { index: i }) })), m.x, m.y, () => setTimeout(() => T.ipc.send("page_menu_close"), 0)),
+      onPageMenuProbe: () => {},
     };
     T.thumbs.init();
     T.hovercard.init();

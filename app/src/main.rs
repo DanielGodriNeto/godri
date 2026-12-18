@@ -193,6 +193,10 @@ pub enum UserEvent {
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
     PageMenuOpen(u64, page_menu::Placement, page_menu::Goal),
+    /// A Chromium user tab view `u64` requested a popup (`window.open`, `target=_blank`).
+    NewWindowOpen(u64, String),
+    /// Test probe of the Chromium page menu built for a right-click (devtools/harness only).
+    PageMenuProbe(String),
     /// A Servo page menu is waiting for the UI to draw it.
     /// Servo wants a page menu: `seq` numbers it, `selection` is what the page has selected.
     ServoMenu { seq: u64, selection: Option<String> },
@@ -1235,6 +1239,11 @@ impl Browser {
         }
     }
 
+    fn page_menu_probe(&self, json: &str) {
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenuProbe && window.godri.onPageMenuProbe({json})"));
+    }
+
     /// Hands the waiting Servo page menu to the UI, which draws it.
     fn show_servo_menu(&self, seq: u64, selection: Option<String>) {
         let Some(ui) = &self.ui else { return };
@@ -1646,6 +1655,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
+            UserEvent::NewWindowOpen(view_id, url) => b.page_menu_open(view_id, page_menu::Placement::Foreground, &page_menu::Goal::Address(url)),
+            UserEvent::PageMenuProbe(json) => b.page_menu_probe(&json),
             UserEvent::HttpsUpgrade(view_id, url) => {
                 if b.model.tabs.upgrade_view(view_id, &url) {
                     b.push_state();

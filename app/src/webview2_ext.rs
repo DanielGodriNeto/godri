@@ -732,11 +732,12 @@ fn disable_devtools_on_navigation(core: &webview2_com::Microsoft::Web::WebView2:
 /// Replaces the page's right-click menu: Godri's entries first, then the native ones it keeps
 /// (`page_menu`). `open` gets the pages the user asks to open. Copy and Inspect run here.
 /// Runs on the event-loop thread. False when the view cannot customise its menu.
-pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'static) -> bool {
+pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'static, built: impl Fn(String) + 'static) -> bool {
     let core = view.webview();
     let Ok(menu_core) = core.cast::<ICoreWebView2_11>() else { return false };
     let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }).and_then(|e| e.cast::<ICoreWebView2Environment9>()) else { return false };
     let open = std::rc::Rc::new(open);
+    let built = std::rc::Rc::new(built);
     let page = core.clone();
     let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
@@ -781,6 +782,7 @@ pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'st
                 }
             }
         }
+        built(page_menu::probe_json(&target, &customs, &names, &slots));
         Ok(())
     }));
     let mut token = 0i64;
