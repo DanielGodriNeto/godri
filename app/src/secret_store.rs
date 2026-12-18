@@ -59,6 +59,26 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zero_string(&mut self.0);
+    }
+}
+
+/// Overwrites a `String`'s buffer with zeros using volatile writes before clearing it.
+pub(crate) fn zero_string(s: &mut String) {
+    // SAFETY: writing 0u8 over the allocated buffer keeps valid UTF-8 (all NULs),
+    // and compiler_fence prevents the compiler from eliding the dead store before drop.
+    unsafe {
+        let bytes = s.as_bytes_mut();
+        for b in bytes.iter_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    s.clear();
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct SecretError;
 
@@ -337,5 +357,17 @@ mod tests {
         assert!(delete_both(&raw, "openai"));
         assert!(raw.read("Tandem/ai/openai").is_none() && raw.read("Godri/ai/openai").is_none());
         assert!(!delete_both(&raw, "openai"));
+    }
+
+    #[test]
+    fn zero_string_overwrites_buffer_with_zeros() {
+        let mut s = String::from("sk-super-secret-key-1234567890");
+        let ptr = s.as_ptr();
+        let len = s.len();
+        zero_string(&mut s);
+        assert!(s.is_empty());
+        // SAFETY: `s` is still alive and its allocation has capacity >= `len`.
+        let cleared = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(cleared.iter().all(|&b| b == 0));
     }
 }

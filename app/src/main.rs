@@ -1904,8 +1904,12 @@ impl ApplicationHandler<UserEvent> for App {
                     b.toast(&message);
                 }
             }
-            UserEvent::Ui(UiBody(body, from_ui)) => {
-                if ipc_gate::admit(&body, from_ui) && b.on_ui(&body) {
+            UserEvent::Ui(UiBody(mut body, from_ui)) => {
+                let exit = ipc_gate::admit(&body, from_ui) && b.on_ui(&body);
+                if body.contains("ai_key_set") {
+                    crate::secret_store::zero_string(&mut body);
+                }
+                if exit {
                     b.clear_before_exit();
                     event_loop.exit();
                 }
