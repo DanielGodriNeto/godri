@@ -139,7 +139,7 @@ get:function(){if(S(this))block();return d.get.call(this)},set:function(v){if(S(
 guard(P,'setRangeText',function(d){return {configurable:true,writable:true,value:function(){if(S(this))block();return d.value.apply(this,arguments)}};});});
 guard(Element.prototype,'setAttribute',function(d){return {configurable:true,writable:true,value:function(n){if(String(n).toLowerCase()==='value'&&S(this))block();return d.value.apply(this,arguments)}};});
 guard(Document.prototype,'execCommand',function(d){return {configurable:true,writable:true,value:function(){var a=document.activeElement;if(a&&S(a))block();return d.value.apply(this,arguments)}};});
-if(!A){guard(Document.prototype,'cookie',acc);['cookieStore','localStorage','sessionStorage'].forEach(function(k){guard(window,k,acc);guard(Window.prototype,k,acc);});}
+if(!A){guard(Document.prototype,'cookie',acc);['cookieStore','localStorage','sessionStorage','indexedDB','caches'].forEach(function(k){guard(window,k,acc);guard(Window.prototype,k,acc);});}
 ['submit','requestSubmit'].forEach(function(k){guard(HTMLFormElement.prototype,k,function(d){return {configurable:true,writable:true,value:deny};});});
 [window,Window.prototype].forEach(function(o){guard(o,'open',function(d){return {configurable:true,writable:true,value:deny};});});
 guard(Navigator.prototype,'sendBeacon',function(d){return {configurable:true,writable:true,value:deny};});
@@ -514,7 +514,7 @@ mod tests {
     #[test]
     fn eval_cannot_read_cookies_or_storage_unless_the_user_allowed_it_and_never_submit_or_open() {
         let js = eval("document.cookie", "a.com", false);
-        for needle in ["'cookie'", "cookieStore", "localStorage", "sessionStorage", "'submit'", "'requestSubmit'", "'open'", "sendBeacon", "HTMLElement.prototype,'click'", "XMLHttpRequest", "'fetch'", "refused_by_guard"] {
+        for needle in ["'cookie'", "cookieStore", "localStorage", "sessionStorage", "indexedDB", "caches", "'submit'", "'requestSubmit'", "'open'", "sendBeacon", "HTMLElement.prototype,'click'", "XMLHttpRequest", "'fetch'", "refused_by_guard"] {
             assert!(js.contains(needle), "{needle}");
         }
         assert!(js.contains("if(!A){guard(Document.prototype,'cookie'"), "cookie guard must depend on the user's yes");
