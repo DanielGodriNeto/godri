@@ -36,6 +36,7 @@ T_TEST(async () => {
   assert(s.newTabAt === 'afterActive', 'valid enum kept');
   ['theme', 'accent', 'uiZoom', 'hibernateMinutes', 'x', 'panels'].forEach((k) => assert(!(k in s), 'bad value dropped: ' + k));
   assert(s.gestureMap.L === 'reload' && !('D' in s.gestureMap) && !('Z' in s.gestureMap), 'gesture map typed per key');
+  assert(IO.parse('{"rocker":false}').settings.rocker === false && IO.parse('{"rocker":"no"}').error, 'rocker import is boolean');
   assert(s.startPage.columns === 6 && !('speedDial' in s.startPage) && !('city' in s.startPage), 'start page: number kept, lists dropped');
   assert(s.themeSchedule.light === '07:30' && !('dark' in s.themeSchedule) && !('place' in s.themeSchedule), 'schedule typed');
   assert(IO.parse(JSON.stringify({ panels: ['notes', 'history'], accent: '#aabbcc' })).settings.panels.length === 2, 'valid panels kept');

@@ -75,7 +75,7 @@
     settings: {
       theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
-      searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, passwords: true, restoreSession: true,
+      searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
       startPage: {
         speedDial: [
           { title: "YouTube", url: "https://youtube.com" }, { title: "GitHub", url: "https://github.com" },

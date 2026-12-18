@@ -18,6 +18,15 @@ T_TEST(async () => {
   await wait(300);
   const pick = (s) => d.querySelector('select[data-strokes="' + s + '"]');
   assert(pick('L').value === 'back' && pick('DR').value === 'close-tab' && pick('D').value === 'none', 'defaults shown');
+  assert(w.T.store.DEFAULT_SETTINGS.rocker === true, 'rocker default on');
+  const rock = d.querySelector('button[aria-label="Gestos de dois botões (rocker)"]');
+  assert(rock && rock.getAttribute('aria-checked') === 'true', 'rocker toggle shown');
+  rock.click();
+  await wait(100);
+  assert(w.T.store.settings().rocker === false, 'rocker toggle stored off');
+  rock.click();
+  await wait(100);
+  assert(w.T.store.settings().rocker === true, 'rocker toggle stored on');
   pick('D').value = 'reload';
   pick('D').dispatchEvent(new w.Event('change'));
   await wait(100);

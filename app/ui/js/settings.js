@@ -592,7 +592,8 @@
         ["servo", "Sempre Servo", "Motor em Rust, leve e independente. Algumas páginas complexas podem quebrar.", "servo"],
         ["chromium", "Sempre Chromium", "Máxima compatibilidade com a web, com mais memória.", "chromium"]] }),
       R({ label: "Mostrar detalhes técnicos", desc: "Mostra o motor da página (Servo ou Chromium) na barra de endereço e na barra de status, e o uso de memória. Desligado, o Godri escolhe o motor sozinho.", type: "toggle", path: "showTechDetails", kw: "motor engine memória chromium servo técnico" }),
-      R({ label: "Gestos do mouse", desc: "Segure o botão direito e arraste. Funciona em abas Chromium e Servo.", type: "toggle", path: "gestures", kw: "gesto mouse arrastar gesture" }),
+      R({ label: "Gestos do mouse", desc: "Segure o botão direito e arraste. Funciona em abas Chromium e Servo, inclusive dentro de iframes no Chromium.", type: "toggle", path: "gestures", kw: "gesto mouse arrastar gesture" }),
+      R({ label: "Gestos de dois botões (rocker)", desc: "Segure um botão e clique no outro: direito + esquerdo volta, esquerdo + direito avança. Funciona em abas Chromium e Servo.", type: "toggle", path: "rocker", kw: "rocker gesto dois botões voltar avançar" }),
       R({ label: "O que cada gesto faz", desc: "Escolha a ação de cada movimento. Ações iguais em movimentos diferentes são permitidas.", type: "custom", col: true, kw: "gesto mouse arrastar gesture ação voltar avançar recarregar", render: gesturesCtl, paths: ["gestureMap"] }),
     ] },
     { id: "privacidade", title: "Privacidade", icon: "shield", lead: "O que o Godri guarda e o que sai da sua máquina.", rows: [
