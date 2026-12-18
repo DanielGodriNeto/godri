@@ -594,7 +594,7 @@ fn prop_clear_on_close_erases_exactly_the_planned_files_and_copies() {
 
     let mut rng = Rng::new(SEED ^ 0x10b);
     for case in 0..CASES {
-        let plan = Plan { cookies: rng.bool(), cache: rng.bool(), history: rng.bool(), site_data: rng.bool(), permissions: rng.bool() };
+        let plan = Plan { cookies: rng.bool(), cache: rng.bool(), history: rng.bool(), site_data: rng.bool(), permissions: rng.bool(), ..Plan::default() };
         let dir = TempDir::new(&case.to_string());
         let mut written: Vec<(String, bool)> = Vec::new();
         for base in HISTORY.iter().chain(PERMISSIONS).chain(KEPT) {

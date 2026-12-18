@@ -1611,7 +1611,7 @@ fn clear_left_over(ui: Option<&wry::WebView>) -> bool {
     match at_start_in(&marker, instance::is_first()) {
         StartAction::Normal | StartAction::Wait => true,
         StartAction::ClearFirst(plan) => {
-            if engine_kinds(&plan) != 0 && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
+            if (engine_kinds(&plan) != 0 || plan.extensions) && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
                 return false;
             }
             if !erase_files(&plan) {

@@ -44,11 +44,79 @@ pub struct Plan {
     pub site_data: bool,
     /// The remembered site permissions. Never part of any other choice.
     pub permissions: bool,
+    /// Extension storage (and extension pages). Its own choice: it is not site data.
+    pub extensions: bool,
+}
+
+/// Storage locations inside the WebView2 profile. The UI origin is never cleared; unknown
+/// origins are left alone. Normal tabs, popups and DevTools share the default profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Normal,
+    Popup,
+    DevTools,
+    Extension,
+    /// The embedded UI (`http://tandem.localhost/`).
+    Ui,
+    /// Anything unrecognised: leave it alone.
+    Unknown,
+}
+
+/// A kind of data a `Plan` can erase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageKind {
+    Cookies,
+    Cache,
+    History,
+    SiteData,
+    Permissions,
+    Extensions,
+}
+
+/// Classifies an address into the profile origin whose storage it uses. Exact UI origin only:
+/// lookalike hosts stay normal sites. Extension and DevTools pages have their own origins.
+pub fn origin_of(uri: &str) -> Origin {
+    let Ok(parsed) = uri.parse::<wry::http::Uri>() else { return Origin::Unknown };
+    if crate::protocol::ui_origin_ok(&parsed) {
+        return Origin::Ui;
+    }
+    match parsed.scheme_str() {
+        Some("http" | "https") => match parsed.host() {
+            Some(_) => Origin::Normal,
+            None => Origin::Unknown,
+        },
+        Some("chrome-extension" | "edge-extension" | "extension") => match parsed.host() {
+            Some(_) => Origin::Extension,
+            None => Origin::Unknown,
+        },
+        Some("devtools") => Origin::DevTools,
+        _ => Origin::Unknown,
+    }
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The storage matrix: whether `kind` from `origin` is erased by this plan. The UI origin
+    /// and unknown origins are never erased. Extension origins only go when `extensions` is
+    /// chosen, even if `site_data` is on.
+    pub fn clears(&self, kind: StorageKind, origin: Origin) -> bool {
+        if matches!(origin, Origin::Ui | Origin::Unknown) {
+            return false;
+        }
+        if origin == Origin::Extension {
+            return self.extensions && matches!(kind, StorageKind::Cookies | StorageKind::Cache | StorageKind::SiteData | StorageKind::Extensions);
+        }
+        match kind {
+            StorageKind::Cookies => self.cookies,
+            StorageKind::Cache => self.cache,
+            StorageKind::History => self.history,
+            StorageKind::SiteData => self.site_data,
+            StorageKind::Permissions => self.permissions,
+            StorageKind::Extensions => false,
+        }
     }
 }
 
@@ -203,6 +271,89 @@ pub fn erase_files(plan: &Plan) -> bool {
     store::data_dir().is_none_or(|dir| erase_files_in(&dir, plan))
 }
 
+/// JavaScript run in the UI view before the engine clear, to keep the settings the UI stores in
+/// its own origin (`localStorage` on `http://tandem.localhost/`).
+pub const UI_SNAPSHOT_JS: &str = "(()=>{try{const e=[];for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);e.push([k,localStorage.getItem(k)]);}return e;}catch(_){return null;}})()";
+
+pub fn ui_storage_snapshot_script() -> &'static str {
+    UI_SNAPSHOT_JS
+}
+
+/// Parses the JSON array returned by `UI_SNAPSHOT_JS`. `None` when it is not a string pair list.
+pub fn parse_ui_snapshot(json: &str) -> Option<Vec<(String, String)>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let items = value.as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let pair = item.as_array()?;
+        if pair.len() != 2 {
+            return None;
+        }
+        out.push((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string()));
+    }
+    Some(out)
+}
+
+/// Script that puts the saved UI `localStorage` entries back after the engine clear.
+pub fn ui_storage_restore_script(entries: &[(String, String)]) -> String {
+    let json = serde_json::to_string(entries).unwrap_or_else(|_| "[]".into());
+    format!("(()=>{{try{{const e={json};for(const [k,v] of e)localStorage.setItem(k,v);}}catch(_){{}}}})()")
+}
+
+/// Relative paths inside the WebView2 profile that belong to extension storage. Only these
+/// exact stores are removed; site data, the UI origin data and unknown folders stay.
+const EXTENSION_STORES: &[&str] = &[
+    "Local Extension Settings",
+    "Sync Extension Settings",
+    "Extension State",
+    "Extension Rules",
+    "Extension Activity",
+];
+/// Extension entries in the shared `IndexedDB` folder, identified strictly by origin prefix.
+const EXTENSION_INDEXED_PREFIXES: &[&str] = &["chrome-extension_", "edge-extension_"];
+
+/// Erases extension storage inside `profile` without touching the profile folder itself, site
+/// data, the UI origin or unknown folders. `root` is the app's WebView2 user data folder; the
+/// profile must be its `EBWebView\Default` (or `EBWebView\Profile N`) directory. Refuses any
+/// other folder so the wrong profile is never erased. True when everything targeted is gone.
+pub fn clear_extension_storage_in(profile: &Path, root: &Path) -> bool {
+    let (Ok(profile), Ok(root)) = (profile.canonicalize(), root.canonicalize()) else { return false };
+    if !profile.is_dir() || !profile.starts_with(&root) || profile == root {
+        return false;
+    }
+    let Some(name) = profile.file_name().and_then(|n| n.to_str()) else { return false };
+    let profile_name_ok = name.eq_ignore_ascii_case("Default") || name.to_ascii_lowercase().starts_with("profile ");
+    let parent_ok = profile.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("EBWebView"));
+    if !profile_name_ok || !parent_ok {
+        return false;
+    }
+    let mut all = true;
+    for store in EXTENSION_STORES {
+        all &= remove_store(&profile.join(store));
+    }
+    let indexed = profile.join("IndexedDB");
+    if let Ok(entries) = std::fs::read_dir(&indexed) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if EXTENSION_INDEXED_PREFIXES.iter().any(|p| name.starts_with(p)) {
+                all &= remove_store(&entry.path());
+            }
+        }
+    }
+    all
+}
+
+/// Removes one known store inside the profile; missing is fine, a symlink is left alone.
+fn remove_store(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return true };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    let outcome = if meta.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    outcome.is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,12 +376,12 @@ mod tests {
         let s = Settings::from_value(json!({"clearOnClose": {"enabled": true, "cookies": true, "siteData": true}})).unwrap();
         let plan = s.clear_on_close().unwrap();
         assert!(plan.cookies && plan.site_data);
-        assert!(!plan.cache && !plan.history && !plan.permissions);
+        assert!(!plan.cache && !plan.history && !plan.permissions && !plan.extensions);
     }
 
     #[test]
     fn permissions_are_never_implied_by_another_choice() {
-        let all_but = Plan { cookies: true, cache: true, history: true, site_data: true, permissions: false };
+        let all_but = Plan { cookies: true, cache: true, history: true, site_data: true, permissions: false, ..Plan::default() };
         assert!(!all_but.permissions);
         let only_permissions = Plan { permissions: true, ..Plan::default() };
         assert_eq!(engine_kinds(&only_permissions), 0);
@@ -239,7 +390,7 @@ mod tests {
     #[test]
     fn engine_kinds_never_include_passwords_autofill_or_downloads() {
         use webview2_com::Microsoft::Web::WebView2::Win32::*;
-        let everything = Plan { cookies: true, cache: true, history: true, site_data: true, permissions: true };
+        let everything = Plan { cookies: true, cache: true, history: true, site_data: true, permissions: true, extensions: true };
         let kinds = engine_kinds(&everything);
         for forbidden in [
             COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE.0,
@@ -460,5 +611,125 @@ mod tests {
         std::fs::write(&marker, "{}").unwrap();
         assert_eq!(at_start_in(&marker, true), StartAction::Normal);
         std::fs::remove_dir_all(marker.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_plan_holds_the_extensions_choice_separately() {
+        let s = Settings::from_value(json!({"clearOnClose": {"enabled": true, "extensions": true}})).unwrap();
+        let plan = s.clear_on_close().unwrap();
+        assert!(plan.extensions);
+        assert!(!plan.cookies && !plan.cache && !plan.history && !plan.site_data && !plan.permissions);
+    }
+
+    #[test]
+    fn origins_are_classified_and_the_ui_origin_is_excluded_from_every_choice() {
+        assert_eq!(origin_of("http://tandem.localhost/index.html"), Origin::Ui);
+        assert_eq!(origin_of("http://TANDEM.localhost:80/"), Origin::Ui);
+        assert_eq!(origin_of("http://tandem.localhost.evil.com/"), Origin::Normal);
+        assert_eq!(origin_of("https://example.com/a"), Origin::Normal);
+        assert_eq!(origin_of("chrome-extension://abcdef/popup.html"), Origin::Extension);
+        assert_eq!(origin_of("edge-extension://abcdef/popup.html"), Origin::Extension);
+        assert_eq!(origin_of("devtools://devtools/bundled/inspector.html"), Origin::DevTools);
+        assert_eq!(origin_of("file:///C:/secret.html"), Origin::Unknown);
+        assert_eq!(origin_of("about:blank"), Origin::Unknown);
+        assert_eq!(origin_of("not a url"), Origin::Unknown);
+
+        let everything = Plan { cookies: true, cache: true, history: true, site_data: true, permissions: true, extensions: true };
+        for kind in [StorageKind::Cookies, StorageKind::Cache, StorageKind::History, StorageKind::SiteData, StorageKind::Permissions, StorageKind::Extensions] {
+            assert!(!everything.clears(kind, Origin::Ui), "UI {kind:?} must survive");
+            assert!(!everything.clears(kind, Origin::Unknown), "unknown origin {kind:?} must survive");
+        }
+    }
+
+    #[test]
+    fn the_storage_matrix_covers_normal_popups_devtools_and_extensions() {
+        let nothing = Plan::default();
+        let only_site = Plan { site_data: true, ..Plan::default() };
+        let only_ext = Plan { extensions: true, ..Plan::default() };
+        let all = Plan { cookies: true, cache: true, history: true, site_data: true, permissions: true, extensions: true };
+        let origins = [Origin::Normal, Origin::Popup, Origin::DevTools];
+        for origin in origins {
+            for kind in [StorageKind::Cookies, StorageKind::Cache, StorageKind::History, StorageKind::SiteData, StorageKind::Permissions] {
+                assert!(!nothing.clears(kind, origin), "off must keep {kind:?} at {origin:?}");
+                assert!(all.clears(kind, origin), "all must clear {kind:?} at {origin:?}");
+            }
+            assert!(only_site.clears(StorageKind::SiteData, origin), "site data covers {origin:?}");
+            assert!(!only_site.clears(StorageKind::Cookies, origin));
+            assert!(!only_site.clears(StorageKind::Extensions, origin), "extension storage is not site data");
+            assert!(!only_ext.clears(StorageKind::Extensions, origin), "extension storage only lives in the extension origin");
+        }
+        assert!(only_ext.clears(StorageKind::SiteData, Origin::Extension));
+        assert!(only_ext.clears(StorageKind::Extensions, Origin::Extension));
+        assert!(!only_site.clears(StorageKind::SiteData, Origin::Extension), "extensions need their own option");
+        assert!(!all.clears(StorageKind::SiteData, Origin::Ui));
+        assert!(!all.clears(StorageKind::Extensions, Origin::Ui));
+    }
+
+    #[test]
+    fn ui_local_storage_snapshot_restores_preferences_safely() {
+        let parsed = parse_ui_snapshot(r#"[["tandem.themes","{\"a\":1}"],["tandem.panel","left"]]"#).unwrap();
+        assert_eq!(parsed, vec![("tandem.themes".into(), "{\"a\":1}".into()), ("tandem.panel".into(), "left".into())]);
+        let script = ui_storage_restore_script(&parsed);
+        assert!(script.contains("tandem.themes"));
+        assert!(script.contains("localStorage.setItem"));
+        assert!(parse_ui_snapshot("null").is_none());
+        assert!(parse_ui_snapshot("not json").is_none());
+        assert_eq!(parse_ui_snapshot("[]").unwrap(), Vec::<(String, String)>::new());
+        assert!(ui_storage_snapshot_script().contains("localStorage.length"));
+    }
+
+    fn profile_tree(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("godri-profile-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = root.join("EBWebView").join("Default");
+        std::fs::create_dir_all(profile.join("Local Extension Settings").join("ext-a")).unwrap();
+        std::fs::create_dir_all(profile.join("Sync Extension Settings").join("ext-a")).unwrap();
+        std::fs::create_dir_all(profile.join("Extension State")).unwrap();
+        std::fs::create_dir_all(profile.join("IndexedDB").join("chrome-extension_abc_0.indexeddb.leveldb")).unwrap();
+        std::fs::create_dir_all(profile.join("IndexedDB").join("http_example.com_0.indexeddb.leveldb")).unwrap();
+        std::fs::create_dir_all(profile.join("Local Storage").join("leveldb")).unwrap();
+        std::fs::create_dir_all(profile.join("Unknown Origin")).unwrap();
+        for dir in [
+            profile.join("Local Extension Settings").join("ext-a"),
+            profile.join("Sync Extension Settings").join("ext-a"),
+            profile.join("Extension State"),
+            profile.join("IndexedDB").join("chrome-extension_abc_0.indexeddb.leveldb"),
+            profile.join("IndexedDB").join("http_example.com_0.indexeddb.leveldb"),
+            profile.join("Local Storage").join("leveldb"),
+            profile.join("Unknown Origin"),
+        ] {
+            std::fs::write(dir.join("data"), b"secret").unwrap();
+        }
+        std::fs::write(profile.join("Local Storage").join("leveldb").join("data"), b"tandem.localhost").unwrap();
+        (root, profile)
+    }
+
+    #[test]
+    fn extension_clear_only_touches_extension_storage_inside_the_checked_profile() {
+        let (root, profile) = profile_tree("ext");
+        assert!(clear_extension_storage_in(&profile, &root));
+        assert!(!profile.join("Local Extension Settings").exists());
+        assert!(!profile.join("Sync Extension Settings").exists());
+        assert!(!profile.join("Extension State").exists());
+        assert!(!profile.join("IndexedDB").join("chrome-extension_abc_0.indexeddb.leveldb").exists());
+        assert!(profile.join("IndexedDB").join("http_example.com_0.indexeddb.leveldb").exists(), "site IndexedDB stays");
+        assert!(profile.join("Local Storage").join("leveldb").join("data").exists(), "UI/site localStorage stays");
+        assert!(profile.join("Unknown Origin").join("data").exists(), "unknown origin stays");
+        assert!(profile.exists(), "profile folder itself is never removed");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn extension_clear_refuses_another_profile_or_a_bad_layout() {
+        let (root, profile) = profile_tree("guard");
+        let other_root = std::env::temp_dir().join(format!("godri-profile-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&other_root);
+        std::fs::create_dir_all(&other_root).unwrap();
+        assert!(!clear_extension_storage_in(&profile, &other_root), "profile outside the expected folder is refused");
+        assert!(profile.join("Local Extension Settings").join("ext-a").exists(), "nothing was erased");
+        assert!(!clear_extension_storage_in(&root, &root), "the root itself is never a profile");
+        assert!(!clear_extension_storage_in(&root.join("EBWebView").join("NotDefault"), &root));
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&other_root).unwrap();
     }
 }

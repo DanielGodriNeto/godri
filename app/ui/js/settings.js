@@ -428,8 +428,9 @@
     ["cookies", "Cookies", "Sai de todos os sites e o Godri esquece os logins."],
     ["cache", "Cache", "Arquivos guardados para abrir os sites mais rápido."],
     ["history", "Histórico do Godri", "Páginas visitadas, o que o Godri aprendeu sobre os sites, o motor escolhido por site, o registro de ações do agente e o histórico do motor. Também apaga a sessão anterior: ao abrir de novo, as abas não voltam."],
-    ["siteData", "Armazenamento de sites", "Dados locais dos sites. Também zera ajustes locais da interface, como o fundo da página inicial."],
+    ["siteData", "Armazenamento de sites", "Dados locais dos sites. As preferências da própria interface (temas, fundo, layout) são mantidas."],
     ["permissions", "Permissões de sites", "As escolhas de câmera, microfone e outras. Só são apagadas se você marcar aqui."],
+    ["extensions", "Extensões", "Armazenamento local das extensões instaladas. As extensões continuam instaladas."],
   ];
 
   function clearOnCloseCtl() {

@@ -111,7 +111,7 @@ function randomSettingPatch(rng) {
   if (rng.bool(8)) out.customEngines = rng.bool(50) ? [{ name: "Busca X", nick: "bx", url: "https://x.example/?q=%s" }] : [];
   if (rng.bool(20)) {
     const o = {};
-    for (const k of ["enabled", "cookies", "cache", "history", "siteData", "permissions"]) if (rng.bool(45)) o[k] = rng.bool(50);
+    for (const k of ["enabled", "cookies", "cache", "history", "siteData", "permissions", "extensions"]) if (rng.bool(45)) o[k] = rng.bool(50);
     out.clearOnClose = o;
   }
   if (rng.bool(20)) {
@@ -212,7 +212,7 @@ T_TEST(async () => {
     for (const k of Object.keys(S.DEFAULT_SETTINGS)) ok(own(s, k), tag + ": settings keeps key " + k);
     for (const k of Object.keys(MODE_VALUES)) ok(MODE_VALUES[k].includes(s[k]), tag + ": mode " + k + " valid: " + s[k]);
     ok(s.themeSchedule && typeof s.themeSchedule === "object" && ["light", "dark", "mode"].every((k) => own(s.themeSchedule, k)), tag + ": themeSchedule complete");
-    ok(s.clearOnClose && ["enabled", "cookies", "cache", "history", "siteData", "permissions"].every((k) => own(s.clearOnClose, k)), tag + ": clearOnClose complete");
+    ok(s.clearOnClose && ["enabled", "cookies", "cache", "history", "siteData", "permissions", "extensions"].every((k) => own(s.clearOnClose, k)), tag + ": clearOnClose complete");
     ok(s.startPage && own(s.startPage, "speedDial") && Array.isArray(s.startPage.speedDial) && Array.isArray(s.startPage.groups), tag + ": startPage complete");
     for (const k of EXTRA_KEYS) if (Array.isArray(S.DEFAULT_SETTINGS[k])) ok(Array.isArray(s[k]), tag + ": settings " + k + " stays an array");
     ok(typeof s.gestureMap === "object" && s.gestureMap !== null && GESTURE_KEYS.every((k) => GESTURE_ACTIONS.includes(s.gestureMap[k])), tag + ": gestureMap valid");
