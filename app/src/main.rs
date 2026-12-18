@@ -58,6 +58,7 @@ mod https_only;
 mod http_get;
 mod http_wire;
 mod hibernate;
+mod history;
 mod import_browser;
 mod instance;
 mod ipc_gate;

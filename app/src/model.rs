@@ -262,6 +262,7 @@ impl Model {
             groups: self.tabs.groups(),
             bookmarks: &self.library.bookmarks,
             history: self.library.recent_history(),
+            history_stats: crate::history::stats(&self.library.history),
             notes: &self.library.notes,
             reading: &self.library.reading,
             downloads: downloads.items(),
