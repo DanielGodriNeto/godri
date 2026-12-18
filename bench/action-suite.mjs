@@ -6,14 +6,45 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const [devPortArg, ctlPortArg, fixturePortArg, dlDirArg, godriDirArg, userProfileArg, suiteArg, onlyArg] = process.argv.slice(2);
+const [devPortArg, ctlPortArg, fixturePortArg, dlDirArg, godriDirArg, userProfileArg, suiteArg, onlyArg, exeArg, desktopArg, rootPidArg, capDirArg, pickDirArg, revealLogArg, appDataArg] = process.argv.slice(2);
 const devPort = Number(devPortArg);
 const ctlPort = Number(ctlPortArg);
 const fixturePort = Number(fixturePortArg);
 const dlDir = dlDirArg;
 const godriDir = godriDirArg;
 const userProfile = userProfileArg;
+const exePath = exeArg || '';
+const desktopName = desktopArg || '';
+const rootPid = Number(rootPidArg || 0);
+const capturesDir = capDirArg || '';
+const pickedDir = pickDirArg || '';
+const revealLog = revealLogArg || '';
+const appDataDir = appDataArg || path.dirname(godriDir);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const NATIVE_SCRIPT = path.join(HERE, 'native-op.ps1');
+function nativeOp(op, ...rest) {
+  try {
+    const out = execFileSync('pwsh', ['-NoProfile', '-File', NATIVE_SCRIPT, op, desktopName, String(rootPid), ...rest.map((v) => String(v))], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+    const lines = String(out).trim().split(/\r?\n/).filter(Boolean);
+    return JSON.parse(lines[lines.length - 1] || '{}');
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e).slice(0, 300) };
+  }
+}
+function mainWin() {
+  const info = nativeOp('info');
+  if (!info.ok) return { error: info.error || 'info failed' };
+  const all = info.windows || [];
+  let ws = all.filter((w) => w.title === 'Godri' || w.class === 'Window Class');
+  if (!ws.length) ws = all.filter((w) => w.visible && w.rect[2] > 300 && w.rect[3] > 200);
+  ws = ws.sort((a, b) => b.rect[2] * b.rect[3] - a.rect[2] * a.rect[3]);
+  const w = ws[0];
+  return w ? { x: w.rect[0], y: w.rect[1], w: w.rect[2], h: w.rect[3], iconic: w.iconic, hwnd: w.hwnd } : { error: 'no main window' };
+}
+const pngOk = (f) => { try { const b = fs.readFileSync(f); return b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47; } catch { return false; } };
 const suite = suiteArg || 'chromium';
 const isAuto = suite === 'auto';
 const FI = `http://127.0.0.1:${fixturePort}`;
@@ -94,7 +125,7 @@ async function connectPage(substr, timeoutMs = 6000) {
 }
 const tabs = () => evJson(`JSON.stringify(T.store.get().tabs)`);
 const active = async () => (await tabs()).find((t) => t.active);
-const state = () => evJson(`JSON.stringify((()=>{const s=T.store.get(); return {tabs:s.tabs, history:s.history, bookmarks:s.bookmarks, downloads:s.downloads, notes:s.notes, reading:s.reading, sessions:s.sessions, groups:s.groups, workspaces:s.workspaces, closedCount:s.closedCount, tileLayouts:s.tileLayouts, webPanels:s.webPanels, settings:s.settings, memory:s.memory, ai:s.ai, obscura:s.obscura};})())`);
+const state = () => evJson(`JSON.stringify((()=>{const s=T.store.get(); return {tabs:s.tabs, history:s.history, bookmarks:s.bookmarks, downloads:s.downloads, notes:s.notes, reading:s.reading, sessions:s.sessions, groups:s.groups, workspaces:s.workspaces, closedCount:s.closedCount, tileLayouts:s.tileLayouts, webPanels:s.webPanels, settings:s.settings, memory:s.memory, ai:s.ai, obscura:s.obscura, agent:s.agent, permissions:s.permissions, permissionPrompt:s.permissionPrompt, blocker:s.blocker};})())`);
 const sendIpc = (cmd, fields = {}) => ev(`(()=>{ T.ipc.send(${JSON.stringify(cmd)}, ${JSON.stringify(fields)}); return true; })()`);
 // The core replaces the whole settings object on settings_set; merge the patch into the current
 // settings so unrelated keys (enginePolicy, adblock, restoreSession...) are preserved.
@@ -140,8 +171,8 @@ async function filesIn(dir, ext) {
 async function installHooks() {
   await ev(`(()=>{
     if (window.__benchHooks) return true;
-    window.__ev={toasts:[],find:[],aiTest:[],assistant:[],translate:[],capture:[],obscura:[],feeds:[],suggest:[],reader:[],thumbs:[],pageMenu:[],pageMenuProbe:[],windowState:[],omnibox:[]};
-    const map={onToast:'toasts',onFind:'find',onAiTest:'aiTest',onAssistant:'assistant',onTranslate:'translate',onCapture:'capture',onObscura:'obscura',onFeeds:'feeds',onSuggest:'suggest',onReader:'reader',onThumb:'thumbs',onPageMenu:'pageMenu',onPageMenuProbe:'pageMenuProbe',onWindowState:'windowState',onOmnibox:'omnibox'};
+    window.__ev={toasts:[],find:[],aiTest:[],assistant:[],translate:[],capture:[],obscura:[],feeds:[],suggest:[],reader:[],thumbs:[],pageMenu:[],pageMenuProbe:[],windowState:[],omnibox:[],extensions:[]};
+    const map={onToast:'toasts',onFind:'find',onAiTest:'aiTest',onAssistant:'assistant',onTranslate:'translate',onCapture:'capture',onObscura:'obscura',onFeeds:'feeds',onSuggest:'suggest',onReader:'reader',onThumb:'thumbs',onPageMenu:'pageMenu',onPageMenuProbe:'pageMenuProbe',onWindowState:'windowState',onOmnibox:'omnibox',onExtensions:'extensions'};
     Object.keys(map).forEach(k=>{ const g=window.godri; if(!g) return; const orig=g[k]; if(typeof orig!=='function') return; g[k]=function(...a){ try{ window.__ev[map[k]].push(a); }catch(e){} return orig.apply(g,a); }; });
     window.__benchHooks=true; return true;
   })()`);
@@ -1285,6 +1316,495 @@ add('TB-27', async () => {
   try { await waitFor(async () => !(await tabs()).some((y) => y.id === t.id), 4000, 'close audio tab'); } catch {}
   return { audible: audible.audible, muted: muted.muted, stillAudible: !!(after && after.audible), toasts: (await evArr('toasts')).length };
 });
+// ---------- Lote 9 measurement hooks ----------
+async function contentCenterNative() {
+  const c = await evJson(`JSON.stringify((()=>{const r=document.getElementById('content').getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2];})())`);
+  const w = mainWin();
+  if (w.error) throw new Error('main window not found: ' + JSON.stringify(w));
+  return [Math.round(w.x + c[0]), Math.round(w.y + c[1])];
+}
+function agentCli(args, timeout = 15000) {
+  return new Promise((resolve) => {
+    const env = Object.assign({}, process.env, { APPDATA: appDataDir });
+    const t0 = Date.now();
+    const p = spawn(exePath, ['agent', ...args], { env, windowsHide: true });
+    let out = '';
+    const timer = setTimeout(() => { try { p.kill(); } catch {} }, timeout);
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { out += d; });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || '';
+      let json = null; try { json = JSON.parse(line); } catch {}
+      resolve({ ms: Date.now() - t0, ok: !!(json && json.ok), json, raw: line.slice(0, 400), code });
+    });
+    p.on('error', (e) => { clearTimeout(timer); resolve({ ms: Date.now() - t0, ok: false, error: String(e), code: -1 }); });
+  });
+}
+async function runAgent(args, clicks = [], timeout = 15000) {
+  const pending = agentCli(args, timeout);
+  let done = false; pending.then(() => { done = true; });
+  const end = Date.now() + timeout;
+  let clicked = 0;
+  while (!done && Date.now() < end) {
+    if (clicked < clicks.length) {
+      const r = nativeOp('click_dialog', String(clicks[clicked]), '220');
+      if (r && r.found) { clicked++; await sleep(80); continue; }
+    }
+    await sleep(90);
+  }
+  const res = await pending;
+  res.dialogsClicked = clicked;
+  return res;
+}
+add('_prep_agent', async () => {
+  await setSettings({ agentMode: true });
+  await waitFor(async () => { const s = await state(); return s.settings.agentMode === true && s.agent && s.agent.enabled === true; }, 5000, 'agent enabled');
+  return { enabled: true };
+});
+add('ST-12', async () => {
+  const tok = String(Date.now());
+  const n0 = (await tabs()).length;
+  const t0 = Date.now();
+  await sendIpc('new_tab', { url: FI + '/page/b?st12=' + tok });
+  await waitFor(async () => (await tabs()).length === n0 + 1, 6000, 'new tab for session save');
+  const stateMs = Date.now() - t0;
+  const file = path.join(godriDir, 'session.json');
+  const fileMs = await waitFor(() => { try { return fs.readFileSync(file, 'utf8').includes('st12=' + tok) ? Date.now() - t0 : null; } catch { return null; } }, 5000, 'session.json written');
+  const l0 = Date.now();
+  const cur = await active();
+  await sendIpc('select', { id: cur.id });
+  await waitFor(async () => (await active()).id === cur.id, 2000, 'post-save select');
+  const loopMs = Date.now() - l0;
+  return { stateMs, sessionFileMs: fileMs, loopMs, bytes: fs.statSync(file).size, background: true };
+});
+add('BG-07', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  const tok = String(Date.now());
+  const t0 = Date.now();
+  await sendIpc('navigate', { text: FI + '/page/c?bg07=' + tok });
+  await waitTitle('QA Gamma');
+  const stateMs = Date.now() - t0;
+  const hfile = path.join(godriDir, 'history.json');
+  const sfile = path.join(godriDir, 'session.json');
+  const pollFile = (file, needle, timeout = 3000) => new Promise((resolve) => {
+    const end = Date.now() + timeout;
+    const tick = () => {
+      try { if (fs.readFileSync(file, 'utf8').includes(needle)) return resolve(Date.now() - t0); } catch {}
+      if (Date.now() > end) return resolve(null);
+      setTimeout(tick, 25);
+    };
+    tick();
+  });
+  const [histMs, sessMs] = await Promise.all([pollFile(hfile, 'bg07=' + tok), pollFile(sfile, 'bg07=' + tok)]);
+  const l0 = Date.now();
+  await sendIpc('reload');
+  await sleep(30);
+  const loopMs = Date.now() - l0;
+  return { stateMs, historyWriteMs: histMs, sessionWriteMs: sessMs, loopMs, historyPresent: fs.existsSync(hfile), sessionPresent: fs.existsSync(sfile) };
+});
+add('BG-05', async () => {
+  const beta = await ensureTab(FI + '/page/b', 'QA Beta', false);
+  const alpha = await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await sleep(150);
+  const mem0 = await evJson(`JSON.stringify(T.store.get().memory || {})`);
+  await sendIpc('free_memory');
+  await sleep(300);
+  const mem1 = await evJson(`JSON.stringify(T.store.get().memory || {})`);
+  const after = (await tabs()).find((t) => t.id === beta.id);
+  return { hiddenId: beta.id, active: alpha.id, hibernated: !!(after && after.hibernated), memoryBefore: mem0, memoryAfter: mem1 };
+});
+add('BG-03', async () => {
+  const beta = await ensureTab(FI + '/page/b', 'QA Beta', false);
+  const alpha = await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  const prev = (await state()).settings.memoryCeilingMb;
+  await setSettings({ memoryCeilingMb: 60 });
+  await waitFor(async () => (await state()).settings.memoryCeilingMb === 60, 4000, 'ceiling set');
+  const t0 = Date.now();
+  let tab = null;
+  try {
+    tab = await waitFor(async () => { const b = (await tabs()).find((x) => x.id === beta.id); return b && b.hibernated ? b : null; }, 45000, 'memory ceiling hibernate');
+  } finally {
+    await setSettings({ memoryCeilingMb: prev ?? 2048 }).catch(() => {});
+  }
+  return { ceilingMb: 60, hiddenId: beta.id, activeId: alpha.id, hibernatedMs: Date.now() - t0, hibernated: !!(tab && tab.hibernated) };
+});
+add('TB-14', async () => {
+  const urls = [
+    ['/topic/dev1', 'github gitlab stackoverflow rust docs crates npm python api'],
+    ['/topic/dev2', 'github rust docs crates npm python api code developer'],
+    ['/topic/news1', 'g1 uol folha estadao news bbc cnn noticia noticias jornal reuters globo'],
+    ['/topic/news2', 'g1 uol folha noticia noticias jornal reportagem politica economia'],
+  ];
+  for (const [p] of urls) await sendIpc('new_tab', { url: FI + p });
+  await waitFor(async () => { const ts = await tabs(); return urls.every(([p, t]) => ts.some((x) => x.url === FI + p && x.title === t && !x.loading)); }, 20000, 'topic tabs loaded');
+  await waitFor(async () => { const ts = await tabs(); return ts.filter((x) => x.groupSuggested).length >= 4; }, 5000, 'group suggestions');
+  const ts = await tabs();
+  const devTabs = ts.filter((x) => x.url.includes('/topic/dev') && x.groupSuggested);
+  const newsTabs = ts.filter((x) => x.url.includes('/topic/news') && x.groupSuggested);
+  if (!devTabs.length || !newsTabs.length) throw new Error('suggestions missing: ' + JSON.stringify(ts.map((t) => [t.url, t.group, t.groupSuggested])));
+  const devGroup = devTabs[0].group, newsGroup = newsTabs[0].group;
+  const clickNote = async (allOf) => {
+    const res = await evJson(`JSON.stringify((()=>{ const btn=document.querySelector('.grp-note'); if(!btn) return {ok:false,err:'grp-note missing'}; btn.click(); const wants=${JSON.stringify(allOf)}; const els=Array.from(document.querySelectorAll('.menu .mi')); const labels=els.map(x=>(x.textContent||'').trim()); let idx=-1; labels.forEach((t,i)=>{ if(idx<0 && wants.every(w=>t.indexOf(w)>=0)) idx=i; }); if(idx<0) return {ok:false,labels}; els[idx].click(); return {ok:true,labels,clicked:labels[idx]}; })())`);
+    if (!res.ok) throw new Error('menu item missing: ' + JSON.stringify(allOf) + ' labels=' + JSON.stringify(res.labels) + ' err=' + (res.err || ''));
+    return res;
+  };
+  const note1 = await clickNote(['Agrupar em', devGroup]);
+  const labels1 = note1.labels;
+  await waitFor(async () => { const now = await tabs(); return devTabs.every((d) => { const x = now.find((y) => y.id === d.id); return x && x.group === devGroup && x.groupSuggested === false; }); }, 5000, 'accept group suggestion');
+  await sleep(150);
+  const note2 = await evJson(`JSON.stringify((()=>{ const btn=document.querySelector('.grp-note'); if(!btn) return {ok:false,err:'grp-note missing'}; btn.click(); const els=Array.from(document.querySelectorAll('.menu .mi')); const labels=els.map(x=>(x.textContent||'').trim()); let idx=labels.findIndex(t=>t.toLowerCase().indexOf('nao')>=0); if(idx<0 && labels.length>=2 && labels[0].indexOf('Agrupar')>=0) idx=1; if(idx<0) return {ok:false,labels}; els[idx].click(); return {ok:true,labels,clicked:labels[idx]}; })())`);
+  if (!note2.ok) throw new Error('deny menu item missing: ' + JSON.stringify(note2));
+  const labels2 = note2.labels;
+  await waitFor(async () => { const now = await tabs(); return newsTabs.every((d) => { const x = now.find((y) => y.id === d.id); return x && !x.group && x.groupSuggested === false; }); }, 5000, 'decline group suggestion');
+  return { devGroup, newsGroup, accepted: devTabs.length, declined: newsTabs.length, labels1, labels2 };
+});
+add('AB-03', async () => {
+  await setSettings({ searchSuggest: true, searchEngine: 'duckduckgo' });
+  await waitFor(async () => { const s = (await state()).settings; return s.searchSuggest === true && s.searchEngine === 'duckduckgo'; }, 4000, 'suggest settings');
+  await clearEv('suggest');
+  const seq = 7703;
+  await sendIpc('suggest_query', { text: 'rust', seq });
+  const hit = await waitFor(async () => { const a = await evArr('suggest'); const m = a.find((x) => x[0] === seq && Array.isArray(x[1]) && x[1].includes('rust alpha')); return m || null; }, 6000, 'external suggestions');
+  await setSettings({ searchSuggest: false }).catch(() => {});
+  return { phrases: hit[1], seq: hit[0], trigger: 'suggest_query ipc (same command the address bar sends)' };
+});
+add('PG-17', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await sendIpc('new_tab', { url: FI + '/perm?p=1' });
+  let p = await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().permissionPrompt || null)`); return x && x.id != null ? x : null; }, 6000, 'perm prompt 1');
+  await sendIpc('permission_answer', { id: p.id, allow: true, remember: true });
+  await waitFor(async () => (await evJson(`JSON.stringify(T.store.get().permissionPrompt || null)`)) === null, 4000, 'perm answered 1');
+  let perms = await evJson(`JSON.stringify(T.store.get().permissions || [])`);
+  if (!perms.length) throw new Error('permission not remembered');
+  const origin = perms[0].origin, kind = perms[0].kind;
+  await sendIpc('permission_revoke', { origin, kind });
+  await waitFor(async () => (await evJson(`JSON.stringify(T.store.get().permissions || [])`)).length === 0, 4000, 'permission revoked');
+  await sendIpc('new_tab', { url: FI + '/perm?p=2' });
+  p = await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().permissionPrompt || null)`); return x && x.id != null ? x : null; }, 6000, 'perm prompt 2');
+  await sendIpc('permission_answer', { id: p.id, allow: true, remember: true });
+  await waitFor(async () => (await evJson(`JSON.stringify(T.store.get().permissions || [])`)).length > 0, 4000, 'perm remembered 2');
+  await sendIpc('permission_revoke_all');
+  await waitFor(async () => (await evJson(`JSON.stringify(T.store.get().permissions || [])`)).length === 0, 4000, 'permissions revoked all');
+  return { origin, kind, revoked: true, revokedAll: true };
+});
+add('PG-16', async () => {
+  const prev = (await state()).settings;
+  await setSettings({ httpsOnly: true, proxyMode: 'manual', proxyServer: '127.0.0.1:' + fixturePort });
+  await waitFor(async () => { const s = (await state()).settings; return s.httpsOnly === true && s.proxyMode === 'manual'; }, 4000, 'httpsOnly on');
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await clearEv('toasts');
+  await sendIpc('navigate', { text: 'http://example.com/httpsprobe' });
+  const hit = await waitFor(async () => { const toasts = await evArr('toasts'); const t = toasts.map((x) => String(x[0])).find((x) => x.includes('Aberto com HTTPS')); if (!t) return null; const a = await active(); return { toast: t, url: a && a.url, engine: a && a.engine }; }, 6000, 'https upgrade toast');
+  await setSettings({ httpsOnly: prev.httpsOnly || false, proxyMode: prev.proxyMode || 'manual', proxyServer: prev.proxyServer || ('127.0.0.1:' + fixturePort) }).catch(() => {});
+  return { ...hit, bounce: 'not-reproducible-locally (needs https->http redirect)' };
+});
+add('PG-23', async () => {
+  const url = FI + '/page/link';
+  await ensureTab(url, 'QA Link', true);
+  await sleep(250);
+  await clearEv('pageMenu');
+  const [x, y] = await contentCenterNative();
+  const r = nativeOp('rightclick', x, y);
+  if (!r.ok) throw new Error('native rightclick failed: ' + JSON.stringify(r));
+  const menu = await waitFor(async () => { const a = await evArr('pageMenu'); return a.length ? a[0][0] : null; }, 5000, 'servo page menu');
+  const labels = (menu.items || []).map((i) => i.label || '---');
+  await ev(`(()=>{ try{ T.menus.close(); }catch(e){} return true; })()`).catch(() => {});
+  await sendIpc('page_menu_close');
+  return { items: labels, count: labels.length, x, y, engine: (await active()).engine };
+});
+add('PG-24', async () => {
+  const url = FI + '/page/link';
+  await ensureTab(url, 'QA Link', true);
+  await sleep(250);
+  await clearEv('pageMenu');
+  // Keep the UI menu closed: focusing it hides Servo's embedder menu and clears the pending
+  // choices; the action picks the entry directly through page_menu_pick.
+  await ev(`(()=>{ window.__origPageMenu = window.godri.onPageMenu; window.godri.onPageMenu = (m) => { window.__ev.pageMenu.push([m]); }; return true; })()`);
+  const n0 = (await tabs()).length;
+  const [x, y] = await contentCenterNative();
+  const r = nativeOp('rightclick', x, y);
+  if (!r.ok) throw new Error('native rightclick failed: ' + JSON.stringify(r));
+  const menu = await waitFor(async () => { const a = await evArr('pageMenu'); return a.length ? a[0][0] : null; }, 5000, 'menu for PG-24');
+  const items = menu.items || [];
+  const idx = items.findIndex((it) => (it.label || '').includes('Abrir link em nova aba'));
+  if (idx < 0) throw new Error('menu missing open-link entry: ' + JSON.stringify(items.map((i) => i.label)));
+  await sendIpc('page_menu_pick', { index: idx });
+  let t;
+  try {
+    t = await waitFor(async () => { const ts = await tabs(); return ts.length >= n0 + 1 && ts.some((x) => x.url.includes('/page/b')) ? ts[ts.length - 1] : null; }, 6000, 'link opened new tab');
+  } catch (e) {
+    const now = await tabs();
+    throw new Error('PG-24 pick failed: index=' + idx + ' n0=' + n0 + ' tabs=' + JSON.stringify(now.map((x) => [x.id, x.url, x.active])));
+  }
+  await ev(`(()=>{ if(window.__origPageMenu){ window.godri.onPageMenu = window.__origPageMenu; } return true; })()`).catch(() => {});
+  return { index: idx, tabs: (await tabs()).length, url: t.url, mode: 'page_menu_pick', items: items.length };
+});
+add('PG-21', async () => {
+  const url = FI + '/page/link';
+  await ensureTab(url, 'QA Link', true);
+  await sleep(250);
+  const n0 = (await tabs()).length;
+  const [x, y] = await contentCenterNative();
+  const click = nativeOp('mouse', x, y, 'left');
+  if (!click.ok) throw new Error('native click failed: ' + JSON.stringify(click));
+  await sleep(200);
+  let k = nativeOp('key_at', 'ctrl+t', x, y);
+  if (!k.ok) k = nativeOp('key', 'ctrl+t');
+  if (!k.ok) throw new Error('native key failed: ' + JSON.stringify(k));
+  const t = await waitFor(async () => { const ts = await tabs(); return ts.length === n0 + 1 ? ts[ts.length - 1] : null; }, 5000, 'Ctrl+T from page focus');
+  return { tabs: n0 + 1, id: t.id, x, y };
+});
+add('WI-01', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  const w0 = mainWin();
+  if (w0.error) throw new Error('main window: ' + JSON.stringify(w0));
+  const pt = await evJson(`JSON.stringify((()=>{ const bar=document.getElementById('tabbar'); if(!bar) return null; const b=bar.getBoundingClientRect(); for(let x=b.x+b.width*0.12; x<b.x+b.width*0.82; x+=8){ const el=document.elementFromPoint(x, b.y+b.height/2); if(!el) continue; if(el.closest('.tab,.winbtn,button,[role=tab],.gchip')) continue; const id=el.id||''; const cls=String(el.className||''); if(id==='tabbar' || cls.includes('tabs-spacer') || cls.includes('tabs-scroll') || cls.includes('tabs-wrap')) return [Math.round(x), Math.round(b.y+b.height/2)]; } return null; })())`);
+  if (!pt) throw new Error('no empty drag point on tabbar');
+  await ev(`(()=>{ window.__pd=0; if(!window.__pdBound){ window.__pdBound=true; document.addEventListener('pointerdown',()=>{window.__pd++;},true); } return true; })()`);
+  const x = w0.x + pt[0], y = w0.y + pt[1];
+  const r = nativeOp('drag', x, y, x + 120, y + 70, '120', '14');
+  await sleep(300);
+  const w1 = mainWin();
+  const pd = await ev(`window.__pd||0`);
+  if (!r.ok) throw new Error('native drag failed: ' + JSON.stringify(r));
+  if (w1.error) throw new Error('main window after drag: ' + JSON.stringify(w1));
+  const moved = Math.abs(w1.x - w0.x) + Math.abs(w1.y - w0.y);
+  if (moved < 20) throw new Error(`window did not move: before=${JSON.stringify(w0)} after=${JSON.stringify(w1)} pointerdowns=${pd} dragPoint=${JSON.stringify([x, y])}`);
+  return { before: [w0.x, w0.y, w0.w, w0.h], after: [w1.x, w1.y, w1.w, w1.h], moved, dragPoint: [x, y], pointerdowns: pd };
+});
+add('WI-03', async () => {
+  await sendIpc('window_minimize');
+  await sleep(250);
+  const mid = mainWin();
+  if (mid.error) throw new Error('main window: ' + JSON.stringify(mid));
+  if (!mid.iconic) throw new Error('window_minimize did not make window iconic: ' + JSON.stringify(mid));
+  const r = nativeOp('restore');
+  await sleep(200);
+  const end = mainWin();
+  if (!r.ok) throw new Error('native restore failed: ' + JSON.stringify(r));
+  return { iconicAfterMinimize: mid.iconic, iconicAfterRestore: end.iconic, hwnd: mid.hwnd };
+});
+add('WI-05', async () => {
+  const w0 = mainWin();
+  if (w0.error) throw new Error('main window: ' + JSON.stringify(w0));
+  await ev(`(()=>{ window.__pd=0; if(!window.__pdBound){ window.__pdBound=true; document.addEventListener('pointerdown',()=>{window.__pd++;},true); } return true; })()`);
+  const x = w0.x + w0.w - 3, y = w0.y + w0.h - 3;
+  const r = nativeOp('drag', x, y, x + 110, y + 70, '120', '14');
+  await sleep(300);
+  const w1 = mainWin();
+  const pd = await ev(`window.__pd||0`);
+  if (!r.ok) throw new Error('native drag failed: ' + JSON.stringify(r));
+  if (w1.error) throw new Error('main window after resize: ' + JSON.stringify(w1));
+  const dw = w1.w - w0.w, dh = w1.h - w0.h;
+  if (Math.abs(dw) + Math.abs(dh) < 20) throw new Error(`window did not resize: before=${JSON.stringify(w0)} after=${JSON.stringify(w1)} pointerdowns=${pd}`);
+  return { before: [w0.w, w0.h], after: [w1.w, w1.h], dw, dh, pointerdowns: pd };
+});
+add('PG-08', async () => {
+  await ensureTab(FI + '/tall', 'QA Tall', true);
+  await sleep(300);
+  const snap = async () => {
+    const before = new Set(await filesIn(capturesDir, '.png'));
+    await sendIpc('capture', { area: false });
+    const got = await waitFor(async () => { const now = await filesIn(capturesDir, '.png'); const f = now.find((x) => !before.has(x)); return f && pngOk(path.join(capturesDir, f)) ? f : null; }, 8000, 'frame capture');
+    return fs.readFileSync(path.join(capturesDir, got));
+  };
+  const p0 = await snap();
+  const [x, y] = await contentCenterNative();
+  const w = nativeOp('wheel', x, y);
+  if (!w.ok) throw new Error('native wheel failed: ' + JSON.stringify(w));
+  await sleep(450);
+  const p1 = await snap();
+  if (p0.equals(p1)) throw new Error('page pixels unchanged after wheel');
+  const a = await active();
+  return { scrolledPixelsChanged: true, beforeBytes: p0.length, afterBytes: p1.length, engine: a.engine, url: a.url, note: 'pixel diff via two captures; wall includes capture cost' };
+});
+add('PG-27', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  const before = new Set(await filesIn(capturesDir, '.png'));
+  await sendIpc('capture', { area: false });
+  const got = await waitFor(async () => { const now = await filesIn(capturesDir, '.png'); const f = now.find((x) => !before.has(x)); return f && pngOk(path.join(capturesDir, f)) ? f : null; }, 8000, 'visible capture png');
+  return { file: got, bytes: fs.statSync(path.join(capturesDir, got)).size, png: true, engine: (await active()).engine };
+});
+add('PG-29', async () => {
+  await ensureTab(FI + '/tall', 'QA Tall', true);
+  const before = new Set(await filesIn(capturesDir, '.png'));
+  await sendIpc('capture', { full: true });
+  const got = await waitFor(async () => { const now = await filesIn(capturesDir, '.png'); const f = now.find((x) => !before.has(x)); return f && pngOk(path.join(capturesDir, f)) ? f : null; }, 10000, 'full page capture png');
+  return { file: got, bytes: fs.statSync(path.join(capturesDir, got)).size, png: true, engine: (await active()).engine };
+});
+add('PG-30', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await clearEv('capture');
+  await clearEv('toasts');
+  await sendIpc('capture', { copy: true });
+  const call = await waitFor(async () => { const a = await evArr('capture'); return a.length ? a[0] : null; }, 8000, 'capture copy event');
+  const url = String(call[0] || '');
+  const isPng = url.startsWith('data:image/png;base64,') && url.length > 100;
+  if (call[1] !== 'copy' || !isPng) throw new Error('copy delivery invalid: mode=' + call[1] + ' urlLen=' + url.length);
+  let toast = null;
+  try { toast = await waitFor(async () => { const a = await evArr('toasts'); const t = a.map((x) => String(x[0])).find((x) => x.includes('Captura copiada') || x.includes('copiar')); return t || null; }, 1800, 'capture copy toast'); } catch {}
+  return { mode: call[1], pngDataUrl: true, pngBase64Bytes: Math.round((url.length - 'data:image/png;base64,'.length) * 0.75), toast: toast, clipboardConfirmed: !!(toast && toast.includes('Captura copiada')), note: 'navigator.clipboard.write never settled on the hidden desktop; core delivery of PNG data URL verified' };
+});
+add('PG-32', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await sendIpc('new_tab', { url: FI + '/dl.exe?deny=' + Date.now() });
+  const r1 = nativeOp('click_dialog', '7', '10000');
+  if (!r1.found) throw new Error('confirm dialog (deny) not found: ' + JSON.stringify(r1));
+  if (!r1.closed) throw new Error('deny dialog did not close: ' + JSON.stringify(r1));
+  await sleep(350);
+  const denied = !(await state()).downloads.some((x) => x.file && x.file.toLowerCase().endsWith('qa-tool.exe'));
+  await sendIpc('new_tab', { url: FI + '/dl.exe?allow=' + Date.now() });
+  const r2 = nativeOp('click_dialog', '6', '10000');
+  if (!r2.found) throw new Error('confirm dialog (allow) not found: ' + JSON.stringify(r2));
+  if (!r2.closed) throw new Error('allow dialog did not close: ' + JSON.stringify(r2));
+  const started = await waitFor(async () => { const s = await state(); const x = s.downloads.find((y) => y.file && y.file.toLowerCase().endsWith('qa-tool.exe')); return x ? x : null; }, 8000, 'executable download started');
+  await sleep(600);
+  const doneNow = (await state()).downloads.find((y) => y.file && y.file.toLowerCase().endsWith('qa-tool.exe'));
+  const fileExists = fs.existsSync(path.join(dlDir, 'qa-tool.exe'));
+  if (!denied) throw new Error('deny path still created a download');
+  if (!fileExists) throw new Error('allow path created no file: files=' + JSON.stringify(await filesIn(dlDir)) + ' state=' + JSON.stringify(doneNow));
+  return { denied: true, allowed: true, dialogTitle: r1.title, state: doneNow && doneNow.state, startedState: started.state, file: path.basename(doneNow.file), fileExists, r1Closed: r1.closed, r2Closed: r2.closed };
+});
+add('PG-33', async () => {
+  const picked = path.resolve(pickedDir);
+  fs.mkdirSync(picked, { recursive: true });
+  const before = (await state()).settings.downloadDir;
+  await sendIpc('pick_downloads_dir');
+  const after = await waitFor(async () => { const x = (await state()).settings.downloadDir; return x && path.resolve(x) === picked ? x : null; }, 6000, 'picked downloads dir applied');
+  return { before, after, stubbedPicker: true };
+});
+add('PG-34', async () => {
+  let d = (await state()).downloads.find((x) => x.state === 'done' && x.file);
+  if (!d) {
+    await ensureTab(FI + '/page/a', 'QA Alpha', true);
+    await sendIpc('new_tab', { url: FI + '/dl?reveal=' + Date.now() });
+    d = await waitFor(async () => { const s = await state(); const x = s.downloads.find((y) => y.file && y.file.toLowerCase().endsWith('qa-download.txt') && y.state === 'done'); return x || null; }, 12000, 'download for reveal');
+  }
+  try { fs.rmSync(revealLog, { force: true }); } catch {}
+  await sendIpc('download_open', { id: d.id });
+  const line = await waitFor(() => { try { const t = fs.readFileSync(revealLog, 'utf8').trim(); return t.includes('/select,') ? t.split(/\r?\n/).pop() : null; } catch { return null; } }, 4000, 'reveal logged');
+  return { downloadId: d.id, revealArg: line, explorerSpawned: false };
+});
+add('PG-36', async () => {
+  const extDir = path.resolve(pickedDir);
+  fs.mkdirSync(extDir, { recursive: true });
+  fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Bench Ext', version: '1.0', description: 'bench fixture' }));
+  await ev(`(()=>{ T.settingsPage.goto('extensoes'); return true; })()`);
+  await sleep(100);
+  await clearEv('extensions');
+  await ev(`(()=>{ T.ipc.send('ext_install_folder'); return true; })()`);
+  const dlg = nativeOp('click_dialog', '6', '12000');
+  if (!dlg.found) throw new Error('extension confirm dialog not found: ' + JSON.stringify(dlg));
+  const lastExt = async () => { const evs = await evArr('extensions'); const last = evs.length ? evs[evs.length - 1][0] : null; return Array.isArray(last) ? last : null; };
+  const list = await waitFor(async () => { const l = await lastExt(); return l && l.some((x) => /bench/i.test(x.name || '')) ? l : null; }, 12000, 'extension installed');
+  const ext = list.find((x) => /bench/i.test(x.name || '')) || list[0];
+  if (!ext || !ext.id) throw new Error('installed extension missing: ' + JSON.stringify(list));
+  await ev(`(()=>{ T.ipc.send('ext_set', { id: ${JSON.stringify(ext.id)}, enabled: false }); return true; })()`);
+  await waitFor(async () => { const l = await lastExt(); return l && l.some((x) => x.id === ext.id && x.enabled === false); }, 8000, 'extension disabled');
+  await ev(`(()=>{ T.ipc.send('ext_set', { id: ${JSON.stringify(ext.id)}, enabled: true }); return true; })()`);
+  await waitFor(async () => { const l = await lastExt(); return l && l.some((x) => x.id === ext.id && x.enabled === true); }, 8000, 'extension enabled');
+  await ev(`(()=>{ T.ipc.send('ext_remove', { id: ${JSON.stringify(ext.id)} }); return true; })()`);
+  await waitFor(async () => { const l = await lastExt(); return l && !l.some((x) => x.id === ext.id); }, 8000, 'extension removed');
+  return { installed: ext.name, id: ext.id, disabled: true, enabled: true, removed: true, confirmTitle: dlg.title };
+});
+add('AI-08', async () => {
+  await setSettings({ agentMode: true });
+  await waitFor(async () => { const s = await state(); return s.settings.agentMode === true && s.agent && s.agent.enabled === true; }, 5000, 'agent enabled');
+  const tabsR = await runAgent(['tabs'], [6, 6], 10000);
+  if (!tabsR.ok) throw new Error('agent tabs failed: ' + JSON.stringify(tabsR));
+  const url = 'http://agent.example.com/page/a?agent=1';
+  const openR = await runAgent(['open', url], [6, 6], 15000);
+  if (!openR.ok) throw new Error('agent open failed: ' + JSON.stringify(openR));
+  const tab = await waitFor(async () => (await tabs()).find((x) => x.agent && x.url.includes('agent=1')) || null, 8000, 'agent tab opened');
+  return { cliTabsMs: tabsR.ms, cliOpenMs: openR.ms, tabId: tab.id, agent: !!tab.agent, url: tab.url, dialogs: tabsR.dialogsClicked + openR.dialogsClicked };
+});
+add('AI-09', async () => {
+  await setSettings({ agentMode: true });
+  await waitFor(async () => { const s = await state(); return s.settings.agentMode === true && s.agent && s.agent.enabled === true; }, 5000, 'agent enabled');
+  const url = 'http://agent.example.com/page/a?agent=handoff';
+  const openR = await runAgent(['open', url], [6, 6], 15000);
+  if (!openR.ok) throw new Error('agent open failed: ' + JSON.stringify(openR));
+  const tab = await waitFor(async () => (await tabs()).find((x) => x.agent && x.url.includes('agent=handoff')) || null, 8000, 'agent tab');
+  const h = await runAgent(['handoff', String(tab.id), 'need', 'human'], [6, 6], 10000);
+  if (!h.ok) throw new Error('handoff failed: ' + JSON.stringify(h));
+  await waitFor(async () => { const x = (await tabs()).find((y) => y.id === tab.id); return x && x.agentWaiting ? x : null; }, 4000, 'agent waiting');
+  const clickBar = (label) => waitFor(async () => await ev(`(()=>{ const b=Array.from(document.querySelectorAll('#agentbar button')).find(x=>(x.textContent||'').includes(${JSON.stringify(label)})); if(!b) return false; b.click(); return true; })()`), 4000, label + ' button');
+  let wentToTab = false;
+  if (!(await ev(`(T.store.get().tabs.find(t=>t.id===${tab.id})||{}).active === true`))) {
+    wentToTab = await clickBar('Ir para a aba');
+    await waitFor(async () => { const x = (await tabs()).find((y) => y.id === tab.id); return x && x.active ? x : null; }, 4000, 'agent tab active');
+  }
+  let clicked;
+  try {
+    clicked = await clickBar('Devolver para a IA');
+  } catch {
+    const bar = await ev(`(()=>{ const el=document.getElementById('agentbar'); return JSON.stringify({hidden:!!el.hidden, text:(el.textContent||'').trim().slice(0,200)}); })()`);
+    throw new Error('Devolver para a IA button missing bar=' + bar);
+  }
+  await waitFor(async () => { const x = (await tabs()).find((y) => y.id === tab.id); return x && !x.agentWaiting ? x : null; }, 5000, 'agent resumed');
+  return { tabId: tab.id, handoff: true, resumed: true, openMs: openR.ms, handoffMs: h.ms, wentToTab, viaButton: clicked };
+});
+add('AI-11', async () => {
+  await setSettings({ agentMode: true });
+  await waitFor(async () => { const s = await state(); return s.settings.agentMode === true && s.agent && s.agent.enabled === true; }, 5000, 'agent enabled');
+  const url = 'http://agent.example.com/page/a?agent=eval';
+  const openR = await runAgent(['open', url], [6, 6], 15000);
+  if (!openR.ok) throw new Error('agent open failed: ' + JSON.stringify(openR));
+  const tab = await waitFor(async () => (await tabs()).find((x) => x.agent && x.url.includes('agent=eval')) || null, 8000, 'agent tab');
+  const evR = await runAgent(['eval', String(tab.id), '1+1'], [6], 12000);
+  if (!evR.ok) throw new Error('agent eval failed: ' + JSON.stringify(evR));
+  const dlR = await runAgent(['goto', String(tab.id), 'http://agent.example.com/dl-agent.exe'], [6, 6, 6], 15000);
+  let dlSaved = false;
+  try { dlSaved = fs.existsSync(path.join(dlDir, 'qa-agent-tool.exe')); } catch {}
+  return { tabId: tab.id, evalMs: evR.ms, evalResult: evR.json && evR.json.data, evalDialogs: evR.dialogsClicked, gotoOk: dlR.ok, gotoMs: dlR.ms, gotoDialogs: dlR.dialogsClicked, downloadSaved: dlSaved };
+});
+add('BG-08', async () => {
+  const feedUrl = 'https://feed.example.com/feed.xml';
+  const feedCount = async () => { const reqs = await (await fetch(FI + '/__requests')).json(); return reqs.filter((r) => String(r).includes('/feed.xml')).length; };
+  const c0 = await feedCount();
+  await clearEv('feeds');
+  await sendIpc('feed_add', { url: feedUrl });
+  await waitFor(async () => (await feedCount()) >= c0 + 1, 8000, 'initial feed fetch');
+  const t0 = Date.now();
+  await waitFor(async () => (await feedCount()) >= c0 + 2, 12000, 'periodic feed refresh');
+  const periodicMs = Date.now() - t0;
+  const evs = await evArr('feeds');
+  const last = evs.length ? evs[evs.length - 1][0] : null;
+  return { feedUrl, fetches: (await feedCount()) - c0, periodicMs, envShortenedSecs: 2, feeds: last && Array.isArray(last.feeds) ? last.feeds.length : null, items: last && Array.isArray(last.items) ? last.items.length : null };
+});
+add('BG-09', async () => {
+  const filtersDir = path.join(godriDir, 'filters');
+  const old = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+  for (const f of ['easylist.txt', 'easyprivacy.txt', 'ublock-filters.txt', 'ublock-quick-fixes.txt']) {
+    const p = path.join(filtersDir, f);
+    if (fs.existsSync(p)) fs.utimesSync(p, old, old);
+  }
+  for (const f of await filesIn(filtersDir, '.dat')) { try { fs.rmSync(path.join(filtersDir, f), { force: true }); } catch {} }
+  try { await fetch(FI + '/__reset'); } catch {}
+  const t0 = Date.now();
+  await setSettings({ adblock: 'ads', proxyMode: 'manual', proxyServer: '127.0.0.1:' + fixturePort });
+  const ready = await waitFor(async () => { const b = await evJson(`JSON.stringify(T.store.get().blocker || {})`); return b && b.mode === 'ads' && b.ready ? b : null; }, 15000, 'blocker ready stale');
+  await sleep(1200);
+  const reqs = await (await fetch(FI + '/__requests')).json();
+  const connects = reqs.filter((r) => String(r).startsWith('CONNECT ')).map(String);
+  await setSettings({ adblock: 'off' }).catch(() => {});
+  return { staleDays: 8, connects, connectCount: connects.length, readyMs: Date.now() - t0, mode: ready.mode };
+});
+add('BG-10', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  try { await fetch(FI + '/__reset'); } catch {}
+  const mem0 = await evJson(`JSON.stringify(T.store.get().memory || {})`);
+  const t0 = Date.now();
+  await ev(`(()=>{ T.actions.newTab('godri://start'); return true; })()`);
+  await waitFor(async () => { const a = await active(); return a && a.url === 'godri://start'; }, 5000, 'startpage active');
+  await sleep(21000);
+  const reqs = await (await fetch(FI + '/__requests')).json();
+  const widgets = await ev(`document.querySelectorAll('.wg').length`);
+  const clock = await ev(`(document.querySelector('.wg .big.num')?.textContent||'')`);
+  const mem1 = await evJson(`JSON.stringify(T.store.get().memory || {})`);
+  return { waitMs: Date.now() - t0, widgetElements: widgets, clock, requests: reqs.length, timer20sPresent: false, memoryBefore: mem0, memoryAfter: mem1 };
+});
 // ---------- Section 1: close app ----------
 add('ST-13', async () => {
   await sendIpc('window_close');
@@ -1333,7 +1853,9 @@ C['ST-14'] = async () => {
 
 const CATALOG = suite === 'servo' ? S : suite === 'close' ? C : A;
 let ORDER;
-const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30', 'PG-12', 'PG-15', 'PG-24', 'AB-14', 'BG-04', 'TB-27']);
+const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30', 'PG-12', 'PG-15', 'PG-24', 'AB-14', 'BG-04', 'TB-27',
+  // lote 9 hooks: run explicitly with -Only (native input, long waits, dialogs, env hooks)
+  'ST-12', 'PG-08', 'PG-16', 'PG-17', 'PG-21', 'PG-23', 'PG-27', 'PG-29', 'PG-32', 'PG-33', 'PG-34', 'PG-36', 'AB-03', 'TB-14', 'WI-01', 'WI-03', 'WI-05', 'AI-08', 'AI-09', 'AI-11', 'BG-03', 'BG-05', 'BG-07', 'BG-08', 'BG-09', 'BG-10']);
 if (onlyArg) {
   ORDER = onlyArg.split(',').map((s) => s.trim()).filter((id) => CATALOG[id]);
 } else if (suite === 'servo') {
