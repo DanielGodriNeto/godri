@@ -5,6 +5,12 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use url::Url;
+use windows::core::{Interface, HSTRING};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 pub const NO_TAB: &str = "Abra uma página http:// ou https:// para instalar como app.";
 pub const INTERNAL: &str = "Páginas internas não podem ser instaladas como app.";
@@ -23,6 +29,10 @@ pub const NO_EXE: &str = "Não foi possível localizar o executável do Godri.";
 pub const FILE: &str = "webapps.json";
 pub const DIR: &str = "webapps";
 pub const MAX_MANIFEST: usize = 64 * 1024;
+const MAX_NAME: usize = 80;
+const MAX_URL: usize = 2_000;
+const MAX_SLUG: usize = 40;
+const RESERVED: &[&str] = &["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"];
 
 /// The active tab as the gate sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,13 +46,45 @@ pub struct TabFacts {
 }
 
 /// Why the tab cannot be installed as an app, or `None` when it can.
-pub fn refusal(_tab: Option<TabFacts>) -> Option<&'static str> {
-    todo!()
+pub fn refusal(tab: Option<TabFacts>) -> Option<&'static str> {
+    let Some(tab) = tab else { return Some(NO_TAB) };
+    if tab.internal {
+        return Some(INTERNAL);
+    }
+    if tab.private {
+        return Some(PRIVATE);
+    }
+    if tab.agent {
+        return Some(AGENT);
+    }
+    if tab.hibernated || !tab.has_engine {
+        return Some(HIBERNATED);
+    }
+    if !tab.web {
+        return Some(NOT_WEB);
+    }
+    None
 }
 
 /// Script run in the page: reads the manifest link, fetches it synchronously (same-origin,
 /// capped) and returns the page URL, title and manifest text.
-pub const SCRIPT: &str = "";
+pub const SCRIPT: &str = r#"(function(){try{
+var out={url:String(location.href||''),title:String(document.title||''),href:'',manifest_url:'',manifest:'',error:''};
+try{
+var l=document.querySelector('link[rel~="manifest"][href]');
+if(l&&l.href){
+out.href=String(l.href);
+try{
+var x=new XMLHttpRequest();
+x.open('GET',l.href,false);
+x.send(null);
+out.manifest_url=String(l.href);
+if((x.status>=200&&x.status<300)||x.status===0){out.manifest=String(x.responseText||'').slice(0,65536);}else{out.error='http_'+x.status;}
+}catch(e){out.error=String(e&&e.name||e);}
+}
+}catch(e){out.error=String(e&&e.name||e);}
+return out;
+}catch(e){return {url:'',title:'',href:'',manifest_url:'',manifest:'',error:'page'};}})()"#;
 
 /// What the page script answered, with every field capped.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -85,37 +127,328 @@ pub struct Installed {
     pub icon: Option<String>,
 }
 
-pub fn parse_page(_json: &str) -> Option<PageData> {
-    todo!()
+#[derive(Deserialize)]
+struct RawPage {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    href: String,
+    #[serde(default)]
+    manifest_url: String,
+    #[serde(default)]
+    manifest: String,
+    #[serde(default)]
+    error: String,
 }
 
-pub fn resolve(_page: &PageData) -> Result<Spec, &'static str> {
-    todo!()
+fn capped(raw: &str, max: usize) -> String { raw.chars().take(max).collect() }
+
+pub fn parse_page(json: &str) -> Option<PageData> {
+    let raw: RawPage = serde_json::from_str(json).ok()?;
+    Some(PageData {
+        url: capped(raw.url.trim(), MAX_URL),
+        title: capped(&raw.title, 300),
+        href: capped(raw.href.trim(), MAX_URL),
+        manifest_url: capped(raw.manifest_url.trim(), MAX_URL),
+        manifest: raw.manifest.chars().take(MAX_MANIFEST).collect(),
+        error: capped(raw.error.trim(), 60),
+    })
 }
 
-pub fn slug(_name: &str, _url: &str) -> String {
-    todo!()
+fn clean_text(raw: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for c in raw.chars() {
+        if c.is_control() || c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if out.chars().count() >= max {
+                break;
+            }
+            out.push(' ');
+            pending_space = false;
+        }
+        if out.chars().count() >= max {
+            break;
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
 }
 
-pub fn shortcut_args(_start_url: &str) -> String {
-    todo!()
+fn is_web(url: &Url) -> bool { matches!(url.scheme(), "http" | "https") && url.host_str().is_some() }
+
+fn effective_display(raw: Option<&str>) -> String {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("standalone") => "standalone".into(),
+        Some("minimal-ui") => "minimal-ui".into(),
+        Some("fullscreen") => "fullscreen".into(),
+        Some("window-controls-overlay") => "window-controls-overlay".into(),
+        _ => "standalone".into(),
+    }
 }
 
-pub fn install_in(_data_dir: &Path, _spec: &Spec, _exe: &Path) -> Result<Installed, &'static str> {
-    todo!()
+fn clean_color(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim().to_ascii_lowercase();
+    let hex = text.strip_prefix('#')?;
+    let ok = matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| format!("#{hex}"))
 }
 
-pub fn install_from_page(_json: &str) -> Result<Installed, &'static str> {
-    todo!()
+fn clean_icon(manifest: &serde_json::Value, base: &Url) -> Option<String> {
+    let icons = manifest.get("icons")?.as_array()?;
+    for icon in icons {
+        let Some(src) = icon.get("src").and_then(|v| v.as_str()) else { continue };
+        let src = src.trim();
+        if src.is_empty() || src.len() > MAX_URL {
+            continue;
+        }
+        let Ok(joined) = base.join(src) else { continue };
+        if !is_web(&joined) {
+            continue;
+        }
+        let text = joined.to_string();
+        if text.len() <= MAX_URL {
+            return Some(text);
+        }
+    }
+    None
 }
 
-pub fn ok_json(_installed: &Installed) -> String {
-    todo!()
+pub fn resolve(page: &PageData) -> Result<Spec, &'static str> {
+    let page_url = Url::parse(&page.url).ok().filter(is_web).ok_or(NOT_WEB)?;
+    let manifest_base = Url::parse(&page.manifest_url).ok().filter(is_web).unwrap_or_else(|| page_url.clone());
+    let mut start = page_url.clone();
+    start.set_fragment(None);
+
+    let manifest_value = if page.href.is_empty() {
+        None
+    } else if page.manifest.trim().is_empty() {
+        return Err(MANIFEST_FETCH);
+    } else {
+        let text = page.manifest.trim_start_matches('\u{feff}').trim();
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|_| BAD_MANIFEST)?;
+        if !value.is_object() {
+            return Err(BAD_MANIFEST);
+        }
+        Some(value)
+    };
+
+    let mut display = "standalone".to_string();
+    let mut theme_color = None;
+    let mut icon = None;
+    let mut manifest_name = String::new();
+    if let Some(manifest) = &manifest_value {
+        if let Some(raw) = manifest.get("start_url").and_then(|v| v.as_str()) {
+            if let Ok(joined) = manifest_base.join(raw.trim()) {
+                let same_origin = joined.origin() == page_url.origin();
+                let no_creds = joined.username().is_empty() && joined.password().is_none();
+                if is_web(&joined) && same_origin && no_creds {
+                    start = joined;
+                    start.set_fragment(None);
+                }
+            }
+        }
+        display = effective_display(manifest.get("display").and_then(|v| v.as_str()));
+        theme_color = clean_color(manifest.get("theme_color").and_then(|v| v.as_str()));
+        icon = clean_icon(manifest, &manifest_base);
+        for field in ["name", "short_name"] {
+            let text = clean_text(manifest.get(field).and_then(|v| v.as_str()).unwrap_or(""), MAX_NAME);
+            if !text.is_empty() {
+                manifest_name = text;
+                break;
+            }
+        }
+    }
+
+    let mut name = manifest_name;
+    if name.is_empty() {
+        name = clean_text(&page.title, MAX_NAME);
+    }
+    if name.is_empty() {
+        name = start.host_str().unwrap_or("app").chars().take(MAX_NAME).collect();
+    }
+
+    Ok(Spec { name, start_url: start.to_string(), display, theme_color, icon })
 }
 
-pub fn error_json(_message: &str) -> String {
-    todo!()
+fn slugify(text: &str) -> String {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() && out.len() < MAX_SLUG {
+                out.push('-');
+            }
+            pending_dash = false;
+            if out.len() >= MAX_SLUG {
+                break;
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }
+
+pub fn slug(name: &str, url: &str) -> String {
+    let mut base = slugify(name);
+    if base.is_empty() {
+        if let Ok(parsed) = Url::parse(url) {
+            base = slugify(parsed.host_str().unwrap_or(""));
+        }
+    }
+    if base.is_empty() {
+        base = "app".into();
+    }
+    if RESERVED.contains(&base.as_str()) {
+        base = format!("app-{base}");
+    }
+    base
+}
+
+pub fn shortcut_args(start_url: &str) -> String { format!("--new-window \"{}\"", start_url.replace('"', "%22")) }
+
+fn save_link(exe: &Path, args: &str, description: &str, lnk: &Path) -> bool {
+    let exe = exe.to_string_lossy().into_owned();
+    let args = args.to_string();
+    let description = description.to_string();
+    let lnk_path = lnk.to_string_lossy().into_owned();
+    std::thread::spawn(move || unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            return false;
+        }
+        let ok = (|| -> windows::core::Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(&exe))?;
+            link.SetArguments(&HSTRING::from(&args))?;
+            link.SetDescription(&HSTRING::from(&description))?;
+            link.SetIconLocation(&HSTRING::from(&exe), 0)?;
+            if let Some(dir) = Path::new(&exe).parent() {
+                let _ = link.SetWorkingDirectory(&HSTRING::from(dir.to_string_lossy().into_owned()));
+            }
+            let file: IPersistFile = link.cast()?;
+            file.Save(&HSTRING::from(&lnk_path), true)?;
+            Ok(())
+        })()
+        .is_ok();
+        CoUninitialize();
+        ok
+    })
+    .join()
+    .unwrap_or(false)
+}
+
+fn valid_shortcut(rel: &str) -> bool {
+    let Some(rest) = rel.strip_prefix("webapps/") else { return false };
+    let Some(name) = rest.strip_suffix(".lnk") else { return false };
+    !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+}
+
+fn load_registry(data_dir: &Path) -> Vec<WebApp> {
+    let Ok(text) = std::fs::read_to_string(data_dir.join(FILE)) else { return Vec::new() };
+    let Ok(list) = serde_json::from_str::<Vec<WebApp>>(&text) else { return Vec::new() };
+    list.into_iter()
+        .filter(|w| valid_shortcut(&w.shortcut) && Url::parse(&w.start_url).ok().is_some_and(|u| is_web(&u)))
+        .collect()
+}
+
+pub fn install_in(data_dir: &Path, spec: &Spec, exe: &Path) -> Result<Installed, &'static str> {
+    let parsed = Url::parse(&spec.start_url).map_err(|_| NOT_WEB)?;
+    if !is_web(&parsed) {
+        return Err(NOT_WEB);
+    }
+    if spec.name.trim().is_empty() {
+        return Err(BAD_MANIFEST);
+    }
+    let dir = data_dir.join(DIR);
+    std::fs::create_dir_all(&dir).map_err(|_| NO_FOLDER)?;
+    let mut list = load_registry(data_dir);
+    let owned = list.iter().find(|w| w.start_url == spec.start_url).map(|w| w.shortcut.clone());
+    let base = slug(&spec.name, &spec.start_url);
+    let mut candidate = base.clone();
+    let mut n = 2u32;
+    let rel;
+    loop {
+        let target = format!("{DIR}/{candidate}.lnk");
+        let taken_by_other = list.iter().any(|w| w.shortcut == target && w.start_url != spec.start_url);
+        let owned_same = owned.as_deref() == Some(target.as_str());
+        let file_exists = dir.join(format!("{candidate}.lnk")).exists() && !owned_same;
+        if !taken_by_other && !file_exists {
+            rel = target;
+            break;
+        }
+        if n > 100 {
+            return Err(NO_SHORTCUT);
+        }
+        candidate = format!("{base}-{n}");
+        n += 1;
+    }
+    let slug_name = &rel[DIR.len() + 1..rel.len() - 4];
+    let lnk = dir.join(format!("{slug_name}.lnk"));
+    if !save_link(exe, &shortcut_args(&spec.start_url), &spec.name, &lnk) {
+        return Err(NO_SHORTCUT);
+    }
+    let entry = WebApp { name: spec.name.clone(), start_url: spec.start_url.clone(), shortcut: rel.clone() };
+    if let Some(slot) = list.iter_mut().find(|w| w.start_url == spec.start_url) {
+        *slot = entry;
+    } else {
+        list.push(entry);
+    }
+    if let Some(old) = owned {
+        if old != rel && !list.iter().any(|w| w.shortcut == old) {
+            if let Some(name) = old.strip_prefix("webapps/").and_then(|n| n.strip_suffix(".lnk")) {
+                let _ = std::fs::remove_file(dir.join(format!("{name}.lnk")));
+            }
+        }
+    }
+    let bytes = serde_json::to_vec(&list).map_err(|_| NO_REGISTRY)?;
+    crate::store::write_atomic(&data_dir.join(FILE), &bytes).map_err(|_| NO_REGISTRY)?;
+    Ok(Installed {
+        name: spec.name.clone(),
+        start_url: spec.start_url.clone(),
+        shortcut: rel,
+        path: lnk.to_string_lossy().into_owned(),
+        display: spec.display.clone(),
+        theme_color: spec.theme_color.clone(),
+        icon: spec.icon.clone(),
+    })
+}
+
+pub fn install_from_page(json: &str) -> Result<Installed, &'static str> {
+    let page = parse_page(json).ok_or(BAD_PAGE)?;
+    let spec = resolve(&page)?;
+    let data_dir = crate::store::data_dir().ok_or(NO_DATA_DIR)?;
+    let exe = std::env::current_exe().map_err(|_| NO_EXE)?;
+    install_in(&data_dir, &spec, &exe)
+}
+
+pub fn ok_json(installed: &Installed) -> String {
+    serde_json::json!({
+        "status": "ok",
+        "name": installed.name,
+        "start_url": installed.start_url,
+        "shortcut": installed.shortcut,
+        "path": installed.path,
+        "display": installed.display,
+        "theme_color": installed.theme_color,
+        "icon": installed.icon,
+        "message": format!("App \"{}\" instalado: atalho em {}.", installed.name, installed.shortcut),
+    })
+    .to_string()
+}
+
+pub fn error_json(message: &str) -> String { serde_json::json!({"status": "error", "message": message}).to_string() }
 
 #[cfg(test)]
 mod tests {
@@ -263,6 +596,30 @@ mod tests {
     }
 
     fn read_link(lnk: &Path) -> Option<(String, String)> {
-        todo!()
+        let path = lnk.to_string_lossy().into_owned();
+        std::thread::spawn(move || unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return None;
+            }
+            let result = (|| -> windows::core::Result<(String, String)> {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                let file: IPersistFile = link.cast()?;
+                file.Load(&HSTRING::from(&path), windows::Win32::System::Com::STGM_READ)?;
+                let mut desc = [0u16; 1024];
+                let mut args = [0u16; 4096];
+                link.GetDescription(&mut desc)?;
+                link.GetArguments(&mut args)?;
+                let text = |buf: &[u16]| {
+                    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    String::from_utf16_lossy(&buf[..end])
+                };
+                Ok((text(&desc), text(&args)))
+            })();
+            CoUninitialize();
+            result.ok()
+        })
+        .join()
+        .ok()
+        .flatten()
     }
 }
