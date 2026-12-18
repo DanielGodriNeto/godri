@@ -89,6 +89,11 @@ impl Settings {
         crate::ai_mcp::from_settings(&self.0)
     }
 
+    /// Extra instruction for the assistant and translation prompts, if set and valid.
+    pub fn ai_boost(&self) -> Option<String> {
+        crate::ai_boost::from_settings(&self.0)
+    }
+
     /// The path the user gave for `obscura.exe`, if any. `obscura::pin::resolve_binary` decides if it is acceptable.
     pub fn obscura_path(&self) -> Option<&str> {
         self.0.get("obscuraPath").and_then(Value::as_str)

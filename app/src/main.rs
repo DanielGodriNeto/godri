@@ -5,6 +5,7 @@
 
 mod agent;
 mod ai_automations;
+mod ai_boost;
 mod ai_chat;
 mod ai_http;
 mod ai_mcp;
@@ -1155,8 +1156,9 @@ impl Browser {
         };
         let proxy = self.proxy.clone();
         let provider = self.model.settings.ai_provider();
+        let boost = self.model.settings.ai_boost();
         std::thread::spawn(move || {
-            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), system, user);
+            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), &ai_boost::boosted_system(system, boost.as_deref()), user);
             let json = match assistant::answer(ready.mode, &ready.question, &ready.pages, &nonce, ask) {
                 Ok(answer) => assistant::done_json(ready.req, &answer, &ready.skipped),
                 Err(error) => assistant::model_error_json(ready.req, &error),

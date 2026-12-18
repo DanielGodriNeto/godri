@@ -55,9 +55,10 @@ impl Browser {
         };
         let proxy = self.proxy.clone();
         let provider = self.model.settings.ai_provider();
+        let boost = self.model.settings.ai_boost();
         let url = page.url.clone();
         std::thread::spawn(move || {
-            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), system, user);
+            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), &crate::ai_boost::boosted_system(system, boost.as_deref()), user);
             let json = match translate::translate(&page, language, &nonce, ask) {
                 Ok(done) => translate::done_json(req, &done, &lang, &url),
                 Err(error) => assistant::model_error_json(req, &error),
