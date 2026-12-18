@@ -9,7 +9,7 @@ O `eval` do agente já pede o sim do usuário (`guard::eval_gate`). Que ações 
 ## O que o código faz hoje
 
 - `click` tem dois passos (`script::click_find`, `click_apply`). `guard::classify_click` decide só por quatro fatos: rótulo, `href` do link, `submit` (botão de formulário) e `formAction`. O clique final é `e.click()` **nativo, fora da guarda do `eval`**. O que o handler da página faz depois não é visto.
-- A guarda do `eval` (`script::eval`) troca funções por erros só durante a execução síncrona e as restaura no `finally`. Ela cobre `submit`, `requestSubmit`, `open`, `sendBeacon`, `HTMLElement.click`, `XMLHttpRequest.send`, `fetch`, campos de senha/cartão e, sem o sim específico, `cookie`, `localStorage`, `sessionStorage`, `cookieStore`. Não cobre `indexedDB`, `caches`, `dispatchEvent`, `location=`, nem nada que rode depois do `finally` (timers, promessas).
+- A guarda do `eval` (`script::eval`) troca funções por erros só durante a execução síncrona e as restaura no `finally`. Ela cobre `submit`, `requestSubmit`, `open`, `sendBeacon`, `HTMLElement.click`, `XMLHttpRequest.send`, `fetch`, campos de senha/cartão e, sem o sim específico, `cookie`, `localStorage`, `sessionStorage`, `cookieStore`, `indexedDB` e `caches`. Não cobre `dispatchEvent`, `location=`, nem nada que rode depois do `finally` (timers, promessas).
 - Abas do agente: `chromium_engine::navigation_handler` chama só `rules::allows_navigation`, que cancela destinos privados, loopback e link-local. Não olha site, método nem aprovação. `with_blocking` sai logo para `ViewRole::Agent`, então **nenhum filtro `WebResourceRequested` existe nessas abas**.
 - Antes de cada comando, `vet_page` lê o `location.href` real e pergunta se o host for novo (`confirm_location`). Isso acontece **depois** que a página já carregou.
 - Não achei `NewWindowRequested` nem `with_new_window_req_handler` em `app/src`.
@@ -26,7 +26,7 @@ Legenda da última coluna: (a) o sim do usuário cobre; (b) `NavigationStarting`
 | 4 | `setTimeout(()=>location=...)` dentro de `eval` aprovado | A guarda é removida no `finally`; o timer roda sem guarda. O código aparece inteiro na caixa (até 900 + 300 caracteres), então o usuário vê o `setTimeout`. | O efeito é o que o usuário aprovou, mas a navegação só é checada no comando seguinte. | (a); depois da navegação, só o próximo comando |
 | 5 | `dispatchEvent(new MouseEvent('click'))` em outro elemento | A guarda de `HTMLElement.click` não pega `dispatchEvent`. Por especificação, um `click` sintético num botão `submit` dispara o envio. | Contorna a guarda de clique e de envio dentro do `eval`. Esperado, não medido. | (a) apenas |
 | 6 | `window.open` por handler | Sem handler de nova janela no código: o WebView2 abre uma janela própria, no mesmo perfil. Fora do filtro do agente e sem badge. | Janela sem dono no perfil do usuário. Esperado. | (c) |
-| 7 | `indexedDB.open` com nome montado | `reads_secrets` procura a palavra `indexeddb` no texto; `window['indexed'+'DB']` passa. O guarda em runtime **não inclui** `indexedDB` (diferente de cookie e storage). | Leitura de IndexedDB e `caches` sem o aviso extra. Esperado. | (a) apenas |
+| 7 | `indexedDB.open` com nome montado | A guarda em runtime inclui `indexedDB` e `caches` (#12) atrás do sim específico, então `window['indexed'+'DB']` lança erro sem ele. | Leitura de IndexedDB e `caches` bloqueada sem o sim; aviso por texto continua só para a caixa. | (a) |
 
 Observação sobre o caso 4 e a lista de palavras: `classify_click` só conhece rótulos de compra e envio (`PURCHASE_WORDS`, `SEND_WORDS`). Ações destrutivas ou de conta ("excluir", "apagar", "transferir", "confirmar", "cancelar assinatura", "delete", "remove", "unsubscribe") entram como `Allow`.
 
@@ -73,7 +73,7 @@ O sim do `eval` **basta para o `eval`** (a caixa mostra o código e exige confir
 2. B (já é #11; esta pesquisa dá o desenho: janela após clique, método e site).
 3. E e F como camadas extras.
 4. Medir com fixtures locais (issue de teste), para trocar "esperado" por resultado medido.
-5. Correção do `indexedDB`/`caches` no guarda em runtime vai para #12 (comentário nesta rodada).
+5. Correção do `indexedDB`/`caches` no guarda em runtime concluída em #12.
 
 Descartar G.
 
