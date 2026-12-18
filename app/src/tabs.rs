@@ -382,6 +382,9 @@ impl Tabs {
                 engine.sync_request_filter();
             }
         }
+        for panel in &self.panels {
+            panel.engine.sync_request_filter();
+        }
     }
 
     pub fn gestures_on(&self) -> bool {

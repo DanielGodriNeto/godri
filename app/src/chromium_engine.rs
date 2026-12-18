@@ -181,23 +181,39 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
     }
 }
 
-/// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
-/// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
+/// What the blocker does in one view role. Every view gets the network request filter
+/// (ads and trackers, with the site allowlist); the user's site choices (images/scripts off)
+/// and page hiding stay on their own tabs so agent tabs and web panels keep their page
+/// scripts and layout intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockingPolicy {
+    requests: bool,
+    page_actions: bool,
+}
+
+fn blocking_policy(role: ViewRole) -> BlockingPolicy {
+    BlockingPolicy { requests: true, page_actions: role.is_user_tab() }
+}
+
+/// Drops ad and tracker requests in every view: normal and private tabs, agent tabs and web
+/// panels. Site choices, element hiding and scriptlets only run in the user's own tabs.
 #[allow(clippy::too_many_arguments)]
 fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> Option<Rc<crate::webview2_ext::RequestFilter>> {
-    if !role.is_user_tab() {
+    let policy = blocking_policy(role);
+    if !policy.requests {
         return None;
     }
+    let page_actions = policy.page_actions;
     let notifier = Notifier::new(proxy);
     let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active.clone());
     let (decide_blocker, decide_sites, decide_guard) = (blocker.clone(), sites.clone(), guard.clone());
     let requests = crate::webview2_ext::on_requests(
         view,
-        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
+        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || (page_actions && req_sites.borrow().has_no_images())),
         move |uri, load| {
             let info_ref = info.borrow();
             let page = info_ref.url.as_deref();
-            if crate::site_actions::drops_for_site(&decide_sites.borrow(), page, load) {
+            if page_actions && crate::site_actions::drops_for_site(&decide_sites.borrow(), page, load) {
                 return true;
             }
             let dropped = decide_guard.should_drop(&decide_blocker, uri, page, load);
@@ -219,6 +235,9 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             filter.sync();
         }
         nav_guard.navigating(uri);
+        if !page_actions {
+            return;
+        }
         let prefs = script_sites.borrow();
         let wanted = if !prefs.has_no_scripts() && scripts_enabled.get() {
             true
@@ -232,6 +251,9 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             }
         }
     });
+    if !page_actions {
+        return requests;
+    }
     let (cosmetic, cosmetic_active, cos_on) = (blocker.clone(), blocker.clone(), active.clone());
     crate::webview2_ext::on_cosmetics(
         view,
@@ -1018,6 +1040,15 @@ impl Engine for ChromiumEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_view_role_gets_the_request_filter_and_only_user_tabs_get_page_actions() {
+        for role in [ViewRole::Tab, ViewRole::Private, ViewRole::Agent, ViewRole::Panel] {
+            let policy = blocking_policy(role);
+            assert!(policy.requests, "{role:?} must get the WebResourceRequested filter");
+            assert_eq!(policy.page_actions, role.is_user_tab(), "page actions for {role:?}");
+        }
+    }
 
     #[test]
     fn bootstrap_blank_load_events_are_ignored_for_real_pages() {
