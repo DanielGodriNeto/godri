@@ -857,8 +857,8 @@ impl NativeChrome {
         let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
         let Some(region) = startpage::clock_refresh_region(cr, &self.state) else { return false };
         let px = (self.px_size.0.max(1) as i32, self.px_size.1.max(1) as i32);
-        let (fonts, theme, state, backbuffer) = (&self.fonts, &self.theme, &self.state, &mut self.backbuffer);
-        canvas::redraw_region(self.hwnd, px, self.scale, fonts, backbuffer, region, |c| {
+        let (fonts, theme, state, backbuffer, cache) = (&self.fonts, &self.theme, &self.state, &mut self.backbuffer, &self.cache);
+        canvas::redraw_region(self.hwnd, px, self.scale, fonts, backbuffer, cache, region, |c| {
             startpage::refresh_clock_text(c, cr, state, theme);
         })
     }

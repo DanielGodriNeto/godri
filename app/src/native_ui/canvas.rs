@@ -689,6 +689,7 @@ pub fn redraw_region<F: FnOnce(&Canvas<'_>)>(
     scale: f64,
     fonts: &Fonts,
     backbuffer: &mut Option<GdiBackbuffer>,
+    cache: &RefCell<GdiCache>,
     region: Rect,
     draw: F,
 ) -> bool {
@@ -707,7 +708,7 @@ pub fn redraw_region<F: FnOnce(&Canvas<'_>)>(
             return false;
         }
         let _ = SetBkMode(buf.mem_dc, TRANSPARENT);
-        let canvas = Canvas { dc: buf.mem_dc, fonts, scale };
+        let canvas = Canvas { dc: buf.mem_dc, fonts, scale, cache };
         draw(&canvas);
         let _ = BitBlt(screen_dc, left, top, w, h, Some(buf.mem_dc), left, top, SRCCOPY);
         let _ = ReleaseDC(Some(hwnd), screen_dc);
