@@ -982,7 +982,7 @@ impl Browser {
                 return false;
             }
             A::CreateProfile(name) => {
-                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name) }, unix_now());
+                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name), copy_default: false }, unix_now());
                 self.native_toast = toast;
                 if let Some(n) = &mut self.native {
                     n.state.profile_name.blur_with("");
