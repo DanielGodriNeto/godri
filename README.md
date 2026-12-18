@@ -16,7 +16,7 @@ Godri also ships an optional AI layer: a BYOM assistant (API keys kept in the Wi
 - **Low idle cost**: event-driven background work instead of constant polling. Idle CPU cycles measured ~52× lower (133.3M → 2.54M cycles, -98.1%).
 - **Tab management**: top or vertical tab strip, workspaces, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
 - **Picture-in-Picture**: PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
-- **PWAs**: install a site as an app (shortcut plus entry in the local web-app registry). No app list/removal UI or Start Menu integration yet.
+- **PWAs**: install a site as an app (a window without tab strip or toolbar, shortcut in the profile folder and in the user's Start Menu, plus entry in the local web-app registry). No app list/removal UI yet.
 - **Built-in tools**: notes, reader mode, reading list, history, bookmarks, downloads with adaptive parallel segmented download and persistent resume.
 - **Omnibox editing**: real caret, selection, horizontal scroll, clipboard shortcuts, arrow/Home/End navigation and IME preedit in the native address bar.
 - **Command palette**: `Ctrl+K` (or `F2`) to run actions, switch tabs and open settings.
@@ -65,7 +65,7 @@ Godri is honest about where it stands:
 - **No action reached 100×.** Of 184 tracked actions, 180 were measured, 4 could not be measured, and 6 have proven floors (page load, navigation, engine startup, native UI idle cost, WebView2 idle cost, and WebView2 clear). Don't expect 100× wins; the real gains are in the idle/CPU, memory-on-discard and per-tab cost areas listed above.
 - **Profiles share global resources**: AI provider keys (Windows Credential Manager) and the local agent channel are shared across all profiles; data, WebView2/Servo storage and extension origins are per profile.
 - **PiP** is Chromium-only and its state comes from the page.
-- **PWAs** have no management list, removal flow or Start Menu integration; shortcut creation uses synchronous XHR.
+- **PWAs** have no management list or removal flow; shortcut creation uses synchronous XHR; icon URLs are stored as metadata and icon bytes are not downloaded.
 - **Automations** are intentionally limited to reader mode and mute; AI skills are configured in the UI, and the MCP integration has no tools/tokens yet.
 - **Servo** shares one process for all its tabs and has no per-site process isolation. Printing/screenshots of Servo surfaces use `GODRI_SNAPSHOT` rather than `PrintWindow`.
 - Performance figures come from a shared test machine, mostly with small sample counts (n=1/2), and a few features were validated in integration builds only.
@@ -93,4 +93,4 @@ target\release\godri.exe exemplo.com
 
 Testes: `cargo test --release -p godri --locked` — **1165 passaram, 0 falharam, 7 ignorados**.
 
-Estado real: nenhuma das 184 ações acompanhadas chegou a 100× (180 medidas, 4 sem medição, 6 pisos comprovados); Perfis compartilham as chaves de IA e o canal do agente entre perfis (dados, WebView2/Servo e extensões ficam separados por perfil); PiP é só no Chromium; PWA ainda não tem lista/remoção nem integração com o Menu Iniciar. Guia de uso: [docs/GUIA.md](docs/GUIA.md). Créditos e licenças de terceiros: [CREDITS.md](CREDITS.md). O repositório ainda não tem um arquivo `LICENSE` na raiz.
+Estado real: nenhuma das 184 ações acompanhadas chegou a 100× (180 medidas, 4 sem medição, 6 pisos comprovados); Perfis compartilham as chaves de IA e o canal do agente entre perfis (dados, WebView2/Servo e extensões ficam separados por perfil); PiP é só no Chromium; PWA ainda não tem lista/remoção (abre janela sem barras e cria atalho no perfil e no Menu Iniciar). Guia de uso: [docs/GUIA.md](docs/GUIA.md). Créditos e licenças de terceiros: [CREDITS.md](CREDITS.md). O repositório ainda não tem um arquivo `LICENSE` na raiz.
