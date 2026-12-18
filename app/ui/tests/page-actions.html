@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1000px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Page actions (Picture-in-Picture and install as app): palette entries, site menu, mock replies and toasts.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + (ms || 4000);
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch (e) {} await wait(30); }
+  throw new Error('timeout: ' + label);
+}
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument;
+  await until(() => w.T && w.T.actions && w.T.store && w.T.store.get().tabs && w.T.mock && w.godri && w.godri.onState, 6000, 'app boot');
+  await wait(300);
+  const T = w.T;
+  const acts = T.actions.list();
+  const pip = acts.find((a) => a.id === 'picture-in-picture');
+  assert(pip && pip.label === 'Picture-in-Picture do vídeo', 'palette lists Picture-in-Picture action');
+  assert(acts.find((a) => a.id === 'install-pwa'), 'palette lists install-as-app action');
+
+  const sent = [];
+  const origSend = T.ipc.send;
+  T.ipc.send = function (c, x) { sent.push({ cmd: c, fields: x }); return origSend.call(T.ipc, c, x); };
+  const pipReplies = [];
+  const origPip = w.godri.onPictureInPicture;
+  w.godri.onPictureInPicture = function (r) { pipReplies.push(r); return origPip && origPip.apply(w.godri, arguments); };
+
+  // Active mock tab 3 is Chromium: the action sends picture_in_picture and the reply reaches the toast.
+  T.actions.run('picture-in-picture');
+  assert(sent.length && sent[sent.length - 1].cmd === 'picture_in_picture', 'action sends picture_in_picture');
+  await until(() => pipReplies.length === 1, 3000, 'pip reply');
+  assert(typeof pipReplies[0].status === 'string' && typeof pipReplies[0].message === 'string', 'structured PiP reply');
+  const toastEl = d.getElementById('toast');
+  await until(() => toastEl.classList.contains('on') && toastEl.textContent.length > 4, 2000, 'PiP toast');
+
+  // A Servo tab is refused with a toast and no page script.
+  T.actions.selectTab(1);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 1, 3000, 'servo tab active');
+  const before = pipReplies.length;
+  T.actions.run('picture-in-picture');
+  await until(() => toastEl.textContent.indexOf('Chromium') >= 0, 2000, 'Chromium refusal toast');
+  assert(pipReplies.length === before, 'refusal sends no PiP reply');
+
+  // Site menu carries the action too and sends the same command.
+  T.actions.selectTab(3);
+  await until(() => T.store.activeTab() && T.store.activeTab().engine === 'chromium', 3000, 'chromium tab active');
+  T.siteActions.menu(d.querySelector('.site-btn') || d.body);
+  await wait(80);
+  const items = Array.from(d.querySelectorAll('#overlay-root .menu .mi')).map((n) => n.textContent.trim());
+  assert(items.some((t) => t.indexOf('Picture-in-Picture do vídeo') >= 0), 'site menu lists Picture-in-Picture: ' + items.join('|'));
+  const pipItem = Array.from(d.querySelectorAll('#overlay-root .menu .mi')).find((n) => n.textContent.indexOf('Picture-in-Picture do vídeo') >= 0);
+  const n0 = sent.length;
+  pipItem.click();
+  assert(sent.length === n0 + 1 && sent[sent.length - 1].cmd === 'picture_in_picture', 'site menu sends picture_in_picture');
+  T.menus.close();
+});
+</script>
+</body></html>
