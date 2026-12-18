@@ -19,7 +19,7 @@ cd=x.getResponseHeader('Content-Disposition')||'';}catch(e){}}\
 return JSON.stringify({visible:t.trim().length+document.images.length\
 +document.querySelectorAll('canvas,video,iframe,svg,input').length,\
 mse_videos:m,has_mse:typeof MediaSource!=='undefined',text:t.slice(0,2000),\
-content_type:ct,content_disposition:cd});})()";
+url:location.href,content_type:ct,content_disposition:cd});})()";
 
 /// What the probe saw on the page.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -29,12 +29,47 @@ pub struct Probe {
     pub has_mse: bool,
     pub text: String,
     #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
     pub content_disposition: String,
 }
 
 /// Whether a `Content-Disposition` value marks a file download, e.g. `attachment; filename="x"`.
 fn is_attachment(header: &str) -> bool {
     header.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("attachment")
+}
+
+/// URL extensions that are files Servo would only render blank.
+const DOWNLOAD_EXTENSIONS: &[&str] = &["zip", "exe", "pdf"];
+
+/// Content types that are files rather than pages.
+const DOWNLOAD_TYPES: &[&str] = &[
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/x-msdownload",
+    "application/x-msdos-program",
+    "application/pdf",
+    "application/octet-stream",
+];
+
+/// Last extension of the URL's path, lower case, ignoring query and fragment.
+fn url_extension(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let name = path.rsplit('/').next().unwrap_or("");
+    let (_, ext) = name.rsplit_once('.')?;
+    Some(ext.to_ascii_lowercase())
+}
+
+/// Pure download signal: the URL names a file (`.zip`, `.exe`, `.pdf`) or the response is a
+/// file content type. HTML pages and bare hosts stay false.
+pub fn looks_like_download(url: &str, content_type: &str) -> bool {
+    if DOWNLOAD_EXTENSIONS.iter().any(|ext| url_extension(url).as_deref() == Some(*ext)) {
+        return true;
+    }
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    DOWNLOAD_TYPES.iter().any(|kind| mime.eq_ignore_ascii_case(kind))
 }
 
 /// Sentences a site shows when it turns a browser away, lower case.
@@ -66,7 +101,7 @@ pub fn parse(json: &str) -> Option<Probe> {
 /// looks fine. Blank comes first, then a site that refuses the browser, then video the page
 /// can only play through an API Servo lacks.
 pub fn verdict(probe: &Probe) -> Option<&'static str> {
-    if is_attachment(&probe.content_disposition) {
+    if is_attachment(&probe.content_disposition) || looks_like_download(&probe.url, &probe.content_type) {
         return Some("não baixa arquivos");
     }
     if probe.visible == 0 {
@@ -90,7 +125,15 @@ mod tests {
     use super::*;
 
     fn probe(visible: u32, mse_videos: u32, has_mse: bool, text: &str) -> Probe {
-        Probe { visible, mse_videos, has_mse, text: text.into(), content_disposition: String::new() }
+        Probe {
+            visible,
+            mse_videos,
+            has_mse,
+            text: text.into(),
+            url: String::new(),
+            content_type: String::new(),
+            content_disposition: String::new(),
+        }
     }
 
     fn with_disposition(header: &str) -> Probe {
@@ -148,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_script_reports_every_field_the_probe_reads() {
-        for key in ["visible", "mse_videos", "has_mse", "text", "content_type", "content_disposition"]
+        for key in ["visible", "mse_videos", "has_mse", "text", "url", "content_type", "content_disposition"]
         {
             assert!(PROBE_SCRIPT.contains(key), "{key}");
         }
@@ -183,6 +226,71 @@ mod tests {
             "attachment-ish",
         ] {
             assert_eq!(verdict(&with_disposition(header)), None, "{header}");
+        }
+    }
+
+    #[test]
+    fn looks_like_download_checks_extension_and_content_type() {
+        for url in [
+            "https://example.com/files/a.zip",
+            "https://example.com/files/a.exe",
+            "https://example.com/files/a.pdf",
+            "https://example.com/A.ZIP?token=1",
+            "https://example.com/Setup.EXE#x",
+        ] {
+            assert!(looks_like_download(url, ""), "{url}");
+        }
+        for ct in [
+            "application/zip",
+            "application/pdf",
+            "application/x-msdownload",
+            "application/octet-stream",
+            "Application/PDF; charset=binary",
+        ] {
+            assert!(looks_like_download("https://example.com/download", ct), "{ct}");
+        }
+        for (url, ct) in [
+            ("https://example.com/", "text/html"),
+            ("https://example.com/page.html", "text/html; charset=utf-8"),
+            ("https://example.com/readme.txt", "text/plain"),
+            ("not a url", ""),
+        ] {
+            assert!(!looks_like_download(url, ct), "{url} {ct}");
+        }
+    }
+
+    #[test]
+    fn zip_exe_and_pdf_fall_but_html_pages_stay() {
+        for (url, ct) in [
+            ("https://example.com/a.zip", "application/zip"),
+            ("https://example.com/a.exe", "application/x-msdownload"),
+            ("https://example.com/a.pdf", "application/pdf"),
+        ] {
+            let attachment = Probe {
+                url: url.into(),
+                content_type: ct.into(),
+                content_disposition: "attachment; filename=x".into(),
+                ..probe(120, 0, false, "x")
+            };
+            assert_eq!(verdict(&attachment), Some("não baixa arquivos"), "{url} attachment");
+            let by_url = Probe { url: url.into(), ..probe(120, 0, false, "x") };
+            assert_eq!(verdict(&by_url), Some("não baixa arquivos"), "{url} extension");
+            let by_type = Probe { content_type: ct.into(), ..probe(120, 0, false, "x") };
+            assert_eq!(verdict(&by_type), Some("não baixa arquivos"), "{ct} content type");
+        }
+        for page in [
+            Probe {
+                url: "https://example.com/".into(),
+                content_type: "text/html".into(),
+                ..probe(120, 0, false, "Example Domain")
+            },
+            Probe {
+                url: "https://example.com/page.html".into(),
+                content_type: "text/html; charset=utf-8".into(),
+                ..probe(120, 0, false, "Example Domain")
+            },
+        ] {
+            assert_eq!(verdict(&page), None, "{page:?}");
         }
     }
 
