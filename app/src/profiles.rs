@@ -239,6 +239,39 @@ pub fn save_registry_in(roaming: &Path, list: &[Profile]) -> io::Result<()> {
     store::write_atomic(&file, &bytes)
 }
 
+/// Serializes registry read-modify-write across Godri processes (two profiles
+/// starting together must both land in `profiles.json`). The OS releases the
+/// named mutex automatically if a process dies.
+struct RegistryLock(windows::Win32::Foundation::HANDLE);
+
+impl Drop for RegistryLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::ReleaseMutex(self.0);
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+fn lock_registry() -> Result<RegistryLock, &'static str> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let name = HSTRING::from("Local\\Godri.ProfilesRegistry");
+    // SAFETY: plain named mutex; the handle is closed in `RegistryLock::drop`.
+    let handle = unsafe { CreateMutexW(None, false, &name) }
+        .map_err(|_| "Nao foi possivel acessar o registro de perfis.")?;
+    // SAFETY: `handle` is a valid mutex handle until CloseHandle in Drop.
+    let wait = unsafe { WaitForSingleObject(handle, 3000) };
+    if wait != WAIT_OBJECT_0 {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+        }
+        return Err("Nao foi possivel acessar o registro de perfis.");
+    }
+    Ok(RegistryLock(handle))
+}
+
 fn unique_slug_in(list: &[Profile], base: &str) -> String {
     if validate_slug(base).is_ok() && !list.iter().any(|p| p.slug == base) {
         return base.to_string();
@@ -261,6 +294,18 @@ fn unique_slug_in(list: &[Profile], base: &str) -> String {
 /// Cria um perfil nomeado: valida, cria as pastas (dados + local) e so entao
 /// grava o registro. Falha no registro remove as pastas recem-criadas.
 pub fn create_profile_in(
+    roaming: &Path,
+    local: &Path,
+    slug: &str,
+    name: &str,
+    color: &str,
+    now: i64,
+) -> Result<Profile, &'static str> {
+    let _lock = lock_registry()?;
+    create_profile_locked(roaming, local, slug, name, color, now)
+}
+
+fn create_profile_locked(
     roaming: &Path,
     local: &Path,
     slug: &str,
@@ -316,6 +361,7 @@ pub fn create_next_profile_in(
     requested_name: Option<&str>,
     now: i64,
 ) -> Result<Profile, &'static str> {
+    let _lock = lock_registry()?;
     let list = load_registry_in(roaming);
     let name = match requested_name.map(str::trim).filter(|s| !s.is_empty()) {
         Some(name) => validate_name(name)?,
@@ -333,7 +379,7 @@ pub fn create_next_profile_in(
     let base = slug_from_name(&name);
     let slug = unique_slug_in(&list, &base);
     let color = palette_color(list.len());
-    create_profile_in(roaming, local, &slug, &name, color, now)
+    create_profile_locked(roaming, local, &slug, &name, color, now)
 }
 
 /// Registra o perfil na primeira vez que um slug e usado na linha de comando.
@@ -344,6 +390,7 @@ pub fn ensure_registered_in(
     now: i64,
 ) -> Result<Profile, &'static str> {
     validate_slug(slug)?;
+    let _lock = lock_registry()?;
     let list = load_registry_in(roaming);
     if let Some(profile) = list.iter().find(|p| p.slug == slug) {
         let _ = std::fs::create_dir_all(data_root_for(roaming, slug));
@@ -352,10 +399,15 @@ pub fn ensure_registered_in(
     }
     let name = display_name_for_slug(slug);
     let color = palette_color(list.len());
-    create_profile_in(roaming, local, slug, &name, color, now)
+    create_profile_locked(roaming, local, slug, &name, color, now)
 }
 
 pub fn update_color_in(roaming: &Path, slug: &str, color: &str) -> Result<Profile, &'static str> {
+    let _lock = lock_registry()?;
+    update_color_locked(roaming, slug, color)
+}
+
+fn update_color_locked(roaming: &Path, slug: &str, color: &str) -> Result<Profile, &'static str> {
     if !valid_color(color) {
         return Err("Cor de perfil invalida.");
     }
@@ -384,13 +436,14 @@ pub fn cycle_active_color_in(roaming: &Path, active: &str) -> Result<Profile, &'
     if active == DEFAULT_SLUG || validate_slug(active).is_err() {
         return Err("O perfil padrao nao tem cor propria.");
     }
+    let _lock = lock_registry()?;
     let list = load_registry_in(roaming);
     let current = list
         .iter()
         .find(|p| p.slug == active)
         .ok_or("Perfil nao encontrado.")?;
     let next = next_color(&current.color);
-    update_color_in(roaming, active, next)
+    update_color_locked(roaming, active, next)
 }
 
 // ---- caminhos por perfil ----
@@ -755,6 +808,26 @@ mod tests {
         std::fs::write(sa.join("cookie_jar.json"), b"{\"a.test\":[]}").unwrap();
         assert!(!sb.join("cookie_jar.json").exists());
         assert_ne!(sa, sb);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_registrations_keep_both_profiles_in_the_registry() {
+        let root = temp("concurrent");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        let a = {
+            let (roam, local) = (roam.clone(), local.clone());
+            std::thread::spawn(move || ensure_registered_in(&roam, &local, "trabalho", 1))
+        };
+        let b = {
+            let (roam, local) = (roam.clone(), local.clone());
+            std::thread::spawn(move || ensure_registered_in(&roam, &local, "pessoal", 2))
+        };
+        assert!(a.join().unwrap().is_ok());
+        assert!(b.join().unwrap().is_ok());
+        let mut slugs: Vec<String> = load_registry_in(&roam).into_iter().map(|p| p.slug).collect();
+        slugs.sort();
+        assert_eq!(slugs, vec!["pessoal".to_string(), "trabalho".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
