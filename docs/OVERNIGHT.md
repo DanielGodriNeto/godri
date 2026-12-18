@@ -291,3 +291,10 @@ Em série, por disputarem `tabs.rs`, `settings.js` ou `webview2_ext.rs`: M2, P4.
 - O auxiliar roda de uma cópia verificada em pasta nova só do usuário (`install_copy`), mantida aberta sem troca e apagada ao fim. Falha na cópia: nada executa.
 - Testes: 3 novos em `pin.rs`; suíte do crate com 838 passando.
 - Docs: `docs/OBSCURA-STEALTH.md`, seção "Como funciona".
+
+### 2026-12-18: issue #74: app real com caixa do eval e faixa de auto-ocultar
+- Como: build release do worktree g6/74 (3cc420b), perfil falso (`APPDATA`, `LOCALAPPDATA` e `WEBVIEW2_USER_DATA_FOLDER` temporários), `stealth-run.ps1 -Desktop` (área oculta, sem roubar foco), `GODRI_DEVTOOLS_PORT` (9341/9342) e `--webview-ui`; UI via `scripts/ui-drive.mjs`, caixa nativa via PrintWindow; nenhum perfil do usuário tocado.
+- Faixa de auto-ocultar: `autoHideUi` ligado pela própria UI (`T.store.updateSettings`, gravou em `settings.json`); `#toolbar` mediu 40 px → 6 px (`#app.autohide`), mouse sobre a faixa → 40 px (`peek`), mouse fora (700,500) + 900 ms → 6 px; 0 erros de console; capturas `bar-hidden.png`, `bar-shown.png`.
+- Caixa do eval (aba Agentes 2, `https://example.com`): `eval 2 "1+1"` abriu "Godri: a IA quer executar um script" com host, código e aviso, foco padrão em Não; "Não" devolveu `denied_by_user` e gravou `deny_run_script`; "Sim" devolveu `{"value":2,"untrusted":...}` e gravou `allow_run_script`; capturas `eval-no-dialog.png`, `eval-yes-dialog.png`.
+- Achados: (1) a UI padrão (chrome nativo) não tem a faixa JS nem CDP; `ui-drive` e `autoHideUi` só funcionam com `--webview-ui` (`GODRI_WEBVIEW_UI=1`), então a faixa não existe na UI nativa. (2) perfil novo: `agent open` ainda pede confirmação de site com "tem cookies ... ou não conseguiu conferir" (`has_cookies` = `None` enquanto não há view Chromium), exigindo um Sim extra.
+- Testes: 1165 passam, 0 falham, 7 ignorados (`test --release -p godri --locked`). Uma tentativa anterior do cargo saiu -1 antes de compilar (outro agente/contenção de lock); nada no diff de código.
