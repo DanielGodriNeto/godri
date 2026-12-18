@@ -1271,15 +1271,17 @@ impl Tabs {
     /// unknown tab.
     pub fn assistant_tab(&self, id: u32) -> Option<AssistantTab> {
         let tab = self.tabs.iter().find(|t| t.id == id)?;
-        let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
-        let chromium = tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium);
-        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable: web && chromium })
+        let readable = readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind()));
+        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable })
     }
 
     /// Asks tab `id` for its text for the assistant. The answer reaches the event loop later as
     /// `UserEvent::AssistantPage`. False when the tab cannot be read now.
     pub fn read_for_assistant(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
+            return false;
+        }
         let Some(engine) = tab.engine.as_ref() else { return false };
         let (proxy, url) = (self.factory.proxy.clone(), tab.url.clone());
         engine.eval(
@@ -1291,9 +1293,13 @@ impl Tabs {
     }
 
     /// Asks tab `id` for its text to translate. The answer reaches the event loop later as
-    /// `UserEvent::TranslatePage`. False when the tab cannot be read now.
+    /// `UserEvent::TranslatePage`. False when the tab cannot be read now: only web pages in a
+    /// Chromium view can run the extraction script, so a Servo tab never waits on a callback.
     pub fn read_for_translation(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
+            return false;
+        }
         let Some(engine) = tab.engine.as_ref() else { return false };
         let (proxy, url) = (self.factory.proxy.clone(), tab.url.clone());
         engine.eval(
@@ -1934,6 +1940,13 @@ fn may_thumbnail(tab: &Tab) -> bool {
     may_remember_site(tab)
 }
 
+/// A page the assistant/translation extractor may read: an http(s) URL in a Chromium view.
+/// Servo has no message channel back from `eval`, so it is never asked.
+fn readable_page(url: &str, kind: Option<EngineKind>) -> bool {
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    web && kind == Some(EngineKind::Chromium)
+}
+
 /// Explicit policies keep their engine warm even on the start page; Auto only warms
 /// engines that a user's normal web tab (live or hibernated) will actually use.
 fn prewarm_plan_for(tabs: &[Tab], rules: &Rules, policy: EnginePolicy) -> (bool, bool) {
@@ -2377,6 +2390,16 @@ mod tests {
         refresh_tab(&mut tab, &mut out);
         assert_eq!(tab.url, "https://site.test/next");
         assert_eq!(tab.scroll, (0.0, 0.0), "a navigation must not carry the old page's scroll");
+    }
+
+    #[test]
+    fn only_web_pages_in_chromium_are_readable_for_ai_and_translation() {
+        assert!(readable_page("https://site.test/a", Some(EngineKind::Chromium)));
+        assert!(readable_page("http://127.0.0.1:8080/a", Some(EngineKind::Chromium)));
+        assert!(!readable_page("https://site.test/a", Some(EngineKind::Servo)), "Servo has no eval callback");
+        assert!(!readable_page("https://site.test/a", None));
+        assert!(!readable_page("godri://settings", Some(EngineKind::Chromium)));
+        assert!(!readable_page("about:blank", Some(EngineKind::Chromium)));
     }
 }
 
