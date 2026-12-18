@@ -245,6 +245,20 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
     requests
 }
 
+/// Script that navigates the current document while replacing its history entry, so the
+/// bootstrap/warm `about:blank` does not stay behind as a Back target.
+fn replace_script(url: &str) -> String {
+    format!("location.replace({})", serde_json::to_string(url).unwrap_or_else(|_| "\"about:blank\"".into()))
+}
+
+/// First real navigation of a view that was created on `about:blank`: replaces that entry.
+fn navigate_initial(view: &wry::WebView, url: &str) -> wry::Result<()> {
+    if view.evaluate_script(&replace_script(url)).is_err() {
+        view.load_url(url)?;
+    }
+    Ok(())
+}
+
 /// True for the bootstrap `about:blank` load events of a view that was created with a real
 /// address: they must not clear the loading flag or overwrite the page URL while the real
 /// navigation is pending (and they must not count as a page change).
@@ -492,7 +506,7 @@ impl ChromiumEngine {
                 }
             }
         }
-        engine.view.load_url(url)?;
+        navigate_initial(&engine.view, url)?;
         Ok(engine)
     }
 
@@ -556,7 +570,6 @@ impl ChromiumEngine {
         let for_agent = role == ViewRole::Agent;
         let initial_is_blank = url.eq_ignore_ascii_case("about:blank");
         let initial_loading = !initial_is_blank;
-        let first_history_reset = Rc::new(Cell::new(!initial_is_blank));
         let info = Rc::new(RefCell::new(PageInfo { loading: initial_loading, ..PageInfo::default() }));
         let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
         let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
@@ -626,23 +639,6 @@ impl ChromiumEngine {
                 }
                 drop(info);
                 if matches!(event, wry::PageLoadEvent::Finished) {
-                    if first_history_reset.replace(false) {
-                        if let Some(view) = load_view.get() {
-                            let (view_call, view_cb) = (view.clone(), view.clone());
-                            let (info, proxy, active) = (load_info.clone(), load_proxy.clone(), load_active.clone());
-                            crate::webview2_ext::reset_navigation_history(view_call.as_ref(), move || {
-                                if !active.get() {
-                                    return;
-                                }
-                                let (back, forward) = crate::webview2_ext::history_flags(&view_cb);
-                                let mut page = info.borrow_mut();
-                                page.can_back = back;
-                                page.can_forward = forward;
-                                drop(page);
-                                let _ = proxy.send_event(UserEvent::PageChanged);
-                            });
-                        }
-                    }
                     if let Some((x, y)) = load_scroll.take() {
                         load_info.borrow_mut().scroll = (x, y);
                         if let Some(view) = load_view.get() {
@@ -732,7 +728,7 @@ impl ChromiumEngine {
         }
         if !url.eq_ignore_ascii_case("about:blank") {
             info.borrow_mut().loading = true;
-            view.load_url(url)?;
+            navigate_initial(&view, url)?;
         }
         Ok(Self {
             view,
@@ -1023,6 +1019,12 @@ mod tests {
         assert!(ignore_bootstrap_blank(false, "ABOUT:BLANK"));
         assert!(!ignore_bootstrap_blank(true, "about:blank"));
         assert!(!ignore_bootstrap_blank(false, "https://example.com/"));
+    }
+
+    #[test]
+    fn initial_navigation_replaces_the_blank_history_entry() {
+        assert_eq!(replace_script("https://example.com/a?b=1"), "location.replace(\"https://example.com/a?b=1\")");
+        assert_eq!(replace_script("https://a.com/\"x"), "location.replace(\"https://a.com/\\\"x\")");
     }
 
     #[test]
