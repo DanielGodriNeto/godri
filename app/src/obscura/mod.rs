@@ -127,6 +127,7 @@ fn stop_message(stop: &Stop) -> &'static str {
         Stop::Steps => "A pesquisa passou do limite de passos sem chegar a uma resposta.",
         Stop::Loads => "A pesquisa passou do limite de páginas abertas sem chegar a uma resposta.",
         Stop::BadActions => "O modelo pediu ações que não existem aqui. A pesquisa só lê; nada foi feito.",
+        Stop::Blocked => "A página abriu em um endereço local ou privado. O texto foi descartado e a pesquisa parou.",
         Stop::Model(crate::ai_chat::AiError::NoProvider) => "Escolha um modelo de IA nas configurações.",
         Stop::Model(_) => "O modelo de IA não respondeu. Veja as configurações de IA.",
     }
@@ -207,6 +208,9 @@ mod tests {
         let failed: Value = serde_json::from_str(&result_json(9, &Err(StartError::Pin(pin::PinError::Mismatch("obscura.exe".into()))))).unwrap();
         assert_eq!(failed["status"], "error");
         assert!(!failed["message"].as_str().unwrap().contains("obscura.exe"), "no file names from the pin leak into the text");
+        let blocked: Value = serde_json::from_str(&result_json(10, &Ok(Outcome::Stopped(Stop::Blocked)))).unwrap();
+        assert_eq!(blocked["status"], "error");
+        assert!(blocked["message"].as_str().unwrap().contains("descartado"));
     }
 
     #[test]

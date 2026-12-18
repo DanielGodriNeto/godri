@@ -34,13 +34,25 @@ pub enum StartError {
     PortTaken,
 }
 
+/// The final URL from the helper's `browser_navigate` reply (`Navigated to <url> - "<title>"`).
+fn parse_navigated_url(reply: &str) -> Option<String> {
+    let rest = reply.trim().strip_prefix("Navigated to ")?;
+    let end = rest.find(" \u{2014} ")?;
+    let url = rest[..end].trim();
+    (!url.is_empty()).then(|| url.to_string())
+}
+
 /// The real page loader: navigate, then read the page as markdown.
 struct McpPages(HttpMcp);
 
 impl Pages for McpPages {
-    fn load(&mut self, url: &str) -> Result<String, PageError> {
-        self.0.call(Tool::Navigate, json!({ "url": url })).map_err(|_| PageError)?;
-        self.0.call(Tool::Markdown, json!({})).map_err(|_| PageError)
+    fn navigate(&mut self, url: &str) -> Result<String, PageError> {
+        let reply = self.0.call(Tool::Navigate, json!({ "url": url })).map_err(|_| PageError::Load)?;
+        parse_navigated_url(&reply).ok_or(PageError::NoFinalUrl)
+    }
+
+    fn markdown(&mut self) -> Result<String, PageError> {
+        self.0.call(Tool::Markdown, json!({})).map_err(|_| PageError::Load)
     }
 }
 
@@ -117,6 +129,7 @@ mod tests {
     use crate::ai_chat::Role;
     use crate::net_guard::FakeResolver;
     use crate::obscura::fake::FakeObscura;
+    use crate::obscura::research::Stop;
 
     const TOKEN: &str = "t0ken";
 
@@ -176,6 +189,41 @@ mod tests {
         assert!(fake.urls_visited().is_empty());
         assert_eq!(fake.requests_received(), before, "no traffic to the helper after connect");
         assert!(audited.is_empty(), "a refused host is not audited as opened");
+    }
+
+    #[test]
+    fn a_redirect_to_a_private_address_discards_the_text_without_calling_markdown() {
+        let fake = FakeObscura::start_with_redirects(
+            TOKEN,
+            &[("https://public.example/go", "SECRET PAGE TEXT")],
+            &[("https://public.example/go", "http://127.0.0.1/admin")],
+        );
+        let mcp = HttpMcp::connect(fake.port(), TOKEN, Duration::from_secs(5), || true).unwrap();
+        let resolver = FakeResolver::default().with("public.example", &["93.184.216.34"]);
+        let mut script = [r#"{"tool":"fetch","url":"https://public.example/go"}"#, r#"{"tool":"final","answer":"never"}"#].into_iter();
+        let mut leaked = false;
+        let mut ask = |req: &ChatRequest| {
+            leaked |= req.messages.iter().any(|m| m.content.contains("SECRET PAGE TEXT"));
+            script.next().map(str::to_string).ok_or(AiError::NoProvider)
+        };
+        let mut audited = Vec::new();
+        let outcome =
+            drive_with(mcp, "t https://public.example/go", &mut ask, &resolver, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
+        assert_eq!(outcome, Outcome::Stopped(Stop::Blocked));
+        assert_eq!(fake.tools_called(), ["browser_navigate"], "the text must not be requested");
+        assert_eq!(fake.urls_visited(), ["https://public.example/go"]);
+        assert!(!leaked, "the redirected page text must not reach the model");
+        assert_eq!(audited, ["public.example"]);
+    }
+
+    #[test]
+    fn the_navigate_reply_must_carry_a_final_url() {
+        assert_eq!(
+            parse_navigated_url("Navigated to https://a.example/x \u{2014} \"Title\""),
+            Some("https://a.example/x".into())
+        );
+        assert_eq!(parse_navigated_url("navigated"), None);
+        assert_eq!(parse_navigated_url("Navigated to  \u{2014} \"Title\""), None);
     }
 
     #[test]

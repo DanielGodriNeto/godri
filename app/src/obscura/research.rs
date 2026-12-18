@@ -46,17 +46,27 @@ No other tool exists: you cannot click, type, log in, fill forms, download, use 
 
 /// A page loader. The real one drives Obscura; tests use a fake.
 pub trait Pages {
-    fn load(&mut self, url: &str) -> Result<String, PageError>;
+    /// Navigates to `url` and returns the final URL reported by the helper (after redirects).
+    fn navigate(&mut self, url: &str) -> Result<String, PageError>;
+    /// Reads the currently loaded page as text.
+    fn markdown(&mut self) -> Result<String, PageError>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct PageError;
+pub enum PageError {
+    /// The helper could not navigate or read the page.
+    Load,
+    /// The helper answered without a usable final URL.
+    NoFinalUrl,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
     Steps,
     Loads,
     BadActions,
+    /// The page ended on an address that is not allowed; its text was discarded.
+    Blocked,
     Model(AiError),
 }
 
@@ -234,6 +244,13 @@ impl Session<'_, '_> {
         }
     }
 
+    fn verify_final_url(&self, raw: &str) -> Result<Url, &'static str> {
+        let url = check_url(raw)?;
+        let host = url.host_str().ok_or("the final address has no host")?;
+        self.verify_host(host)?;
+        Ok(url)
+    }
+
     fn open(&mut self, url: &Url) -> Step {
         if self.loads >= MAX_LOADS {
             return Step::Stop(Stop::Loads);
@@ -248,15 +265,28 @@ impl Session<'_, '_> {
             (self.deps.sleep)(wait);
         }
         (self.deps.audit)(&host);
-        let Ok(text) = self.deps.pages.load(url.as_str()) else {
+        let final_raw = match self.deps.pages.navigate(url.as_str()) {
+            Ok(final_url) => final_url,
+            Err(PageError::Load) => return Step::Result("The page could not be loaded.".into()),
+            Err(PageError::NoFinalUrl) => return Step::Stop(Stop::Blocked),
+        };
+        let final_url = match self.verify_final_url(&final_raw) {
+            Ok(final_url) => final_url,
+            Err(_) => return Step::Stop(Stop::Blocked),
+        };
+        let final_host = final_url.host_str().unwrap_or("-").to_string();
+        if final_host != host {
+            (self.deps.audit)(&final_host);
+        }
+        let Ok(text) = self.deps.pages.markdown() else {
             return Step::Result("The page could not be loaded.".into());
         };
         if looks_like_captcha(&text) {
-            return Step::Captcha(host);
+            return Step::Captcha(final_host);
         }
         let text = cap_chars(&text, PAGE_CAP_CHARS);
-        self.allowed.extend(links_in(&text, Some(url)));
-        self.pages.push(Page { url: canonical(url), text });
+        self.allowed.extend(links_in(&text, Some(&final_url)));
+        self.pages.push(Page { url: canonical(&final_url), text });
         Step::Result(self.chunk(self.pages.len(), 0))
     }
 
@@ -359,25 +389,46 @@ mod tests {
 
     struct FakePages {
         pages: HashMap<String, String>,
+        redirects: HashMap<String, String>,
         loaded: Vec<String>,
+        markdown_calls: usize,
+        current: Option<String>,
     }
 
     impl FakePages {
         fn new(pages: &[(&str, &str)]) -> Self {
-            Self { pages: pages.iter().map(|(u, t)| (u.to_string(), t.to_string())).collect(), loaded: Vec::new() }
+            Self::with_redirects(pages, &[])
+        }
+
+        fn with_redirects(pages: &[(&str, &str)], redirects: &[(&str, &str)]) -> Self {
+            Self {
+                pages: pages.iter().map(|(u, t)| (u.to_string(), t.to_string())).collect(),
+                redirects: redirects.iter().map(|(u, f)| (u.to_string(), f.to_string())).collect(),
+                loaded: Vec::new(),
+                markdown_calls: 0,
+                current: None,
+            }
         }
     }
 
     impl Pages for FakePages {
-        fn load(&mut self, url: &str) -> Result<String, PageError> {
+        fn navigate(&mut self, url: &str) -> Result<String, PageError> {
             self.loaded.push(url.to_string());
-            self.pages.get(url).cloned().ok_or(PageError)
+            let text = self.pages.get(url).cloned().ok_or(PageError::Load)?;
+            self.current = Some(text);
+            Ok(self.redirects.get(url).cloned().unwrap_or_else(|| url.to_string()))
+        }
+
+        fn markdown(&mut self) -> Result<String, PageError> {
+            self.markdown_calls += 1;
+            self.current.clone().ok_or(PageError::Load)
         }
     }
 
     struct Run {
         outcome: Outcome,
         loaded: Vec<String>,
+        markdown_calls: usize,
         audited: Vec<String>,
         slept: Vec<Duration>,
         prompts: Vec<ChatRequest>,
@@ -389,6 +440,8 @@ mod tests {
             .with("blog.rust-lang.org", &["93.184.216.34"])
             .with("a.example", &["93.184.216.34"])
             .with("b.example", &["93.184.216.34"])
+            .with("public.example", &["93.184.216.34"])
+            .with("private.example", &["10.0.0.5"])
     }
 
     fn run_script(task: &str, replies: &[&str], pages: &[(&str, &str)]) -> Run {
@@ -396,19 +449,30 @@ mod tests {
     }
 
     fn run_script_with(task: &str, replies: &[&str], pages: &[(&str, &str)], resolver: &dyn Resolver) -> Run {
+        run_script_with_redirects(task, replies, pages, &[], resolver)
+    }
+
+    fn run_script_with_redirects(
+        task: &str,
+        replies: &[&str],
+        pages: &[(&str, &str)],
+        redirects: &[(&str, &str)],
+        resolver: &dyn Resolver,
+    ) -> Run {
         let mut script = replies.iter().map(|r| r.to_string()).collect::<Vec<_>>().into_iter();
         let mut prompts = Vec::new();
         let mut ask = |req: &ChatRequest| {
             prompts.push(req.clone());
             script.next().ok_or(AiError::NoProvider)
         };
-        let mut fake = FakePages::new(pages);
+        let mut fake = FakePages::with_redirects(pages, redirects);
         let (mut audited, mut slept) = (Vec::new(), Vec::new());
         let mut audit = |h: &str| audited.push(h.to_string());
         let mut sleep = |d: Duration| slept.push(d);
         let outcome = run(task, &mut Deps { ask: &mut ask, pages: &mut fake, resolver, audit: &mut audit, sleep: &mut sleep, gap: Duration::from_secs(3) });
         let loaded = fake.loaded;
-        Run { outcome, loaded, audited, slept, prompts }
+        let markdown_calls = fake.markdown_calls;
+        Run { outcome, loaded, markdown_calls, audited, slept, prompts }
     }
 
     const SEARCH_URL: &str = "https://duckduckgo.com/html/?q=rust+news";
@@ -495,6 +559,42 @@ mod tests {
             let feedback = &r.prompts[1].messages.last().unwrap().content;
             assert!(feedback.contains("Refused") && !feedback.contains("SECRET PAGE TEXT"), "{feedback}");
         }
+    }
+
+    #[test]
+    fn a_redirect_to_a_private_destination_discards_the_page() {
+        for final_url in ["http://127.0.0.1/admin", "https://private.example/admin", "file:///C:/secret.txt"] {
+            let r = run_script_with_redirects(
+                "t https://public.example/go",
+                &[r#"{"tool":"fetch","url":"https://public.example/go"}"#, r#"{"tool":"final","answer":"never"}"#],
+                &[("https://public.example/go", "SECRET PAGE TEXT")],
+                &[("https://public.example/go", final_url)],
+                &public_resolver(),
+            );
+            assert_eq!(r.outcome, Outcome::Stopped(Stop::Blocked), "{final_url}");
+            assert_eq!(r.loaded, ["https://public.example/go"], "{final_url}");
+            assert_eq!(r.markdown_calls, 0, "text must not be read for {final_url}");
+            assert!(
+                r.prompts.iter().all(|p| p.messages.iter().all(|m| !m.content.contains("SECRET PAGE TEXT"))),
+                "the redirected text must be discarded for {final_url}"
+            );
+            assert_eq!(r.audited, ["public.example"], "{final_url}");
+        }
+    }
+
+    #[test]
+    fn a_public_redirect_is_followed_and_audited_by_the_final_host() {
+        let r = run_script_with_redirects(
+            "t https://public.example/go",
+            &[r#"{"tool":"fetch","url":"https://public.example/go"}"#, r#"{"tool":"final","answer":"done"}"#],
+            &[("https://public.example/go", "landed text")],
+            &[("https://public.example/go", "https://a.example/land")],
+            &public_resolver(),
+        );
+        assert_eq!(r.outcome, Outcome::Answer("done".into()));
+        assert_eq!(r.loaded, ["https://public.example/go"]);
+        assert_eq!(r.markdown_calls, 1);
+        assert_eq!(r.audited, ["public.example", "a.example"]);
     }
 
     #[test]
