@@ -1935,10 +1935,11 @@ fn prewarm_plan_for(tabs: &[Tab], rules: &Rules, policy: EnginePolicy) -> (bool,
     }
 }
 
-/// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
-/// close that must not be undone, or for a private tab.
+/// What "reopen closed tab" keeps of a tab being closed; nothing for a close that must not be
+/// undone or for a private tab. Internal pages (`godri://start`, `godri://settings`) come back
+/// too, like any other tab.
 fn closed_entry(tab: &Tab, remember: bool) -> Option<ClosedTab> {
-    (remember && tab.persists() && !is_internal(&tab.url)).then(|| ClosedTab { url: tab.url.clone(), title: tab.title.clone() })
+    (remember && tab.persists()).then(|| ClosedTab { url: tab.url.clone(), title: tab.title.clone() })
 }
 
 /// Counts that `from` was left and `back` came to the front. Agent tabs and private tabs write
@@ -2365,6 +2366,18 @@ mod tests {
 #[cfg(test)]
 mod grouping_source_tests {
     use super::*;
+
+    #[test]
+    fn closing_an_internal_tab_can_be_undone_like_a_web_tab() {
+        let internal = crate::tabs::private::tests::blank(1, "godri://settings", false);
+        let entry = closed_entry(&internal, true).expect("internal tab remembered");
+        assert_eq!(entry.url, "godri://settings");
+        let web = crate::tabs::private::tests::blank(2, "https://example.com/", false);
+        assert_eq!(closed_entry(&web, true).map(|e| e.url), Some("https://example.com/".into()));
+        let private = crate::tabs::private::tests::blank(3, "godri://start", true);
+        assert!(closed_entry(&private, true).is_none());
+        assert!(closed_entry(&internal, false).is_none(), "a close that must not be undone");
+    }
 
     #[test]
     fn moving_a_tab_teaches_manual_and_accepting_a_suggestion_teaches_accepted() {
