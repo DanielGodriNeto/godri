@@ -233,6 +233,11 @@
     ext_remove(m) { mockExtensions = mockExtensions.filter((x) => x.id !== m.id); toast("Extensão removida."); this.ext_list(); },
     ext_install() { toast("Instalação de extensões só funciona no app."); },
     ext_install_folder() { toast("Instalação de extensões só funciona no app."); },
+    import_browsers() { setTimeout(() => window.godri && window.godri.onImport({ kind: "browsers", ok: true, profiles: [] }), 0); },
+    import_preferences() { setTimeout(() => window.godri && window.godri.onImport({ kind: "preferences", ok: true, message: "Preferências importadas (simulado)." }), 0); },
+    import_extensions() { setTimeout(() => window.godri && window.godri.onImport({ kind: "extensions", ok: true, message: "Nenhuma extensão encontrada (simulado)." }), 0); },
+    import_passwords() { setTimeout(() => window.godri && window.godri.onImport({ kind: "passwords", ok: true, message: "Senhas importadas: 0 gravadas (simulado)." }), 0); },
+    import_cookies() { setTimeout(() => window.godri && window.godri.onImport({ kind: "cookies", ok: true, message: "Cookies importados: 0 (simulado)." }), 0); },
     pick_downloads_dir() {
       S.settings.downloadDir = "C:\\Users\\exemplo\\Documentos\\Godri";
       T.toast.show("Downloads agora vão para " + S.settings.downloadDir);
@@ -530,7 +535,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
