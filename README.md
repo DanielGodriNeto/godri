@@ -1,85 +1,89 @@
 # Godri
 
-Navegador híbrido em Rust: usa o **Servo** nos sites que ele renderiza bem e troca sozinho para o **Chromium** nos que precisam dele. Interface própria, inspirada em Vivaldi, Firefox e Brave, com hibernação de abas nativa.
+A Windows desktop browser written in Rust. Godri routes each site between two engines in one window: **Chromium via WebView2** for pages that need full compatibility, and **Servo** embedded directly in the process where it renders well. The interface is a native vector UI (Koi Ink) drawn with Win32 GDI/ClearType, with a web-based UI fallback (`--webview-ui`).
 
-Guia de uso em português: [docs/GUIA.md](docs/GUIA.md)
-## Estado
-- Fase 0 concluída: Servo e Chromium (WebView2) juntos numa janela Rust ([spike/](spike/), [docs/fase0.png](docs/fase0.png)).
-- Fase 1 concluída: abas, barra de endereço, trait `Engine`, roteador por site e troca manual de motor ([app/](app/)).
-  Capturas: [aba Chromium](docs/fase1-chromium.png), [framebuffer do Servo](docs/fase1-servo.png).
+Godri also ships an optional AI layer: a BYOM assistant (API keys kept in the Windows Credential Manager), an agent mode that drives tabs through a local authenticated pipe, and a small set of deterministic per-site automations.
 
-- [PLAN.md](PLAN.md): arquitetura, funcionalidades, fases e riscos.
-- [mockup.html](mockup.html): mockup interativo da interface.
+> **Status: playtest build.** The browser works and is usable for everyday browsing, but it is an in-progress project with known limits. See [Status and limits](#status-and-limits).
 
-- Fase 2 concluída: se o Servo trava ou mostra página vazia, a aba vai sozinha para o Chromium e o site fica lembrado
-  (`%APPDATA%\Godri\engine-rules.json`); a troca leva os cookies do site junto (login não cai); teclado completo nas abas Servo.
+## Features
 
-- Fase 3 concluída (interface estilo Vivaldi + recursos do núcleo):
-  - Abas no topo com espaços de trabalho, grupos coloridos e abas fixadas; abas verticais opcionais.
-  - Trilho lateral com painéis: favoritos, downloads, histórico, notas, lista de leitura e memória.
-  - Página inicial com discagem rápida e widgets; página de configurações com 10 categorias e busca; paleta de comandos (Ctrl+K / F2); tema claro e escuro com cor de destaque.
-  - Barra de status com zoom, contagem de abas vivas e hibernadas e uso de memória.
-  - Hibernação automática de abas paradas (tempo ajustável); sessão restaurada ao abrir; reabrir aba fechada.
-  - Agrupamento automático: um modelo leve (naive Bayes) sugere o grupo de cada aba e aprende quando você aceita, troca ou recusa (`%APPDATA%\Godri\groups.json`; desliga em `autoGroup`).
-  Captura: [docs/fase3-real.png](docs/fase3-real.png).
+- **Dual engine**: per-site routing between Chromium (WebView2) and Servo, with automatic fallback to Chromium when Servo fails or renders an empty page, carrying cookies across the switch.
+- **Tab discard and hibernation**: background tabs drop their engine and restore URL, title and scroll position when selected again. Measured with 100 tabs: 3498.7 MB → 503.2 MB (-85.6%); 10-tab measurement after integration: ~429 MB → 229 MB.
+- **Low idle cost**: event-driven background work instead of constant polling. Idle CPU cycles measured ~52× lower (133.3M → 2.54M cycles, -98.1%).
+- **Tab management**: top or vertical tab strip, workspaces, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
+- **Picture-in-Picture**: PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
+- **PWAs**: install a site as an app (shortcut plus entry in the local web-app registry). No app list/removal UI or Start Menu integration yet.
+- **Built-in tools**: notes, reader mode, reading list, history, bookmarks, downloads with adaptive parallel segmented download and persistent resume.
+- **Command palette**: `Ctrl+K` (or `F2`) to run actions, switch tabs and open settings.
+- **Mouse gestures**: back/forward and navigation gestures on page content.
+- **Per-site automations**: rules that apply reader mode or mute when a matching site finishes loading (host patterns, including wildcards).
+- **AI and agents**: assistant panel, provider configuration (OpenAI-compatible and local endpoints), AI guard that always confirms sensitive actions such as passwords, payments and CAPTCHAs, Obscura stealth mode with consent, and an agent CLI for scripted/agent-driven browsing under the "Agentes" workspace.
+- **Ad and tracker blocking**: filter lists are downloaded at runtime over HTTPS and refreshed weekly; no list is bundled in the repository.
+- **Other**: Start Page with speed dials/widgets, settings with search, light/dark themes and accent colors, native taskbar Jump List, `--new-tab`, `--new-window`, `--private`.
 
-- Interface nativa em Rust (Win32 GDI + ClearType + ícones vetoriais independentes de resolução) é o padrão; `--webview-ui` ou `GODRI_WEBVIEW_UI=1` usa o fallback WebView. StartPage: 7 processos / 100 MB para 1 processo / 3 MB.
-- Jump List da barra de tarefas (`app/src/jumplist.rs`) com Speed Dials e tarefas: `--new-tab`, `--new-window`, `--private`.
-- Otimizações de motores: `WarmPool` e ajuste de preferências no `servo_engine.rs`; ambiente compartilhado, `TrySuspend`/`SetMemoryUsageTargetLevel` e `memory::trim_tree_working_set` no `chromium_engine.rs`; pré-aquecimento condicionado a política em `hibernate.rs`/`tabs.rs`. Resultados: RAM com 3 abas no Chromium 106,9 MB → 58,2 MB (-45,6%); carga com 3 abas no Servo 1476 ms → 1184 ms (-19,8%); 983 testes passando.
-- Baseline Vivaldi (`scripts/vivaldi-baseline-bench.ps1`): 30 abas abertas → Vivaldi 29 processos / 4648,2 MB vs Godri (2 janelas) 16 processos / 596,2 MB (~7,8x menos RAM).
-- Estresse Top-100 (`scripts/top100-stress-bench.ps1`): Vivaldi isolado 116 processos / 5296,8 MB. Próximo passo: abrir abas CLI em segundo plano de forma preguiçosa em `build_model()` para não instanciar todos os motores no boot com 30-100 abas CLI simultâneas numa janela.
+## Build and run
 
-## Rodar
-```
+Requirements: Windows 10/11, a recent stable Rust toolchain, and the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+
+```powershell
 cargo build --release -p godri
-target/release/godri.exe servo.org youtube.com
-```
-Cada argumento abre uma aba. Ctrl+T nova aba, Ctrl+L barra de endereço, Ctrl+K paleta, clique no selo SERVO/CHROMIUM para trocar de motor.
-
-Só a interface, sem o núcleo: `python -m http.server 8765 -d app/ui` e abra `http://localhost:8765/` (modo simulado).
-
-`GODRI_SNAPSHOT=arquivo.ppm` salva o framebuffer do Servo (ferramentas de captura de janela não enxergam a janela GL filha).
-
-## Modo IA
-Uma IA (Claude Code, script) controla abas do espaço "Agentes" pelo CLI do próprio exe, por um pipe local com token. Ela devolve o controle quando aparece senha, cartão, captcha ou pagamento. O botão "Parar IA" revoga. Uso e proteções: [docs/AI-MODE.md](docs/AI-MODE.md).
-```
-Godri.exe agent open https://example.com
-Godri.exe agent read 3
+target\release\godri.exe servo.org youtube.com
 ```
 
-## Listas de filtros e créditos
-O bloqueador baixa as listas por HTTPS ao ligar o modo (e as renova toda semana). Nenhuma lista fica no repositório nem dentro do programa.
-- [EasyList e EasyPrivacy](https://easylist.to/): GPL-3 ou CC BY-SA 3.0.
-- [uBlock filters e uBlock filters – Quick fixes](https://github.com/uBlockOrigin/uAssets), de Raymond Hill e colaboradores (uBlock Origin): GPL-3.0. Usadas só no modo com anúncios.
+Each argument opens a tab. `Ctrl+T` new tab, `Ctrl+L` address bar, `Ctrl+K` command palette; click the `SERVO` / `CHROMIUM` badge to switch engines for the current site.
 
-Só as listas do uBlock podem pedir scriptlets. Os scriptlets que rodam nas páginas são código próprio do Godri (`app/src/scriptlets.rs`), não código do uBlock Origin.
+To use the web UI fallback instead of the native vector UI:
 
-## Download paralelo e créditos
-O download paralelo adaptativo (`app/src/download_accel.rs`) usa padrões de segmentação, escalonamento moderado de conexões, work-stealing e recuo em limite do servidor inspirados no [Prism Download Manager](https://github.com/FortoGraphy/prism-download-manager), de Jan Sechovec e contribuidores, sob a licença MIT:
-
-```
-MIT License
-
-Copyright (c) 2026 Jan Sechovec and Prism contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+```powershell
+target\release\godri.exe --webview-ui
 ```
 
-## Próximo passo
-Fase 4: atalhos que funcionem com o foco dentro da página, painéis web, bloqueio de anúncios e testes de login real com troca de motor.
+When testing locally, isolate `APPDATA`, `LOCALAPPDATA` and `WEBVIEW2_USER_DATA_FOLDER` so benchmarks and experiments do not touch your regular profile.
+
+User guide (Portuguese): [docs/GUIA.md](docs/GUIA.md).
+
+## Tests
+
+```powershell
+cargo test --release -p godri --locked
+```
+
+Latest run: **1105 passed, 0 failed, 7 ignored**.
+
+## Status and limits
+
+Godri is honest about where it stands:
+
+- **No action reached 100×.** Of 184 tracked actions, 180 were measured, 4 could not be measured, and 6 have proven floors (page load, navigation, engine startup, native UI idle cost, WebView2 idle cost, and WebView2 clear). Don't expect 100× wins; the real gains are in the idle/CPU, memory-on-discard and per-tab cost areas listed above.
+- **Profiles are in development** and not available yet.
+- **PiP** is Chromium-only and its state comes from the page.
+- **PWAs** have no management list, removal flow or Start Menu integration; shortcut creation uses synchronous XHR.
+- **Automations** are intentionally limited to reader mode and mute; AI skills are configured in the UI, and the MCP integration has no tools/tokens yet.
+- **Servo** shares one process for all its tabs and has no per-site process isolation. Printing/screenshots of Servo surfaces use `GODRI_SNAPSHOT` rather than `PrintWindow`.
+- Performance figures come from a shared test machine, mostly with small sample counts (n=1/2), and a few features were validated in integration builds only.
+- Default-browser registration is only written to HKCU on an explicit click and is not reverted automatically.
+- Known open items and risks are tracked in the issue tracker; the project is still a playtest build, so expect rough edges.
+
+## Credits and license
+
+Godri builds on the work of many open-source projects. Attribution, original licenses and notes on what was actually copied or only used as inspiration are in [CREDITS.md](CREDITS.md). In short: the Godri code, native chrome, icons and Koi vector art are original to this repository; third-party components (Servo, WebView2 bindings, wry/winit, windows-rs, adblock-rust, and others) remain under their own licenses, and filter lists are downloaded at runtime and never committed.
+
+This repository does not currently include a top-level `LICENSE` file. Third-party components and referenced projects keep their respective licenses; see [CREDITS.md](CREDITS.md) before redistributing or reusing code.
+
+## Português
+
+O Godri é um navegador desktop para Windows escrito em Rust. Ele usa o **Chromium via WebView2** para sites que exigem compatibilidade total e o **Servo** embarcado para os que ele renderiza bem, trocando de motor automaticamente por site. A interface é nativa e vetorial (Koi Ink), com fallback para UI web via `--webview-ui`.
+
+Recursos principais: descarte/hibernação de abas em segundo plano (medição com 100 abas: 3498,7 MB → 503,2 MB; 10 abas: ~429 MB → 229 MB), custo ocioso ~52× menor em ciclos de CPU, PiP (somente Chromium), PWA, notas, modo leitor, paleta de comandos (`Ctrl+K`), gestos de mouse, automações por site (leitor/silenciar), bloqueio de anúncios com listas baixadas em runtime, assistente de IA com chaves no Credential Manager e modo agente.
+
+Compilar e rodar:
+
+```powershell
+cargo build --release -p godri
+target\release\godri.exe exemplo.com
+```
+
+Testes: `cargo test --release -p godri --locked` — **1105 passaram, 0 falharam, 7 ignorados**.
+
+Estado real: nenhuma das 184 ações acompanhadas chegou a 100× (180 medidas, 4 sem medição, 6 pisos comprovados); Perfis ainda estão em desenvolvimento; PiP é só no Chromium; PWA ainda não tem lista/remoção nem integração com o Menu Iniciar. Guia de uso: [docs/GUIA.md](docs/GUIA.md). Créditos e licenças de terceiros: [CREDITS.md](CREDITS.md). O repositório ainda não tem um arquivo `LICENSE` na raiz.
