@@ -120,6 +120,14 @@ pub struct AssistantTab {
     pub readable: bool,
 }
 
+impl AssistantTab {
+    /// Whether this tab may ever join the assistant context. A private tab never
+    /// enters; an agent tab still asks for the user's consent before reading.
+    pub fn in_context(&self) -> bool {
+        !self.private
+    }
+}
+
 /// What a page did, for the history.
 pub enum PageEvent {
     /// The tab committed a new URL.
@@ -1369,7 +1377,7 @@ impl Tabs {
     /// `UserEvent::AssistantPage`. False when the tab cannot be read now.
     pub fn read_for_assistant(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
-        if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
+        if tab.private || !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
             return false;
         }
         let Some(engine) = tab.engine.as_ref() else { return false };

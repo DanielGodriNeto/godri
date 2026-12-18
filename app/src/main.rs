@@ -1167,13 +1167,14 @@ impl Browser {
     }
 
     /// A question from the assistant panel: checks it, asks for consent where needed, then
-    /// asks each tab for its text. Nothing is read from an agent or private tab without consent.
+    /// asks each tab for its text. Private tabs never enter; agent tabs need consent.
     fn assistant_ask(&mut self, req: u64, mode: assistant::Mode, ids: &[u32], question: Option<&str>, confirmed: &[u32]) {
         let question = match assistant::clean_question(mode, question) {
             Ok(q) => q,
             Err(message) => return self.assistant_reply(&assistant::error_json(req, message)),
         };
-        let tabs: Vec<_> = assistant::pick_ids(ids).into_iter().filter_map(|id| self.model.tabs.assistant_tab(id)).collect();
+        let context = assistant::ContextSet::from_ids(ids);
+        let tabs: Vec<_> = context.tabs.iter().copied().filter_map(|id| self.model.tabs.assistant_tab(id)).filter(|t| t.in_context()).collect();
         if tabs.is_empty() {
             return self.assistant_reply(&assistant::error_json(req, "Não há aba para ler."));
         }
