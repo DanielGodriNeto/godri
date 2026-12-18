@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// History screen: local counts per day and per site; private tabs never show up.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const q = (s) => d.querySelector(s);
+  const panel = d.getElementById('panel');
+
+  // Deterministic aggregate sent by the core.
+  const day = Math.floor(Date.now() / 86400000);
+  const base = JSON.parse(JSON.stringify(S.get()));
+  base.history = [
+    { id: 1, url: 'https://www.a.test/1', title: 'A1', time: (day - 1) * 86400 + 10 },
+    { id: 2, url: 'https://a.test/2', title: 'A2', time: day * 86400 + 10 },
+    { id: 3, url: 'https://b.test/', title: 'B', time: day * 86400 + 20 },
+  ];
+  base.historyStats = {
+    total: 3,
+    days: [{ day, count: 2 }, { day: day - 1, count: 1 }],
+    sites: [{ site: 'a.test', count: 2 }, { site: 'b.test', count: 1 }],
+  };
+  S.setState(base);
+  S.setUi({ panel: 'history' }, 'panel');
+  T.panels.render();
+  await wait(60);
+  assert(panel.querySelector('.p-tools input[type=search]'), 'history list stays the default');
+  const toStats = panel.querySelector('[aria-label="Ver estatísticas do histórico"]');
+  assert(toStats, 'stats toggle is shown in the history panel');
+  toStats.click();
+  await wait(40);
+
+  const dayRows = Array.from(panel.querySelectorAll('.hist-day'));
+  assert(dayRows.length === 2, 'two days listed, got ' + dayRows.length);
+  assert(dayRows[0].querySelector('.li-t').textContent === 'Hoje', 'newest day first: ' + dayRows[0].textContent);
+  assert(dayRows[0].querySelector('.hist-count').textContent === '2', 'today count: ' + dayRows[0].textContent);
+  assert(dayRows[1].querySelector('.li-t').textContent === 'Ontem', 'previous day label: ' + dayRows[1].textContent);
+  assert(dayRows[1].querySelector('.hist-count').textContent === '1', 'yesterday count: ' + dayRows[1].textContent);
+
+  const siteRows = Array.from(panel.querySelectorAll('.hist-site'));
+  assert(siteRows.length === 2, 'two sites listed, got ' + siteRows.length);
+  assert(siteRows[0].querySelector('.li-t').textContent === 'a.test', 'most visited site first: ' + siteRows[0].textContent);
+  assert(siteRows[0].querySelector('.hist-count').textContent === '2', 'site count: ' + siteRows[0].textContent);
+  assert(siteRows[1].querySelector('.li-t').textContent === 'b.test', 'second site: ' + siteRows[1].textContent);
+  assert(siteRows[1].querySelector('.hist-count').textContent === '1', 'second site count: ' + siteRows[1].textContent);
+
+  const toList = panel.querySelector('[aria-label="Ver histórico"]');
+  assert(toList, 'list toggle returns to the list');
+  toList.click();
+  await wait(40);
+  assert(panel.querySelectorAll('.p-body .li').length === 3, 'list view shows the three visits');
+  assert(!panel.querySelector('.hist-day'), 'stats rows leave when back to the list');
+
+  // Private tabs never reach the history or the stats, normal tabs do.
+  T.actions.newPrivateTab();
+  await wait(120);
+  assert(S.activeTab() && S.activeTab().private === true, 'private tab open');
+  T.actions.navigate('https://secret.test/page');
+  await wait(120);
+  const histUrls = () => S.get().history.map((h) => h.url);
+  assert(!histUrls().includes('https://secret.test/page'), 'private visit not in history');
+  const st = S.get().historyStats;
+  assert(st && st.sites.every((s) => s.site !== 'secret.test'), 'private site absent from stats');
+  const totalBefore = st.total;
+
+  T.actions.newTab();
+  await wait(120);
+  T.actions.navigate('https://www.nova.test/page');
+  await wait(120);
+  const after = S.get().historyStats;
+  assert(after.total === totalBefore + 1, 'normal visit counted: ' + totalBefore + ' -> ' + after.total);
+  assert(after.sites.some((s) => s.site === 'nova.test' && s.count === 1), 'normal site counted without www');
+  assert(after.sites.every((s) => s.site !== 'secret.test'), 'private site still absent');
+});
+</script>
+</body></html>

@@ -144,6 +144,21 @@
     S.history = S.history.slice(0, 300);
   }
 
+  function historyStatsOf(entries) {
+    const days = new Map(), sites = new Map();
+    for (const h of entries || []) {
+      const d = Math.floor((h.time || 0) / 86400);
+      days.set(d, (days.get(d) || 0) + 1);
+      const site = U.host(h.url || "");
+      if (site) sites.set(site, (sites.get(site) || 0) + 1);
+    }
+    return {
+      total: (entries || []).length,
+      days: Array.from(days, ([day, count]) => ({ day, count })).sort((a, b) => b.day - a.day),
+      sites: Array.from(sites, ([site, count]) => ({ site, count })).sort((a, b) => b.count - a.count || a.site.localeCompare(b.site)),
+    };
+  }
+
   function load(t) {
     t.loading = true;
     emit();
@@ -190,6 +205,7 @@
 
   function recompute() {
     S.site = siteView(active());
+    S.historyStats = historyStatsOf(S.history);
     const live = S.tabs.filter((t) => !t.hibernated && t.engine !== "internal").length;
     const hib = S.tabs.filter((t) => t.hibernated).length;
     S.memory = { appMB: 160 + live * 62 + hib * 4, liveTabs: live, hibernatedTabs: hib };
