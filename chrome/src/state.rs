@@ -619,3 +619,239 @@ impl ChromeState {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLUSTERS: &[&str] = &[
+        "a", "Z", " ", "é", "e\u{301}", "ç", "中", "文", "😀", "👨‍👩‍👧‍👦", "🇧🇷", "👍🏽",
+    ];
+
+    fn measure(s: &str) -> f64 {
+        s.chars().count() as f64 * 10.0
+    }
+
+    fn assert_safe(t: &TextInput, viewport: f64) {
+        assert!(t.cursor <= t.text.len());
+        assert!(t.anchor <= t.text.len());
+        assert!(t.text.is_char_boundary(t.cursor), "cursor splits UTF-8");
+        assert!(t.text.is_char_boundary(t.anchor), "anchor splits UTF-8");
+        let _ = t.selected_text();
+        let _ = t.display_text();
+        let scroll = t.effective_scroll_x(&measure, viewport);
+        let caret_x = t.prefix_width(t.cursor, &measure) + measure(&t.preedit);
+        let w = 2.0_f64.min(viewport.max(0.0));
+        assert!(caret_x + 0.001 >= scroll, "caret before scroll window");
+        assert!(caret_x + w <= scroll + viewport.max(0.0) + 0.001, "caret past viewport");
+    }
+
+    #[test]
+    fn grapheme_boundaries_combining_emoji_and_cjk() {
+        let mut t = TextInput::default();
+        t.set_text("e\u{301}x");
+        assert_eq!(t.cursor, 4);
+        t.backspace();
+        assert_eq!(t.text, "e\u{301}");
+        t.backspace();
+        assert_eq!(t.text, "");
+
+        t.set_text("a👨‍👩‍👧‍👦b");
+        t.move_left(false);
+        assert_eq!(t.cursor, t.text.len() - 1);
+        t.move_left(true);
+        assert_eq!(t.cursor, 1, "family emoji is one grapheme");
+        t.delete();
+        assert_eq!(t.text, "ab");
+
+        t.set_text("🇧🇷x");
+        t.home(false);
+        t.move_right(false);
+        assert_eq!(t.cursor, t.text.find('x').unwrap(), "flag is one grapheme");
+
+        t.set_text("中文");
+        t.backspace();
+        assert_eq!(t.text, "中");
+        t.backspace();
+        assert_eq!(t.text, "");
+    }
+
+    #[test]
+    fn arrows_shift_selection_home_end_delete() {
+        let mut t = TextInput::default();
+        t.set_text("abc");
+        t.move_left(false);
+        assert_eq!(t.cursor, 2);
+        t.move_left(true);
+        assert_eq!(t.selected_text(), "b");
+        t.move_left(true);
+        assert_eq!(t.selected_text(), "ab");
+        t.move_right(true);
+        assert_eq!(t.selected_text(), "b");
+        t.insert("Z");
+        assert_eq!(t.text, "aZc");
+        assert_eq!(t.cursor, 2);
+        assert!(!t.has_selection());
+
+        t.set_text("hello");
+        t.home(true);
+        assert_eq!(t.selected_text(), "hello");
+        t.end(false);
+        assert_eq!(t.cursor, 5);
+        assert!(!t.has_selection());
+
+        t.set_text("abc");
+        t.home(false);
+        t.delete();
+        assert_eq!(t.text, "bc");
+        t.move_right(false);
+        t.backspace();
+        assert_eq!(t.text, "c");
+
+        t.set_text("abcdef");
+        t.select_all();
+        t.backspace();
+        assert_eq!(t.text, "");
+    }
+
+    #[test]
+    fn insert_replaces_selection_and_word_double_click() {
+        let mut t = TextInput::default();
+        t.set_text("https://example.com");
+        let idx = t.text.find("x").unwrap() + 1;
+        t.select_word_at(idx);
+        assert_eq!(t.selected_text(), "example");
+        t.insert("rust");
+        assert_eq!(t.text, "https://rust.com");
+        assert!(!t.has_selection());
+
+        t.set_text("foo bar");
+        t.select_word_at(5);
+        assert_eq!(t.selected_text(), "bar");
+        t.select_word_at(3);
+        assert!(!t.has_selection(), "whitespace double click clears selection");
+
+        t.set_text("aé中");
+        t.select_all();
+        t.insert("ok");
+        assert_eq!(t.text, "ok");
+    }
+
+    #[test]
+    fn scroll_keeps_caret_visible_when_typing_and_resizing() {
+        let mut t = TextInput::default();
+        t.set_text("abcdefghijklmnopqrstuvwxyz");
+        t.ensure_cursor_visible(&measure, 60.0);
+        assert!(t.scroll_x > 0.0);
+        assert_safe(&t, 60.0);
+
+        t.move_left(true);
+        t.move_left(true);
+        t.ensure_cursor_visible(&measure, 60.0);
+        assert_safe(&t, 60.0);
+
+        t.home(false);
+        t.ensure_cursor_visible(&measure, 60.0);
+        assert_eq!(t.scroll_x, 0.0);
+
+        t.end(false);
+        let before = t.scroll_x;
+        assert_safe(&t, 40.0);
+        let after = t.effective_scroll_x(&measure, 40.0);
+        assert!(after >= before);
+        assert_safe(&t, 40.0);
+
+        let mut short = TextInput::default();
+        short.set_text("abc");
+        short.ensure_cursor_visible(&measure, 200.0);
+        assert_eq!(short.scroll_x, 0.0);
+        assert_safe(&short, 200.0);
+    }
+
+    #[test]
+    fn preedit_is_isolated_and_commit_replaces_selection() {
+        let mut t = TextInput::default();
+        t.set_text("ab");
+        t.move_left(false);
+        t.set_preedit("にほ");
+        assert_eq!(t.text, "ab");
+        assert_eq!(t.cursor, 1);
+        assert_eq!(t.display_text(), "aにほb");
+        assert_safe(&t, 100.0);
+        t.commit("日本");
+        assert_eq!(t.preedit, "");
+        assert_eq!(t.text, "a日本b");
+        assert!(t.text.is_char_boundary(t.cursor));
+        assert_eq!(t.cursor, 1 + "日本".len());
+
+        t.select_all();
+        t.set_preedit("x");
+        t.commit("ç");
+        assert_eq!(t.text, "ç");
+        assert_eq!(t.preedit, "");
+        assert_safe(&t, 100.0);
+    }
+
+    #[test]
+    fn index_at_x_picks_nearest_cluster() {
+        let mut t = TextInput::default();
+        t.set_text("aé中");
+        assert_eq!(t.index_at_x(&measure, -5.0, 100.0), 0);
+        assert_eq!(t.index_at_x(&measure, 5.0, 100.0), 0);
+        assert_eq!(t.index_at_x(&measure, 6.0, 100.0), 1);
+        assert_eq!(t.index_at_x(&measure, 16.0, 100.0), 1 + "é".len());
+        assert_eq!(t.index_at_x(&measure, 26.0, 100.0), 1 + "é".len() + "中".len());
+    }
+
+    #[test]
+    fn property_random_edits_keep_utf8_boundaries_and_caret_visible() {
+        let mut seed: u64 = 0x9e3779b97f4a7c15;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        for _ in 0..80 {
+            let mut t = TextInput::default();
+            t.focus_with("");
+            for _ in 0..120 {
+                match next() % 12 {
+                    0 => t.insert(CLUSTERS[next() % CLUSTERS.len()]),
+                    1 => t.backspace(),
+                    2 => t.delete(),
+                    3 => t.move_left(false),
+                    4 => t.move_left(true),
+                    5 => t.move_right(false),
+                    6 => t.move_right(true),
+                    7 => t.home(next() % 2 == 0),
+                    8 => t.end(next() % 2 == 0),
+                    9 => t.select_all(),
+                    10 => t.select_word_at(next() % (t.text.len() + 1)),
+                    _ => t.set_preedit(CLUSTERS[next() % CLUSTERS.len()]),
+                }
+                let viewport = 30.0 + (next() % 200) as f64;
+                t.ensure_cursor_visible(&measure, viewport);
+                assert_safe(&t, viewport);
+            }
+        }
+    }
+
+    #[test]
+    fn property_insert_then_backspace_restores_text() {
+        let mut seed: u64 = 12345;
+        for _ in 0..100 {
+            seed = seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
+            let mut base = String::new();
+            for _ in 0..((seed >> 40) % 6) {
+                base.push_str(CLUSTERS[(seed as usize + base.len()) % CLUSTERS.len()]);
+            }
+            let piece = CLUSTERS[(seed >> 17) as usize % CLUSTERS.len()];
+            let mut t = TextInput::default();
+            t.set_text(&base);
+            t.insert(piece);
+            assert_eq!(t.text, format!("{base}{piece}"));
+            assert!(t.cursor == t.text.len() && t.text.is_char_boundary(t.cursor));
+            t.backspace();
+            assert_eq!(t.text, base);
+            assert_eq!(t.cursor, base.len());
+        }
+    }
+}
