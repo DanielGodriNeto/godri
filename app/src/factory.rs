@@ -172,7 +172,7 @@ impl EngineFactory {
     pub fn create(&self, kind: EngineKind, url: &str, cookies: &[String], role: ViewRole) -> wry::Result<Box<dyn Engine>> {
         match kind {
             EngineKind::Servo => match self.servo.ensure(self.bounds.get()) {
-                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies))),
+                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone()))),
                 // No event callback to build Servo in: the page opens in Chromium instead.
                 None => self.create(EngineKind::Chromium, url, cookies, role),
             },

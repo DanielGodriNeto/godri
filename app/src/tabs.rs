@@ -1751,6 +1751,31 @@ impl Tabs {
         self.append_session(session, settings)
     }
 
+    /// Like `restore`, but the active web tab also starts hibernated and is only built
+    /// after the first frame (`load_active`), so restoring a session does not delay
+    /// startup paint. False when the session had no tabs.
+    pub fn restore_lazy(&mut self, session: &Session) -> bool {
+        if session.tabs.is_empty() {
+            return false;
+        }
+        for name in session.workspaces.iter().filter(|w| *w != scope::WORKSPACE) {
+            self.ensure_workspace(name);
+        }
+        let first = self.tabs.len();
+        for saved in &session.tabs {
+            self.push_restored(saved);
+        }
+        let at = first + session.active.min(session.tabs.len() - 1);
+        let now = Instant::now();
+        self.touch_shown_at(now);
+        self.active = at;
+        if let Some(tab) = self.tabs.get_mut(at) {
+            tab.last_active = now;
+            tab.used_at = Some(now);
+        }
+        true
+    }
+
     /// Adds the tabs of `session` after the open ones and shows its active
     /// tab; the others start hibernated. False when it had no tabs.
     pub fn append_session(&mut self, session: &Session, settings: &Settings) -> bool {

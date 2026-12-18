@@ -210,6 +210,8 @@ pub enum UserEvent {
     ExtPrepared(Result<ext_install::Prepared, ext_install::InstallError>),
     /// A Chromium view tried to open an `http://` page while "only HTTPS" is on: the view id and the `https://` address to open instead.
     HttpsUpgrade(u64, String),
+    /// A Servo tab was opened as `https://` instead of `http://` by the "only HTTPS" setting.
+    HttpsUpgraded,
     /// A site sent an "only HTTPS" tab back from `https://` to `http://`; the move was cancelled.
     HttpsBounced,
     /// The user picked an unpacked extension folder.
@@ -603,10 +605,29 @@ impl Browser {
         }
     }
 
+    /// Finishes a command that only reports a refusal message: no state changed, so skip the
+    /// full state serialization/push and render only the toast.
+    fn finish_message_only(&mut self, toast: Option<String>) {
+        if metrics::enabled() && self.native.is_some() {
+            self.start_measure_wait();
+        } else {
+            metrics::action_end();
+            self.schedule_measure_next();
+        }
+        if let Some(message) = toast {
+            self.toast(&message);
+        }
+    }
+
     fn run_ui_action(&mut self, cmd: UiCommand, name: &'static str) {
         metrics::action_begin(name);
+        let skip_push = matches!(cmd, UiCommand::Print);
         let toast = self.model.dispatch(cmd, unix_now());
-        self.finish_measured_dispatch(toast);
+        if skip_push && toast.is_some() {
+            self.finish_message_only(toast);
+        } else {
+            self.finish_measured_dispatch(toast);
+        }
     }
 
     fn run_measure_step(&mut self, event_loop: &ActiveEventLoop) {
@@ -990,8 +1011,13 @@ impl Browser {
         };
         let name = cmd.metric_name();
         metrics::action_begin(name);
+        let skip_push = matches!(cmd, UiCommand::Print);
         self.native_toast = self.model.dispatch(cmd, unix_now());
-        self.push_state();
+        if skip_push && self.native_toast.is_some() {
+            self.push_state_only();
+        } else {
+            self.push_state();
+        }
         if metrics::enabled() && self.native.is_some() {
             self.start_measure_wait();
         } else {
@@ -1537,7 +1563,7 @@ fn build_model(
     startup_trace::mark("tabs created");
     let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
     if restore && settings.restore_session() && !launch.private && !launch.new_window {
-        tabs.restore(&session::load(), &settings);
+        tabs.restore_lazy(&session::load());
     }
     startup_trace::mark("session restored");
     // CLI URLs are created hibernated: no engine is built before the first frame. The active
@@ -1659,6 +1685,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.toast("Aberto com HTTPS. Para usar HTTP, digite o endereço de novo.");
                 }
             }
+            UserEvent::HttpsUpgraded => b.toast("Aberto com HTTPS. Para usar HTTP, digite o endereço de novo."),
             UserEvent::HttpsBounced => b.toast("Este site redireciona do HTTPS para o HTTP, então não foi aberto. Para abrir mesmo assim, digite o endereço http:// de novo."),
             UserEvent::DownloadRefused => b.toast("Download cancelado: não há nome livre na pasta Downloads."),
             UserEvent::DownloadDirPicked(path) => {
@@ -1981,6 +2008,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A command that only reports a refusal message: no state changed, so no state push is needed.
+#[cfg(test)]
+fn message_only(cmd: &UiCommand, toast: Option<&str>) -> bool {
+    matches!(cmd, UiCommand::Print) && toast.is_some()
+}
+
 /// An `onObscura` error for a task that never started.
 fn obscura_error(req: u64, message: &str) -> String {
     serde_json::json!({"req": req, "status": "error", "message": message}).to_string()
@@ -1997,6 +2030,13 @@ mod idle_tests {
         assert!(!wants_ai_key_hints(Some("godri://start")));
         assert!(!wants_ai_key_hints(Some("https://example.com")));
         assert!(!wants_ai_key_hints(None));
+    }
+
+    #[test]
+    fn print_refusal_only_needs_the_toast() {
+        assert!(message_only(&UiCommand::Print, Some("nao suportado")));
+        assert!(!message_only(&UiCommand::Print, None));
+        assert!(!message_only(&UiCommand::Reload, Some("erro")));
     }
 
     #[test]

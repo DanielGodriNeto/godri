@@ -245,6 +245,13 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
     requests
 }
 
+/// True for the bootstrap `about:blank` load events of a view that was created with a real
+/// address: they must not clear the loading flag or overwrite the page URL while the real
+/// navigation is pending (and they must not count as a page change).
+fn ignore_bootstrap_blank(initial_is_blank: bool, event_url: &str) -> bool {
+    !initial_is_blank && event_url.eq_ignore_ascii_case("about:blank")
+}
+
 /// Only normal user tabs (`ViewRole::Tab`) may claim or populate a pre-warmed WebView2.
 /// Private tabs (`InPrivate`) and AI agent tabs MUST remain strictly isolated and never
 /// share or reuse a pre-warmed view with the default profile.
@@ -547,7 +554,9 @@ impl ChromiumEngine {
         active: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
         let for_agent = role == ViewRole::Agent;
-        let initial_loading = !url.eq_ignore_ascii_case("about:blank");
+        let initial_is_blank = url.eq_ignore_ascii_case("about:blank");
+        let initial_loading = !initial_is_blank;
+        let first_history_reset = Rc::new(Cell::new(!initial_is_blank));
         let info = Rc::new(RefCell::new(PageInfo { loading: initial_loading, ..PageInfo::default() }));
         let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
         let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
@@ -598,6 +607,9 @@ impl ChromiumEngine {
                 if !load_active.get() {
                     return;
                 }
+                if ignore_bootstrap_blank(initial_is_blank, &url) {
+                    return;
+                }
                 if matches!(event, wry::PageLoadEvent::Started) {
                     load_dirty.set(false);
                 }
@@ -614,6 +626,23 @@ impl ChromiumEngine {
                 }
                 drop(info);
                 if matches!(event, wry::PageLoadEvent::Finished) {
+                    if first_history_reset.replace(false) {
+                        if let Some(view) = load_view.get() {
+                            let (view_call, view_cb) = (view.clone(), view.clone());
+                            let (info, proxy, active) = (load_info.clone(), load_proxy.clone(), load_active.clone());
+                            crate::webview2_ext::reset_navigation_history(view_call.as_ref(), move || {
+                                if !active.get() {
+                                    return;
+                                }
+                                let (back, forward) = crate::webview2_ext::history_flags(&view_cb);
+                                let mut page = info.borrow_mut();
+                                page.can_back = back;
+                                page.can_forward = forward;
+                                drop(page);
+                                let _ = proxy.send_event(UserEvent::PageChanged);
+                            });
+                        }
+                    }
                     if let Some((x, y)) = load_scroll.take() {
                         load_info.borrow_mut().scroll = (x, y);
                         if let Some(view) = load_view.get() {
@@ -987,6 +1016,14 @@ impl Engine for ChromiumEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bootstrap_blank_load_events_are_ignored_for_real_pages() {
+        assert!(ignore_bootstrap_blank(false, "about:blank"));
+        assert!(ignore_bootstrap_blank(false, "ABOUT:BLANK"));
+        assert!(!ignore_bootstrap_blank(true, "about:blank"));
+        assert!(!ignore_bootstrap_blank(false, "https://example.com/"));
+    }
 
     #[test]
     fn lean_browser_args_preserve_wry_defaults_without_disabling_gpu() {

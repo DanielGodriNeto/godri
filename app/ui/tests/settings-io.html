@@ -42,6 +42,7 @@ T_TEST(async () => {
   ['not json', '[]', '"x"', '{"evil":1}'].forEach((t) => assert(IO.parse(t).error, 'refused: ' + t));
 
   // Shortcuts: known actions, valid combinations, no conflicts.
+  assert(T.actions.bindings().get('Ctrl+Shift+R') === 'reload', 'Ctrl+Shift+R reloads (not swallowed with no action)');
   const acts = T.actions.list().filter((a) => a.kbd);
   const [a1, a2] = acts;
   const sc = IO.parse(JSON.stringify({ shortcuts: { [a1.id]: '', nope: 'Ctrl+Q', [a2.id]: 'Ctrl+Shift+F9', [acts[2].id]: 'Ctrl+Shift+F9', [acts[3].id]: 'a', [acts[4].id]: 7, [acts[5].id]: acts[6].kbd } })).settings.shortcuts;
