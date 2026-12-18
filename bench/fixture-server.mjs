@@ -48,6 +48,12 @@ http.createServer((req, res) => {
   }
   requests.push(rawUrl);
   if (urlPath === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (urlPath === '/ad.png') {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : png);
+    return;
+  }
   if (urlPath === '/dl' || urlPath === '/dl2') {
     const body = urlPath === '/dl' ? 'godri playtest download\n' : 'godri playtest download 2\n';
     const name = urlPath === '/dl' ? 'qa-download.txt' : 'qa-download2.txt';
@@ -70,6 +76,8 @@ http.createServer((req, res) => {
   else if (urlPath.startsWith('/lazy/')) title = 'QA Lazy ' + urlPath.slice('/lazy/'.length);
   else if (urlPath === '/tall') { title = 'QA Tall'; body = tall(title); }
   else if (urlPath === '/popup') { title = 'QA Popup'; body = page(title, '<script>window.open("/page/b", "_blank");</script>'); }
+  else if (urlPath === '/page/ads') { title = 'QA Ads'; body = page(title, '<img id="ad-img" src="/ad.png" alt="ad"><div class="ad-banner">AD BANNER</div>'); }
+  else if (urlPath === '/perm') { title = 'QA Perm'; body = page(title, '<script>try { navigator.geolocation.getCurrentPosition(function(){}, function(){}); } catch (e) {}</script>'); }
   if (title) {
     if (!body) body = page(title);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });

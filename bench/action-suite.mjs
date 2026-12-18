@@ -96,6 +96,14 @@ const tabs = () => evJson(`JSON.stringify(T.store.get().tabs)`);
 const active = async () => (await tabs()).find((t) => t.active);
 const state = () => evJson(`JSON.stringify((()=>{const s=T.store.get(); return {tabs:s.tabs, history:s.history, bookmarks:s.bookmarks, downloads:s.downloads, notes:s.notes, reading:s.reading, sessions:s.sessions, groups:s.groups, workspaces:s.workspaces, closedCount:s.closedCount, tileLayouts:s.tileLayouts, webPanels:s.webPanels, settings:s.settings, memory:s.memory, ai:s.ai, obscura:s.obscura};})())`);
 const sendIpc = (cmd, fields = {}) => ev(`(()=>{ T.ipc.send(${JSON.stringify(cmd)}, ${JSON.stringify(fields)}); return true; })()`);
+// The core replaces the whole settings object on settings_set; merge the patch into the current
+// settings so unrelated keys (enginePolicy, adblock, restoreSession...) are preserved.
+async function setSettings(patch) {
+  const cur = (await state()).settings || {};
+  const next = Object.assign({}, cur, patch);
+  await sendIpc('settings_set', { settings: next });
+  return next;
+}
 const clearEv = (name) => ev(`(()=>{ ${name ? `window.__ev[${JSON.stringify(name)}].length=0;` : 'Object.keys(window.__ev).forEach(k=>window.__ev[k].length=0);'} return true; })()`);
 const evArr = async (name) => await evJson(`JSON.stringify(window.__ev[${JSON.stringify(name)}] || [])`);
 const panelOn = () => ev(`document.getElementById('panel').classList.contains('on')`);
@@ -761,7 +769,7 @@ add('CF-02', async () => {
 });
 add('CF-03', async () => {
   const before = await ev(`T.store.get().settings.showStatusBar`);
-  await sendIpc('settings_set', { settings: { showStatusBar: !before } });
+  await setSettings({ showStatusBar: !before });
   await waitFor(async () => (await ev(`T.store.get().settings.showStatusBar`)) === !before, 4000, 'settings set');
   return { showStatusBar: !before };
 });
@@ -776,7 +784,7 @@ add('CF-04', async () => {
   return { reset: true };
 });
 add('CF-05', async () => {
-  await sendIpc('settings_set', { settings: { theme: 'light' } });
+  await setSettings({ theme: 'light' });
   await waitFor(async () => (await ev(`T.store.get().settings.theme`)) === 'light', 4000, 'theme change');
   return { theme: 'light' };
 });
@@ -804,7 +812,7 @@ add('CF-10', async () => {
   return { ran: true };
 });
 add('CF-14', async () => {
-  await sendIpc('settings_set', { settings: { hibernateMinutes: 5 } });
+  await setSettings({ hibernateMinutes: 5 });
   await waitFor(async () => (await ev(`T.store.get().settings.hibernateMinutes`)) === 5, 4000, 'hibernateMinutes');
   return { hibernateMinutes: 5 };
 });
@@ -870,6 +878,297 @@ add('AI-10', async () => {
   return { sent: true };
 });
 
+// ---------- Remaining inventory coverage (fifth pass) ----------
+add('WI-02', async () => {
+  await clearEv('windowState');
+  await ev(`(()=>{ const el=document.getElementById('tabbar') || document.querySelector('.tabs-wrap') || document.body; el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,button:0})); return true; })()`);
+  await sleep(80);
+  await ev(`(()=>{ const el=document.getElementById('tabbar') || document.querySelector('.tabs-wrap') || document.body; el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,button:0})); return true; })()`);
+  return { doubleClick: true, states: (await evArr('windowState')).length };
+});
+add('WI-06', async () => {
+  const w0 = await ev(`window.innerWidth`), h0 = await ev(`window.innerHeight`);
+  await sendIpc('layout', { x: 0, y: 74, width: Math.max(400, w0 - 120), height: Math.max(300, h0 - 160) });
+  await sleep(60);
+  await sendIpc('layout', { x: 0, y: 74, width: w0, height: Math.max(1, h0 - 74) });
+  await sleep(40);
+  return { w0, h0 };
+});
+add('WI-07', async () => {
+  await sendIpc('overlay', { open: true, popups: [[10, 10, 240, 120]] });
+  await sleep(60);
+  await sendIpc('overlay', { open: false, popups: [] });
+  await sleep(40);
+  return { overlay: true };
+});
+add('TB-15', async () => {
+  const def = await ev(`(()=>{ try { return T.store.defaultWs(); } catch(e){ return T.store.get().workspaces[0] || 'Pessoal'; } })()`);
+  await ev(`(()=>{ T.actions.newWorkspace(); return true; })()`);
+  await waitFor(() => ev(`!!document.querySelector('[role=dialog] input.field')`), 2500, 'workspace dialog');
+  await ev(`(()=>{ const i=document.querySelector('[role=dialog] input.field'); i.value='BenchWS'; i.dispatchEvent(new Event('input',{bubbles:true})); const b=Array.from(document.querySelectorAll('[role=dialog] button')).find(x=>(x.textContent||'').includes('Criar')); if(b) b.click(); return !!b; })()`);
+  await waitFor(async () => (await ev(`T.store.ui.workspace`)) === 'BenchWS', 5000, 'workspace created');
+  await ev(`(()=>{ T.actions.switchWorkspace(${JSON.stringify(def)}); return true; })()`);
+  await sleep(80);
+  return { created: 'BenchWS', back: def };
+});
+add('TB-16', async () => {
+  let t = await active();
+  if (!t || !t.url.startsWith('http')) { await ensureTab(FI + '/page/a', 'QA Alpha', true); t = await active(); }
+  await sendIpc('set_workspace', { id: t.id, workspace: 'BenchWS' });
+  await waitFor(async () => { const x = (await tabs()).find((y) => y.id === t.id); return x && x.workspace === 'BenchWS'; }, 4000, 'move to workspace');
+  return { id: t.id, workspace: 'BenchWS' };
+});
+add('TB-21', async () => {
+  let over = await ev(`(()=>{ const s=document.querySelector('#tabbar .tabs-scroll'); return s ? s.scrollWidth - s.clientWidth : 0; })()`);
+  let guard = 0;
+  while (over < 40 && guard++ < 8) {
+    const n0 = (await tabs()).length;
+    for (let i = 0; i < 5; i++) await sendIpc('new_tab', {});
+    await waitFor(async () => (await tabs()).length === n0 + 5, 5000, 'extra tabs for scroll');
+    await sleep(60);
+    over = await ev(`(()=>{ const s=document.querySelector('#tabbar .tabs-scroll'); return s ? s.scrollWidth - s.clientWidth : 0; })()`);
+  }
+  if (over < 10) throw new Error('tab strip has no overflow');
+  const moved = await ev(`(()=>{ const s=document.querySelector('#tabbar .tabs-scroll'); if(!s) return -1; s.scrollLeft=0; s.dispatchEvent(new WheelEvent('wheel',{deltaY:140,bubbles:true,cancelable:true})); return Math.round(s.scrollLeft); })()`);
+  await ev(`(()=>{ const s=document.querySelector('#tabbar .tabs-scroll'); if(s) s.scrollLeft=0; return true; })()`);
+  if (!(moved > 0)) throw new Error('tab strip did not scroll: ' + moved);
+  return { scrollLeft: moved };
+});
+add('TB-26', async () => {
+  let list = await tabs();
+  if (list.length < 2) {
+    await sendIpc('new_tab', {});
+    await waitFor(async () => (await tabs()).length >= 2, 4000, 'second tab');
+  }
+  const domOrder = () => evJson(`JSON.stringify(Array.from(document.querySelectorAll('#tabbar .tabs-scroll .tab[role=tab]')).filter((e)=>!e.classList.contains('pinned') && !e.closest('.stack')).map((e)=>Number(e.dataset.id)))`);
+  let before = await domOrder();
+  if (before.length < 2) {
+    const n0 = (await tabs()).length;
+    await sendIpc('new_tab', {});
+    await waitFor(async () => (await tabs()).length === n0 + 1, 4000, 'second loose tab');
+    await sleep(80);
+    before = await domOrder();
+  }
+  if (before.length < 2) throw new Error('need 2 loose tabs');
+  const srcId = before[before.length - 1];
+  const res = await ev(`(()=>{
+    const id = ${JSON.stringify(srcId)};
+    const els = Array.from(document.querySelectorAll('#tabbar .tabs-scroll .tab[role=tab]')).filter((e)=>!e.classList.contains('pinned') && !e.closest('.stack'));
+    const src = els.find((e)=>Number(e.dataset.id) === id), dst = els[0];
+    if (!src || !dst || src === dst) return { ok:false, reason:'loose tabs missing' };
+    const dr = new DataTransfer();
+    const fire = (el, type, x, y) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dr,clientX:x,clientY:y,button:0}));
+    const sr = src.getBoundingClientRect(), dbr = dst.getBoundingClientRect();
+    fire(src, 'dragstart', sr.x + sr.width/2, sr.y + sr.height/2);
+    fire(dst, 'dragover', dbr.x + 2, dbr.y + dbr.height/2);
+    fire(dst, 'drop', dbr.x + 2, dbr.y + dbr.height/2);
+    fire(src, 'dragend', sr.x + sr.width/2, sr.y + sr.height/2);
+    return { ok:true };
+  })()`);
+  if (!res.ok) throw new Error(res.reason);
+  let after = before;
+  try { after = await waitFor(async () => { const now = await domOrder(); return now.indexOf(srcId) !== before.indexOf(srcId) ? now : null; }, 2500, 'drag reorder'); } catch {}
+  if (after.indexOf(srcId) === before.indexOf(srcId)) throw new Error('drag did not reorder tabs');
+  return { srcId, from: before.indexOf(srcId), to: after.indexOf(srcId) };
+});
+add('AB-05', async () => {
+  const custom = [{ name: 'Local Bench', nick: 'lb', url: FI + '/page/a?q=%s' }];
+  await setSettings({ customEngines: custom, searchEngine: 'custom:lb' });
+  await waitFor(async () => { const s = (await state()).settings; return Array.isArray(s.customEngines) && s.customEngines.length === 1 && s.searchEngine === 'custom:lb'; }, 4000, 'custom engine setting');
+  await ev(`(()=>{ T.addressbar.focus(); return true; })()`);
+  await sleep(40);
+  await ev(`(()=>{ const i=document.querySelector('input[aria-label="Endereco ou pesquisa"], input[aria-label="Endere\\u00e7o ou pesquisa"]'); if(!i) return false; i.value='lb bench query'; i.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+  await waitFor(() => ev(`T.addressbar.isOpen()`), 2500, 'suggestions for nickname').catch(() => null);
+  await pressEnter();
+  const t = await waitFor(async () => { const a = await active(); return a && a.url.includes('/page/a?q=bench%20query') && a.title === 'QA Alpha' && !a.loading ? a : null; }, 10000, 'custom search navigation');
+  await setSettings({ customEngines: [], searchEngine: 'duckduckgo' });
+  return { url: t.url };
+});
+add('AB-17', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await clearEv('translate');
+  const ok = await clickSel('[title^="Traduzir"]');
+  if (!ok) throw new Error('translate button missing');
+  const res = await waitFor(async () => { const a = await evArr('translate'); return a.length ? a[0][0] : null; }, 6000, 'translate result');
+  return { status: res && res.status };
+});
+add('AB-18', async () => {
+  const t0 = await active();
+  await ev(`(()=>{ T.actions.run('zoom-in'); return true; })()`);
+  const zin = await waitFor(async () => { const a = await active(); return a && a.zoom > (t0.zoom || 1) + 0.05 ? a : null; }, 3000, 'zoom in');
+  await ev(`(()=>{ T.actions.run('zoom-out'); T.actions.run('zoom-reset'); return true; })()`);
+  const back = await waitFor(async () => { const a = await active(); return a && Math.abs((a.zoom || 1) - ((await state()).settings.defaultZoom || 1)) < 0.01 ? a : null; }, 3000, 'zoom reset');
+  return { zoomIn: zin.zoom, reset: back.zoom };
+});
+add('AB-19', async () => {
+  let st = await state();
+  if (!st.history.some((h) => h.id != null)) {
+    await ensureTab(FI + '/page/a', 'QA Alpha', true);
+    await sendIpc('navigate', { text: FI + '/page/a?q=hist-' + Date.now() });
+    await waitTitle('QA Alpha');
+    try { await waitFor(async () => (await state()).history.some((h) => h.id != null), 4000, 'history recorded'); } catch {}
+    st = await state();
+  }
+  const item = st.history.find((h) => h.id != null);
+  if (!item) throw new Error('history entry with id missing: ' + JSON.stringify(st.history.slice(0, 2)));
+  const n0 = st.history.length;
+  await sendIpc('history_remove', { id: item.id });
+  await waitFor(async () => (await state()).history.length < n0, 4000, 'history remove');
+  return { removed: item.id };
+});
+add('PG-02', async () => {
+  const prior = (await state()).settings.enginePolicy || 'auto';
+  await setSettings({ enginePolicy: 'servo' });
+  await waitFor(async () => (await state()).settings.enginePolicy === 'servo', 4000, 'engine policy servo');
+  await sendIpc('navigate', { text: FI + '/page/c' });
+  const t = await waitTitle('QA Gamma');
+  await setSettings({ enginePolicy: prior });
+  if (!isAuto) {
+    const n0 = (await tabs()).length;
+    if (n0 > 1) { await sendIpc('close', { id: t.id }); await waitFor(async () => (await tabs()).length < n0, 4000, 'close servo probe tab'); }
+  }
+  return { engine: t.engine, url: t.url, prior };
+});
+add('MN-04', async () => {
+  const curWs = await ev(`T.store.ui.workspace`);
+  let list = await tabs();
+  let t = list.find((x) => x.workspace === curWs && !x.pinned);
+  if (!t) {
+    const n0 = list.length;
+    await ev(`(()=>{ T.actions.newTab(); return true; })()`);
+    await waitFor(async () => (await tabs()).length === n0 + 1, 4000, 'tab for group menu');
+    t = (await tabs())[n0];
+  }
+  await sendIpc('set_group', { id: t.id, group: 'Bench' });
+  await waitFor(async () => ((await state()).groups || []).some((g) => g.name === 'Bench') && (await tabs()).some((x) => x.id === t.id && x.group === 'Bench'), 4000, 'group Bench');
+  await ev(`(()=>{ if (T.store.ui.collapsed.has('Bench')) T.store.toggleCollapsed('Bench'); return true; })()`);
+  await waitFor(() => ev(`!!document.querySelector('.tab.stack-head[data-group="Bench"], .stack[data-group="Bench"], .gchip')`), 2500, 'group stack box').catch(() => null);
+  const ok = await ev(`(()=>{ const b=document.querySelector('.tab.stack-head[data-group="Bench"]') || document.querySelector('.stack[data-group="Bench"]') || document.querySelector('.stack') || document.querySelector('.gchip'); if(!b) return false; b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:160,clientY:30,button:2})); return true; })()`);
+  if (!ok) throw new Error('group stack element missing');
+  await waitFor(() => ev(`T.menus.isOpen()`), 2500, 'group menu');
+  return { open: true };
+});
+add('CF-08', async () => {
+  await ev(`(()=>{ T.actions.setShortcut('new-tab', 'Ctrl+Alt+F10'); return true; })()`);
+  await waitFor(async () => ((await state()).settings.shortcuts || {})['new-tab'] === 'Ctrl+Alt+F10', 4000, 'shortcut assign');
+  const assigned = ((await state()).settings.shortcuts || {})['new-tab'];
+  await ev(`(()=>{ T.actions.setShortcut('new-tab', null); return true; })()`);
+  await waitFor(async () => !(('new-tab') in ((await state()).settings.shortcuts || {})), 4000, 'shortcut clear');
+  return { assigned, cleared: true };
+});
+add('CF-11', async () => {
+  const res = await evJson(`JSON.stringify((()=>{ const text=T.settingsIO.exportText(T.store.settings()); const parsed=T.settingsIO.parse(text); return { len: text.length, count: parsed.count || 0, error: parsed.error || null }; })())`);
+  if (res.count < 1) throw new Error('export/import failed: ' + (res.error || 'no keys'));
+  return res;
+});
+add('CF-12', async () => {
+  await setSettings({ clearOnClose: { enabled: true, cookies: true, cache: false, history: false, siteData: false, permissions: false } });
+  await waitFor(async () => { const c = (await state()).settings.clearOnClose; return c && c.enabled === true; }, 4000, 'clear-on-close on');
+  await setSettings({ clearOnClose: { enabled: false, cookies: false, cache: false, history: false, siteData: false, permissions: false } });
+  await waitFor(async () => { const c = (await state()).settings.clearOnClose; return c && c.enabled === false; }, 4000, 'clear-on-close off');
+  return { toggled: true };
+});
+add('CF-13', async () => {
+  await setSettings({ proxyMode: 'manual', proxyServer: '127.0.0.1:9' });
+  await waitFor(async () => { const s = (await state()).settings; return s.proxyMode === 'manual' && s.proxyServer === '127.0.0.1:9'; }, 4000, 'proxy manual');
+  await setSettings({ proxyMode: 'system', proxyServer: '' });
+  await waitFor(async () => (await state()).settings.proxyMode === 'system', 4000, 'proxy system');
+  return { applied: true };
+});
+add('PG-13', async () => {
+  await setSettings({ adblock: 'trackers' });
+  const ready = await waitFor(async () => {
+    const b = await evJson(`JSON.stringify(T.store.get().blocker || {})`);
+    return b && b.mode === 'trackers' && b.ready ? b : null;
+  }, 12000, 'blocker trackers ready');
+  return { mode: ready.mode, ready: ready.ready };
+});
+add('PG-11', async () => {
+  const b = await evJson(`JSON.stringify(T.store.get().blocker || {})`);
+  if (!b || b.mode !== 'trackers' || !b.ready) {
+    await setSettings({ adblock: 'trackers' });
+    await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().blocker || {})`); return x && x.mode === 'trackers' && x.ready; }, 12000, 'blocker trackers ready for PG-11');
+  }
+  await sendIpc('new_tab', { url: FI + '/page/ads?probe=block' });
+  const t = await waitFor(async () => (await tabs()).find((x) => x.url.includes('/page/ads') && !x.loading && x.title === 'QA Ads'), 12000, 'ads page');
+  await sleep(150);
+  const reqs = await (await fetch(FI + '/__requests')).json();
+  const adReq = reqs.some((r) => String(r).includes('/ad.png'));
+  if (adReq) throw new Error('blocked image reached fixture: ' + JSON.stringify(reqs.slice(-5)));
+  return { title: t.title, adBlocked: true, requests: reqs.length };
+});
+add('PG-12', async () => {
+  if (!isAuto) {
+    const list = await tabs();
+    for (const t of list) {
+      if (t.engine && t.engine !== 'chromium' && t.engine !== 'internal') {
+        const n0 = (await tabs()).length;
+        await sendIpc('close', { id: t.id });
+        await waitFor(async () => (await tabs()).length < n0, 4000, 'close servo tab before ads').catch(() => null);
+      }
+    }
+  }
+  const b = await evJson(`JSON.stringify(T.store.get().blocker || {})`);
+  if (!b || b.mode !== 'ads' || !b.ready) {
+    await setSettings({ adblock: 'ads' });
+    await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().blocker || {})`); return x && x.mode === 'ads' && x.ready; }, 12000, 'blocker ads ready for PG-12');
+  }
+  await sendIpc('navigate', { text: FI + '/page/ads?probe=cosmetic' });
+  await waitTitle('QA Ads');
+  const pc = await connectPage('/page/ads?probe=cosmetic', 8000);
+  const hidden = await waitFor(async () => {
+    const r = await pc.ev(`JSON.stringify({ display: getComputedStyle(document.querySelector('.ad-banner') || document.body).display, styles: Array.from(document.querySelectorAll('style')).filter(s=>(s.textContent||'').includes('ad-banner')).length })`);
+    const o = JSON.parse(r);
+    return o.display === 'none' ? o : null;
+  }, 4000, 'cosmetic rule');
+  await setSettings({ adblock: 'off' });
+  await waitFor(async () => (await state()).settings.adblock === 'off', 4000, 'adblock off after PG-12').catch(() => null);
+  return { display: hidden.display, imgPresent: hidden.imgComplete };
+});
+add('PG-15', async () => {
+  await sendIpc('new_tab', { url: FI + '/perm' });
+  const p = await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().permissionPrompt || null)`); return x && x.id != null ? x : null; }, 6000, 'permission prompt');
+  await sendIpc('permission_answer', { id: p.id, allow: false, remember: false });
+  await waitFor(async () => (await evJson(`JSON.stringify(T.store.get().permissionPrompt || null)`)) === null, 4000, 'permission answered');
+  return { kind: p.kind, origin: p.origin };
+});
+add('PG-24', async () => {
+  const probe = '/page/a?probe=menu24';
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await sendIpc('navigate', { text: FI + probe });
+  await waitTitle('QA Alpha');
+  const n0 = (await tabs()).length;
+  const pc = await connectPage(probe, 8000);
+  const rect = JSON.parse(await pc.ev(`JSON.stringify((()=>{ const e=document.getElementById('to-b'); if(!e) return null; const r=e.getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2]; })())`));
+  if (!rect) throw new Error('link missing');
+  await pc.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect[0], y: rect[1] });
+  await pc.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect[0], y: rect[1], button: 'right', buttons: 2, clickCount: 1 });
+  await pc.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect[0], y: rect[1], button: 'right', buttons: 0, clickCount: 1 });
+  await waitFor(() => ev(`T.menus.isOpen()`), 3000, 'page menu for PG-24');
+  const clicked = await ev(`(()=>{ const b=Array.from(document.querySelectorAll('.menu .mi')).find(x=>(x.textContent||'').includes('Abrir link em nova aba')); if(!b) return false; b.click(); return true; })()`);
+  if (!clicked) throw new Error('menu item Abrir link em nova aba missing');
+  const t = await waitFor(async () => { const ts = await tabs(); return ts.length === n0 + 1 ? ts[ts.length - 1] : null; }, 8000, 'link opened in new tab');
+  return { tabs: n0 + 1, url: t.url };
+});
+add('AB-14', async () => {
+  const live = (await tabs()).find((t) => t.active && t.url.startsWith('http') && t.engine && t.engine !== 'internal');
+  if (!live) { await ensureTab(FI + '/page/a', 'QA Alpha', true); }
+  const t0 = await active();
+  const e0 = t0.engine;
+  const ok = await clickSel('.eng-badge');
+  if (!ok) throw new Error('engine badge missing');
+  const t = await waitFor(async () => { const a = await active(); return a && a.engine !== e0 && !a.loading ? a : null; }, 12000, 'badge engine swap');
+  return { from: e0, to: t.engine };
+});
+add('BG-04', async () => {
+  const beta = await ensureTab(FI + '/page/b', 'QA Beta', false);
+  const alpha = await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  const field = await ev(`T.store.get().tabs.some((t)=>t.id===${beta.id} && 'suspended' in t)`);
+  if (!field) throw new Error('suspended flag is not exposed in UI state; cannot verify TrySuspend');
+  const x = await waitFor(async () => { const b = (await tabs()).find((t) => t.id === beta.id); return b && b.suspended === true ? b : null; }, 2000, 'hidden renderer suspended');
+  return { hiddenId: beta.id, active: alpha.id, suspended: x.suspended };
+});
+
 // ---------- Section 1: close app ----------
 add('ST-13', async () => {
   await sendIpc('window_close');
@@ -905,7 +1204,7 @@ S['ST-13'] = A['ST-13'];
 
 const CATALOG = suite === 'servo' ? S : A;
 let ORDER;
-const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30']);
+const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30', 'PG-12', 'PG-15', 'PG-24', 'AB-14', 'BG-04']);
 if (suite === 'servo') {
   ORDER = Object.keys(S);
 } else {
@@ -924,6 +1223,11 @@ if (suite === 'servo') {
     if (id === 'TB-11') ORDER.push('_prep_two_pages');
     if (id === 'TB-24') ORDER.push('_prep_tile');
     ORDER.push(id);
+  }
+  if (!isAuto && suite !== 'servo') {
+    const i = ORDER.indexOf('PG-12');
+    const j = ORDER.indexOf('TB-20');
+    if (i >= 0 && j >= 0 && i > j) { ORDER.splice(i, 1); ORDER.splice(j, 0, 'PG-12'); }
   }
 }
 let current = { done: true, result: null };

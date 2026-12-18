@@ -134,6 +134,17 @@ function Start-SuiteRun {
     enginePolicy = $policy; restoreSession = $false; adblock = 'off'; hibernateMinutes = 0; downloadDir = $dl; showStatusBar = $true; theme = 'dark'; density = 'comfortable'; defaultZoom = 1; searchSuggest = $false
   }
   $settings | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $app 'Godri\settings.json') -Encoding utf8
+  # Local cached filter lists for the blocker actions (ads mode needs ads/privacy/ubo/quick;
+  # each list must pass is_valid: header + >= 200 rules). No network download is needed.
+  $filtersDir = Join-Path $app 'Godri\filters'
+  New-Item -ItemType Directory -Force $filtersDir | Out-Null
+  $dummy = (1..220 | ForEach-Object { "||bench-dummy-$_.invalid^" }) -join "`n"
+  $adsList = "[Adblock Plus 2.0]`n! Title: Bench ads list`n/ad.png`n##.ad-banner`n$dummy`n"
+  $privacyList = "[Adblock Plus 2.0]`n! Title: Bench privacy list`n/ad.png`n$dummy`n"
+  $uboList = "[Adblock Plus 2.0]`n! Title: Bench ubo list`n$dummy`n"
+  foreach ($pair in @(@('easylist.txt', $adsList), @('easyprivacy.txt', $privacyList), @('ublock-filters.txt', $uboList), @('ublock-quick-fixes.txt', $uboList))) {
+    [IO.File]::WriteAllText((Join-Path $filtersDir $pair[0]), $pair[1], [Text.UTF8Encoding]::new($false))
+  }
   $devPort = Get-FreePort; $ctlPort = Get-FreePort
   $overrides = @{
     APPDATA = $app; LOCALAPPDATA = $local; WEBVIEW2_USER_DATA_FOLDER = $wv2
