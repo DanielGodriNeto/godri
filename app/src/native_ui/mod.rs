@@ -322,7 +322,7 @@ impl ChromeState {
             && self.omnibox.focused
         {
             let active = Self::display_url(&self.snap.active_url).to_string();
-                self.omnibox.blur_with(&active);
+            self.omnibox.blur_with(&active);
             self.suggestions.clear();
         }
 
@@ -341,8 +341,8 @@ impl ChromeState {
             HitTarget::ZoomPlus => NativeAction::Zoom((self.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
             HitTarget::ZoomReset => NativeAction::Zoom(1.0),
             HitTarget::Omnibox | HitTarget::StartSearch => {
-                let active = Self::display_url(&self.snap.active_url).to_string();
-                self.omnibox.focus_with(&active);
+                let url = Self::display_url(&self.snap.active_url).to_owned();
+                self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
             }
             HitTarget::SuggestItem(i) => {
@@ -441,8 +441,8 @@ impl ChromeState {
             (true, false, false, "t") => NativeAction::NewTab(None),
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
             (true, false, false, "l") | (false, false, false, "F6") => {
-                let active = Self::display_url(&self.snap.active_url).to_string();
-                self.omnibox.focus_with(&active);
+                let url = Self::display_url(&self.snap.active_url).to_owned();
+                self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
             }
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
