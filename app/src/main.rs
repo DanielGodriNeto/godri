@@ -8,6 +8,7 @@ mod ai_chat;
 mod ai_http;
 mod ai_provider;
 mod ai_service;
+mod ai_skills;
 mod ai_test_host;
 mod assistant;
 mod assistant_model;

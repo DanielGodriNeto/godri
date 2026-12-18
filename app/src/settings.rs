@@ -74,6 +74,11 @@ impl Settings {
         crate::ai_provider::from_settings(&self.0)
     }
 
+    /// Valid assistant skills from `aiSkills`, in order.
+    pub fn ai_skills(&self) -> Vec<crate::ai_skills::Skill> {
+        crate::ai_skills::from_settings(&self.0)
+    }
+
     /// The path the user gave for `obscura.exe`, if any. `obscura::pin::resolve_binary` decides if it is acceptable.
     pub fn obscura_path(&self) -> Option<&str> {
         self.0.get("obscuraPath").and_then(Value::as_str)
