@@ -101,7 +101,9 @@
 .vt-foot{padding:.5rem;border-top:1px solid var(--line)}
 .vt-foot .btn{width:100%;justify-content:flex-start;color:var(--text-2)}
 
-.tab .priv-badge{flex:none;display:grid;place-items:center;color:var(--accent)}
+.tab.private{background:color-mix(in srgb,var(--private) 14%,var(--bg1));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--private) 70%,transparent)}
+.tab.private.active{background:color-mix(in srgb,var(--private) 24%,var(--bg1))}
+.tab .priv-badge{flex:none;display:grid;place-items:center;width:1rem;height:1rem;border-radius:var(--r-xs);background:var(--private);color:#fff}
 .ai-badge{flex:none;font:700 .5625rem var(--font-ui);letter-spacing:.04em;padding:.0625rem .25rem;border-radius:var(--r-xs);background:var(--agent);color:#fff}
 .tab.agent.waiting .ai-badge{outline:2px solid var(--warn);outline-offset:1px}
 .ws-btn.agent{color:var(--agent)}

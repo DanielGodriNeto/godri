@@ -50,7 +50,7 @@
     const sel = String(!!t.active && !isClosing);
     if (sel !== r.sel) { el.setAttribute("aria-selected", sel); r.sel = sel; }
     const titleText = t.title || t.url;
-    const label = titleText + (t.hibernated ? " (hibernada)" : "");
+    const label = titleText + (t.private ? " (aba privada)" : "") + (t.hibernated ? " (hibernada)" : "");
     if (label !== r.label) { el.setAttribute("aria-label", label); r.label = label; }
     if (titleText !== r.title) { r.tt.textContent = titleText; r.title = titleText; }
 
@@ -90,7 +90,7 @@
         if (r.priv) { r.priv.remove(); r.priv = null; }
       } else {
         if (!r.priv) {
-          r.priv = h("span", { class: "priv-badge", title: "Aba privada", "aria-label": "Aba privada" }, T.icon("lock", 11));
+          r.priv = h("span", { class: "priv-badge", role: "img", title: "Aba privada", "aria-label": "Aba privada" }, T.icon("lock", 11));
           el.insertBefore(r.priv, r.ai || r.x);
         }
       }
@@ -797,6 +797,9 @@
   }
 
   function render() {
+    const app = document.getElementById("app");
+    const active = S.activeTab();
+    if (app) app.dataset.private = active && active.private ? "1" : "0";
     const keep = focusAfter || focusedId();
     focusAfter = null;
     remoteFavKey = (S.settings() || {}).remoteFavicons === true ? "1" : "0";
