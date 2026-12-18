@@ -3,6 +3,8 @@
 
 use serde::Deserialize;
 
+use super::{approvals, guard};
+
 /// The only workspace an agent can address.
 pub const WORKSPACE: &str = "Agentes";
 
@@ -139,6 +141,38 @@ pub fn allows_navigation(url: &str) -> bool {
         "about" => parsed.as_str() == "about:blank",
         "chrome-error" => true,
         _ => false,
+    }
+}
+
+/// Whether a top-level navigation of an agent tab may proceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigationVerdict {
+    Allow,
+    Block,
+}
+
+pub use NavigationVerdict::{Allow, Block};
+
+/// Decides a main-frame navigation of an agent tab: private, local and dangerous
+/// destinations are blocked as before; public web pages pass only when they are
+/// the task's own registrable site or one the user approved. `about:blank` and
+/// browser error pages pass.
+pub fn navigation_verdict(
+    url: &str,
+    task_sites: &guard::TaskSites,
+    approved: &approvals::Approvals,
+) -> NavigationVerdict {
+    if !allows_navigation(url) {
+        return NavigationVerdict::Block;
+    }
+    let Ok(parsed) = url::Url::parse(url) else { return NavigationVerdict::Block };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return NavigationVerdict::Allow;
+    }
+    if task_sites.allows_url(url) || approved.allows_site(url) {
+        NavigationVerdict::Allow
+    } else {
+        NavigationVerdict::Block
     }
 }
 
@@ -413,6 +447,32 @@ mod tests {
         for url in ["https://example.com/", "about:blank", "chrome-error://chromewebdata/"] {
             assert!(allows_navigation(url), "{url}");
         }
+    }
+
+    #[test]
+    fn navigation_verdict_blocks_sites_outside_the_task_and_approved() {
+        use crate::agent::{approvals::Approvals, guard::TaskSites};
+        let mut task = TaskSites::default();
+        task.allow("https://shop.example/");
+        let mut approved = Approvals::default();
+        approved.allow("pay.example");
+        assert_eq!(navigation_verdict("https://shop.example/cart", &task, &approved), NavigationVerdict::Allow);
+        assert_eq!(
+            navigation_verdict("https://www.shop.example/cart", &task, &approved),
+            NavigationVerdict::Allow,
+            "same registrable site"
+        );
+        assert_eq!(navigation_verdict("https://pay.example/checkout", &task, &approved), NavigationVerdict::Allow);
+        assert_eq!(navigation_verdict("https://www.pay.example/checkout", &task, &approved), NavigationVerdict::Allow);
+        assert_eq!(navigation_verdict("about:blank", &task, &approved), NavigationVerdict::Allow);
+        assert_eq!(navigation_verdict("chrome-error://chromewebdata/", &task, &approved), NavigationVerdict::Allow);
+        assert_eq!(navigation_verdict("https://evil.test/collect", &task, &approved), NavigationVerdict::Block);
+        assert_eq!(navigation_verdict("http://127.0.0.1/", &task, &approved), NavigationVerdict::Block);
+        assert_eq!(navigation_verdict("javascript:alert(1)", &task, &approved), NavigationVerdict::Block);
+        assert_eq!(
+            navigation_verdict("https://evil.test/", &TaskSites::default(), &Approvals::default()),
+            NavigationVerdict::Block
+        );
     }
 
     #[test]

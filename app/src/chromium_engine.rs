@@ -155,14 +155,31 @@ fn popup_target(role: ViewRole, active: bool, url: &str) -> Option<String> {
 
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
 /// with "only HTTPS" on hand an `http://` address back to the core as its `https://` twin.
-fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> impl Fn(String) -> bool + 'static {
+fn navigation_handler(
+    role: ViewRole,
+    view_id: u64,
+    https_only: Rc<Cell<bool>>,
+    proxy: EventLoopProxy<UserEvent>,
+    active: Rc<Cell<bool>>,
+    agent_nav: Option<(u32, Arc<crate::agent::NavState>)>,
+) -> impl Fn(String) -> bool + 'static {
     let upgrader = RefCell::new(Upgrader::default());
     move |next| {
         if !active.get() {
             return true;
         }
         if role == ViewRole::Agent {
-            return crate::agent::rules::allows_navigation(&next);
+            if !crate::agent::rules::allows_navigation(&next) {
+                return false;
+            }
+            let Some((tab, state)) = &agent_nav else { return true };
+            return match state.verdict(&next) {
+                crate::agent::rules::NavigationVerdict::Allow => true,
+                crate::agent::rules::NavigationVerdict::Block => {
+                    state.record_blocked(*tab, &next);
+                    false
+                }
+            };
         }
         if !role.is_user_tab() || !https_only.get() {
             return true;
@@ -474,6 +491,7 @@ impl ChromiumEngine {
             autofill,
             https_only,
             permissions,
+            None,
             false,
             active.clone(),
         )?;
@@ -529,6 +547,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        agent_nav: Option<(u32, Arc<crate::agent::NavState>)>,
     ) -> wry::Result<Self> {
         let _span = crate::startup_trace::span("ChromiumEngine::new");
         let active = Rc::new(Cell::new(true));
@@ -546,6 +565,7 @@ impl ChromiumEngine {
             autofill,
             https_only,
             permissions,
+            agent_nav,
             true,
             active,
         )
@@ -566,6 +586,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        agent_nav: Option<(u32, Arc<crate::agent::NavState>)>,
         visible: bool,
         active: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
@@ -593,7 +614,7 @@ impl ChromiumEngine {
         let load_dirty = form_dirty.clone();
         let pending_scroll = Rc::new(Cell::new(None));
         let load_scroll = pending_scroll.clone();
-        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone(), agent_nav);
         let popup_proxy = proxy.clone();
         let popup_active = active.clone();
         let builder = builder.with_new_window_req_handler(move |url, _features| {

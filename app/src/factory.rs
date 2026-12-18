@@ -102,6 +102,8 @@ pub struct EngineFactory {
     pub warm: RefCell<Option<WarmView>>,
     /// Deduplicates queued `UserEvent::PrewarmWebView` requests while one is already in flight.
     pub prewarm_queued: Cell<bool>,
+    /// Agent gateway state shared with agent tabs' navigation handlers.
+    pub agent_nav: Option<Arc<crate::agent::NavState>>,
 }
 
 impl EngineFactory {
@@ -178,12 +180,19 @@ impl EngineFactory {
     /// `role` decides the view's powers: agent views ask the human before
     /// downloads, and only normal tabs get mouse gestures.
     /// An error (WebView2 missing or out of resources) is returned, never a panic.
-    pub fn create(&self, kind: EngineKind, url: &str, cookies: &[String], role: ViewRole) -> wry::Result<Box<dyn Engine>> {
+    pub fn create(
+        &self,
+        kind: EngineKind,
+        url: &str,
+        cookies: &[String],
+        role: ViewRole,
+        tab_id: Option<u32>,
+    ) -> wry::Result<Box<dyn Engine>> {
         match kind {
             EngineKind::Servo => match self.servo.ensure(self.bounds.get()) {
                 Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone()))),
                 // No event callback to build Servo in: the page opens in Chromium instead.
-                None => self.create(EngineKind::Chromium, url, cookies, role),
+                None => self.create(EngineKind::Chromium, url, cookies, role, tab_id),
             },
             EngineKind::Chromium => {
                 if allows_warm(role) {
@@ -200,6 +209,9 @@ impl EngineFactory {
                     self.set_shared_env(crate::chromium_engine::shared_environment(None));
                 }
                 let env = self.env.borrow().clone();
+                let agent_nav = (role == ViewRole::Agent)
+                    .then(|| tab_id.and_then(|id| self.agent_nav.clone().map(|state| (id, state))))
+                    .flatten();
                 let engine = ChromiumEngine::new(
                     &self.window,
                     env.as_ref(),
@@ -214,6 +226,7 @@ impl EngineFactory {
                     self.passwords.get(),
                     self.https_only.clone(),
                     self.permissions.clone(),
+                    agent_nav,
                 )?;
                 if allows_warm(role) {
                     self.request_prewarm();

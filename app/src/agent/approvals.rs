@@ -15,6 +15,12 @@ impl Approvals {
     pub fn allow(&mut self, host: &str) {
         self.0.insert(host.to_ascii_lowercase());
     }
+
+    /// True when `url` belongs to a registrable site the user approved.
+    pub fn allows_site(&self, url: &str) -> bool {
+        let site = super::guard::registrable(&super::log::host_of(url));
+        self.0.iter().any(|host| super::guard::registrable(host) == site)
+    }
 }
 
 /// The host of a page that came from the network; `None` for blank pages,

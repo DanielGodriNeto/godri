@@ -234,7 +234,7 @@ pub fn same_site(url: &str, page_host: &str) -> bool {
     registrable(&host) == registrable(page_host)
 }
 
-fn registrable(host: &str) -> String {
+pub(crate) fn registrable(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() || host.contains(':') || host.parse::<std::net::IpAddr>().is_ok() {
         return host;
@@ -263,6 +263,11 @@ impl TaskSites {
 
     pub fn allow(&mut self, url: &str) {
         self.0.insert(registrable(&super::log::host_of(url)));
+    }
+
+    /// True when `url` belongs to one of the task's registrable sites.
+    pub fn allows_url(&self, url: &str) -> bool {
+        self.0.contains(&registrable(&super::log::host_of(url)))
     }
 }
 

@@ -738,7 +738,8 @@ impl Tabs {
         let Some(tab) = self.tabs.get_mut(index) else { return false };
         let kind = engine_for(tab, kind);
         let cookies = carried_cookies(tab, cookies);
-        let Ok(engine) = self.factory.create(kind, &tab.url, cookies, role_of(tab)) else { return false };
+        let agent_tab = tab.agent.as_ref().map(|_| tab.id);
+        let Ok(engine) = self.factory.create(kind, &tab.url, cookies, role_of(tab), agent_tab) else { return false };
         if !tab.zoom_known && tab.agent.is_none() {
             tab.zoom = self.factory.sites.borrow().zoom_for_url(&tab.url);
             tab.zoom_known = true;
@@ -897,7 +898,7 @@ impl Tabs {
     pub fn open_panel(&mut self, id: u32, url: &str, zoom: f64, mobile: bool) -> bool {
         let bounds = self.factory.bounds.get();
         if !self.panels.iter().any(|p| p.id == id) {
-            let Ok(engine) = self.factory.create(EngineKind::Chromium, url, &[], ViewRole::Panel) else { return false };
+            let Ok(engine) = self.factory.create(EngineKind::Chromium, url, &[], ViewRole::Panel, None) else { return false };
             engine.set_visible(false);
             Self::style_panel(engine.as_ref(), zoom, mobile);
             self.panels.push(PanelView { id, engine });

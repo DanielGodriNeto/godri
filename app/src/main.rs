@@ -1798,6 +1798,7 @@ fn build_model(
     let https_only = Rc::new(Cell::new(settings.https_only()));
     let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone());
     let downloads = Rc::new(RefCell::new(Downloads::default()));
+    let agent_nav = agent.as_ref().map(|gateway| gateway.nav_state());
     let factory = EngineFactory {
         window: window.clone(),
         servo,
@@ -1814,6 +1815,7 @@ fn build_model(
         env: RefCell::new(env),
         warm: RefCell::new(None),
         prewarm_queued: Cell::new(false),
+        agent_nav,
     };
     let mut tabs = Tabs::new(factory);
     startup_trace::mark("tabs created");

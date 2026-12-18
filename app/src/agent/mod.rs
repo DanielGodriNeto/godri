@@ -1,7 +1,7 @@
 //! AI agent mode (docs/AI-MODE.md): a local pipe lets an authenticated agent
 //! drive tabs of the "Agentes" workspace only.
 
-mod approvals;
+pub mod approvals;
 pub mod cli;
 mod exec;
 pub mod guard;
@@ -34,6 +34,34 @@ const RATE_PER_SECOND: u32 = 20;
 /// Longest a single step may take on the event loop.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// State shared by the pipe gateway and the agent tabs' navigation handlers.
+#[derive(Default)]
+pub struct NavState {
+    approved: Mutex<Approvals>,
+    task: Mutex<guard::TaskSites>,
+    /// Host blocked most recently in each agent tab; reported once by `status`.
+    blocked: Mutex<std::collections::HashMap<u32, String>>,
+}
+
+impl NavState {
+    pub fn verdict(&self, url: &str) -> rules::NavigationVerdict {
+        let (Ok(task), Ok(approved)) = (self.task.lock(), self.approved.lock()) else {
+            return rules::NavigationVerdict::Block;
+        };
+        rules::navigation_verdict(url, &task, &approved)
+    }
+
+    pub fn record_blocked(&self, tab: u32, url: &str) {
+        if let Ok(mut blocked) = self.blocked.lock() {
+            blocked.insert(tab, log::host_of(url));
+        }
+    }
+
+    pub fn take_blocked(&self, tab: u32) -> Option<String> {
+        self.blocked.lock().ok()?.remove(&tab)
+    }
+}
+
 /// Authenticates requests on the pipe threads and forwards them to the event loop.
 pub struct Gateway {
     proxy: EventLoopProxy<UserEvent>,
@@ -47,10 +75,9 @@ pub struct Gateway {
     nonce: AtomicU64,
     /// One question to the user at a time.
     asking: Mutex<()>,
-    /// Sites the user allowed the agent to open in this run.
-    approved: Mutex<Approvals>,
-    /// Sites the task may reach; anything else needs the user's yes (`guard`).
-    task: Mutex<guard::TaskSites>,
+    /// Sites the user allowed, the task's sites, and blocked navigations; shared with the
+    /// agent tabs' navigation handlers.
+    state: Arc<NavState>,
     /// When a `denied` line was last logged (at most one per second).
     last_denied_log: Mutex<Option<Instant>>,
 }
@@ -69,8 +96,7 @@ pub fn start(proxy: EventLoopProxy<UserEvent>, enabled: bool) -> Option<Arc<Gate
         server: Mutex::new(None),
         nonce: AtomicU64::new(unix_now() as u64),
         asking: Mutex::new(()),
-        approved: Mutex::new(Approvals::default()),
-        task: Mutex::new(guard::TaskSites::default()),
+        state: Arc::new(NavState::default()),
         last_denied_log: Mutex::new(None),
     });
     gateway.set_enabled(enabled);
@@ -100,6 +126,11 @@ fn unix_now() -> i64 {
 }
 
 impl Gateway {
+    /// Shared with the Chromium views of agent tabs.
+    pub fn nav_state(&self) -> Arc<NavState> {
+        self.state.clone()
+    }
+
     /// One request line in, one response line out.
     pub fn handle_line(&self, line: &str, conn: &mut pipe::Conn) -> String {
         self.answer(line, conn).to_line()
@@ -194,6 +225,15 @@ impl Gateway {
                 self.wait(id, &target, budget)
             }
             Cmd::Eval { id, js } => self.eval(id, js, &real_href),
+            Cmd::Status { id: Some(id) } => {
+                let mut response = self.step(Op::Cmd(Cmd::Status { id: Some(id) }));
+                if response.ok {
+                    if let Some(data) = response.data.as_mut().and_then(Value::as_object_mut) {
+                        data.insert("blocked_navigation".into(), json!(self.state.take_blocked(id)));
+                    }
+                }
+                response
+            }
             other => self.step(Op::Cmd(other)),
         }
     }
@@ -254,7 +294,7 @@ impl Gateway {
     /// `from` is the tab and the host it is on; `None` for a new tab.
     fn confirm_task_site(&self, from: Option<(u32, Option<String>)>, url: &str) -> Option<Response> {
         let here = from.as_ref().and_then(|(_, host)| host.as_deref());
-        let ask = self.task.lock().ok()?.needs_question(here, url);
+        let ask = self.state.task.lock().ok()?.needs_question(here, url);
         if ask {
             let (to, id) = (log::host_of(url), from.as_ref().map(|(id, _)| *id));
             let label = format!("{} -> {to}", here.unwrap_or("nova aba"));
@@ -262,7 +302,7 @@ impl Gateway {
                 return Some(Response::err("denied_by_user"));
             }
         }
-        self.task.lock().ok()?.allow(url);
+        self.state.task.lock().ok()?.allow(url);
         None
     }
 
@@ -274,7 +314,7 @@ impl Gateway {
         if resolves_inside_the_network(&host) {
             return Some(Response::err("blocked_host"));
         }
-        if self.approved.lock().is_ok_and(|a| a.allows(&host)) {
+        if self.state.approved.lock().is_ok_and(|a| a.allows(&host)) {
             return None;
         }
         let has = self.step(Op::HasCookies { url: url.to_string() });
@@ -290,7 +330,7 @@ impl Gateway {
         if let Some(code) = self.halted() {
             return Some(Response::err(code));
         }
-        self.approved.lock().ok()?.allow(&host);
+        self.state.approved.lock().ok()?.allow(&host);
         None
     }
 
@@ -493,6 +533,15 @@ mod tests {
         assert!(take_token(&limiter, start));
         let probes = (0..100).filter(|_| take_token(&limiter, start)).count();
         assert_eq!(probes, 19);
+    }
+
+    #[test]
+    fn blocked_navigation_is_reported_once_and_cleared() {
+        let state = super::NavState::default();
+        state.record_blocked(7, "https://evil.example/steal?q=1");
+        assert_eq!(state.take_blocked(7).as_deref(), Some("evil.example"));
+        assert_eq!(state.take_blocked(7), None);
+        assert_eq!(state.take_blocked(8), None);
     }
 
     #[test]
