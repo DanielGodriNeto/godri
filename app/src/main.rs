@@ -2086,7 +2086,19 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let startup = profiles::parse_startup_args(&raw).map_err(|e| -> Box<dyn Error> { e.into() })?;
+    let args = startup.rest;
+    if startup.list_profiles {
+        agent::winsec::attach_parent_console();
+        for line in profiles::list_lines() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    // The profile (data root, WebView2 folder and active profile) is decided before anything
+    // else: migrations, settings, proxy, agent CLI or any WebView2 view.
+    profiles::activate(startup.profile.as_deref()).map_err(|e| -> Box<dyn Error> { e.into() })?;
     if args.first().map(String::as_str) == Some("agent") {
         agent::winsec::attach_parent_console();
         std::process::exit(agent::cli::run(&args[1..]));
