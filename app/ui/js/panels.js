@@ -465,9 +465,8 @@
   }
 
   function finishClose(box) {
-    if (cur) return;
+    if (S.ui.panel) return;
     box.classList.remove("on");
-    box.textContent = "";
   }
 
   function render() {
@@ -477,10 +476,9 @@
     const was = box.classList.contains("on") && !(slide && !cur);
     if (S.get().webPanel != null && want !== "web") send("webpanel_close");
     if (!want) {
-      cur = null;
       if (was && slideWidth(box, false)) { T.layout.sync(); return; }
       if (slide) slide.cancel();
-      if (!box.classList.contains("on") && !box.childElementCount) return;
+      if (!box.classList.contains("on")) return;
       finishClose(box);
     } else {
       if (!box.classList.contains("on")) box.classList.add("on");
