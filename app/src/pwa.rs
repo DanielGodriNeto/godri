@@ -317,7 +317,17 @@ pub fn slug(name: &str, url: &str) -> String {
     base
 }
 
-pub fn shortcut_args(start_url: &str) -> String { format!("--new-window \"{}\"", start_url.replace('"', "%22")) }
+pub fn shortcut_args(start_url: &str) -> String {
+    shortcut_args_for(start_url, None)
+}
+
+pub fn shortcut_args_for(start_url: &str, profile: Option<&str>) -> String {
+    let start = format!("--new-window \"{}\"", start_url.replace('"', "%22"));
+    match profile {
+        Some(slug) if slug != crate::profiles::DEFAULT_SLUG => format!("--profile {slug} {start}"),
+        _ => start,
+    }
+}
 
 fn save_link(exe: &Path, args: &str, description: &str, lnk: &Path) -> bool {
     let exe = exe.to_string_lossy().into_owned();
@@ -364,6 +374,10 @@ fn load_registry(data_dir: &Path) -> Vec<WebApp> {
 }
 
 pub fn install_in(data_dir: &Path, spec: &Spec, exe: &Path) -> Result<Installed, &'static str> {
+    install_in_for(data_dir, spec, exe, None)
+}
+
+pub fn install_in_for(data_dir: &Path, spec: &Spec, exe: &Path, profile: Option<&str>) -> Result<Installed, &'static str> {
     let parsed = Url::parse(&spec.start_url).map_err(|_| NOT_WEB)?;
     if !is_web(&parsed) {
         return Err(NOT_WEB);
@@ -396,7 +410,7 @@ pub fn install_in(data_dir: &Path, spec: &Spec, exe: &Path) -> Result<Installed,
     }
     let slug_name = &rel[DIR.len() + 1..rel.len() - 4];
     let lnk = dir.join(format!("{slug_name}.lnk"));
-    if !save_link(exe, &shortcut_args(&spec.start_url), &spec.name, &lnk) {
+    if !save_link(exe, &shortcut_args_for(&spec.start_url, profile), &spec.name, &lnk) {
         return Err(NO_SHORTCUT);
     }
     let entry = WebApp { name: spec.name.clone(), start_url: spec.start_url.clone(), shortcut: rel.clone() };
@@ -430,7 +444,7 @@ pub fn install_from_page(json: &str) -> Result<Installed, &'static str> {
     let spec = resolve(&page)?;
     let data_dir = crate::store::data_dir().ok_or(NO_DATA_DIR)?;
     let exe = std::env::current_exe().map_err(|_| NO_EXE)?;
-    install_in(&data_dir, &spec, &exe)
+    install_in_for(&data_dir, &spec, &exe, crate::profiles::active_slug().as_deref())
 }
 
 pub fn ok_json(installed: &Installed) -> String {
@@ -546,6 +560,14 @@ mod tests {
         assert_eq!(slug("CON", "https://a.example/"), "app-con");
         assert_eq!(slug("a".repeat(100).as_str(), "https://a.example/").len(), 40);
         assert_eq!(shortcut_args("https://app.example/app/"), "--new-window \"https://app.example/app/\"");
+        assert_eq!(
+            shortcut_args_for("https://app.example/app/", Some("trabalho")),
+            "--profile trabalho --new-window \"https://app.example/app/\""
+        );
+        assert_eq!(
+            shortcut_args_for("https://app.example/app/", Some(crate::profiles::DEFAULT_SLUG)),
+            "--new-window \"https://app.example/app/\""
+        );
         let err = error_json("falhou \"<x>\"");
         let v: serde_json::Value = serde_json::from_str(&err).unwrap();
         assert_eq!(v["status"], "error");
@@ -591,6 +613,11 @@ mod tests {
         assert!(PathBuf::from(&second.path).is_file());
         let reg: Vec<WebApp> = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(reg.len(), 2);
+
+        // A shortcut installed from a named profile reopens that profile.
+        let named = install_in_for(&dir, &Spec { name: "Perfil App".into(), start_url: "https://p.example/".into(), ..spec.clone() }, &exe, Some("trabalho")).unwrap();
+        let (_, named_args) = read_link(Path::new(&named.path)).expect("COM reads the named shortcut back");
+        assert_eq!(named_args, "--profile trabalho --new-window \"https://p.example/\"");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
