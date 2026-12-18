@@ -681,6 +681,23 @@ pub fn begin_frame<F: FnMut(&Canvas<'_>)>(
     }
 }
 
+/// Blits the existing backbuffer to the window when it covers the current size. Used for OS
+/// repaints (show/uncover/resize-without-damage) where the last frame is still valid, so a
+/// repeated WM_PAINT does not redraw the whole UI.
+pub fn present_cached(hwnd: HWND, px_w: i32, px_h: i32, backbuffer: &Option<GdiBackbuffer>) -> bool {
+    let (px_w, px_h) = (px_w.max(1), px_h.max(1));
+    let Some(buf) = backbuffer.as_ref().filter(|b| b.size.0 >= px_w && b.size.1 >= px_h) else { return false };
+    unsafe {
+        let screen_dc = GetDC(Some(hwnd));
+        if screen_dc.is_invalid() {
+            return false;
+        }
+        let _ = BitBlt(screen_dc, 0, 0, px_w, px_h, Some(buf.mem_dc), 0, 0, SRCCOPY);
+        let _ = ReleaseDC(Some(hwnd), screen_dc);
+    }
+    true
+}
+
 /// Redraws just `region` into the existing backbuffer and blits that rectangle to the window.
 /// Returns false when there is no matching backbuffer yet (a full paint is still pending).
 pub fn redraw_region<F: FnOnce(&Canvas<'_>)>(
