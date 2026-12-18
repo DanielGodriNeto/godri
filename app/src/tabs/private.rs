@@ -95,6 +95,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_private_tab_never_shows_up_in_history_stats() {
+        let mut lib = crate::library::Library::default();
+        let mut out = Refresh::default();
+        refresh_tab(&mut browsing(true), &mut out);
+        for ev in out.events {
+            if let PageEvent::Committed { url, title } = ev {
+                lib.record_visit(&url, &title, 1);
+            }
+        }
+        assert_eq!(crate::history::stats(&lib.history).total, 0);
+
+        let mut normal = blank(2, "https://a.test/", false);
+        normal.engine = Some(Box::new(Fake { url: "https://public.test/page", title: "Public" }));
+        let mut out = Refresh::default();
+        refresh_tab(&mut normal, &mut out);
+        for ev in out.events {
+            if let PageEvent::Committed { url, title } = ev {
+                lib.record_visit(&url, &title, 1);
+            }
+        }
+        let stats = crate::history::stats(&lib.history);
+        assert_eq!(stats.total, 1);
+        assert!(stats.sites.iter().all(|s| s.site != "secret.test"));
+        assert_eq!(stats.sites, vec![crate::history::SiteVisits { site: "public.test".into(), count: 1 }]);
+    }
+
+    #[test]
     fn a_private_tab_does_not_persist_and_a_normal_one_does() {
         assert!(!blank(1, "https://a.test/", true).persists());
         assert!(blank(2, "https://a.test/", false).persists());

@@ -127,6 +127,8 @@ pub struct State<'a> {
     pub groups: Vec<GroupView>,
     pub bookmarks: &'a [Bookmark],
     pub history: Vec<&'a HistoryEntry>,
+    /// Local aggregates over the whole history (visits per day and per site).
+    pub history_stats: crate::history::HistoryStats,
     pub notes: &'a [Note],
     pub reading: &'a [ReadingItem],
     pub downloads: &'a [Download],
@@ -250,6 +252,7 @@ fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
         ("groups", json_of(&s.groups)),
         ("bookmarks", json_of(&s.bookmarks)),
         ("history", json_of(&s.history)),
+        ("historyStats", json_of(&s.history_stats)),
         ("notes", json_of(&s.notes)),
         ("reading", json_of(&s.reading)),
         ("downloads", json_of(&s.downloads)),
@@ -428,6 +431,7 @@ mod tests {
             groups: Vec::new(),
             bookmarks: &[],
             history: history.iter().collect(),
+            history_stats: crate::history::stats(history.iter()),
             notes: &[],
             reading: &[],
             downloads: &[],
@@ -454,6 +458,7 @@ mod tests {
         let parsed_full: serde_json::Value = serde_json::from_str(&full_json).unwrap();
         assert_eq!(parsed_full["tabs"].as_array().unwrap().len(), 20);
         assert_eq!(parsed_full["history"].as_array().unwrap().len(), 50);
+        assert_eq!(parsed_full["historyStats"]["total"], 50);
         assert_eq!(parsed_full["profile"]["slug"], "default");
         assert_eq!(parsed_full["profile"]["isDefault"], true);
         assert_eq!(parsed_full["profiles"].as_array().unwrap().len(), 1);
