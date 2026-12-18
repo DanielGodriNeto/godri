@@ -38,6 +38,8 @@ impl UiCommand {
             | C::Stop
             | C::Zoom { .. }
             | C::SitePref { .. }
+            | C::SiteInfo
+            | C::SiteClearData
             | C::Find { .. }
             | C::Reader { .. }
             | C::Mute { .. }

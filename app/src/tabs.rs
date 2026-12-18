@@ -1507,6 +1507,11 @@ impl Tabs {
         self.tabs.get(self.active)?.engine.as_ref().map(|e| e.kind())
     }
 
+    /// Requests the blocker dropped on the active tab's current page.
+    pub fn active_blocked(&self) -> u32 {
+        self.tabs.get(self.active).and_then(|t| t.engine.as_ref()).map_or(0, |e| e.blocked())
+    }
+
     // ---- hibernation ----
 
     /// Unloads a tab's engine now. The active tab is never hibernated, and tab protections
