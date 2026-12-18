@@ -18,11 +18,12 @@ param(
   [string]$MainExe = '',
   [string]$IntegName = 'integ',
   [string]$MainName = 'main',
-  [ValidateSet('all', 'chromium', 'auto', 'servo')] [string]$Suite = 'all',
+  [ValidateSet('all', 'chromium', 'auto', 'servo', 'close')] [string]$Suite = 'all',
   [switch]$SkipServo,
   [int]$Repeat = 3,
   [string]$Out = '',
   [int]$ActionTimeoutSec = 30,
+  [string]$Only = '',
   [int]$StartupTimeoutSec = 75,
   [string]$Scratch = '',
   [switch]$KeepScratch,
@@ -123,7 +124,7 @@ $binaries = @(
 )
 
 function Start-SuiteRun {
-  param([string]$Name, [string]$ExePath, [string]$SuiteName, [int]$Rep, [int]$RunIndex)
+  param([string]$Name, [string]$ExePath, [string]$SuiteName, [int]$Rep, [int]$RunIndex, [string]$Only = '')
   $runId = "r$Rep-$Name-$SuiteName-$RunIndex"
   $prof = Join-Path $Scratch $runId
   if (Test-Path $prof) { Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue }
@@ -165,7 +166,7 @@ function Start-SuiteRun {
     }
     try { (Get-Process -Id $root -ErrorAction Stop).PriorityClass = 'BelowNormal' } catch {}
     $nodeLog = Join-Path $Out "$runId-node.log"; $nodeErr = Join-Path $Out "$runId-node.err.log"
-    $nodeProc = Start-Process -FilePath $nodeCmd -ArgumentList @((Join-Path $PSScriptRoot 'action-suite.mjs'), "$devPort", "$ctlPort", "$fixturePort", $dl, (Join-Path $app 'Godri'), $up, $SuiteName) -WindowStyle Hidden -PassThru -RedirectStandardOutput $nodeLog -RedirectStandardError $nodeErr
+    $nodeProc = Start-Process -FilePath $nodeCmd -ArgumentList @((Join-Path $PSScriptRoot 'action-suite.mjs'), "$devPort", "$ctlPort", "$fixturePort", $dl, (Join-Path $app 'Godri'), $up, $SuiteName, $Only) -WindowStyle Hidden -PassThru -RedirectStandardOutput $nodeLog -RedirectStandardError $nodeErr
     try { $nodeProc.PriorityClass = 'BelowNormal' } catch {}
     $health = $null
     $hDeadline = (Get-Date).AddSeconds($StartupTimeoutSec)
@@ -207,7 +208,8 @@ function Start-SuiteRun {
         $done = $false; $result = $null
         $peakRam = $beforeRam; $peakCpu = $beforeCpu; $peakRead = $beforeRead; $peakWrite = $beforeWrite; $peakProcs = $before.Count
         $lastGpu = -1000
-        while ($sw.Elapsed.TotalSeconds -lt $ActionTimeoutSec) {
+        $effectiveTimeout = if ($id -eq 'BG-02') { [Math]::Max($ActionTimeoutSec, 125) } else { $ActionTimeoutSec }
+        while ($sw.Elapsed.TotalSeconds -lt $effectiveTimeout) {
           if ($sw.ElapsedMilliseconds - $lastGpu -ge 85 -and $sampler -and -not $isPrep) {
             [void]$sampler.Collect()
             $trNow = [int[]]@($tracked)
@@ -230,15 +232,16 @@ function Start-SuiteRun {
           if (-not [BenchNative]::IsAlive($root)) {
             # allow one last status poll; if the action was ST-13 (close) the driver returned already
             try { $st = Invoke-RestMethod -Uri "http://127.0.0.1:$ctlPort/status" -TimeoutSec 2; if ($st.done) { $done = $true; $result = $st.result; break } } catch {}
-            if ($id -eq 'ST-13') { $done = $true; $result = [pscustomobject]@{ id = $id; ok = $true; ms = $sw.Elapsed.TotalMilliseconds; detail = @{ closed = $true } }; break }
+            if ($id -eq 'ST-13' -or $id -eq 'ST-14') { $done = $true; $result = [pscustomobject]@{ id = $id; ok = $true; ms = $sw.Elapsed.TotalMilliseconds; detail = @{ closed = $true } }; break }
             $run.crash = "root exited during action $id"; break
           }
           Start-Sleep -Milliseconds 15
         }
         $elapsed = $sw.Elapsed.TotalMilliseconds
-        if ($id -eq 'ST-13' -and $done) {
+        if (($id -eq 'ST-13' -or $id -eq 'ST-14') -and $done) {
+          $closeMax = if ($id -eq 'ST-14') { 9 } else { 6 }
           $closeSw = [Diagnostics.Stopwatch]::StartNew()
-          while ($closeSw.Elapsed.TotalSeconds -lt 6) {
+          while ($closeSw.Elapsed.TotalSeconds -lt $closeMax) {
             $trArrC = [int[]]@($tracked)
             $snapC = [BenchNative]::SnapshotTracked($root, $trArrC, $selfArr)
             if ($snapC.Count -eq 0 -and -not [BenchNative]::IsAlive($root)) { break }
@@ -246,6 +249,16 @@ function Start-SuiteRun {
             Start-Sleep -Milliseconds 20
           }
           $elapsed = $sw.Elapsed.TotalMilliseconds
+          if ($id -eq 'ST-14') {
+            $dataDir = Join-Path $app 'Godri'
+            $result.detail = [pscustomobject]@{
+              closing = $true; exited = (-not [BenchNative]::IsAlive($root))
+              historyPresent = (Test-Path (Join-Path $dataDir 'history.json'))
+              permissionsPresent = (Test-Path (Join-Path $dataDir 'permissions.json'))
+              markerPresent = (Test-Path (Join-Path $dataDir 'pending-clear.json'))
+              closeWaitMs = [math]::Round($closeSw.Elapsed.TotalMilliseconds, 2)
+            }
+          }
         }
         if ($sampler -and -not $isPrep) {
           [void]$sampler.Collect()
@@ -257,7 +270,7 @@ function Start-SuiteRun {
         $after = [BenchNative]::SnapshotTracked($root, $trArrF, $selfArr)
         if ($after.Count -gt 0) { foreach ($procId in $after.Ids) { [void]$tracked.Add([int]$procId) } }
         if (-not $done -and -not $run.crash) {
-          $result = [pscustomobject]@{ id = $id; ok = $false; ms = $elapsed; error = "timeout after $ActionTimeoutSec s" }
+          $result = [pscustomobject]@{ id = $id; ok = $false; ms = $elapsed; error = "timeout after $effectiveTimeout s" }
           try { Invoke-RestMethod -Uri "http://127.0.0.1:$ctlPort/reset" -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 3 | Out-Null } catch {}
         }
         if (-not $result) { $result = [pscustomobject]@{ id = $id; ok = $false; ms = $elapsed; error = 'no driver result' } }
@@ -309,7 +322,7 @@ try {
       foreach ($bin in $order) {
         $idx++
         Write-Host ("rep {0} suite {1} {2} ({3})..." -f $rep, $suiteName, $bin.name, $bin.sha.Substring(0, 12))
-        $r = Start-SuiteRun -Name $bin.name -ExePath $bin.path -SuiteName $suiteName -Rep $rep -RunIndex $idx
+        $r = Start-SuiteRun -Name $bin.name -ExePath $bin.path -SuiteName $suiteName -Rep $rep -RunIndex $idx -Only $Only
         $runs += $r
         $okc = @($r.actions | Where-Object { $_.ok }).Count
         $badc = @($r.actions | Where-Object { -not $_.ok }).Count

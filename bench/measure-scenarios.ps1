@@ -120,8 +120,16 @@ function Invoke-Scenario {
   if (Test-Path $prof) { Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue }
   $app = Join-Path $prof 'appdata'; $local = Join-Path $prof 'localappdata'; $wv2 = Join-Path $prof 'wv2'; $dl = Join-Path $prof 'downloads'
   New-Item -ItemType Directory -Force (Join-Path $app 'Godri'), $local, $wv2, $dl | Out-Null
-  $settings = [ordered]@{ enginePolicy = $Policy; restoreSession = $false; adblock = 'off'; hibernateMinutes = 0; downloadDir = $dl; showStatusBar = $true; searchSuggest = $false }
+  $restore = ($Kind -eq 'restore10')
+  $proxyMode = if ($Kind -like 'proxy*') { 'manual' } else { 'system' }
+  $proxyServer = if ($Kind -like 'proxy*') { "127.0.0.1:$fixturePort" } else { '' }
+  $settings = [ordered]@{ enginePolicy = $Policy; restoreSession = $restore; adblock = 'off'; hibernateMinutes = 0; downloadDir = $dl; showStatusBar = $true; searchSuggest = $false; proxyMode = $proxyMode; proxyServer = $proxyServer }
   $settings | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $app 'Godri\settings.json') -Encoding utf8
+  if ($restore) {
+    $sessTabs = @(1..10 | ForEach-Object { [ordered]@{ url = "http://127.0.0.1:$fixturePort/lazy/$_"; title = "QA Lazy $_"; pinned = $false; group = $null; workspace = 'Geral' } })
+    $sess = [ordered]@{ tabs = $sessTabs; active = 0; workspaces = @('Geral') }
+    $sess | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $app 'Godri\session.json') -Encoding utf8
+  }
   $urlArgs = ''
   if ($TabCount -gt 0) { $urlArgs = (@(1..$TabCount | ForEach-Object { "http://127.0.0.1:$fixturePort/lazy/$_" }) -join ' ') }
   $overrides = @{
@@ -287,6 +295,9 @@ $defs = [ordered]@{
   idle10 = @{ tabs = 10; policy = 'auto'; sample = 12; fpTimeout = 45; label = 'idle 10 tabs (12 s sample)' }
   idle100 = @{ tabs = 100; policy = 'auto'; sample = 8; fpTimeout = 75; label = 'idle 100 tabs (8 s sample)' }
   cli10chrom = @{ tabs = 10; policy = 'chromium'; sample = 0; fpTimeout = 35; label = 'CLI 10 URLs chromium policy' }
+  restore10 = @{ tabs = 0; policy = 'auto'; sample = 0; fpTimeout = 45; label = 'restore session.json with 10 tabs (active loads)' }
+  proxyStartup = @{ tabs = 0; policy = 'auto'; sample = 0; fpTimeout = 25; label = 'startup with manual local proxy' }
+  proxy10 = @{ tabs = 10; policy = 'auto'; sample = 0; fpTimeout = 45; label = 'CLI 10 URLs with manual local proxy' }
 }
 $runs = @(); $t0 = Get-Date
 try {
@@ -328,6 +339,7 @@ foreach ($name in $want) {
       firstPaintMs = Med ($rs | ForEach-Object { $_.firstPaintMs })
       firstPaintCycles = Med ($acts | ForEach-Object { $_.firstPaintCycles })
       firstPaintRamMB = Med ($acts | ForEach-Object { $_.firstPaintRamMB })
+      sessionRestoredMs = Med ($rs | ForEach-Object { @($_.trace | Where-Object { $_.label -eq 'session restored' } | ForEach-Object { $_.ms }) | Select-Object -Last 1 })
       cyclesTotal = Med ($acts | ForEach-Object { $_.cyclesTotal })
       cyclesPerSec = Med ($acts | ForEach-Object { $_.cyclesPerSec })
       cpuSecDelta = Med ($acts | ForEach-Object { $_.cpuSecDelta })

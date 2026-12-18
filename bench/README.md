@@ -135,12 +135,16 @@ pwsh -NoProfile -File bench\measure-actions.ps1 -SelfTest
 - **Suites**: `chromium` (UI WebView2 with `enginePolicy:chromium`; only one exe can run it when
   an unpatched main crashes with `0xC0000374` on the first web page), `auto` (`enginePolicy:auto`:
   loopback fixture pages go to Servo, so UI/IPC actions can still be compared on both binaries),
-  `servo` (Servo-specific page actions: load, find, reader, attachment fallback).
+  `servo` (Servo-specific page actions: load, find, reader, attachment fallback), `close`
+  (`ST-14` only: clear-on-close, exits the app).
 - **Driver**: `action-suite.mjs` is a persistent Node stdlib CDP driver with a local HTTP control
   port (`/health`, `/actions`, `/begin`, `/status`, `/reset`, `/cleanup`, `/shutdown`). Actions call
   the same UI handlers/actions registry/IPC as a user; scroll, hover and page clicks use CDP page
   input. The fixture server (`fixture-server.mjs`) serves `/page/a|b|c|bar`, `/lazy/N`, `/tall`,
-  `/popup`, `/dl`, `/feed.xml` in memory.
+  `/popup`, `/dl`, `/feed.xml`, `/audio`, `/tone.wav` in memory and accepts absolute-form proxy
+  requests. `-Only id[,id]` passes an explicit id list to the driver (preps such as `_prep_alpha`
+  can be included; `BG-02` is skipped in the default order because it waits ~60 s and must be run
+  with `-Only BG-02`; its timeout is raised to 125 s).
 - **Per action metrics**: `wallMs` (driver + external), `cycles` (sum of `QueryProcessCycleTime`
   over the live tree before/after the action, including WebView2 children), `cpuSecDelta`,
   `ramPeakMB`/`ramDeltaMB`, `gpuSumPct`/`gpuMaxEnginePct` (PDH sampled ~85 ms during the action),
@@ -173,4 +177,8 @@ pwsh -NoProfile -File bench\measure-scenarios.ps1 -SelfTest
   tab to cover the 30 s ticker; 12 s / 8 s for 10/100) of cycles and CPU.
 - `cli10chrom`: optional 10 URLs with `enginePolicy:chromium` to expose the first-Chromium-page
   crash on unpatched binaries.
+- `restore10`: `restoreSession: true` with a seeded `session.json` of 10 `/lazy/N` tabs (active 0);
+  first paint, cycles, RAM, requests and the `session restored` trace mark.
+- `proxyStartup` / `proxy10`: manual proxy pointing at the local fixture port, with no URL / 10
+  `/lazy/N` URLs.
 - Output `results.json` keeps every run (`runs`) plus medians per scenario/binary (`summary`).
