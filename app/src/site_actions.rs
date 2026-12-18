@@ -4,12 +4,15 @@
 use crate::blocker::{Kind, Load};
 use crate::engine::EngineKind;
 use crate::model::Model;
+use crate::site_info::SiteInfo;
 use crate::site_prefs::{self, key_of, SitePrefs};
 use crate::state::SiteView;
 
 const PRIVATE_NO_SITE_PREFS: &str = "Aba privada: o Godri não guarda preferências de site.";
 const NO_SITE: &str = "Esta página não tem ações por site.";
 const SCRIPTS_CHROMIUM_ONLY: &str = "Desligar scripts do site só funciona em abas Chromium. Troque o motor da aba.";
+const SITE_DATA_CLEARED: &str = "Dados do site removidos.";
+const SITE_DATA_FAILED: &str = "Não foi possível limpar os dados deste site.";
 
 /// Whether turning scripts off is possible: only Chromium can run a page without them.
 pub fn can_switch_scripts(engine: Option<EngineKind>) -> bool {
@@ -97,6 +100,31 @@ impl Model {
             never_hibernate: pref.never_hibernate,
             scripts_supported: can_switch_scripts(self.tabs.active_engine()),
         })
+    }
+
+    /// The lock panel data for the active tab; `None` for internal pages and without an engine.
+    pub fn site_info(&self) -> Option<SiteInfo> {
+        let url = self.tabs.active_url()?;
+        let engine = self.tabs.active_engine()?;
+        let entries = self.permissions.borrow().entries();
+        crate::site_info::build(url, engine, self.tabs.active_blocked(), &entries)
+    }
+
+    /// Clears the active page's cookies and storage in its engine. Returns a toast.
+    pub fn clear_site_data(&mut self) -> Option<String> {
+        let Some(url) = self.tabs.active_url().map(str::to_owned) else { return Some(NO_SITE.into()) };
+        if crate::site_info::origin_of(&url).is_none() {
+            return Some(NO_SITE.into());
+        }
+        let mut cleared = false;
+        self.tabs.with_active(|engine| {
+            cleared = engine.clear_site_data(&url);
+        });
+        if !cleared {
+            return Some(SITE_DATA_FAILED.into());
+        }
+        self.tabs.with_active(|engine| engine.reload());
+        Some(SITE_DATA_CLEARED.into())
     }
 }
 
