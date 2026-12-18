@@ -18,6 +18,7 @@ pub fn record(host: &str) {
 
 /// Deletes the audit log and its rotation ("limpar histórico").
 pub fn erase() {
+    log::close_all();
     let Some(dir) = crate::store::data_dir() else { return };
     for name in [FILE, "obscura-audit.log.1"] {
         let _ = crate::reuse::erase_at_checked(&dir.join(name));

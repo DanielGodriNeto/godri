@@ -268,6 +268,9 @@ pub fn erase_files_in(dir: &Path, plan: &Plan) -> bool {
 
 /// `erase_files_in` on the Godri data folder.
 pub fn erase_files(plan: &Plan) -> bool {
+    if plan.history {
+        crate::agent::log::close_all();
+    }
     store::data_dir().is_none_or(|dir| erase_files_in(&dir, plan))
 }
 
