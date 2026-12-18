@@ -58,6 +58,7 @@ mod https_only;
 mod http_get;
 mod http_wire;
 mod hibernate;
+mod idle_prewarm;
 mod import_browser;
 mod instance;
 mod ipc_gate;
@@ -394,6 +395,8 @@ struct Browser {
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
     first_paint_done: bool,
+    /// Debounces engine prewarming until input and UI messages have been quiet.
+    prewarm_idle: idle_prewarm::IdlePrewarm,
     /// The AI key hints were requested (only when the settings page becomes active).
     ai_hints_requested: bool,
     /// Last app memory MB published to the UI (status-bar RAM readout).
@@ -548,7 +551,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, prewarm_idle: idle_prewarm::IdlePrewarm::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -674,6 +677,52 @@ impl Browser {
             metrics::MeasureAction::Select(id) => self.run_ui_action(UiCommand::Select { id }, "select"),
             metrics::MeasureAction::Close(id) => self.run_ui_action(UiCommand::Close { id }, "close"),
         }
+    }
+
+    /// Arms the idle Chromium prewarm once the first frame is up and the engine plan calls for it.
+    fn arm_idle_chromium_prewarm(&mut self) {
+        if !self.first_paint_done {
+            self.model.tabs.cancel_chromium_prewarm();
+            return;
+        }
+        let (chromium, _) = self.model.tabs.prewarm_plan(self.model.settings.engine_policy());
+        if chromium && self.model.tabs.needs_prewarm() {
+            self.prewarm_idle.request_chromium(Instant::now(), idle_prewarm::IDLE_DELAY);
+        } else {
+            self.model.tabs.cancel_chromium_prewarm();
+        }
+    }
+
+    /// Arms the idle Servo prewarm under the same quiet window and engine plan.
+    fn arm_idle_servo_prewarm(&mut self) {
+        if !self.first_paint_done {
+            return;
+        }
+        let (_, servo) = self.model.tabs.prewarm_plan(self.model.settings.engine_policy());
+        if servo && self.model.tabs.needs_servo_prewarm() {
+            self.prewarm_idle.request_servo(Instant::now(), idle_prewarm::IDLE_DELAY);
+        }
+    }
+
+    /// Runs due idle prewarms only for engines the current policy plan still wants.
+    fn fire_idle_prewarm(&mut self, chromium: bool, servo: bool) {
+        let (plan_chromium, plan_servo) =
+            self.model.tabs.prewarm_plan(self.model.settings.engine_policy());
+        if chromium {
+            if plan_chromium {
+                self.model.tabs.prewarm_chromium();
+            } else {
+                self.model.tabs.cancel_chromium_prewarm();
+            }
+        }
+        if servo && plan_servo && self.model.tabs.needs_servo_prewarm() {
+            self.model.tabs.prewarm_servo();
+        }
+    }
+
+    /// Any input or UI message pushes the idle prewarm back so it never competes with typing.
+    fn note_idle_activity(&mut self) {
+        self.prewarm_idle.note_activity(Instant::now(), idle_prewarm::IDLE_DELAY);
     }
 
     /// Queues asynchronous prewarming for any engine not already initialized by CLI or restored
@@ -1452,6 +1501,7 @@ impl Browser {
 
     /// Handles one UI message. Returns `true` when the app must quit.
     fn on_ui(&mut self, body: &str) -> bool {
+        self.note_idle_activity();
         if let Some(cmd) = WindowCommand::parse(body) {
             return self.on_window(cmd);
         }
@@ -1659,6 +1709,11 @@ impl Browser {
 
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
+        let now = Instant::now();
+        let (chromium, servo) = self.prewarm_idle.take_due(now);
+        if chromium || servo {
+            self.fire_idle_prewarm(chromium, servo);
+        }
         self.feeds_tick();
         let app_mb = memory::app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
@@ -1688,6 +1743,9 @@ impl Browser {
             merge(at);
         }
         if let Some(at) = self.model.tabs.thumb_deadline() {
+            merge(at);
+        }
+        if let Some(at) = self.prewarm_idle.deadline() {
             merge(at);
         }
         if let Some(at) = self.model.next_permission_deadline() {
@@ -1976,10 +2034,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::ExtMessage(message) => b.toast(&message),
-            UserEvent::PrewarmWebView => b.model.tabs.prewarm_chromium(),
-            UserEvent::PrewarmServo => {
-                b.model.tabs.prewarm_servo();
-            }
+            UserEvent::PrewarmWebView => b.arm_idle_chromium_prewarm(),
+            UserEvent::PrewarmServo => b.arm_idle_servo_prewarm(),
             UserEvent::LoadActiveTab => {
                 if b.model.tabs.load_active(&b.model.settings) {
                     b.push_state();
@@ -2009,6 +2065,18 @@ impl ApplicationHandler<UserEvent> for App {
         let Self::Running(b) = self else { return };
         if b.exiting {
             return;
+        }
+        if matches!(
+            &event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::Ime(_)
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Focused(_)
+                | WindowEvent::ModifiersChanged(_)
+        ) {
+            b.note_idle_activity();
         }
         if let Some(host) = b.model.tabs.servo_host() {
             host.spin();

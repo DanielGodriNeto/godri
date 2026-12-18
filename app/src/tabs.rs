@@ -305,6 +305,11 @@ impl Tabs {
         self.factory.request_prewarm();
     }
 
+    /// Drops a queued Chromium prewarm request that is no longer in the engine plan.
+    pub fn cancel_chromium_prewarm(&self) {
+        self.factory.cancel_prewarm();
+    }
+
     pub fn prewarm_servo(&self) -> bool {
         self.factory.prewarm_servo()
     }

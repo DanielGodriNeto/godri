@@ -137,6 +137,11 @@ impl EngineFactory {
         let _ = self.proxy.send_event(UserEvent::PrewarmWebView);
     }
 
+    /// Clears a queued `PrewarmWebView` request without creating a view.
+    pub fn cancel_prewarm(&self) {
+        self.prewarm_queued.set(false);
+    }
+
     /// Pre-warms one hidden `ViewRole::Tab` WebView2 if none is waiting yet.
     pub fn prewarm(&self) {
         self.prewarm_queued.set(false);
