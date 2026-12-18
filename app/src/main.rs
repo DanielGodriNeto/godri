@@ -83,6 +83,7 @@ mod pip;
 mod popup_layer;
 mod pwa;
 mod print;
+mod profiles;
 #[cfg(test)]
 mod proptest;
 #[cfg(test)]
@@ -509,7 +510,7 @@ fn app_icon(px: u32) -> Option<winit::window::Icon> {
 impl Browser {
     fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>, boot_settings: settings::Settings) -> Self {
         let attrs = Window::default_attributes()
-            .with_title("Godri")
+            .with_title(profiles::window_title())
             .with_decorations(false)
             .with_undecorated_shadow(true)
             .with_window_icon(app_icon(64))
@@ -873,6 +874,8 @@ impl Browser {
                 .collect();
 
             let snap_changed = snap != native.state.snap;
+            let profile = self.model.profile.clone();
+            let profiles = self.model.profiles.clone();
             let state_changed = native.state.blocker_mode != blocker_mode
                 || native.state.https_only != https_only
                 || native.state.clear_on_close != clear_on_close
@@ -880,7 +883,9 @@ impl Browser {
                 || native.state.parallel_downloads != parallel_downloads
                 || native.state.ai_provider != ai_provider
                 || native.state.agent_mode != agent_mode
-                || native.state.mods != mods;
+                || native.state.mods != mods
+                || native.state.profile != profile
+                || native.state.profiles != profiles;
             if !snap_changed && !state_changed {
                 return;
             }
@@ -895,6 +900,8 @@ impl Browser {
             native.state.ai_provider = ai_provider;
             native.state.agent_mode = agent_mode;
             native.state.mods = mods;
+            native.state.profile = profile;
+            native.state.profiles = profiles;
             native.refresh_panel_scroll();
             native.invalidate_full();
             if self.first_paint_done {
@@ -957,6 +964,40 @@ impl Browser {
             }
             A::ToggleSetting(idx) => {
                 self.apply_native_setting(idx);
+                return false;
+            }
+            A::OpenProfile(slug) => {
+                let toast = self.model.dispatch(UiCommand::ProfileOpen { slug }, unix_now());
+                if toast.is_some() {
+                    self.native_toast = toast;
+                }
+                self.sync_native();
+                if self.native.is_some() {
+                    if self.native_toast.is_some() {
+                        self.window.request_redraw();
+                    }
+                } else {
+                    self.push_state_only();
+                }
+                return false;
+            }
+            A::CreateProfile(name) => {
+                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name) }, unix_now());
+                self.native_toast = toast;
+                if let Some(n) = &mut self.native {
+                    n.state.profile_name.blur_with("");
+                }
+                self.sync_native();
+                self.push_state_only();
+                self.window.request_redraw();
+                return false;
+            }
+            A::CycleProfileColor => {
+                let toast = self.model.dispatch(UiCommand::ProfileColorCycle, unix_now());
+                self.native_toast = toast;
+                self.sync_native();
+                self.push_state_only();
+                self.window.request_redraw();
                 return false;
             }
             A::OpenPanelUrl(text) => UiCommand::Navigate { text },
@@ -2232,7 +2273,19 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let startup = profiles::parse_startup_args(&raw).map_err(|e| -> Box<dyn Error> { e.into() })?;
+    let args = startup.rest;
+    if startup.list_profiles {
+        agent::winsec::attach_parent_console();
+        for line in profiles::list_lines() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    // The profile (data root, WebView2 folder and active profile) is decided before anything
+    // else: migrations, settings, proxy, agent CLI or any WebView2 view.
+    profiles::activate(startup.profile.as_deref()).map_err(|e| -> Box<dyn Error> { e.into() })?;
     if args.first().map(String::as_str) == Some("agent") {
         agent::winsec::attach_parent_console();
         std::process::exit(agent::cli::run(&args[1..]));

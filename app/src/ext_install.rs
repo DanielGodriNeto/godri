@@ -84,7 +84,7 @@ fn runtime_version() -> String {
 }
 
 fn root() -> Option<PathBuf> {
-    Some(crate::store::resolve_dir(Path::new(&std::env::var_os("LOCALAPPDATA")?)).join("extensions"))
+    crate::profiles::extensions_dir()
 }
 
 fn staging_dir(root: &Path) -> PathBuf {

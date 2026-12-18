@@ -274,38 +274,188 @@ fn layout_scrolled(rect: Rect, sections: &[SettingsSection], scroll: f64) -> Vec
     out
 }
 
-pub fn content_height(state: &ChromeState, theme: &Theme, rect: Rect) -> f64 {
+pub fn profile_row_base() -> usize {
+    4 + 3 + 2 + 2 + MOD_NAMES.len()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProfileRow {
+    Open(String),
+    CycleColor,
+    Create,
+}
+
+pub fn profile_rows(state: &ChromeState) -> Vec<ProfileRow> {
+    let mut out: Vec<ProfileRow> = state
+        .profiles
+        .iter()
+        .map(|p| ProfileRow::Open(p.slug.clone()))
+        .collect();
+    if out.is_empty() {
+        out.push(ProfileRow::Open(crate::profiles::DEFAULT_SLUG.to_string()));
+    }
+    if !state.profile.is_default {
+        out.push(ProfileRow::CycleColor);
+    }
+    out.push(ProfileRow::Create);
+    out
+}
+
+pub fn profile_action_at(state: &ChromeState, idx: usize) -> Option<ProfileRow> {
+    let offset = idx.checked_sub(profile_row_base())?;
+    profile_rows(state).get(offset).cloned()
+}
+
+pub fn is_profile_create_row(state: &ChromeState, target: &HitTarget) -> bool {
+    matches!(target, HitTarget::PanelItem(idx) if profile_action_at(state, *idx) == Some(ProfileRow::Create))
+}
+
+fn layout_profiles(rect: Rect, state: &ChromeState, theme: &Theme, scroll: f64) -> (Vec<SectionLayout>, SectionLayout) {
     let secs = sections(state, theme);
-    let lay = layout(rect, &secs);
-    let bottom = lay
+    let lay = layout_scrolled(rect, &secs, scroll);
+    let x = rect.x + PAD;
+    let w = (rect.w - PAD * 2.0).max(0.0);
+    let y = lay
         .last()
-        .map(|sl| sl.rows.last().map(|(_, r)| r.bottom()).unwrap_or(sl.card.bottom()))
-        .unwrap_or(rect.y + TOP);
+        .map(|sl| sl.card.bottom() + GAP)
+        .unwrap_or(rect.y + TOP - scroll);
+    let header = Rect::new(x, y, w, SEC_H);
+    let card_y = y + SEC_H;
+    let count = profile_rows(state).len();
+    let card = Rect::new(x, card_y, w, count as f64 * ROW_H + CARD_PAD * 2.0);
+    let base = profile_row_base();
+    let mut rows = Vec::with_capacity(count);
+    let mut ry = card_y + CARD_PAD;
+    for i in 0..count {
+        rows.push((base + i, Rect::new(x + CARD_PAD, ry, (w - 2.0 * CARD_PAD).max(0.0), ROW_H)));
+        ry += ROW_H;
+    }
+    (lay, SectionLayout { header, card, rows })
+}
+
+pub fn content_height(state: &ChromeState, theme: &Theme, rect: Rect) -> f64 {
+    let (_, pl) = layout_profiles(rect, state, theme, 0.0);
+    let bottom = pl
+        .rows
+        .last()
+        .map(|(_, r)| r.bottom())
+        .unwrap_or(pl.card.bottom());
     (bottom + GAP - rect.y).max(0.0)
 }
 
 pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let (lay, pl) = layout_profiles(rect, state, theme, state.panel_scroll.offset.max(0.0));
     let secs = sections(state, theme);
-    let lay = layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0));
     for (sec, sl) in secs.iter().zip(lay.iter()) {
-        c.text(
-            c.fonts.small,
-            sec.title,
-            Rect::new(sl.header.x + 4.0, sl.header.y, sl.header.w - 8.0, sl.header.h),
-            theme.text2,
-            Align::Left,
-        );
-        c.round_rect(sl.card, 6.0, theme.bg2, Some(theme.line));
-        for ((idx, row), item) in sl.rows.iter().zip(sec.items.iter()) {
-            if state.hovered == HitTarget::PanelItem(*idx) {
-                c.round_rect(
-                    Rect::new(row.x - 1.0, row.y, row.w + 2.0, row.h - 1.0),
-                    4.0,
-                    theme.bg3,
-                    None,
-                );
-            }
-            draw_item(c, *row, item, theme);
+        draw_section(c, sec.title, sl, sec.items.iter().enumerate(), state, theme);
+    }
+    let kinds = profile_rows(state);
+    c.text(
+        c.fonts.small,
+        "Perfis",
+        Rect::new(pl.header.x + 4.0, pl.header.y, pl.header.w - 8.0, pl.header.h),
+        theme.text2,
+        Align::Left,
+    );
+    c.round_rect(pl.card, 6.0, theme.bg2, Some(theme.line));
+    for ((idx, row), kind) in pl.rows.iter().zip(kinds.iter()) {
+        if state.hovered == HitTarget::PanelItem(*idx) {
+            c.round_rect(Rect::new(row.x - 1.0, row.y, row.w + 2.0, row.h - 1.0), 4.0, theme.bg3, None);
+        }
+        draw_profile_row(c, *row, state, kind, theme);
+    }
+}
+
+fn draw_section<'a>(
+    c: &Canvas<'_>,
+    title: &str,
+    sl: &SectionLayout,
+    items: impl Iterator<Item = (usize, &'a SettingItem)>,
+    state: &ChromeState,
+    theme: &Theme,
+) {
+    c.text(
+        c.fonts.small,
+        title,
+        Rect::new(sl.header.x + 4.0, sl.header.y, sl.header.w - 8.0, sl.header.h),
+        theme.text2,
+        Align::Left,
+    );
+    c.round_rect(sl.card, 6.0, theme.bg2, Some(theme.line));
+    for (i, item) in items {
+        let Some((idx, row)) = sl.rows.get(i) else { continue };
+        if state.hovered == HitTarget::PanelItem(*idx) {
+            c.round_rect(Rect::new(row.x - 1.0, row.y, row.w + 2.0, row.h - 1.0), 4.0, theme.bg3, None);
+        }
+        draw_item(c, *row, item, theme);
+    }
+}
+
+fn draw_profile_row(c: &Canvas<'_>, row: Rect, state: &ChromeState, kind: &ProfileRow, theme: &Theme) {
+    match kind {
+        ProfileRow::Open(slug) => {
+            let view = state
+                .profiles
+                .iter()
+                .find(|p| p.slug == *slug)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let mut v = crate::profiles::default_view(!state.profile.is_default);
+                    v.slug = slug.clone();
+                    if *slug != crate::profiles::DEFAULT_SLUG {
+                        v.name = slug.clone();
+                        v.initials = crate::profiles::initials(slug);
+                        v.is_default = false;
+                    }
+                    v
+                });
+            let label = if view.active {
+                format!("{} (atual)", view.name)
+            } else {
+                view.name.clone()
+            };
+            let label_w = (row.w - 16.0 - 24.0 - 8.0).max(0.0);
+            c.text(
+                c.fonts.ui,
+                &label,
+                Rect::new(row.x + 8.0, row.y, label_w, row.h),
+                if view.active { theme.accent } else { theme.text },
+                Align::Left,
+            );
+            let avatar = Rect::new(row.right() - 8.0 - 18.0, row.y + (row.h - 18.0) / 2.0, 18.0, 18.0);
+            let color = parse_hex(&view.color).unwrap_or(theme.accent);
+            c.round_rect(avatar, 9.0, color, Some(theme.line_strong));
+            c.text(c.fonts.small, &view.initials, avatar, theme.bg0, Align::Center);
+        }
+        ProfileRow::CycleColor => {
+            c.text(
+                c.fonts.ui,
+                "Cor do perfil",
+                Rect::new(row.x + 8.0, row.y, (row.w - 16.0 - 24.0 - 8.0).max(0.0), row.h),
+                theme.text,
+                Align::Left,
+            );
+            let swatch = Rect::new(row.right() - 8.0 - 12.0, row.y + (row.h - 12.0) / 2.0, 12.0, 12.0);
+            let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
+            c.round_rect(swatch, 6.0, color, Some(theme.line_strong));
+        }
+        ProfileRow::Create => {
+            let field = Rect::new(row.x + 8.0, row.y + 3.0, (row.w - 16.0).max(0.0), (row.h - 6.0).max(0.0));
+            let border = if state.profile_name.focused { theme.accent } else { theme.line_strong };
+            c.round_rect(field, 5.0, theme.bg3, Some(border));
+            let typed = state.profile_name.text.trim();
+            let (shown, color) = if typed.is_empty() {
+                ("Novo perfil: digite o nome e Enter", theme.text3)
+            } else {
+                (state.profile_name.text.as_str(), theme.text)
+            };
+            c.text(
+                c.fonts.small,
+                shown,
+                Rect::new(field.x + 8.0, field.y, (field.w - 16.0).max(0.0), field.h),
+                color,
+                Align::Left,
+            );
         }
     }
 }
@@ -370,11 +520,11 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
     if !rect.contains(x, y) {
         return HitTarget::None;
     }
-    let secs = sections(state, theme);
     if rect.h <= 0.0 {
         return HitTarget::None;
     }
-    for sl in layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0)) {
+    let (lay, pl) = layout_profiles(rect, state, theme, state.panel_scroll.offset.max(0.0));
+    for sl in lay.into_iter().chain(std::iter::once(pl)) {
         for (idx, row) in sl.rows {
             if row.y < rect.bottom() && row.bottom() > rect.y && row.contains(x, y) {
                 return HitTarget::PanelItem(idx);
@@ -545,6 +695,50 @@ mod tests {
         let last = lay.last().unwrap();
         let last_row = last.rows.last().unwrap().1;
         assert!(last_row.bottom() <= rect.bottom(), "all rows fit in 700px panel");
+    }
+
+    #[test]
+    fn profile_rows_follow_settings_rows_and_map_to_profile_actions() {
+        let (mut state, theme, rect) = fixture("ads", Theme::vivaldi_dark());
+        let base = profile_row_base();
+        assert_eq!(base, 16);
+        assert_eq!(
+            profile_rows(&state),
+            vec![ProfileRow::Open("default".into()), ProfileRow::Create]
+        );
+        let (_, pl) = layout_profiles(rect, &state, &theme, 0.0);
+        assert_eq!(pl.rows.len(), 2);
+        assert_eq!(pl.rows[0].0, base);
+        let (x, y) = (pl.rows[0].1.x + 20.0, pl.rows[0].1.y + 10.0);
+        assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::PanelItem(base));
+        assert_eq!(profile_action_at(&state, base), Some(ProfileRow::Open("default".into())));
+        assert_eq!(profile_action_at(&state, base + 1), Some(ProfileRow::Create));
+        assert!(is_profile_create_row(&state, &HitTarget::PanelItem(base + 1)));
+        assert_eq!(profile_action_at(&state, base + 2), None);
+        assert!(content_height(&state, &theme, rect) > pl.card.bottom() - rect.y);
+
+        state.profile = crate::profiles::default_view(false);
+        state.profile.slug = "trabalho".into();
+        state.profile.name = "Trabalho".into();
+        state.profile.initials = "T".into();
+        state.profile.color = "#ef7d42".into();
+        state.profile.is_default = false;
+        state.profile.active = true;
+        state.profiles.push(state.profile.clone());
+        assert_eq!(
+            profile_rows(&state),
+            vec![
+                ProfileRow::Open("default".into()),
+                ProfileRow::Open("trabalho".into()),
+                ProfileRow::CycleColor,
+                ProfileRow::Create
+            ]
+        );
+        assert_eq!(profile_action_at(&state, base + 2), Some(ProfileRow::CycleColor));
+        let tall = Rect::new(rect.x, rect.y, rect.w, 900.0);
+        let (_, pl) = layout_profiles(tall, &state, &theme, 0.0);
+        let (x, y) = (pl.rows[3].1.x + 20.0, pl.rows[3].1.y + 10.0);
+        assert_eq!(hit_test(tall, &state, &theme, x, y), HitTarget::PanelItem(base + 3));
     }
 
     #[test]

@@ -23,7 +23,13 @@ pub fn mutex_name(webview_folder: &str, appdata: &str) -> String {
 
 fn current_name() -> String {
     let folder = std::env::var("WEBVIEW2_USER_DATA_FOLDER").ok().or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default();
-    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    // Default profile keeps the existing `APPDATA` scope byte-for-byte; named profiles use
+    // their resolved data root, so two profiles with the same WebView2 folder would still differ.
+    let appdata = if crate::profiles::active_slug().is_some() {
+        crate::store::data_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| std::env::var("APPDATA").unwrap_or_default())
+    } else {
+        std::env::var("APPDATA").unwrap_or_default()
+    };
     mutex_name(&folder, &appdata)
 }
 
@@ -53,5 +59,14 @@ mod tests {
         assert_ne!(a, mutex_name("C:\\Temp\\iso\\wv", "C:\\Users\\x\\AppData\\Roaming"));
         assert_ne!(a, mutex_name("C:\\App\\godri.exe", "C:\\Temp\\iso\\appdata"));
         assert!(a.starts_with("Local\\Godri.Instance."));
+    }
+
+    #[test]
+    fn different_data_roots_with_the_same_webview_folder_get_different_mutexes() {
+        let folder = "C:\\Users\\x\\AppData\\Local\\Godri\\profiles\\x\\webview2";
+        let a = mutex_name(folder, "C:\\Users\\x\\AppData\\Roaming\\Godri\\profiles\\a");
+        let b = mutex_name(folder, "C:\\Users\\x\\AppData\\Roaming\\Godri\\profiles\\b");
+        assert_ne!(a, b);
+        assert_eq!(a, mutex_name(folder, "c:\\users\\x\\appdata\\roaming\\godri\\profiles\\A"));
     }
 }

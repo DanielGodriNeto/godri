@@ -185,7 +185,16 @@ fn run_webview_profile(log_dir: Option<&Path>) {
     }
 }
 
+/// Migrations of the old Tandem names apply only to the default profile; named
+/// profiles have their own roots and must never inherit or move Tandem data.
+pub fn startup_runs_migrations(slug: Option<&str>) -> bool {
+    slug.is_none()
+}
+
 pub fn run_at_startup() {
+    if !startup_runs_migrations(crate::profiles::active_slug().as_deref()) {
+        return;
+    }
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
     run_in(roaming.as_deref());
     run_webview_profile(roaming.map(|r| r.join(crate::store::DIR)).as_deref());
@@ -221,6 +230,12 @@ mod tests {
     static COPIES: AtomicUsize = AtomicUsize::new(0);
     fn copy_second_fails(a: &Path, b: &Path) -> io::Result<u64> {
         if COPIES.fetch_add(1, Ordering::SeqCst) >= 1 { Err(io::Error::other("disk full")) } else { std::fs::copy(a, b) }
+    }
+
+    #[test]
+    fn named_profiles_skip_tandem_migrations_but_the_default_runs_them() {
+        assert!(startup_runs_migrations(None));
+        assert!(!startup_runs_migrations(Some("trabalho")));
     }
 
     #[test]

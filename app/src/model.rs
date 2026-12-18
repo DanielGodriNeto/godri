@@ -70,6 +70,9 @@ pub struct Model {
     /// Masked API keys ("••••1234") by provider kind; the keys themselves stay in the
     /// Credential Manager.
     pub ai_key_hints: std::collections::BTreeMap<&'static str, String>,
+    /// Active profile of this process and the known profiles (registry snapshot).
+    pub profile: crate::profiles::ProfileView,
+    pub profiles: Vec<crate::profiles::ProfileView>,
 }
 
 impl Model {
@@ -129,7 +132,9 @@ impl Model {
         // Key hints come from the Credential Manager on a worker thread only when the settings
         // page asks for them (`UserEvent::AiKeyHints`), never on the startup path.
         let ai_key_hints = std::collections::BTreeMap::new();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints };
+        let profile = crate::profiles::current_profile();
+        let profiles = crate::profiles::all_profiles();
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -269,6 +274,8 @@ impl Model {
             tile: self.tabs.tile_view(),
             tile_layouts: self.tile_layouts.views(),
             site: self.site_view(),
+            profile: self.profile.clone(),
+            profiles: self.profiles.clone(),
             blocker: BlockerView { mode: self.settings.adblock_mode().name(), ready: self.blocker.ready() },
             ai: crate::ai_service::view(&self.settings, &self.ai_key_hints),
             obscura: crate::obscura::view(self.settings.obscura_path()),

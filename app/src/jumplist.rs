@@ -48,9 +48,9 @@ where
             continue;
         }
         match a {
-            "--native-ui" | "--webview-ui" | "--metrics" | "--measure" => {}
-            "--measure-actions" => skip_value = true,
-            _ if a.starts_with("--measure-actions=") => {}
+            "--native-ui" | "--webview-ui" | "--metrics" | "--measure" | "--profiles" | "--list-profiles" => {}
+            "--profile" | "--measure-actions" => skip_value = true,
+            _ if a.starts_with("--measure-actions=") || a.starts_with("--profile=") => {}
             "--new-tab" => out.new_tab = true,
             "--new-window" => out.new_window = true,
             "--private" => out.private = true,
@@ -197,6 +197,13 @@ mod tests {
         let l = parse_cli_launch(["--new-tab", "--private", "--native-ui", "https://a.test/", "--x"]);
         assert!(l.new_tab && l.private && !l.new_window);
         assert_eq!(l.urls, vec!["https://a.test/".to_string()]);
+    }
+
+    #[test]
+    fn cli_launch_ignores_profile_flags_and_their_value() {
+        let parsed = parse_cli_launch(["--profile", "trabalho", "--profiles", "--profile=outro", "https://a.test/"]);
+        assert_eq!(parsed.urls, vec!["https://a.test/".to_string()]);
+        assert!(parse_cli_launch(["--profile", "trabalho", "https://b.test/"]).urls == vec!["https://b.test/".to_string()]);
     }
 
     #[test]

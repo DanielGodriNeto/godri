@@ -105,7 +105,10 @@ impl UiCommand {
             | C::ObscuraStealth { .. }
             | C::ObscuraRun { .. }
             | C::PictureInPicture
-            | C::PwaInstall => false,
+            | C::PwaInstall
+            | C::ProfileCreate { .. }
+            | C::ProfileOpen { .. }
+            | C::ProfileColorCycle => false,
         }
     }
 }
@@ -200,6 +203,9 @@ mod tests {
         r#"{"cmd":"bookmark_remove","id":1}"#,
         r#"{"cmd":"feed_add","url":"https://a.test/feed"}"#,
         r#"{"cmd":"webpanel_add","url":"https://a.test"}"#,
+        r#"{"cmd":"profile_create","name":"Trabalho"}"#,
+        r#"{"cmd":"profile_open","slug":"trabalho"}"#,
+        r#"{"cmd":"profile_color_cycle"}"#,
         r#"{"cmd":"navigate","text":"a.test"}"#,
         r#"{"cmd":"new_tab"}"#,
         r#"{"cmd":"new_private_tab"}"#,
