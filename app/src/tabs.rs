@@ -1214,6 +1214,44 @@ impl Tabs {
         }
     }
 
+    /// What the active tab is, for the Picture-in-Picture gate (`None` without tabs).
+    pub fn pip_facts(&self) -> Option<crate::pip::TabFacts> {
+        let tab = self.tabs.get(self.active)?;
+        Some(crate::pip::TabFacts {
+            internal: is_internal(&tab.url),
+            agent: tab.agent.is_some(),
+            hibernated: tab.hibernated,
+            engine: tab.engine.as_ref().map(|e| e.kind()),
+        })
+    }
+
+    /// Starts the Picture-in-Picture toggle on the active tab. False when it cannot run.
+    /// The page's answer reaches the event loop later as `UserEvent::PictureInPicture`.
+    pub fn start_picture_in_picture(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && !t.hibernated) else { return false };
+        let Some(engine) = tab.engine.as_ref() else { return false };
+        let (proxy, id) = (self.factory.proxy.clone(), tab.id);
+        engine.eval(
+            crate::pip::SCRIPT,
+            Box::new(move |json| {
+                let _ = proxy.send_event(crate::UserEvent::PictureInPicture(id, 0, json));
+            }),
+        )
+    }
+
+    /// Reads the settled answer of the Picture-in-Picture script from tab `id`.
+    pub fn poll_picture_in_picture(&self, id: u32, attempt: u32) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        let Some(engine) = tab.engine.as_ref() else { return false };
+        let proxy = self.factory.proxy.clone();
+        engine.eval(
+            crate::pip::POLL,
+            Box::new(move |json| {
+                let _ = proxy.send_event(crate::UserEvent::PictureInPicture(id, attempt, json));
+            }),
+        )
+    }
+
     /// Starts a find-in-page step on the active tab. False when its engine
     /// cannot run a search (hibernated or internal tabs). The page's
     /// answer reaches the UI later as `UserEvent::FindResult`.
