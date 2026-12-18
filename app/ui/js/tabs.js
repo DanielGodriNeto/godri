@@ -269,6 +269,25 @@
   }
 
   /* ---------- groups ---------- */
+  /* The group's tabs (up to the assistant limit) are marked in the panel; summary sends right away, ask focuses the field. */
+  function groupHasWeb(name) {
+    return S.wsTabs().some((t) => !t.pinned && t.group === name && /^https?:\/\//.test(t.url));
+  }
+  function askGroup(name, intent) {
+    S.setUi({ panel: "assistant" }, "panel");
+    T.assistant.startGroup(name);
+    T.panels.render();
+    if (intent === "summary") T.assistant.summarize();
+    else T.assistant.focusInput();
+  }
+  function groupAssistantItems(name) {
+    const disabled = !groupHasWeb(name);
+    return [
+      { label: "Resumir grupo", icon: "note", disabled, onClick: () => askGroup(name, "summary") },
+      { label: "Perguntar ao grupo", icon: "sparkle", disabled, onClick: () => askGroup(name, "ask") },
+    ];
+  }
+
   function groupMenu(name, x, y) {
     const vertical = isVertical();
     const accordion = vertical && twoLevel();
@@ -277,6 +296,7 @@
     T.menus.show([
       { label: collapsed ? "Expandir grupo" : "Recolher grupo", icon: collapsed ? "chevD" : "chevR", disabled: flat, onClick: () => toggleStack({ name }, vertical) },
       { label: "Renomear grupo…", icon: "edit", onClick: () => T.actions.renameGroup(name) },
+      ...groupAssistantItems(name),
       { sep: true },
       { label: "Desagrupar abas", icon: "close", onClick: () => T.actions.ungroup(name) },
     ], x, y);
@@ -496,6 +516,7 @@
     const items = [
       { label: "Renomear pilha…", icon: "edit", onClick: () => T.actions.renameGroup(name) },
       { label: "Desfazer pilha", icon: "close", onClick: () => T.actions.ungroup(name) },
+      ...groupAssistantItems(name),
     ];
     if (!twoLevel() && !isVertical()) items.unshift({ label: collapsed ? "Expandir pilha" : "Recolher pilha", icon: collapsed ? "chevD" : "chevR", onClick: () => toggleStack({ name }, false) });
     return items;

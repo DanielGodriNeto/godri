@@ -13,13 +13,27 @@
   let consent = null;         // {req, tabs:[{id,title}]} shown until answered
   let multi = false;
   let picked = new Set();
-  let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn;
+  let groupNote = null;       // {name, kept, total, leftOut:[titles]} when a group was larger than MAX_TABS
+  let root, ctxEl, noteSlot, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn;
 
   const isWeb = (t) => /^https?:\/\//.test(t.url || "");
   const webLink = (u) => typeof u === "string" && /^https?:\/\//.test(u);
   const titleOf = (t) => t.title || t.url || "Sem título";
   const tabById = (id) => S.get().tabs.find((t) => t.id === id);
   const workspaceTabs = () => S.wsTabs().filter(isWeb);
+
+  /* Tabs of a tab group in the current workspace: only web pages are offered (internal pages have no text to
+     read) and pinned tabs are not part of the stack. Strip order is the UI's only recency order (newer tabs sit
+     later), so the last MAX_TABS are kept and the earlier ones are reported as left out. */
+  function groupTabs(name) {
+    const all = workspaceTabs().filter((t) => !t.pinned && t.group === name);
+    const leftOut = all.length > MAX_TABS ? all.slice(0, all.length - MAX_TABS) : [];
+    return { tabs: leftOut.length ? all.slice(-MAX_TABS) : all, leftOut };
+  }
+  function groupIds(name) {
+    const g = groupTabs(name);
+    return { ids: g.tabs.map((t) => t.id), leftOut: g.leftOut.map((t) => ({ id: t.id, title: titleOf(t) })) };
+  }
 
   /* ---------- sending ---------- */
   function targetIds() {
@@ -66,7 +80,8 @@
 
   function summarize() {
     if (waiting) return;
-    add({ kind: "user", text: multi ? "Resumir as abas escolhidas" : "Resumir esta página" });
+    const label = multi ? (groupNote ? "Resumir as abas do grupo “" + groupNote.name + "”" : "Resumir as abas escolhidas") : "Resumir esta página";
+    add({ kind: "user", text: label });
     ask("summary", "");
   }
 
@@ -182,6 +197,10 @@
     paintCtx();
     paintSkills();
     if (multi) { tabsEl.hidden = false; mount(tabsEl, tabsNode()); } else tabsEl.hidden = true;
+    mount(noteSlot, multi && groupNote
+      ? h("div", { class: "as-msg note as-group-note", role: "note" },
+        "Grupo “" + groupNote.name + "”: " + groupNote.kept + " de " + groupNote.total + " abas (limite de " + MAX_TABS + "). Fora: " + groupNote.leftOut.join(", "))
+      : []);
     const keep = threadEl.scrollTop;
     const nodes = thread.map(msgNode);
     if (consent) nodes.push(consentNode());
@@ -195,19 +214,35 @@
 
   function resize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 112) + "px"; }
 
-  function setScope(m) { multi = m; paint(); }
+  function setScope(m) { multi = m; groupNote = null; paint(); }
 
   /* "Resumir abas abertas": the workspace's web tabs are picked and the scope is "Várias abas". Nothing is sent
      until the user presses "Resumir"; tabs from an agent are left unpicked (they would ask for consent). */
   function startMulti() {
     multi = true;
+    groupNote = null;
     picked = new Set(workspaceTabs().filter((t) => !t.agent).slice(0, MAX_TABS).map((t) => t.id));
     if (root) paint();
   }
 
+  /* A tab group opened from its menu: the group's tabs (up to MAX_TABS) are marked, and the ones left out are
+     named in the panel. Agent and private tabs stay marked and the core asks for consent per tab as usual. */
+  function startGroup(name) {
+    const g = groupTabs(name);
+    multi = true;
+    picked = new Set(g.tabs.map((t) => t.id));
+    groupNote = g.leftOut.length
+      ? { name, kept: g.tabs.length, total: g.tabs.length + g.leftOut.length, leftOut: g.leftOut.map(titleOf) }
+      : null;
+    if (root) paint();
+  }
+
+  function focusInput() { if (input) input.focus(); }
+
   function build() {
     if (root) { paint(); return root; }
     ctxEl = h("div", { class: "as-ctx" });
+    noteSlot = h("div", { class: "as-note-slot" });
     tabsEl = h("div", { class: "as-tabs", hidden: true });
     skillsEl = h("div", { class: "as-skills", hidden: true });
     threadEl = h("div", { class: "as-thread", role: "log", "aria-live": "polite", "aria-label": "Conversa com o assistente" });
@@ -221,11 +256,11 @@
       h("div", { class: "as-scope", role: "group", "aria-label": "O que o assistente lê" },
         h("button", { "data-act": "page", onClick: () => setScope(false) }, "Esta página"),
         h("button", { "data-act": "multi", onClick: () => setScope(true) }, "Várias abas")),
-      ctxEl, tabsEl, skillsEl, threadEl,
+      ctxEl, noteSlot, tabsEl, skillsEl, threadEl,
       h("div", { class: "as-comp" }, input, h("div", { class: "row" }, sumBtn, clear, h("span", { style: { flex: 1 } }), sendBtn)));
     paint();
     return root;
   }
 
-  T.assistant = { build, onAssistant, startMulti };
+  T.assistant = { build, onAssistant, startMulti, startGroup, groupIds, summarize, focusInput };
 })((window.T = window.T || {}));
