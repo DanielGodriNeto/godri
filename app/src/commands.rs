@@ -427,11 +427,11 @@ impl Model {
             }
             Do::Copy(text) => (!crate::clipboard::set_text(&text)).then(|| "Não foi possível copiar.".to_string()),
             Do::Note(text) => {
-                let url = self.tabs.url_of_servo(webview);
-                if self.library.save_note(None, "", url, Some(text), crate::unix_now()) {
+                let url = self.tabs.url_of_servo(webview)?;
+                if self.library.save_note(None, "", Some(url), Some(text), crate::unix_now()) {
                     crate::library::save(&self.library, Dirty::Notes);
                 }
-                None
+                Some("Trecho salvo em Notas".into())
             }
             Do::Native(_) => None,
         }

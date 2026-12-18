@@ -18,7 +18,7 @@
     const chains = T.chains.list().map((c) => ({ group: "Cadeias", icon: "bolt", title: c.name, sub: c.steps.length + (c.steps.length === 1 ? " passo" : " passos"), run: () => T.chains.run(c) }));
     const notes = st.notes.map((n) => {
       const text = (n.text || n.quote || "").replace(/\s+/g, " ").trim();
-      const excerpt = n.quote && n.text ? n.quote.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+      const excerpt = n.quote && n.text ? n.quote.replace(/\s+/g, " ").trim() : "";
       const where = n.url ? U.host(n.url) : "Sem p\u00e1gina";
       return { group: "Notas", icon: "note", title: text, sub: excerpt ? where + " \u00b7 " + excerpt : where, run: () => T.panels.showNote(n.id) };
     });

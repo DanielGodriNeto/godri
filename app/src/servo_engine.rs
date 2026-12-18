@@ -865,14 +865,17 @@ impl ServoHost {
     /// Feeds the right-button drag to the gesture tracker. On release, a valid pattern goes to the
     /// core as `UserEvent::Gesture` and Servo's context menu for that click is skipped.
     fn track_gesture(&self, event: &WindowEvent, view: servo::WebViewId) {
-        let pos = |p: &PhysicalPosition<f64>| (p.x, p.y);
+        // winit reports physical pixels; the stroke reducer (like the Chromium page script) works
+        // in logical pixels, so a 30 px step means the same on any display scale.
+        let scale = self.window.scale_factor().max(0.01);
+        let pos = |p: &PhysicalPosition<f64>| (p.x / scale, p.y / scale);
         match event {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
                 self.delegate.gesture_ate.set(false);
                 self.gesture.borrow_mut().press_right(pos(&self.cursor.get()));
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.gesture.borrow_mut().motion((position.x, position.y));
+                self.gesture.borrow_mut().motion((position.x / scale, position.y / scale));
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: winit::event::MouseButton::Right, .. } => {
                 let strokes = self.gesture.borrow_mut().release_right(pos(&self.cursor.get()));
