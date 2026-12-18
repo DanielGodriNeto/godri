@@ -3,6 +3,7 @@
   const { h, mount } = T.dom, S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
   let cur = null; // {id, body, q, def, listSig}
+  let historyMode = "list"; // "list" or "stats"
 
   /* ---------- incremental list reconciliation ---------- */
   function KEY(el, key, sig) {
@@ -166,9 +167,11 @@
     },
     history: {
       title: "Histórico", icon: "history", search: "Buscar no histórico",
-      listSig: () => JSON.stringify(S.get().history),
+      tools: historyTools,
+      listSig: () => historyMode + "|" + JSON.stringify(historyMode === "stats" ? historyStatsView() : S.get().history),
       actions: () => [act("trash", "Limpar histórico", () => clearHistory())],
       list(q) {
+        if (historyMode === "stats") return historyStatsList();
         const items = S.get().history.filter((x) => pass(q, x.title, x.url));
         if (!items.length) return empty("history", q ? "Nada encontrado" : "Seu histórico está vazio", q ? "Tente outro termo." : "As páginas que você visitar aparecem aqui.");
         const shown = items.slice(0, cur.limit);
@@ -386,6 +389,60 @@
       onClick: () => T.actions.selectTab(t.id),
       acts: [act("moon", t.hibernated ? "Já hibernada" : t.active ? "A aba ativa não hiberna" : "Hibernar", () => T.actions.hibernate(t.id))],
     }));
+  }
+
+  /* ---------- history statistics ---------- */
+  /* Local fallback when a state has no aggregate from the core (older snapshots, tests). */
+  function historyStatsFrom(entries) {
+    const days = new Map(), sites = new Map();
+    for (const x of entries || []) {
+      const d = Math.floor((x.time || 0) / 86400);
+      days.set(d, (days.get(d) || 0) + 1);
+      const site = U.host(x.url || "");
+      if (site) sites.set(site, (sites.get(site) || 0) + 1);
+    }
+    return {
+      total: (entries || []).length,
+      days: Array.from(days, ([day, count]) => ({ day, count })).sort((a, b) => b.day - a.day),
+      sites: Array.from(sites, ([site, count]) => ({ site, count })).sort((a, b) => b.count - a.count || a.site.localeCompare(b.site)),
+    };
+  }
+
+  function historyStatsView() {
+    const st = S.get().historyStats;
+    return st && Array.isArray(st.days) && Array.isArray(st.sites) ? st : historyStatsFrom(S.get().history);
+  }
+
+  function historyDayText(day) {
+    const today = Math.floor(Date.now() / 86400000);
+    if (day === today) return "Hoje";
+    if (day === today - 1) return "Ontem";
+    return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" }).format(new Date(day * 86400000));
+  }
+
+  function historyTools() {
+    const paint = () => {
+      const box = document.getElementById("panel");
+      if (!box) return;
+      box.querySelectorAll("[data-hist-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.histMode === historyMode)));
+    };
+    const tab = (mode, label, aria) => h("button", { class: "btn sm", type: "button", "data-hist-mode": mode, "aria-label": aria, "aria-pressed": String(historyMode === mode), onClick: () => { historyMode = mode; paint(); update(true); } }, label);
+    return h("div", { class: "p-tools hist-tabs" }, tab("list", "Lista", "Ver histórico"), tab("stats", "Estatísticas", "Ver estatísticas do histórico"));
+  }
+
+  function historyStatsList() {
+    const st = historyStatsView();
+    if (!st.total) return empty("history", "Sem estatísticas", "As páginas que você visitar aparecem aqui.");
+    const row = (key, cls, label, count) => KEY(h("div", { class: "li hist-stat " + cls },
+      h("div", { class: "li-main" }, h("span", { class: "li-t" }, label)),
+      h("span", { class: "hist-count" }, String(count))), key, label + "\u0001" + count);
+    const out = [KEY(h("div", { class: "p-group hist-total" }, "Total: " + st.total + (st.total === 1 ? " visita" : " visitas")), "hist-total", String(st.total)), group("Visitas por dia")];
+    if (!st.days.length) out.push(KEY(h("div", { class: "p-group" }, "Sem visitas"), "hist-no-days", ""));
+    else st.days.forEach((d) => out.push(row("hday:" + d.day, "hist-day", historyDayText(d.day), d.count)));
+    out.push(group("Visitas por site"));
+    if (!st.sites.length) out.push(KEY(h("div", { class: "p-group" }, "Sem sites"), "hist-no-sites", ""));
+    else st.sites.forEach((s) => out.push(row("hsite:" + s.site, "hist-site", s.site, s.count)));
+    return out;
   }
 
   /* ---------- history clear ---------- */
