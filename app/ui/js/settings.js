@@ -378,6 +378,28 @@
   }
   function setExtensions(list) { extList = list; if (root) update(true); }
 
+  /* Default browser: status comes from the core's per-user Windows registration check. */
+  let dbState = null, dbAsked = false;
+  function setDefaultBrowser(res) {
+    dbState = res && typeof res === "object" ? res : null;
+    dbAsked = true;
+    if (res && res.message) T.toast.show(String(res.message));
+    if (root) update(true);
+  }
+  function defaultBrowserCtl() {
+    if (!dbAsked) { dbAsked = true; send("default_browser_get"); }
+    const s = dbState;
+    const text = !s ? "Verificando o registro do Windows."
+      : s.registered ? (s.matchesCurrent ? "O Godri está registrado como candidato a navegador padrão neste computador." : "O Godri está registrado, mas apontando para outro executável.")
+      : "O Godri ainda não está registrado como navegador padrão.";
+    const reg = h("button", { class: "btn primary", "data-act": "default-browser-register", onClick: () => send("default_browser_register") }, "Registrar como navegador padrão");
+    const open = h("button", { class: "btn", "data-act": "default-browser-open", onClick: () => send("default_browser_open_settings") }, "Abrir Configurações do Windows");
+    return h("div", { class: "ai-form", style: { display: "grid", gap: ".625rem" } },
+      h("p", { class: "ai-note", "data-act": "default-browser-status", role: "status", "aria-live": "polite" }, text),
+      h("div", { class: "ai-actions" }, reg, open),
+      h("p", { class: "ai-note" }, "O Windows não deixa um programa se tornar o padrão sozinho: depois de registrar, escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão."));
+  }
+
   const searchOptions = () => Object.entries(U.ENGINES).map(([k, e]) => [k, e.name]).concat(U.customEngines(S.settings()).map((e) => ["custom:" + e.nick, e.name + " (" + e.nick + ")"]));
 
   /* Sites where the blocker is off. Matches the host and its subdomains. */
@@ -548,6 +570,9 @@
       R({ label: "Barra de status", desc: "Zoom, memória e relógio no rodapé.", type: "toggle", path: "showStatusBar" }),
       R({ label: "Esconder a barra de ferramentas", desc: "Recolhe a barra a uma faixa fina quando o mouse sai dela. Ela volta ao passar o mouse, ao focar o endereço ou ao abrir um menu.", type: "toggle", path: "autoHideUi", kw: "auto esconder ocultar barra ferramentas hide" }),
       R({ label: "Botões da barra", desc: "Mostre, esconda ou mude a ordem dos botões ao lado do endereço.", type: "custom", col: true, kw: "barra ferramentas botoes ordem esconder toolbar editor", render: toolbarCtl }),
+    ] },
+    { id: "navegador", title: "Navegador padrão", icon: "globe", lead: "Registro do Godri como candidato a navegador padrão no Windows.", rows: [
+      R({ label: "Navegador padrão", desc: "Registra este executável nas chaves do Windows e mostra o que falta para ser o padrão. O Windows exige que você confirme nas Configurações dele.", type: "custom", col: true, kw: "navegador padrao default browser registrar windows aplicativos", render: defaultBrowserCtl }),
     ] },
     { id: "abas", title: "Abas", icon: "tabs", lead: "Posição, comportamento e agrupamento automático.", rows: [
       R({ label: "Posição das abas", desc: "Em barra no topo ou embaixo, ou em lista vertical à esquerda ou à direita.", type: "seg", path: "tabPosition", options: [["top", "Topo"], ["bottom", "Embaixo"], ["left", "Esquerda"], ["right", "Direita"]] }),
@@ -731,5 +756,5 @@
 
   function goto(cat) { S.ui.settingsCat = cat; query = ""; if (search) search.value = ""; update(true); }
 
-  T.settingsPage = { setExtensions, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
+  T.settingsPage = { setExtensions, setDefaultBrowser, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
 })((window.T = window.T || {}));
