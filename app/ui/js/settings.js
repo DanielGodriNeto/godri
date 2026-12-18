@@ -378,6 +378,65 @@
   }
   function setExtensions(list) { extList = list; if (root) update(true); }
 
+  /* Import from another browser: opt-in, local only, confirmation before any read. */
+  let importProfiles = null, importMsg = "", importAsked = false;
+  function setImport(res) {
+    if (!res || typeof res !== "object") return;
+    if (Array.isArray(res.profiles)) importProfiles = res.profiles.filter((p) => p && typeof p.browser === "string" && typeof p.profile === "string");
+    if (res.message) importMsg = String(res.message);
+    if (res.message) T.toast.show(String(res.message));
+    if (root) update(true);
+  }
+  function importCtl() {
+    if (!importAsked) { importAsked = true; send("import_browsers"); }
+    const status = h("p", { class: "ai-note", role: "status", "aria-live": "polite" },
+      importMsg || (importProfiles ? (importProfiles.length ? "Escolha um perfil de origem." : "Nenhum perfil encontrado neste computador.") : "Procurando perfis instalados…"));
+    const profSel = h("select", { class: "field", "aria-label": "Perfil de origem" }, (importProfiles || []).map((p) => {
+      const label = p.browser.charAt(0).toUpperCase() + p.browser.slice(1) + " — " + p.profile;
+      return h("option", { value: p.browser + "\t" + p.profile }, label);
+    }));
+    const chosen = () => { const v = (profSel.value || "").split("\t"); return v.length === 2 ? { browser: v[0], profile: v[1] } : null; };
+    async function confirmAndSend(title, text, cmd, fields) {
+      const ok = await T.dialog.confirm({ title, text, ok: "Importar" });
+      if (!ok) return;
+      send(cmd, Object.assign({ confirm: true }, fields));
+    }
+    const confirmBase = "O Godri vai ler dados locais deste perfil, sem usar a internet. Nada é importado sem esta confirmação.";
+    const prefBtn = h("button", { class: "btn", onClick: async () => {
+      const p = chosen(); if (!p) return;
+      await confirmAndSend("Importar preferências", confirmBase + " Serão lidas apenas preferências seguras (página inicial e botão de casa).", "import_preferences", p);
+    } }, "Importar preferências");
+    const extBtn = h("button", { class: "btn", onClick: async () => {
+      const p = chosen(); if (!p) return;
+      await confirmAndSend("Importar extensões", confirmBase + " Cada extensão encontrada mostrará as permissões e pedirá confirmação de novo antes de instalar.", "import_extensions", p);
+    } }, "Importar extensões");
+    const csvInput = h("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Arquivo CSV de senhas" });
+    const csvBtn = h("button", { class: "btn", onClick: async () => {
+      const file = csvInput.files && csvInput.files[0];
+      if (!file) return T.toast.show("Escolha o CSV exportado do navegador.");
+      const ok = await T.dialog.confirm({ title: "Importar senhas", text: "O Godri vai ler o CSV escolhido neste computador, sem internet, e gravar as senhas protegidas pelo Windows (Credential Manager/DPAPI). Elas não vão para texto puro nem para mensagens. Só faça isso num computador em que você confia.", ok: "Importar" });
+      if (!ok) return;
+      try { const text = await file.text(); send("import_passwords", { csv: text, confirm: true }); }
+      catch (e) { T.toast.show("Não consegui ler o arquivo escolhido."); }
+    } }, "Importar senhas (CSV)");
+    const cookieBox = h("textarea", { class: "field mono", rows: 3, placeholder: '[{"name":"sid","value":"...","domain":".example.com","path":"/","secure":true,"httpOnly":true,"sameSite":"Lax"}]', "aria-label": "Cookies exportados (JSON)", spellcheck: false, style: { width: "100%" } });
+    const cookieBtn = h("button", { class: "btn", onClick: async () => {
+      const data = cookieBox.value.trim();
+      if (!data) return T.toast.show("Cole os cookies exportados em JSON.");
+      const ok = await T.dialog.confirm({ title: "Importar cookies", text: "O Godri vai ler os cookies colados aqui, sem internet. Cookies protegidos por App-Bound Encryption (v20) não são lidos nem descriptografados: nesses sites você terá de entrar de novo.", ok: "Importar" });
+      if (!ok) return;
+      cookieBox.value = "";
+      send("import_cookies", { data, confirm: true });
+    } }, "Importar cookies");
+    return h("div", { class: "ai-form", style: { display: "grid", gap: ".625rem", width: "100%" } },
+      h("div", { class: "ai-actions" }, h("button", { class: "btn", onClick: () => send("import_browsers") }, "Procurar navegadores")),
+      importProfiles && importProfiles.length ? h("div", { class: "ed" }, profSel, prefBtn, extBtn) : null,
+      h("div", { class: "ed" }, csvInput, csvBtn),
+      cookieBox, h("div", { class: "ai-actions" }, cookieBtn),
+      h("p", { class: "ai-note" }, "Somente local, sem rede. Senhas exigem um CSV exportado pelo seu navegador e são gravadas protegidas pelo Windows. Cookies de navegadores com App-Bound Encryption (v20) exigem novo login."),
+      status);
+  }
+
   /* Default browser: status comes from the core's per-user Windows registration check. */
   let dbState = null, dbAsked = false;
   function setDefaultBrowser(res) {
@@ -655,6 +714,10 @@
       R({ label: "Extensões instaladas", desc: "Ligue, desligue ou remova.", type: "custom", col: true, kw: "extensão extensões extension addon complemento", render: extensionsCtl }),
       R({ label: "Aviso", desc: "Extensão é código de terceiros e pode ler e alterar as páginas que você abre. Antes de instalar, o Godri confere a assinatura do pacote e mostra as permissões. Instale só o que você conhece. Algumas funções de extensões do Chrome (como o painel lateral) ainda não existem aqui.", type: "info" }),
     ] },
+    { id: "importar", title: "Importar de outro navegador", icon: "download", lead: "Traga preferências, extensões, senhas e cookies de Vivaldi, Chrome, Edge ou Brave. Tudo local, sem internet, e só depois da sua confirmação.", rows: [
+      R({ label: "Importar de outro navegador", desc: "Detecta perfis instalados (somente leitura) e importa só o que você escolher. Preferências passam por uma lista segura. Senhas vêm de um CSV exportado e ficam protegidas pelo Windows (DPAPI). Cookies com App-Bound Encryption (v20) não são descriptografados: esses sites pedem novo login.", type: "custom", col: true, kw: "importar navegador vivaldi chrome edge brave senhas csv cookies extensões preferências", render: importCtl }),
+      R({ label: "Aviso", desc: "Exportar senhas em CSV deixa o arquivo legível no disco até você apagá-lo; apague-o depois de importar. O Godri nunca envia esses dados pela rede e não os mostra em mensagens.", type: "info" }),
+    ] },
     { id: "mods", title: "Mods de interface", icon: "layers", lead: "Pacotes de aparência, taskbar, abas e tema inspirados na comunidade (Vivaldi, Brave, Zen). Ative em um clique ou crie e compartilhe o seu em JSON.", rows: [
       R({ label: "Galeria e editor de mods", type: "custom", col: true, kw: "mod mods tema taskbar abas layout css json comunidade personalizar", render: () => T.mods.renderSettings() }),
     ] },
@@ -763,5 +826,5 @@
 
   function goto(cat) { S.ui.settingsCat = cat; query = ""; if (search) search.value = ""; update(true); }
 
-  T.settingsPage = { setExtensions, setDefaultBrowser, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
+  T.settingsPage = { setExtensions, setDefaultBrowser, setImport, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
 })((window.T = window.T || {}));
