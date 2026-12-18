@@ -23,6 +23,8 @@ pub struct SitePref {
     pub no_images: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_scripts: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub never_hibernate: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -128,6 +130,14 @@ impl SitePrefs {
             return SitePref::default();
         }
         with_key_of(url, |key| self.get(key)).unwrap_or_default()
+    }
+
+    /// True when the site of `url` is on the user's "never hibernate" list.
+    pub fn never_hibernate(&self, url: &str) -> bool {
+        if self.sites.is_empty() {
+            return false;
+        }
+        with_key_of(url, |key| self.sites.get(key).is_some_and(|p| p.never_hibernate)).unwrap_or(false)
     }
 
     /// Changes `key`'s preference with `change`; an entry that ends up with nothing set is
@@ -321,5 +331,22 @@ mod tests {
         let mut prefs = SitePrefs::default();
         prefs.update("a.com", |p| p.no_scripts = true);
         assert_eq!(serde_json::to_string(&prefs.sites).unwrap(), r#"{"a.com":{"no_scripts":true}}"#);
+    }
+
+    #[test]
+    fn never_hibernate_follows_the_site_and_is_persisted() {
+        let mut prefs = SitePrefs::default();
+        assert!(!prefs.never_hibernate("https://a.com/"));
+        assert!(prefs.update("a.com", |p| p.never_hibernate = true));
+        assert!(prefs.never_hibernate("https://www.a.com/page"));
+        assert!(!prefs.never_hibernate("https://b.com/"));
+        assert!(!prefs.never_hibernate("godri://start"));
+        let json = serde_json::to_string(&prefs.sites).unwrap();
+        assert_eq!(json, r#"{"a.com":{"never_hibernate":true}}"#);
+        let round: BTreeMap<String, SitePref> = serde_json::from_str(&json).unwrap();
+        assert!(SitePrefs::from_map(round).never_hibernate("https://a.com/"));
+        assert!(prefs.update("a.com", |p| p.never_hibernate = false));
+        assert_eq!(prefs.len(), 0);
+        assert!(!prefs.never_hibernate("https://a.com/"));
     }
 }

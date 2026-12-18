@@ -1501,10 +1501,18 @@ impl Tabs {
 
     // ---- hibernation ----
 
-    /// Unloads a tab's engine now. The active tab is never hibernated.
+    /// Unloads a tab's engine now. The active tab is never hibernated, and tab protections
+    /// (site on "never hibernate", sound/media, call, download) still apply.
     pub fn hibernate(&mut self, id: u32) -> bool {
         match self.position(id) {
-            Some(i) if i != self.active && !self.tile.contains(id) => self.unload(i),
+            Some(i) if i != self.active && !self.tile.contains(id) => {
+                let allowed = {
+                    let sites = self.factory.sites.borrow();
+                    let candidate = candidate_of(&self.tabs[i], false, false, crate::reuse::NEUTRAL, &sites);
+                    hibernate::can_hibernate(&candidate, &candidate.signals(false))
+                };
+                allowed && self.unload(i)
+            }
             _ => false,
         }
     }
@@ -1527,20 +1535,27 @@ impl Tabs {
     }
 
     fn candidates(&self) -> Vec<Candidate> {
+        let sites = self.factory.sites.borrow();
         self.tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), self.reuse.probability(&t.url)))
+            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), self.reuse.probability(&t.url), &sites))
             .collect()
     }
 
     /// Unloads every background tab that may be unloaded (not active, pinned, tiled, playing
-    /// sound or holding unsent form text); nothing while a download runs. Returns how many.
+    /// sound, in a call, on "never hibernate", or holding unsent form text); nothing while a
+    /// download runs. Returns how many.
     pub fn free_memory(&mut self, downloading: bool) -> usize {
         if downloading {
             return 0;
         }
-        let ids: Vec<u32> = self.candidates().iter().filter(|c| c.unloadable()).map(|c| c.id).collect();
+        let ids: Vec<u32> = self
+            .candidates()
+            .iter()
+            .filter(|c| hibernate::can_hibernate(c, &c.signals(false)))
+            .map(|c| c.id)
+            .collect();
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
             self.trim_background_memory(false);
@@ -1549,7 +1564,8 @@ impl Tabs {
     }
 
     /// Unloads background tabs idle for at least `max_idle` while respecting all protections
-    /// (active, pinned, tiled, private, agent, audible, dirty forms, active downloads).
+    /// (active, pinned, tiled, private, agent, audible, dirty forms, never hibernate, call,
+    /// active downloads).
     pub fn drop_inactive(&mut self, max_idle: Duration, downloading: bool) -> usize {
         if downloading {
             return 0;
@@ -1565,10 +1581,11 @@ impl Tabs {
 
     /// Candidates for scheduling checks (no reuse-model lookup).
     fn scheduling_candidates(&self) -> Vec<Candidate> {
+        let sites = self.factory.sites.borrow();
         self.tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), crate::reuse::NEUTRAL))
+            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), crate::reuse::NEUTRAL, &sites))
             .collect()
     }
 
@@ -1579,7 +1596,9 @@ impl Tabs {
 
     /// Whether any tab could be paused/unloaded if idle enough.
     pub fn has_unloadable(&self) -> bool {
-        self.scheduling_candidates().iter().any(Candidate::unloadable)
+        self.scheduling_candidates()
+            .iter()
+            .any(|c| hibernate::can_hibernate(c, &c.signals(false)))
     }
 
     /// Pauses hidden tabs and unloads the ones `hibernate::plan` picks: idle longer than
@@ -1957,7 +1976,7 @@ fn remember_page(tab: &mut Tab) {
 
 /// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to
 /// come back from a normal profile (and its address would sit in a hibernated tab).
-fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
+fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32, sites: &crate::site_prefs::SitePrefs) -> Candidate {
     Candidate {
         id: t.id,
         active,
@@ -1966,6 +1985,8 @@ fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
         last_active: t.last_active,
         audible: t.engine.as_ref().is_some_and(|e| e.audible()),
         dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
+        never_hibernate: sites.never_hibernate(&t.url),
+        in_call: t.engine.as_ref().is_some_and(|e| e.in_call()),
         reuse,
         suspended: t.suspended,
     }
@@ -2360,12 +2381,13 @@ mod tests {
         let private = make(3, 600, true);
         let recent = make(4, 30, false);
         let stale = make(5, 300, false);
+        let sites = crate::site_prefs::SitePrefs::default();
         let cands = [
-            candidate_of(&active, true, false, crate::reuse::NEUTRAL),
-            candidate_of(&pinned, false, false, crate::reuse::NEUTRAL),
-            candidate_of(&private, false, false, crate::reuse::NEUTRAL),
-            candidate_of(&recent, false, false, crate::reuse::NEUTRAL),
-            candidate_of(&stale, false, false, crate::reuse::NEUTRAL),
+            candidate_of(&active, true, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&pinned, false, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&private, false, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&recent, false, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&stale, false, false, crate::reuse::NEUTRAL, &sites),
         ];
         assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
     }

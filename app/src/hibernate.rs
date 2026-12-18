@@ -33,17 +33,55 @@ pub struct Candidate {
     pub audible: bool,
     /// The page holds text typed into a form that nothing has sent yet.
     pub dirty: bool,
+    /// The tab's site is on the user's "never hibernate" list.
+    pub never_hibernate: bool,
+    /// The page is in a call (microphone or camera in use).
+    pub in_call: bool,
     /// Chance, per thousand, that the user returns to this tab's site (`reuse::NEUTRAL` if unknown).
     pub reuse: u32,
     /// The engine was already asked to pause for this idle stretch.
     pub suspended: bool,
 }
 
+/// Signals that keep a tab loaded, besides its own protections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signals {
+    /// The tab's site is on the "never hibernate" list.
+    pub never_hibernate: bool,
+    /// The page makes sound or plays media.
+    pub audible: bool,
+    /// The page is in a call (microphone or camera in use).
+    pub in_call: bool,
+    /// Any download is running.
+    pub downloading: bool,
+}
+
 impl Candidate {
     /// Could be unloaded: a web tab nobody is looking at, holding nothing the user would miss.
     pub fn unloadable(&self) -> bool {
-        self.live_web && !self.active && !self.pinned && !self.audible && !self.dirty
+        self.live_web && !self.active && !self.pinned && !self.audible && !self.dirty && !self.never_hibernate && !self.in_call
     }
+
+    /// Signals for this tab; `downloading` is the current download state of the browser.
+    pub fn signals(&self, downloading: bool) -> Signals {
+        Signals {
+            never_hibernate: self.never_hibernate,
+            audible: self.audible,
+            in_call: self.in_call,
+            downloading,
+        }
+    }
+}
+
+/// Whether `tab` may hibernate now. Pure: all state arrives in `tab` and `signals`.
+/// Refuses tabs on the "never hibernate" list, playing sound/media, in a call or
+/// with an active download (and every protection `Candidate::unloadable` already checks).
+pub fn can_hibernate(tab: &Candidate, signals: &Signals) -> bool {
+    tab.unloadable()
+        && !signals.never_hibernate
+        && !signals.audible
+        && !signals.in_call
+        && !signals.downloading
 }
 
 /// What one tick should do.
@@ -58,7 +96,7 @@ pub struct Plan {
 /// Ids of unloadable tabs idle strictly longer than `limit` at `now`.
 fn due_after(tabs: &[Candidate], now: Instant, limit: Duration) -> Vec<u32> {
     tabs.iter()
-        .filter(|t| t.unloadable())
+        .filter(|t| can_hibernate(t, &t.signals(false)))
         .filter(|t| now.saturating_duration_since(t.last_active) > limit)
         .map(|t| t.id)
         .collect()
@@ -77,7 +115,7 @@ pub fn due(tabs: &[Candidate], now: Instant, minutes: u64) -> Vec<u32> {
 /// (used by explicit `drop_inactive` reclamation).
 pub fn inactive_due(tabs: &[Candidate], now: Instant, max_idle: Duration) -> Vec<u32> {
     tabs.iter()
-        .filter(|t| t.unloadable())
+        .filter(|t| can_hibernate(t, &t.signals(false)))
         .filter(|t| now.saturating_duration_since(t.last_active) >= max_idle)
         .map(|t| t.id)
         .collect()
@@ -112,14 +150,14 @@ const REUSE_BAND: u32 = 100;
 
 /// Unloadable tabs ordered by reclaim priority: least likely reuse, then longest idle, then id.
 fn victims<'a>(tabs: &'a [Candidate], skip: &[u32]) -> Vec<&'a Candidate> {
-    let mut out: Vec<&Candidate> = tabs.iter().filter(|t| t.unloadable() && !skip.contains(&t.id)).collect();
+    let mut out: Vec<&Candidate> = tabs.iter().filter(|t| can_hibernate(t, &t.signals(false)) && !skip.contains(&t.id)).collect();
     out.sort_by_key(|t| (t.reuse / REUSE_BAND, t.last_active, t.id));
     out
 }
 
 fn pick_victim(tabs: &[Candidate], now: Instant, min_idle: Duration, skip: &[u32]) -> Option<u32> {
     tabs.iter()
-        .filter(|t| t.unloadable() && !skip.contains(&t.id))
+        .filter(|t| can_hibernate(t, &t.signals(false)) && !skip.contains(&t.id))
         .filter(|t| now.saturating_duration_since(t.last_active) >= min_idle)
         .min_by_key(|t| (t.reuse / REUSE_BAND, t.last_active, t.id))
         .map(|t| t.id)
@@ -203,18 +241,16 @@ pub fn next_deadline(tabs: &[Candidate], now: Instant, minutes: u64, downloading
     };
     let live = tabs.iter().filter(|t| t.live_web).count();
     let over_cap = minutes > 0 && live > SOFT_LIVE_TAB_CAP;
-    for t in tabs.iter().filter(|t| t.unloadable()) {
+    for t in tabs.iter().filter(|t| can_hibernate(t, &t.signals(false))) {
         if !t.suspended {
             add(t.last_active + Duration::from_secs(SUSPEND_SECONDS) + SUSPEND_EPS);
         }
-        if downloading {
+        if !can_hibernate(t, &t.signals(downloading)) || minutes == 0 {
             continue;
         }
-        if minutes > 0 {
-            add(t.last_active + Duration::from_secs(minutes.saturating_mul(60)) + SUSPEND_EPS);
-            if over_cap {
-                add(now);
-            }
+        add(t.last_active + Duration::from_secs(minutes.saturating_mul(60)) + SUSPEND_EPS);
+        if over_cap {
+            add(now);
         }
     }
     next
@@ -233,9 +269,67 @@ mod tests {
             last_active: now - Duration::from_secs(idle_min * 60),
             audible: false,
             dirty: false,
+            never_hibernate: false,
+            in_call: false,
             reuse: crate::reuse::NEUTRAL,
             suspended: false,
         }
+    }
+
+    #[test]
+    fn can_hibernate_refuses_each_protection_signal() {
+        let now = Instant::now();
+        let idle = tab(1, 60, now);
+        assert!(can_hibernate(&idle, &Signals::default()));
+        assert!(!can_hibernate(&idle, &Signals { audible: true, ..Signals::default() }));
+        assert!(!can_hibernate(&idle, &Signals { in_call: true, ..Signals::default() }));
+        assert!(!can_hibernate(&idle, &Signals { never_hibernate: true, ..Signals::default() }));
+        assert!(!can_hibernate(&idle, &Signals { downloading: true, ..Signals::default() }));
+
+        let mut playing = tab(2, 60, now);
+        playing.audible = true;
+        assert!(!can_hibernate(&playing, &playing.signals(false)));
+        let mut call = tab(3, 60, now);
+        call.in_call = true;
+        assert!(!can_hibernate(&call, &call.signals(false)));
+        let mut blocked_site = tab(4, 60, now);
+        blocked_site.never_hibernate = true;
+        assert!(!can_hibernate(&blocked_site, &blocked_site.signals(false)));
+        assert!(!can_hibernate(&idle, &idle.signals(true)));
+    }
+
+    #[test]
+    fn can_hibernate_refuses_when_several_signals_are_on() {
+        let now = Instant::now();
+        let mut all = tab(1, 60, now);
+        all.audible = true;
+        all.in_call = true;
+        all.never_hibernate = true;
+        let signals = all.signals(true);
+        assert!(!can_hibernate(&all, &signals));
+        let mut two = tab(2, 60, now);
+        two.in_call = true;
+        assert!(!can_hibernate(&two, &Signals { downloading: true, ..two.signals(false) }));
+    }
+
+    #[test]
+    fn can_hibernate_still_refuses_active_or_recent_tabs() {
+        let now = Instant::now();
+        let mut active = tab(1, 0, now);
+        active.active = true;
+        assert!(!can_hibernate(&active, &Signals::default()));
+        assert!(!can_hibernate(&tab(2, 60, now), &Signals { downloading: true, ..Signals::default() }));
+    }
+
+    #[test]
+    fn never_hibernate_and_call_tabs_are_skipped_by_the_plan() {
+        let now = Instant::now();
+        let mut blocked = tab(1, 60, now);
+        blocked.never_hibernate = true;
+        let mut call = tab(2, 60, now);
+        call.in_call = true;
+        let p = plan(&[blocked, call], now, 15, 3000, 2048, false);
+        assert!(p.unload.is_empty());
     }
 
     fn plan_for(tabs: &[Candidate], now: Instant, used_mb: u64, ceiling_mb: u64, downloading: bool) -> Plan {
