@@ -4,6 +4,9 @@
   const ACTIVE_KEY = "godri.themes.active";
   const HEX = /^#[0-9a-f]{6}$/i;
   const NAME_MAX = 40;
+  const MAX_BYTES = 32 * 1024;
+  const URL_RE = /(?:[a-z][a-z0-9+.-]*:\/\/|^\s*(?:javascript|data|vbscript|file):|^\s*\/\/|url\s*\()/i;
+  const encoder = new TextEncoder();
   const RADIUS = { min: 0, max: 24, fallback: 8 };
   const FALLBACK = { background: "#1a1612", foreground: "#ece4d8", accent: "#e8743b", highlight: "#362e24", tabBar: "#120f0c", panel: "#221d17", radius: RADIUS.fallback };
 
@@ -31,8 +34,16 @@
   }
 
   function checkColour(key, v) {
+    if (typeof v === "string" && URL_RE.test(v)) fail("URL não é permitida em um tema.");
     if (typeof v !== "string" || !HEX.test(v)) fail(`Cor inválida em "${key}".`);
     return v.toLowerCase();
+  }
+
+  function checkName(v) {
+    if (v === undefined) return "";
+    if (typeof v !== "string") fail("Nome inválido.");
+    if (URL_RE.test(v)) fail("URL não é permitida em um tema.");
+    return v.trim().slice(0, NAME_MAX);
   }
 
   function checkRadius(v) {
@@ -56,11 +67,14 @@
   function normalizeTheme(data, base) {
     if (!isObject(data)) fail("O arquivo deve conter um objeto de tema.");
     unknownKeys(data, ["name", "tokens"]);
-    const name = typeof data.name === "string" ? data.name.slice(0, NAME_MAX) : "";
-    return { name, tokens: checkTokens(data.tokens || {}, base) };
+    const name = checkName(data.name);
+    const tokens = checkTokens(data.tokens === undefined ? {} : data.tokens, base);
+    return { name, tokens };
   }
 
   function parseThemeText(text, base) {
+    if (typeof text !== "string") fail("Arquivo inválido.");
+    if (text.length > MAX_BYTES || encoder.encode(text).length > MAX_BYTES) fail("Arquivo maior que 32 KiB.");
     let data;
     try { data = JSON.parse(text); } catch (e) { fail("JSON inválido."); }
     return normalizeTheme(data, base);
@@ -160,9 +174,8 @@
   }
 
   function onSave() {
-    let tokens;
-    try { tokens = readEditor(); } catch (e) { return setStatus(e.message, true); }
-    const name = ui.name.value.trim().slice(0, NAME_MAX);
+    let tokens, name;
+    try { tokens = readEditor(); name = checkName(ui.name.value); } catch (e) { return setStatus(e.message, true); }
     if (!name) return setStatus("Dê um nome ao tema.", true);
     const list = readThemes().filter((t) => t.name !== name);
     list.push({ name, tokens });
@@ -190,13 +203,15 @@
   }
 
   function onExport() {
-    let tokens;
-    try { tokens = readEditor(); } catch (e) { return setStatus(e.message, true); }
-    downloadJson({ name: ui.name.value.trim().slice(0, NAME_MAX), tokens });
+    let theme;
+    try { theme = normalizeTheme({ name: ui.name.value, tokens: readEditor() }, FALLBACK); } catch (e) { return setStatus(e.message, true); }
+    downloadJson(theme);
     setStatus("Arquivo exportado.", false);
   }
 
   async function onImportFile(file) {
+    if (!file) return;
+    if (file.size > MAX_BYTES) return setStatus("Arquivo maior que 32 KiB.", true);
     try {
       const theme = parseThemeText(await file.text(), readEditorSafe());
       loadIntoEditor(theme);
@@ -244,7 +259,7 @@
 
   function buildActions() {
     const { h } = T.dom;
-    const fileInput = h("input", { type: "file", accept: "application/json,.json", hidden: true, onchange: (e) => onImportFile(e.target.files[0]) });
+    const fileInput = h("input", { type: "file", accept: "application/json,.json", hidden: true, onchange: (e) => { const file = e.target.files[0]; e.target.value = ""; onImportFile(file); } });
     return h("div", { class: "te-actions" },
       h("button", { type: "button", onclick: onSave }, "Salvar"),
       h("button", { type: "button", onclick: onDelete }, "Excluir"),
