@@ -1541,7 +1541,8 @@ fn build_model(
     let permissions: permissions::Shared = Rc::new(RefCell::new(permissions::Hub::open()));
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
     startup_trace::mark("build_model: start");
-    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone());
+    let https_only = Rc::new(Cell::new(settings.https_only()));
+    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone());
     let downloads = Rc::new(RefCell::new(Downloads::default()));
     let factory = EngineFactory {
         window: window.clone(),
@@ -1550,7 +1551,7 @@ fn build_model(
         bounds: Cell::new(bounds),
         gestures: Cell::new(settings.gestures()),
         passwords: Cell::new(settings.passwords()),
-        https_only: Rc::new(Cell::new(settings.https_only())),
+        https_only,
         downloads: downloads.clone(),
         blocker: blocker.clone(),
         sites: sites.clone(),

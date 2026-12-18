@@ -163,9 +163,60 @@ fn warm_blank_history_action(entries: &[Url], current: usize) -> BlankHistoryAct
     }
 }
 
+/// Per-view "only HTTPS" decisions for navigations a Servo page starts by itself (links and
+/// redirects). Top-level load/`new` decisions share the same `Upgrader` through this gate so a
+/// redirect back to an address that was just upgraded is blocked instead of looping.
+struct ViewHttps {
+    upgrader: Rc<RefCell<Upgrader>>,
+    /// Last address of the view that was allowed (for undoing a blocked bounce).
+    safe: Option<String>,
+}
+
+struct HttpsGate<K: Eq + std::hash::Hash + Copy = servo::WebViewId> {
+    only: Rc<Cell<bool>>,
+    views: RefCell<HashMap<K, ViewHttps>>,
+}
+
+impl<K: Eq + std::hash::Hash + Copy> HttpsGate<K> {
+    fn new(only: Rc<Cell<bool>>) -> Self {
+        Self { only, views: RefCell::new(HashMap::new()) }
+    }
+
+    fn register(&self, id: K, upgrader: Rc<RefCell<Upgrader>>) {
+        self.views.borrow_mut().insert(id, ViewHttps { upgrader, safe: None });
+    }
+
+    fn release(&self, id: K) {
+        self.views.borrow_mut().remove(&id);
+    }
+
+    fn decide(&self, id: K, next: &str) -> Verdict {
+        if !self.only.get() {
+            return Verdict::Pass;
+        }
+        let Some(upgrader) = self.views.borrow().get(&id).map(|view| view.upgrader.clone()) else { return Verdict::Pass };
+        let verdict = upgrader.borrow_mut().decide(next);
+        verdict
+    }
+
+    fn note_safe(&self, id: K, url: &str) {
+        if let Some(view) = self.views.borrow_mut().get_mut(&id) {
+            view.safe = Some(url.to_string());
+        }
+    }
+
+    fn safe_for(&self, id: K) -> Option<String> {
+        self.views.borrow().get(&id).and_then(|view| view.safe.clone())
+    }
+}
+
 struct Delegate {
     proxy: EventLoopProxy<UserEvent>,
     blocker: Arc<Blocker>,
+    https: HttpsGate,
+    /// Main-frame addresses to load after the current spin: the http request was cancelled and
+    /// its https twin takes over.
+    main_nav: Rc<Deferred<(WebView, String)>>,
     /// Per-site choices; images off drops the site's image requests.
     sites: Rc<RefCell<SitePrefs>>,
     notifier: Notifier,
@@ -406,6 +457,7 @@ impl Delegate {
         if self.active_id.get() == Some(id) {
             self.active_id.set(None);
         }
+        self.https.release(id);
         self.clear_hover(id);
         self.blocked.borrow_mut().remove(&id);
         self.clear_menu_for(id);
@@ -449,7 +501,23 @@ impl WebViewDelegate for Delegate {
             return;
         }
         if load.request.is_for_main_frame {
-            self.blocked.borrow_mut().remove(&webview.id());
+            let id = webview.id();
+            self.blocked.borrow_mut().remove(&id);
+            let url = load.request.url.as_url().clone();
+            match self.https.decide(id, url.as_str()) {
+                Verdict::Pass => {}
+                Verdict::Upgrade(secure) => {
+                    let response = servo::WebResourceResponse::new(url);
+                    load.intercept(response).cancel();
+                    self.main_nav.push((webview, secure));
+                    let _ = self.proxy.send_event(UserEvent::HttpsUpgraded);
+                }
+                Verdict::Block => {
+                    let response = servo::WebResourceResponse::new(url);
+                    load.intercept(response).cancel();
+                    let _ = self.proxy.send_event(UserEvent::HttpsBounced);
+                }
+            }
             return;
         }
         let mode = self.blocker.mode();
@@ -505,10 +573,28 @@ impl WebViewDelegate for Delegate {
         }
     }
 
-    fn notify_url_changed(&self, webview: WebView, _: Url) {
-        if !self.is_warm(webview.id()) {
-            let _ = self.proxy.send_event(UserEvent::PageChanged);
+    /// Server redirects do not pass through `load_web_resource` with the target address (Servo
+    /// reports the first URL of the chain), so the committed address is checked here too: an
+    /// open-web `http://` address is replaced by its `https://` twin when it was reached by
+    /// redirect, and a bounce back to a just-upgraded address returns to the last safe page.
+    fn notify_url_changed(&self, webview: WebView, url: Url) {
+        let id = webview.id();
+        if self.is_warm(id) {
+            return;
         }
+        match self.https.decide(id, url.as_str()) {
+            Verdict::Pass => self.https.note_safe(id, url.as_str()),
+            Verdict::Upgrade(secure) => {
+                self.main_nav.push((webview, secure));
+                let _ = self.proxy.send_event(UserEvent::HttpsUpgraded);
+            }
+            Verdict::Block => {
+                let back = self.https.safe_for(id).unwrap_or_else(|| "about:blank".into());
+                self.main_nav.push((webview, back));
+                let _ = self.proxy.send_event(UserEvent::HttpsBounced);
+            }
+        }
+        let _ = self.proxy.send_event(UserEvent::PageChanged);
     }
 
     fn notify_page_title_changed(&self, webview: WebView, _: Option<String>) {
@@ -606,6 +692,7 @@ impl ServoHost {
         proxy: EventLoopProxy<UserEvent>,
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
+        https_only: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let parent_handle = parent.window_handle().expect("parent handle").as_raw();
         // SAFETY: the parent window outlives this child; both live in App.
@@ -636,6 +723,8 @@ impl ServoHost {
             context,
             delegate: Rc::new(Delegate {
                 notifier: Notifier::new(proxy.clone()),
+                https: HttpsGate::new(https_only),
+                main_nav: Rc::new(Deferred::default()),
                 proxy,
                 blocker,
                 sites,
@@ -663,6 +752,11 @@ impl ServoHost {
         self.wake_gate.reset();
         self.servo.spin_event_loop();
         self.flush_deferred();
+        for (view, url) in self.delegate.main_nav.take() {
+            if let Ok(url) = Url::parse(&url) {
+                view.load(url);
+            }
+        }
     }
 
     /// Runs scripts queued by evaluation callbacks after the spin released Servo's evaluator.
@@ -971,14 +1065,14 @@ pub struct ServoEngine {
     host: Rc<ServoHost>,
     view: WebView,
     https_only: Rc<Cell<bool>>,
-    upgrader: RefCell<Upgrader>,
+    upgrader: Rc<RefCell<Upgrader>>,
 }
 
 impl ServoEngine {
     /// `cookies` (Set-Cookie strings) go into Servo's store before the first request.
     pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String], https_only: Rc<Cell<bool>>) -> Self {
-        let mut upgrader = Upgrader::default();
-        let (target, upgraded) = match servo_verdict(https_only.get(), &mut upgrader, url) {
+        let upgrader = Rc::new(RefCell::new(Upgrader::default()));
+        let (target, upgraded) = match servo_verdict(https_only.get(), &mut upgrader.borrow_mut(), url) {
             Verdict::Upgrade(secure) => (secure, true),
             Verdict::Pass => (url.to_string(), false),
             Verdict::Block => ("about:blank".to_string(), false),
@@ -1007,8 +1101,9 @@ impl ServoEngine {
                 .delegate(host.delegate.clone())
                 .build()
         };
+        host.delegate.https.register(view.id(), upgrader.clone());
         let _ = host.delegate.proxy.send_event(UserEvent::PrewarmServo);
-        Self { host, view, https_only, upgrader: RefCell::new(upgrader) }
+        Self { host, view, https_only, upgrader }
     }
 
     /// Hides and unfocuses this view, clearing transient hover/menu state and releasing
@@ -1218,6 +1313,28 @@ mod tests {
         assert_eq!(servo_verdict(true, &mut up, "http://example.com/"), Verdict::Block);
         assert_eq!(servo_verdict(true, &mut up, "https://example.com/"), Verdict::Pass);
         assert_eq!(servo_verdict(true, &mut up, "http://127.0.0.1:8080/"), Verdict::Pass);
+    }
+
+    #[test]
+    fn internal_servo_navigations_use_the_same_https_decisions_as_loads() {
+        let only = Rc::new(Cell::new(true));
+        let gate = HttpsGate::<u32>::new(only.clone());
+        let upgrader = Rc::new(RefCell::new(Upgrader::default()));
+        let id = 7;
+        assert_eq!(gate.decide(id, "http://example.com/"), Verdict::Pass, "unregistered view");
+        gate.register(id, upgrader.clone());
+        assert_eq!(gate.decide(id, "http://example.com/"), Verdict::Upgrade("https://example.com/".into()));
+        assert_eq!(gate.decide(id, "http://example.com/"), Verdict::Block, "redirect back to the upgraded address");
+        assert_eq!(gate.decide(id, "https://example.com/"), Verdict::Pass);
+        assert_eq!(gate.decide(id, "http://127.0.0.1:8080/"), Verdict::Pass);
+        gate.note_safe(id, "https://example.com/");
+        assert_eq!(gate.safe_for(id).as_deref(), Some("https://example.com/"));
+        only.set(false);
+        assert_eq!(gate.decide(id, "http://example.org/"), Verdict::Pass, "setting off passes");
+        gate.release(id);
+        assert_eq!(gate.safe_for(id), None);
+        only.set(true);
+        assert_eq!(gate.decide(id, "http://example.org/"), Verdict::Pass, "released view");
     }
 
     #[test]
