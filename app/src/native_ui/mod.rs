@@ -208,8 +208,8 @@ impl ChromeState {
     pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
         self.snap = snap;
         if !self.omnibox.focused {
-            self.omnibox.text = Self::display_url(&self.snap.active_url).to_string();
-            self.omnibox.select_all = false;
+            let url = Self::display_url(&self.snap.active_url).to_string();
+            self.omnibox.set_text(&url);
         }
     }
 
@@ -305,6 +305,20 @@ impl ChromeState {
         button: MouseButton,
         state: ElementState,
     ) -> NativeAction {
+        self.on_mouse_button_with(w, h, theme, x, y, button, state, &|s| s.chars().count() as f64 * 7.4)
+    }
+
+    pub fn on_mouse_button_with(
+        &mut self,
+        w: f64,
+        h: f64,
+        theme: &Theme,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        state: ElementState,
+        measure: &dyn Fn(&str) -> f64,
+    ) -> NativeAction {
         if state != ElementState::Pressed {
             return NativeAction::None;
         }
@@ -363,7 +377,32 @@ impl ChromeState {
             HitTarget::ZoomMinus => NativeAction::Zoom((self.snap.zoom_pct.saturating_sub(10).max(25)) as f64 / 100.0),
             HitTarget::ZoomPlus => NativeAction::Zoom((self.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
             HitTarget::ZoomReset => NativeAction::Zoom(1.0),
-            HitTarget::Omnibox | HitTarget::StartSearch => {
+            HitTarget::Omnibox => {
+                let now = std::time::Instant::now();
+                let dbl = matches!(
+                    &self.last_click,
+                    Some((prev, HitTarget::Omnibox)) if now.duration_since(*prev).as_millis() < 400
+                );
+                if self.omnibox.focused {
+                    self.last_click = if dbl { None } else { Some((now, HitTarget::Omnibox)) };
+                    let nav_r = Rect::new(0.0, theme.tabbar_h(), w, theme.toolbar_h());
+                    let tr = toolbar::omnibox_text_rect(nav_r, self, theme);
+                    let idx = self.omnibox.index_at_x(measure, x - tr.x, tr.w);
+                    if dbl {
+                        self.omnibox.select_word_at(idx);
+                    } else {
+                        self.omnibox.cursor = idx;
+                        self.omnibox.anchor = idx;
+                        self.omnibox.clear_preedit();
+                    }
+                    return NativeAction::Redraw;
+                }
+                self.last_click = Some((now, HitTarget::Omnibox));
+                let url = Self::display_url(&self.snap.active_url).to_owned();
+                self.omnibox.focus_with(&url);
+                NativeAction::FocusOmnibox
+            }
+            HitTarget::StartSearch => {
                 let url = Self::display_url(&self.snap.active_url).to_owned();
                 self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
@@ -526,16 +565,26 @@ impl ChromeState {
             if self.omnibox.focused && ctrl {
                 match physical {
                     PhysicalKey::Code(KeyCode::KeyA) => {
-                        self.omnibox.select_all = true;
+                        self.omnibox.select_all();
                         return NativeAction::Redraw;
                     }
                     PhysicalKey::Code(KeyCode::KeyC) => {
-                        let _ = crate::clipboard::set_text(&self.omnibox.text);
+                        if self.omnibox.has_selection() {
+                            let _ = crate::clipboard::set_text(self.omnibox.selected_text());
+                        }
+                        return NativeAction::None;
+                    }
+                    PhysicalKey::Code(KeyCode::KeyX) => {
+                        if self.omnibox.has_selection() {
+                            let _ = crate::clipboard::set_text(self.omnibox.selected_text());
+                            self.omnibox.delete_selection();
+                            return NativeAction::Redraw;
+                        }
                         return NativeAction::None;
                     }
                     PhysicalKey::Code(KeyCode::KeyV) => {
                         if let Some(clip) = crate::clipboard::get_text() {
-                            self.omnibox.push_str(&clip);
+                            self.omnibox.insert(&clip);
                             return NativeAction::Redraw;
                         }
                         return NativeAction::None;
@@ -583,7 +632,8 @@ impl ChromeState {
             Key::Named(NamedKey::Enter) => {
                 let q = self.omnibox.text.trim().to_string();
                 self.omnibox.focused = false;
-                self.omnibox.select_all = false;
+                self.omnibox.anchor = self.omnibox.cursor;
+                self.omnibox.clear_preedit();
                 self.suggestions.clear();
                 if q.is_empty() { NativeAction::Redraw } else { NativeAction::Navigate(q) }
             }
@@ -595,6 +645,26 @@ impl ChromeState {
             }
             Key::Named(NamedKey::Backspace) => {
                 self.omnibox.backspace();
+                NativeAction::Redraw
+            }
+            Key::Named(NamedKey::Delete) => {
+                self.omnibox.delete();
+                NativeAction::Redraw
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                self.omnibox.move_left(shift);
+                NativeAction::Redraw
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                self.omnibox.move_right(shift);
+                NativeAction::Redraw
+            }
+            Key::Named(NamedKey::Home) => {
+                self.omnibox.home(shift);
+                NativeAction::Redraw
+            }
+            Key::Named(NamedKey::End) => {
+                self.omnibox.end(shift);
                 NativeAction::Redraw
             }
             Key::Named(NamedKey::Space) => {
@@ -613,11 +683,40 @@ impl ChromeState {
     }
 
     pub fn on_ime_commit(&mut self, text: &str) -> NativeAction {
-        if !self.omnibox.focused || text.is_empty() {
+        if !self.omnibox.focused {
             return NativeAction::None;
         }
-        self.omnibox.push_str(text);
+        if text.is_empty() {
+            if self.omnibox.preedit.is_empty() {
+                return NativeAction::None;
+            }
+            self.omnibox.clear_preedit();
+            return NativeAction::Redraw;
+        }
+        self.omnibox.commit(text);
         NativeAction::Redraw
+    }
+
+    pub fn on_ime_preedit(&mut self, text: &str) -> NativeAction {
+        if !self.omnibox.focused {
+            return NativeAction::None;
+        }
+        let before = self.omnibox.preedit.clone();
+        self.omnibox.set_preedit(text);
+        if self.omnibox.preedit != before {
+            NativeAction::Redraw
+        } else {
+            NativeAction::None
+        }
+    }
+
+    pub fn on_ime_disabled(&mut self) -> NativeAction {
+        if self.omnibox.preedit.is_empty() {
+            NativeAction::None
+        } else {
+            self.omnibox.clear_preedit();
+            NativeAction::Redraw
+        }
     }
 }
 
@@ -798,7 +897,29 @@ impl NativeChrome {
 
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> NativeAction {
         let (w, h) = self.logical_size();
-        let act = self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state);
+        let omni_click = button == MouseButton::Left
+            && state == ElementState::Pressed
+            && self.state.omnibox.focused
+            && self.state.hit_test(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1) == HitTarget::Omnibox;
+        let act = if omni_click {
+            let dc = unsafe { windows::Win32::Graphics::Gdi::GetDC(Some(self.hwnd)) };
+            if !dc.is_invalid() {
+                let act = {
+                    let c = canvas::Canvas { dc, fonts: &self.fonts, scale: self.scale, cache: &self.cache };
+                    let measure = |s: &str| c.text_width(c.fonts.ui, s);
+                    self.state.on_mouse_button_with(
+                        w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state, &measure,
+                    )
+                };
+                unsafe { let _ = windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.hwnd), dc); }
+                act
+            } else {
+                self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state)
+            }
+        } else {
+            self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state)
+        };
+        self.refresh_omnibox_scroll();
         if state == ElementState::Pressed {
             self.damage.mark_full();
             self.refresh_panel_scroll();
@@ -832,6 +953,27 @@ impl NativeChrome {
         } else {
             false
         }
+    }
+
+    /// Updates the model's horizontal scroll offset using real font metrics so
+    /// the caret stays visible without pinning to the right edge while moving.
+    pub fn refresh_omnibox_scroll(&mut self) {
+        if !self.state.omnibox.focused {
+            return;
+        }
+        let (w, _) = self.logical_size();
+        let nav_r = Rect::new(0.0, self.theme.tabbar_h(), w, self.theme.toolbar_h());
+        let rect = toolbar::omnibox_text_rect(nav_r, &self.state, &self.theme);
+        let dc = unsafe { windows::Win32::Graphics::Gdi::GetDC(Some(self.hwnd)) };
+        if dc.is_invalid() {
+            return;
+        }
+        {
+            let c = canvas::Canvas { dc, fonts: &self.fonts, scale: self.scale, cache: &self.cache };
+            let measure = |s: &str| c.text_width(c.fonts.ui, s);
+            self.state.omnibox.ensure_cursor_visible(&measure, rect.w);
+        }
+        unsafe { let _ = windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.hwnd), dc); }
     }
 
     pub fn invalidate_omnibox(&mut self) {
@@ -1031,5 +1173,96 @@ mod tests {
         assert!(state.suggestions.is_empty());
         assert!(!state.omnibox.focused);
         assert_eq!(state.omnibox.text, "rust");
+    }
+
+    fn key(state: &mut ChromeState, logical: Key, code: KeyCode, text: Option<&str>, mods: ModifiersState) -> NativeAction {
+        state.on_winit_key(&logical, PhysicalKey::Code(code), text, mods)
+    }
+
+    #[test]
+    fn omnibox_keyboard_edits_selection_home_end_delete_and_utf8() {
+        let mut state = ChromeState::default();
+        let mods = ModifiersState::empty();
+        let shift = ModifiersState::SHIFT;
+        state.omnibox.focus_with("abc");
+        state.omnibox.end(false);
+        assert_eq!(key(&mut state, Key::Named(NamedKey::ArrowLeft), KeyCode::ArrowLeft, None, mods), NativeAction::Redraw);
+        assert_eq!(state.omnibox.cursor, 2);
+        key(&mut state, Key::Named(NamedKey::ArrowLeft), KeyCode::ArrowLeft, None, shift);
+        assert_eq!(state.omnibox.selected_text(), "b");
+        key(&mut state, Key::Character("X".into()), KeyCode::KeyX, Some("X"), mods);
+        assert_eq!(state.omnibox.text, "aXc");
+        key(&mut state, Key::Named(NamedKey::Home), KeyCode::Home, None, mods);
+        assert_eq!(state.omnibox.cursor, 0);
+        key(&mut state, Key::Named(NamedKey::Delete), KeyCode::Delete, None, mods);
+        assert_eq!(state.omnibox.text, "Xc");
+        key(&mut state, Key::Named(NamedKey::End), KeyCode::End, None, shift);
+        assert_eq!(state.omnibox.selected_text(), "Xc");
+
+        // Combining accent and emoji are deleted as single graphemes.
+        state.omnibox.focus_with("e\u{301}😀");
+        state.omnibox.end(false);
+        key(&mut state, Key::Named(NamedKey::Backspace), KeyCode::Backspace, None, mods);
+        assert_eq!(state.omnibox.text, "e\u{301}");
+        key(&mut state, Key::Named(NamedKey::Backspace), KeyCode::Backspace, None, mods);
+        assert_eq!(state.omnibox.text, "");
+        assert_eq!(state.omnibox.cursor, 0);
+    }
+
+    #[test]
+    fn omnibox_enter_and_alt_enter_still_navigate() {
+        let mut state = ChromeState::default();
+        state.omnibox.focus_with("example.com");
+        let act = key(&mut state, Key::Named(NamedKey::Enter), KeyCode::Enter, None, ModifiersState::empty());
+        assert_eq!(act, NativeAction::Navigate("example.com".into()));
+        assert!(!state.omnibox.focused);
+
+        state.omnibox.focus_with("termo");
+        let act = key(&mut state, Key::Named(NamedKey::Enter), KeyCode::Enter, None, ModifiersState::ALT);
+        assert_eq!(act, NativeAction::Navigate("termo".into()));
+        assert!(!state.omnibox.focused);
+    }
+
+    #[test]
+    fn ime_preedit_commit_and_disable_keep_indices_safe() {
+        let mut state = ChromeState::default();
+        state.omnibox.focus_with("ab");
+        state.omnibox.end(false);
+        key(&mut state, Key::Named(NamedKey::ArrowLeft), KeyCode::ArrowLeft, None, ModifiersState::empty());
+        assert_eq!(state.on_ime_preedit("にほ"), NativeAction::Redraw);
+        assert_eq!(state.omnibox.text, "ab");
+        assert_eq!(state.omnibox.cursor, 1);
+        assert_eq!(state.omnibox.display_text(), "aにほb");
+        assert_eq!(state.on_ime_commit("日本"), NativeAction::Redraw);
+        assert_eq!(state.omnibox.text, "a日本b");
+        assert_eq!(state.omnibox.preedit, "");
+        assert!(state.omnibox.text.is_char_boundary(state.omnibox.cursor));
+
+        state.omnibox.focus_with("abc");
+        assert_eq!(state.on_ime_preedit("x"), NativeAction::Redraw);
+        assert_eq!(state.on_ime_disabled(), NativeAction::Redraw);
+        assert_eq!(state.omnibox.preedit, "");
+        assert_eq!(state.on_ime_disabled(), NativeAction::None);
+        assert_eq!(state.on_ime_commit("ç"), NativeAction::Redraw);
+        assert_eq!(state.omnibox.text, "ç");
+        assert_eq!(state.on_ime_commit(""), NativeAction::None);
+    }
+
+    #[test]
+    fn omnibox_double_click_selects_word() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        state.omnibox.focus_with("hello world");
+        let (w, h) = (1200.0, 800.0);
+        let nav_r = Rect::new(0.0, theme.tabbar_h(), w, theme.toolbar_h());
+        let tr = toolbar::omnibox_text_rect(nav_r, &state, &theme);
+        let measure = |s: &str| s.chars().count() as f64 * 10.0;
+        let (x, y) = (tr.x + 68.0, tr.y + tr.h / 2.0);
+        let first = state.on_mouse_button_with(w, h, &theme, x, y, MouseButton::Left, ElementState::Pressed, &measure);
+        assert_eq!(first, NativeAction::Redraw);
+        assert!(!state.omnibox.has_selection());
+        let second = state.on_mouse_button_with(w, h, &theme, x, y, MouseButton::Left, ElementState::Pressed, &measure);
+        assert_eq!(second, NativeAction::Redraw);
+        assert_eq!(state.omnibox.selected_text(), "world");
     }
 }
