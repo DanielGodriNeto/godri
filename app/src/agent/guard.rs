@@ -202,6 +202,25 @@ pub fn reads_secrets(js: &str) -> bool {
     ["cookie", "localstorage", "sessionstorage", "indexeddb"].iter().any(|w| lower.contains(w))
 }
 
+/// Does a script mention timers, async work, synthetic events or navigation that outlive the
+/// synchronous `eval` guard?
+pub fn runs_after_the_guard(js: &str) -> bool {
+    let lower = js.to_ascii_lowercase();
+    [
+        "settimeout",
+        "setinterval",
+        "promise",
+        "async",
+        "await",
+        "dispatchevent",
+        "location",
+        ".href",
+        "import(",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
 fn cleaned_href(href: &str) -> String {
     href.chars().filter(|c| !c.is_ascii_control()).collect::<String>().trim().to_string()
 }
@@ -363,6 +382,9 @@ pub fn eval_question(host: &str, js: &str) -> String {
     }
     if reads_secrets(js) {
         text.push_str("Ele cita cookies ou dados guardados da página (sessões e senhas salvas).\n\n");
+    }
+    if runs_after_the_guard(js) {
+        text.push_str("Ele usa temporizador, código assíncrono, evento sintético ou navegação, que continuam fora da guarda imediata.\n\n");
     }
     text.push_str("O script roda com as suas sessões abertas nesse site e pode continuar agindo depois da resposta (temporizadores, promessas). A página não pode aprovar isto; só você. Permitir?");
     text
@@ -666,6 +688,30 @@ mod tests {
     #[test]
     fn a_script_that_names_cookies_gets_a_warning_in_the_box() {
         assert!(eval_question("a.example", "document.cookie").contains("cookies ou dados guardados"));
+    }
+
+    #[test]
+    fn eval_question_warns_when_script_runs_after_the_guard() {
+        for word in [
+            "setTimeout(() => {}, 1)",
+            "setInterval(() => {}, 1)",
+            "Promise.resolve(1)",
+            "async function f() {}",
+            "await fetch('/')",
+            "el.dispatchEvent(new Event('click'))",
+            "window.location = '/'",
+            "a.href = '/'",
+            "import('./x.js')",
+        ] {
+            assert!(runs_after_the_guard(word), "{word}");
+            assert!(eval_question("a.example", word).contains("fora da guarda imediata"), "{word}");
+        }
+        assert!(!runs_after_the_guard("document.title + 1"));
+        assert!(!eval_question("a.example", "document.title + 1").contains("fora da guarda imediata"));
+
+        let long_code = format!("{}setTimeout(() => {{}}, 0);{}", "x();".repeat(400), "y();".repeat(400));
+        let q = eval_question("a.example", &long_code);
+        assert!(q.contains("fora da guarda imediata"), "warning appears even when long code is cut");
     }
 
     #[test]
