@@ -195,7 +195,8 @@ pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<Setting
                 "cache": true,
                 "history": true,
                 "siteData": true,
-                "permissions": true
+                "permissions": true,
+                "extensions": true
             }),
         },
         6 => SettingEdit { key: "httpsOnly", value: json!(!state.https_only) },
