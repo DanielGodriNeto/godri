@@ -10,6 +10,7 @@ núcleo: checa pergunta e abas ──> consentimento? ──> lê cada aba (read
         ──> assistant::read_answer (valida citações) ──> onAssistant{req,status,...}
 ```
 - `app/src/assistant.rs`: lógica pura (passagens, prompt, citações, coletor de páginas). `app/src/assistant_model.rs`: a única chamada de modelo (`ask_model`). `app/ui/js/assistant.js`: painel.
+- **Grupo de abas.** No menu do grupo (e no menu de uma aba do grupo), "Resumir grupo" e "Perguntar ao grupo" abrem o painel com as abas do grupo já marcadas (até 6); "Resumir grupo" já envia o resumo e "Perguntar ao grupo" foca o campo da pergunta. Sem comando IPC novo: a UI chama `assistant_ask` com os ids do grupo. Se o grupo tiver mais de 6 abas, usa as 6 mais recentes e o painel nomeia as que ficaram de fora. O teste é `app/ui/tests/group-assistant.html`.
 - `ask_model` usa o provedor escolhido nas configurações (`ai_chat::complete`, camada BYOM de `docs/AI-PROVIDER.md`), numa thread de trabalho, nunca na da UI. Sem provedor, responde "Nenhum modelo de IA está configurado" e nada sai da máquina. O texto das páginas vai só na mensagem do usuário, dentro do cercado `<<<DATA nonce>>>` e com a regra de dado não confiável na mensagem de sistema.
 
 ## Segurança
