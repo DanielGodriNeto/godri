@@ -1239,6 +1239,33 @@ impl Tabs {
         )
     }
 
+    /// What the active tab is, for the install-as-app gate (`None` without tabs).
+    pub fn pwa_facts(&self) -> Option<crate::pwa::TabFacts> {
+        let tab = self.tabs.get(self.active)?;
+        Some(crate::pwa::TabFacts {
+            internal: is_internal(&tab.url),
+            agent: tab.agent.is_some(),
+            private: tab.private,
+            hibernated: tab.hibernated,
+            has_engine: tab.engine.is_some(),
+            web: tab.url.starts_with("https://") || tab.url.starts_with("http://"),
+        })
+    }
+
+    /// Asks the active tab for its manifest link and manifest text. The answer reaches the
+    /// event loop later as `UserEvent::PwaPage`. False when the tab cannot be asked.
+    pub fn collect_pwa(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && !t.private && !t.hibernated && !is_internal(&t.url)) else { return false };
+        let Some(engine) = tab.engine.as_ref() else { return false };
+        let proxy = self.factory.proxy.clone();
+        engine.eval(
+            crate::pwa::SCRIPT,
+            Box::new(move |json| {
+                let _ = proxy.send_event(crate::UserEvent::PwaPage(json));
+            }),
+        )
+    }
+
     /// Reads the settled answer of the Picture-in-Picture script from tab `id`.
     pub fn poll_picture_in_picture(&self, id: u32, attempt: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };

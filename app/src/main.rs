@@ -166,6 +166,8 @@ pub enum UserEvent {
     PictureInPicture(u32, u32, String),
     /// Time to read the Picture-in-Picture answer again: tab id, attempt.
     PictureInPicturePoll(u32, u32),
+    /// The active page answered the install-as-app script: JSON text.
+    PwaPage(String),
     /// A page thumbnail (JPEG bytes) for tab `id`.
     Thumb(u32, Vec<u8>),
     /// A page's answer to the reader-view script: tab id, the page URL asked, JSON text.
@@ -1685,6 +1687,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::FindResult(json) => b.find_result(&json),
             UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
             UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
+            UserEvent::PwaPage(json) => b.pwa_page(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
