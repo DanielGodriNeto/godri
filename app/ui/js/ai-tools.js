@@ -59,5 +59,8 @@
         h("div", { class: "ai-actions" }, add), msg));
   }
 
-  T.aiTools = { cleanSkill, sanitizeSkills, skillsCtl };
+  let lastNl = null;
+  function onNlCommand(res) { lastNl = res && typeof res === "object" ? res : null; }
+
+  T.aiTools = { cleanSkill, sanitizeSkills, skillsCtl, onNlCommand, lastNl: () => lastNl };
 })((window.T = window.T || {}));

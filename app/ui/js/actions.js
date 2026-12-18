@@ -89,6 +89,18 @@
 
   function toggleStatus() { S.updateSettings((s) => { s.showStatusBar = !s.showStatusBar; }); }
 
+  /* Local natural-language command: asks for one line in the standard dialog and sends it to the core. */
+  async function runNlCommand() {
+    const r = await T.dialog.ask({
+      title: "Comando em linguagem natural",
+      text: "Exemplos: nova aba, fechar aba, recarregar, voltar, zoom 125%, modo leitura, localizar texto, silenciar aba, abrir example.com. O comando roda no computador e não chama nenhuma IA.",
+      fields: [{ key: "text", label: "Comando", placeholder: "nova aba" }],
+      ok: "Executar",
+    });
+    if (!r || !r.text) return;
+    send("nl_command", { text: r.text });
+  }
+
   async function newWorkspace() {
     const r = await T.dialog.ask({ title: "Novo espaço de trabalho", fields: [{ key: "name", label: "Nome", placeholder: "Ex.: Estudos" }], ok: "Criar" });
     if (!r) return;
@@ -203,6 +215,7 @@
     { id: "untile", label: "Separar abas lado a lado", icon: "layout", run: () => T.tiling.untile() },
     { id: "tile-save", label: "Salvar layout lado a lado…", icon: "layout", run: () => T.tiling.saveLayout() },
     { id: "palette", label: "Comandos rápidos", icon: "cmd", kbd: "Ctrl+K", alt: ["F2"], run: () => T.palette.open() },
+    { id: "nl-command", label: "Comando em linguagem natural", icon: "cmd", kw: "comando linguagem natural nl texto", run: runNlCommand },
     { id: "panel-assistant", label: "Assistente de IA", icon: "sparkle", run: () => togglePanel("assistant") },
     { id: "summarize-tabs", label: "Resumir abas abertas…", icon: "sparkle", run: () => { S.setUi({ panel: "assistant" }, "panel"); T.assistant.startMulti(); T.panels.render(); } },
     { id: "translate", label: "Traduzir a página", icon: "globe", run: () => T.translate.start() },
