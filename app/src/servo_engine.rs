@@ -15,7 +15,7 @@ use servo::{
     ServoBuilder, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
     WindowRenderingContext,
 };
-use servo::{Code, CookieSource, DevicePoint, JSValue, LoadStatus, Location};
+use servo::{Code, CookieSource, DevicePoint, JSValue, LoadStatus, Location, StorageType};
 use url::Url;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -1318,6 +1318,15 @@ impl Engine for ServoEngine {
             .iter()
             .map(ToString::to_string)
             .collect()
+    }
+
+    fn clear_site_data(&self, url: &str) -> bool {
+        let Some(site) = crate::site_info::site_of(url) else { return false };
+        self.host.servo.site_data_manager().clear_site_data(
+            &[site.as_str()],
+            StorageType::Cookies | StorageType::Local | StorageType::Session,
+        );
+        true
     }
 
     /// Servo reads the page back from its own render target once the page has painted. PNG only:
