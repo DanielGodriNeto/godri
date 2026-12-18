@@ -38,6 +38,7 @@
       onSuggest: (n, list) => T.suggest.onSuggest(n, list),
       onOmnibox: (n, answer) => T.addressbar.onAnswer(n, answer),
       onThumb: (id, url) => T.thumbs.onThumb(id, url),
+      onTabOpenedBg: (id) => T.tabs.openedBg(id),
       onReader: (id, article) => T.reader.onReader(id, article),
       onAssistant: (res) => T.assistant.onAssistant(res),
       onObscura: (res) => T.obscura.onObscura(res),

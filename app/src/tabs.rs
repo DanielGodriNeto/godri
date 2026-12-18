@@ -98,6 +98,8 @@ struct Tab {
     used_at: Option<Instant>,
     /// When the last thumbnail of this tab was requested.
     last_thumb: Option<Instant>,
+    /// Opened from the page menu in the background: capture its thumbnail once the page loads.
+    preload_thumb: bool,
     /// Last known page scroll offset (CSS px), kept across a discard/restore in memory only.
     scroll: (f64, f64),
     /// Set only on tabs the browser created for an AI agent.
@@ -259,6 +261,10 @@ pub struct Tabs {
     last_trim: Option<Instant>,
     /// Pending thumbnail capture timer for the active Chromium tab.
     thumb_due: ThumbQueue,
+    /// Pending thumbnail capture timer for a tab opened in the background.
+    preload_due: ThumbQueue,
+    /// Tabs opened in the background since the last UI push (hint animation + thumbnail preload).
+    opened_bg: Vec<u32>,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -289,7 +295,14 @@ impl Tabs {
             views: ViewStates::default(),
             last_trim: None,
             thumb_due: ThumbQueue::default(),
+            preload_due: ThumbQueue::default(),
+            opened_bg: Vec::new(),
         }
+    }
+
+    /// Tabs opened in the background since the last call, for the UI hint.
+    pub fn take_opened_bg(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.opened_bg)
     }
 
     /// The Servo host; `None` until the first Servo tab builds it.
@@ -324,12 +337,18 @@ impl Tabs {
 
     /// Earliest pending thumbnail capture, for the event loop deadline.
     pub fn thumb_deadline(&self) -> Option<Instant> {
-        self.thumb_due.deadline()
+        match (self.thumb_due.deadline(), self.preload_due.deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
-    /// Takes the pending thumbnail if its delay has passed.
+    /// Takes the pending thumbnails whose delays have passed.
     pub fn fire_thumb_due(&mut self, now: Instant) {
         if let Some(id) = self.thumb_due.take_due(now) {
+            self.capture_thumb(id);
+        }
+        if let Some(id) = self.preload_due.take_due(now) {
             self.capture_thumb(id);
         }
     }
@@ -521,9 +540,17 @@ impl Tabs {
         if placement == Placement::Foreground {
             self.activate(new_index, settings);
         } else {
+            if placement == Placement::Background {
+                if let Some(tab) = self.tabs.get_mut(new_index) {
+                    tab.preload_thumb = may_thumbnail(tab);
+                }
+            }
             self.active = active_id.and_then(|id| self.position(id)).unwrap_or(self.active);
             self.ensure_engine(new_index, settings);
             self.sync_views();
+            if let Some(id) = opened_bg_notice(placement, new_id) {
+                self.opened_bg.push(id);
+            }
         }
         true
     }
@@ -581,6 +608,7 @@ impl Tabs {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
         self.thumb_due.cancel(tab.id);
+        self.preload_due.cancel(tab.id);
         self.views.tabs.remove(&tab.id);
         self.tile.remove(id);
         if let Some(entry) = closed_entry(&tab, remember) {
@@ -637,6 +665,7 @@ impl Tabs {
             suspended: false,
             used_at: None,
             last_thumb: None,
+            preload_thumb: false,
             scroll: (0.0, 0.0),
             agent: None,
             reader: None,
@@ -684,6 +713,21 @@ impl Tabs {
         if !self.is_active(id) {
             return;
         }
+        self.schedule_thumb_in(id, false);
+    }
+
+    /// Schedules the thumbnail of a tab opened in the background once its page has loaded.
+    fn schedule_preload_thumb(&mut self, id: u32) {
+        if self.is_active(id) {
+            return;
+        }
+        if !self.tabs.iter().any(|t| t.id == id && t.preload_thumb) {
+            return;
+        }
+        self.schedule_thumb_in(id, true);
+    }
+
+    fn schedule_thumb_in(&mut self, id: u32, preload: bool) {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
         if !may_thumbnail(tab) || !tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) {
             return;
@@ -691,17 +735,24 @@ impl Tabs {
         if tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP) {
             return;
         }
-        self.thumb_due.schedule(id, Instant::now());
+        let queue = if preload { &mut self.preload_due } else { &mut self.thumb_due };
+        queue.schedule(id, Instant::now());
     }
 
-    /// Takes a thumbnail of the active tab for the hover card and the cycler.
-    /// Only Chromium tabs of the user, at most one every few seconds.
+    /// Takes a thumbnail of the active tab (or one opened in the background, for its hint)
+    /// for the hover card and the cycler. Only Chromium tabs of the user, at most one every
+    /// few seconds.
     pub fn capture_thumb(&mut self, id: u32) {
-        let Some(index) = self.position(id).filter(|&i| i == self.active) else { return };
-        let proxy = self.factory.proxy.clone();
+        let Some(index) = self.position(id) else { return };
+        let active = index == self.active;
         let tab = &mut self.tabs[index];
+        if !may_capture_thumb(tab, active) {
+            return;
+        }
+        tab.preload_thumb = false;
+        let proxy = self.factory.proxy.clone();
         let recent = tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP);
-        let Some(engine) = tab.engine.as_ref().filter(|_| may_thumbnail(tab) && !recent) else { return };
+        let Some(engine) = tab.engine.as_ref().filter(|_| !recent) else { return };
         let sent = engine.capture(
             false,
             Box::new(move |bytes| {
@@ -1778,7 +1829,12 @@ impl Tabs {
         }
         for id in out.loaded.clone() {
             if self.is_active(id) {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.preload_thumb = false;
+                }
                 self.schedule_thumb(id);
+            } else {
+                self.schedule_preload_thumb(id);
             }
         }
         out
@@ -2049,6 +2105,17 @@ fn layout_urls(tabs: &[Tab], ids: &[u32]) -> Vec<String> {
 /// True when a thumbnail of this tab may be taken and kept: a user's tab that is not private.
 fn may_thumbnail(tab: &Tab) -> bool {
     may_remember_site(tab)
+}
+
+/// True when `capture_thumb` may take the picture: the front tab, or a tab opened in the
+/// background from the page menu (preloaded for its hint); never a private or agent tab.
+fn may_capture_thumb(tab: &Tab, active: bool) -> bool {
+    may_thumbnail(tab) && (active || tab.preload_thumb)
+}
+
+/// The UI hint event id: only a tab opened in the background gets one.
+fn opened_bg_notice(placement: Placement, id: u32) -> Option<u32> {
+    (placement == Placement::Background).then_some(id)
 }
 
 /// A page the assistant/translation extractor may read: an http(s) URL in a Chromium view.
@@ -2446,6 +2513,13 @@ mod tests {
         fn cookies(&self, _: &str) -> Vec<String> {
             Vec::new()
         }
+    }
+
+    #[test]
+    fn only_background_opens_emit_the_hint_event() {
+        assert_eq!(opened_bg_notice(Placement::Background, 7), Some(7));
+        assert_eq!(opened_bg_notice(Placement::Foreground, 7), None);
+        assert_eq!(opened_bg_notice(Placement::Stack, 7), None);
     }
 
     #[test]

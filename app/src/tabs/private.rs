@@ -36,6 +36,7 @@ pub(super) mod tests {
             suspended: false,
             used_at: None,
             last_thumb: None,
+            preload_thumb: false,
             scroll: (0.0, 0.0),
             agent: None,
             reader: None,
@@ -155,6 +156,23 @@ pub(super) mod tests {
         let mut agent = blank(3, "https://a.test/", false);
         agent.agent = Some(AgentTab::default());
         assert!(!may_thumbnail(&agent));
+    }
+
+    #[test]
+    fn a_background_preload_captures_the_thumb_of_a_normal_tab_only() {
+        let mut normal = blank(1, "https://a.test/", false);
+        assert!(!may_capture_thumb(&normal, false), "an idle background tab is not captured");
+        normal.preload_thumb = true;
+        assert!(may_capture_thumb(&normal, false), "a background-opened tab is preloaded");
+        assert!(may_capture_thumb(&normal, true), "its new active tab is captured too");
+        let mut private = blank(2, "https://secret.test/", true);
+        private.preload_thumb = true;
+        assert!(!may_capture_thumb(&private, false));
+        assert!(!may_capture_thumb(&private, true));
+        let mut agent = blank(3, "https://a.test/", false);
+        agent.agent = Some(AgentTab::default());
+        agent.preload_thumb = true;
+        assert!(!may_capture_thumb(&agent, false));
     }
 
     #[test]

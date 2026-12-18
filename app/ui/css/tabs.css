@@ -26,6 +26,9 @@
 .tab:hover{background:var(--bg3);color:var(--text)}
 .tab.anim{overflow:hidden}
 .tab.closing{pointer-events:none;overflow:hidden}
+/* A tab opened in the background flashes for 600 ms (tabs.js skips it with reduced motion). */
+.tab.opened-bg{animation:tab-opened-bg 600ms var(--ease-out)}
+@keyframes tab-opened-bg{from{box-shadow:inset 0 0 0 2px var(--accent)}to{box-shadow:inset 0 0 0 2px transparent}}
 .tab.active{background:var(--bg1);color:var(--text)}
 /* Vivaldi: inactive tabs sit a few percent darker than the strip, the active one clearly lighter (measured on 25-site-carregado.png). */
 [data-style=vivaldi] .tabs-scroll .tab:not(.active):not(:hover):not(.pinned){background:color-mix(in srgb,var(--bg0) 93%,black)}

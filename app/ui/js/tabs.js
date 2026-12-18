@@ -614,6 +614,37 @@
     return h("button", { class: "ibtn grp-note", title: label, "aria-label": label, "aria-haspopup": "menu", onClick: (e) => suggestMenu(e.currentTarget, by) }, T.icon("tabs", 16), h("i", { class: "dot-note" }));
   }
 
+  /* ---------- background-opened hint: flash the tab for 600 ms ---------- */
+  const BG_FLASH_MS = 600;
+  const bgFlash = new Set(); /* ids waiting for the next render after onTabOpenedBg */
+
+  function flashBgTab(el) {
+    if (U.reducedMotion()) return;
+    clearTimeout(el._bgTimer);
+    el.classList.remove("opened-bg");
+    void el.offsetWidth;
+    el.classList.add("opened-bg");
+    el._bgTimer = setTimeout(() => el.classList.remove("opened-bg"), BG_FLASH_MS);
+  }
+
+  function applyBgFlash() {
+    if (!bgFlash.size) return;
+    if (U.reducedMotion()) { bgFlash.clear(); return; }
+    document.querySelectorAll(".tab[data-id]").forEach((el) => {
+      const id = Number(el.dataset.id);
+      if (!bgFlash.delete(id)) return;
+      flashBgTab(el);
+    });
+  }
+
+  /* A link opened in the background: animate the tab (unless reduced motion) and preload its hint. */
+  function openedBg(id) {
+    if (id == null) return;
+    if (U.reducedMotion()) { bgFlash.delete(id); return; }
+    bgFlash.add(id);
+    applyBgFlash();
+  }
+
   /* ---------- tab width animation (new tab grows, closing tab shrinks) ---------- */
   const COLLAPSED = { flexBasis: "0px", minWidth: "0px", maxWidth: "0px", opacity: 0 };
   /* In the side bar a row grows and shrinks in height instead. */
@@ -805,9 +836,10 @@
     remoteFavKey = (S.settings() || {}).remoteFavicons === true ? "1" : "0";
     T.tiling.prune();
     if (isVertical()) { renderSubstrip([]); renderSide(); } else renderTop();
+    applyBgFlash();
     roveAll();
     restoreFocus(keep);
   }
 
-  T.tabs = { render, animateClose, isClosing: (id) => closing.has(id) };
+  T.tabs = { render, animateClose, isClosing: (id) => closing.has(id), openedBg };
 })((window.T = window.T || {}));

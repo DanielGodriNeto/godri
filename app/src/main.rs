@@ -1115,17 +1115,22 @@ impl Browser {
         if self.native.is_some() {
             self.sync_native();
         }
+        let opened_bg = self.model.tabs.take_opened_bg();
         if self.ui.is_none() {
             return;
         }
         self.lower_ui();
-        let Some(push) = self.model.state_push(&mut self.state_cache) else { return };
-        let script = match push {
-            state::StatePush::Full(json) => format!("window.godri && window.godri.onState && window.godri.onState({json})"),
-            state::StatePush::Patch(json) => format!("window.godri && window.godri.onStatePatch && window.godri.onStatePatch({json})"),
-        };
-        if let Some(ui) = &self.ui {
-            let _ = ui.evaluate_script(&script);
+        if let Some(push) = self.model.state_push(&mut self.state_cache) {
+            let script = match push {
+                state::StatePush::Full(json) => format!("window.godri && window.godri.onState && window.godri.onState({json})"),
+                state::StatePush::Patch(json) => format!("window.godri && window.godri.onStatePatch && window.godri.onStatePatch({json})"),
+            };
+            if let Some(ui) = &self.ui {
+                let _ = ui.evaluate_script(&script);
+            }
+        }
+        for id in opened_bg {
+            self.tab_opened_bg(id);
         }
     }
 
@@ -1145,6 +1150,12 @@ impl Browser {
         let url = serde_json::to_string(&capture::data_url("image/jpeg", jpeg)).unwrap_or_else(|_| "\"\"".into());
         let script = format!("window.godri && window.godri.onThumb && window.godri.onThumb({id},{url})");
         let _ = ui.evaluate_script(&script);
+    }
+
+    /// Tells the UI that tab `id` opened in the background: flash it and preload its thumbnail hint.
+    fn tab_opened_bg(&self, id: u32) {
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&tab_opened_bg_script(id));
     }
 
     /// An article arrived for tab `id`: show it, or say there is none.
@@ -2315,6 +2326,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Script for `onTabOpenedBg(id)`: the UI flashes the tab and preloads its hint.
+fn tab_opened_bg_script(id: u32) -> String {
+    format!("window.godri && window.godri.onTabOpenedBg && window.godri.onTabOpenedBg({id})")
+}
+
 /// A command that only reports a refusal message: no state changed, so no state push is needed.
 #[cfg(test)]
 fn message_only(cmd: &UiCommand, toast: Option<&str>) -> bool {
@@ -2347,6 +2363,14 @@ mod idle_tests {
         assert!(message_only(&UiCommand::Print, Some("nao suportado")));
         assert!(!message_only(&UiCommand::Print, None));
         assert!(!message_only(&UiCommand::Reload, Some("erro")));
+    }
+
+    #[test]
+    fn background_tab_event_targets_only_the_new_tab() {
+        assert_eq!(
+            tab_opened_bg_script(42),
+            "window.godri && window.godri.onTabOpenedBg && window.godri.onTabOpenedBg(42)"
+        );
     }
 
     #[test]
