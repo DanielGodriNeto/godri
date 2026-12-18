@@ -244,6 +244,19 @@ UI para o núcleo: `ext_list`, `ext_install {text}` (ID ou link da Chrome Web St
 e `onToast`. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
 A opção `passwords` (padrão `true`) liga o salvar/preencher senhas do Chromium nas abas do usuário.
 
+## Importar de outro navegador
+
+Seção "Importar de outro navegador" em Configurações (`app/src/import_browser.rs`). Tudo local, sem rede: o fluxo não usa cliente HTTP. A detecção de perfis (Vivaldi, Chrome, Edge, Brave sob `%LOCALAPPDATA%`) é somente leitura de nomes de pasta. Toda leitura de dados sensíveis (preferências, extensões, senhas, cookies) exige confirmação explícita na UI e `confirm: true` no comando; sem isso o núcleo responde `ConsentRequired` sem abrir arquivo.
+
+UI para o núcleo:
+- `import_browsers`: devolve `window.godri.onImport({ kind: "browsers", ok: true, profiles: [{browser, profile}] })`.
+- `import_preferences {browser, profile, confirm}`: lê só chaves da allowlist (`PREF_ALLOWLIST`) de `Preferences`; o resto é ignorado. Aplica apenas `homePage` (http/https ou `godri://start`) e `showHomeButton`.
+- `import_extensions {browser, profile, confirm}`: lista extensões locais (`Extensions/<id>/<versao>/manifest.json`), valida ids/versões e passa cada uma pelo fluxo normal de extensões (`ext_install::prepare_folder` + caixa nativa com permissões). Pacotes locais passam por `zip_check`.
+- `import_passwords {csv, confirm}`: aceita CSV exportado do Chrome/Vivaldi/Edge (`name,url,username,password,...`) ou Firefox (`url,username,password,...`), ignora linhas inválidas e grava cada senha no Windows Credential Manager (DPAPI) em `Godri/import/<hash de url+usuário>`, nunca em texto puro. A resposta traz só contagens.
+- `import_cookies {data, confirm}`: recebe JSON exportado; usa `cookie_transfer::scoped_for` para nunca ampliar o escopo do cookie e grava no perfil WebView2 via `ICoreWebView2CookieManager`. Blobs `v20` (App-Bound Encryption) e `v10` não são descriptografados: são contados e a resposta avisa que o site exigirá novo login.
+
+Resposta do núcleo para a UI: `window.godri.onImport({kind, ok, message[, profiles]})`. Mensagens e relatórios nunca incluem senhas, cookies, linhas de CSV ou caminhos. Origem: só a UI embutida (`ipc_gate` recusa qualquer outra origem).
+
 ## Origem das mensagens
 
 O canal da UI aceita só mensagens cuja origem (`req.uri()`) é a UI embutida: esquema `http`, host exato `tandem.localhost`, sem userinfo, porta padrão (`protocol::ui_origin_ok`). Negado por padrão: de qualquer outra origem (outra página, `about:blank`, `file:`) nenhum comando passa, nem os de janela nem os de extensões. A lista de exceções (`ipc_gate`) está vazia, porque nenhuma página web precisa deste canal. O `match` de `foreign_origin_may_send` não tem curinga: um comando novo não compila até ser classificado. Cada mensagem recusada soma num contador e vai para o log só como total, nunca com o conteúdo (pode haver chave de API). Não se confia em `Referer`.
