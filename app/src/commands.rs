@@ -182,6 +182,12 @@ pub enum UiCommand {
     PictureInPicture,
     /// Installs the active site as a web app shortcut in the profile (`onPwa`).
     PwaInstall,
+    /// Creates a named profile in the local registry (name optional; auto "Perfil N").
+    ProfileCreate { name: Option<String> },
+    /// Opens another profile in a new process/window; the current window stays open.
+    ProfileOpen { slug: String },
+    /// Cycles the color of the currently active named profile.
+    ProfileColorCycle,
 }
 
 impl UiCommand {
@@ -301,6 +307,9 @@ impl Model {
             C::AiProviderClear => return self.ai_provider_clear(),
             C::AiKeySet { kind, key } => return self.ai_key_set(&kind, &key),
             C::AiKeyClear { kind } => return self.ai_key_clear(&kind),
+            C::ProfileCreate { name } => return self.create_profile(name.as_deref()),
+            C::ProfileOpen { slug } => return self.open_profile(&slug),
+            C::ProfileColorCycle => return self.cycle_profile_color(),
             C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
             }
@@ -389,6 +398,38 @@ impl Model {
         let gateway = self.agent.as_ref()?;
         gateway.revoke();
         Some("IA parada. Reinicie o Godri para liberar a IA de novo.".into())
+    }
+
+    fn refresh_profiles(&mut self) {
+        self.profile = crate::profiles::current_profile();
+        self.profiles = crate::profiles::all_profiles();
+    }
+
+    fn create_profile(&mut self, name: Option<&str>) -> Option<String> {
+        match crate::profiles::create_next_profile(name) {
+            Ok(profile) => {
+                self.refresh_profiles();
+                Some(format!("Perfil \"{}\" criado. Clique nele para abrir em uma nova janela.", profile.name))
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    fn open_profile(&mut self, slug: &str) -> Option<String> {
+        if crate::profiles::active_slug().as_deref() == Some(slug) {
+            return Some("Este perfil ja esta aberto.".into());
+        }
+        crate::profiles::open_profile_process(slug).err()
+    }
+
+    fn cycle_profile_color(&mut self) -> Option<String> {
+        match crate::profiles::cycle_active_color() {
+            Ok(profile) => {
+                self.refresh_profiles();
+                Some(format!("Cor do perfil {} atualizada.", profile.name))
+            }
+            Err(error) => Some(error.to_string()),
+        }
     }
 
     fn find(&mut self, text: &str, backwards: bool, clear: bool) -> Option<String> {

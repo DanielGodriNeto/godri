@@ -103,6 +103,9 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `pwa_install` | | installs the active http(s) site as a web app: reads `<link rel=manifest>` and its manifest (falling back to the page title and URL when there is none), validates name/start URL/display/color/icon (start URL stays on the page's origin), writes a real `.lnk` shortcut under `%APPDATA%\Godri\webapps\<slug>.lnk` pointing to the exe with `--new-window <url>`, and updates `%APPDATA%\Godri\webapps.json` with `{name,start_url,shortcut}`. Private, agent, internal, hibernated and non-http(s) tabs are refused. The answer is `onPwa`. Silent |
 | `download_open` | `id` | open the file's folder |
 | `group_rename` | `from, to` | |
+| `profile_create` | `name?` | creates a named profile in `%APPDATA%\Godri\profiles.json` (display name optional, default `Perfil N`; slug generated from the name; data folder `%APPDATA%\Godri\profiles\<slug>`, local folder `%LOCALAPPDATA%\Godri\profiles\<slug>`). Toast with the result; state is pushed with the updated list |
+| `profile_open` | `slug` | opens the profile in a new process/window (`current_exe --profile <slug>`); the current window stays on its profile. Refuses the active profile with a toast; never changes this process's roots |
+| `profile_color_cycle` | | cycles the color of the active named profile in the registry (default profile has no own color; toast says so) |
 
 ### Janela (frameless; the core handles these, the model never sees them)
 
@@ -181,6 +184,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
   "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
+  "profile": { "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true },   // active profile of this process
+  "profiles": [{ "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true }],   // registry list, default first
   "settings": { /* see below */ }
 }
 ```
@@ -233,9 +238,17 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `history`: apaga `history.json`, o histórico do WebView2, o arquivo de reuso, a sessão anterior (`session.json`, com `.tmp` e `.corrupt`; as abas não voltam) as escolhas de motor por site (`engine-rules.json`) e o registro de ações da IA (`agent.log` e `agent.log.1`, que guardam o host de cada ação). A lista de abas fechadas só existe na memória. Ficam: favoritos, notas, lista de leitura, sessões e layouts salvos, painéis, `site_prefs.json` (zoom e ajustes por site, escolhas explícitas), e grupos de abas.
 - `permissions`: também apaga as decisões de permissões por site (só se marcado).
 - Nunca apaga senhas salvas, preenchimento automático, histórico de downloads, configurações nem nada fora do perfil do Godri.
-- **Abas do Servo**: o Servo roda sem pasta de dados; cookies, cache e armazenamento ficam só na memória e somem ao fechar. Não há nada em disco para limpar.
+- **Abas do Servo**: no perfil padrão o Servo roda sem pasta de dados; cookies, cache e armazenamento ficam só na memória e somem ao fechar. Não há nada em disco para limpar. Perfis nomeados usam `%LOCALAPPDATA%\Godri\profiles\<slug>\servo` e o "limpar ao fechar" apaga apenas os arquivos do próprio perfil.
 
 **Permissões por site.** Câmera, microfone, localização, notificações e leitura da área de transferência chegam pelo evento `PermissionRequested` do WebView2. O padrão é perguntar; nada é liberado sem clique. A decisão é guardada por origem (esquema + host + porta) em `permissions.json` (escrita atômica; arquivo corrompido vale como vazio e é posto de lado). Abas da IA sempre negam. Painéis web só usam o que já foi lembrado e nunca perguntam. `file:`, extensões e qualquer origem que não seja http(s) são negados sem perguntar e nunca lembrados. O WebView2 não guarda a resposta no perfil (`SavesInProfile` desligado): a única memória é a do Godri.
+
+## Perfis (opção A: `--profile <slug>`)
+
+- Sem `--profile` (ou `default`) nada muda: dados em `%APPDATA%\Godri`, pasta WebView2 ao lado do exe, mutex e migração Tandem como antes.
+- `--profile <slug>` (validado: minúsculas, dígitos e hífen, 1 a 32, sem nomes reservados) usa dados em `%APPDATA%\Godri\profiles\<slug>`, WebView2 em `%LOCALAPPDATA%\Godri\profiles\<slug>\webview2` (`WEBVIEW2_USER_DATA_FOLDER` definida antes de qualquer view), extensões em `%LOCALAPPDATA%\Godri\profiles\<slug>\extensions` e Servo em `%LOCALAPPDATA%\Godri\profiles\<slug>\servo`. Cada perfil é um processo; a troca abre uma janela/processo novo.
+- `--profiles` / `--list-profiles` imprime `slug<TAB>nome<TAB>cor` do registro (`%APPDATA%\Godri\profiles.json`) e sai.
+- Agente (`\\.\pipe\godri-agent`), chaves de IA (Credential Manager), Jump List e a pasta Downloads padrão continuam globais por usuário nesta entrega.
+- `profile_create`, `profile_open` e `profile_color_cycle` estão na tabela de comandos; `state.profile`/`state.profiles` trazem o perfil ativo e a lista.
 
 ## Extensões (Parte 3)
 

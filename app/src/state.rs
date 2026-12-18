@@ -148,6 +148,10 @@ pub struct State<'a> {
     pub tile_layouts: Vec<TileLayoutView>,
     /// Page actions of the active tab's site; null for pages that have none.
     pub site: Option<SiteView>,
+    /// The profile this process runs on (default or named).
+    pub profile: crate::profiles::ProfileView,
+    /// All known profiles, default first, for the selector.
+    pub profiles: Vec<crate::profiles::ProfileView>,
 }
 
 /// Result of diffing a `State` against the last snapshot sent to the UI.
@@ -260,6 +264,8 @@ fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
         ("tile", json_of(&s.tile)),
         ("tileLayouts", json_of(&s.tile_layouts)),
         ("site", json_of(&s.site)),
+        ("profile", json_of(&s.profile)),
+        ("profiles", json_of(&s.profiles)),
     ]
 }
 
@@ -435,6 +441,8 @@ mod tests {
             tile: None,
             tile_layouts: Vec::new(),
             site: None,
+            profile: crate::profiles::default_view(true),
+            profiles: vec![crate::profiles::default_view(true)],
         };
 
         let mut cache = StateCache::default();

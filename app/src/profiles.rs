@@ -575,6 +575,13 @@ pub fn servo_config_dir() -> Option<PathBuf> {
     servo_dir_for(&local, active_slug().as_deref())
 }
 
+/// Cria o proximo perfil usando as pastas de ambiente do processo.
+pub fn create_next_profile(requested_name: Option<&str>) -> Result<Profile, &'static str> {
+    let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
+    let local = local_dir().ok_or("LOCALAPPDATA nao definido.")?;
+    create_next_profile_in(&roaming, &local, requested_name, unix_now())
+}
+
 pub fn cycle_active_color() -> Result<ProfileView, &'static str> {
     let active = active_slug().ok_or("O perfil padrao nao tem cor propria.")?;
     let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
