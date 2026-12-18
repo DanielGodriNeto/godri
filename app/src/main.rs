@@ -940,6 +940,7 @@ impl Browser {
                 return false;
             }
             A::FocusOmnibox => {
+                self.window.set_ime_allowed(true);
                 if self.model.settings.engine_policy() != crate::settings::EnginePolicy::Servo {
                     self.model.tabs.request_chromium_prewarm();
                 } else if self.model.tabs.needs_servo_prewarm() {
@@ -1890,17 +1891,27 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                let mut ime_focus = None;
                 if let Some(native) = &mut b.native {
+                    let was = native.state.omnibox.focused;
                     let act = native.mouse_button(button, state);
+                    let now = native.state.omnibox.focused;
+                    if was != now {
+                        ime_focus = Some(now);
+                    }
                     if b.handle_native_action(act) {
                         b.clear_before_exit();
                         event_loop.exit();
                     }
                 }
+                if let Some(focused) = ime_focus {
+                    b.window.set_ime_allowed(focused);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
                 let mut query: Option<(u64, String)> = None;
                 let mut redraw = false;
+                let mut ime_focus = None;
                 let act = if let Some(native) = &mut b.native {
                     let had_menu = native.state.open_menu.is_some();
                     let was_focused = native.state.omnibox.focused;
@@ -1926,6 +1937,9 @@ impl ApplicationHandler<UserEvent> for App {
                         redraw = true;
                     }
                     let blurred = was_focused && !native.state.omnibox.focused;
+                    if was_focused != native.state.omnibox.focused {
+                        ime_focus = Some(native.state.omnibox.focused);
+                    }
                     let closed_menu = had_menu && native.state.open_menu.is_none();
                     let menu_redraw = had_menu && act == native_ui::NativeAction::Redraw;
                     if act == native_ui::NativeAction::Redraw || changed || blurred || closed_menu || menu_redraw {
@@ -1939,6 +1953,9 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     native_ui::NativeAction::None
                 };
+                if let Some(focused) = ime_focus {
+                    b.window.set_ime_allowed(focused);
+                }
                 if redraw {
                     b.window.request_redraw();
                 }
@@ -1986,7 +2003,21 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             act
                         }
-                        _ => native_ui::NativeAction::None,
+                        winit::event::Ime::Preedit(text, _) => {
+                            let act = native.state.on_ime_preedit(&text);
+                            if act == native_ui::NativeAction::Redraw {
+                                redraw = true;
+                            }
+                            act
+                        }
+                        winit::event::Ime::Disabled => {
+                            let act = native.state.on_ime_disabled();
+                            if act == native_ui::NativeAction::Redraw {
+                                redraw = true;
+                            }
+                            act
+                        }
+                        winit::event::Ime::Enabled => native_ui::NativeAction::None,
                     }
                 } else {
                     native_ui::NativeAction::None

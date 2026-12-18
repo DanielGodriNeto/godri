@@ -289,7 +289,7 @@ impl TextInput {
         self.insert(s);
     }
 
-    fn delete_selection(&mut self) -> bool {
+    pub fn delete_selection(&mut self) -> bool {
         let Some((a, b)) = self.selection() else {
             return false;
         };
