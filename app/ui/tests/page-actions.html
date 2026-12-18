@@ -57,6 +57,37 @@ T_TEST(async () => {
   pipItem.click();
   assert(sent.length === n0 + 1 && sent[sent.length - 1].cmd === 'picture_in_picture', 'site menu sends picture_in_picture');
   T.menus.close();
+
+  // Install as app: palette entry sends pwa_install, the reply reaches onPwa and the toast.
+  const pwaReplies = [];
+  const origPwa = w.godri.onPwa;
+  w.godri.onPwa = function (r) { pwaReplies.push(r); return origPwa && origPwa.apply(w.godri, arguments); };
+  T.actions.run('install-pwa');
+  assert(sent[sent.length - 1].cmd === 'pwa_install', 'action sends pwa_install');
+  await until(() => pwaReplies.length === 1, 3000, 'pwa reply');
+  assert(pwaReplies[0].status === 'ok' && pwaReplies[0].name && /^webapps\/[a-z0-9-]+\.lnk$/.test(pwaReplies[0].shortcut), 'structured PWA reply: ' + JSON.stringify(pwaReplies[0]));
+  assert(pwaReplies[0].start_url === 'https://github.com/servo/servo', 'start_url is the active page');
+  await until(() => toastEl.textContent.indexOf('instalado') >= 0, 2000, 'PWA toast');
+
+  // Internal pages are refused with a clear message in the reply/toast.
+  T.actions.selectTab(9);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 9, 3000, 'internal tab active');
+  T.actions.run('install-pwa');
+  await until(() => pwaReplies.length === 2, 3000, 'pwa refusal reply');
+  assert(pwaReplies[1].status === 'error' && /internas/.test(pwaReplies[1].message), 'internal page refused: ' + JSON.stringify(pwaReplies[1]));
+  await until(() => toastEl.textContent.indexOf('internas') >= 0, 2000, 'PWA refusal toast');
+
+  // Site menu carries install-as-app too.
+  T.actions.selectTab(3);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 3, 3000, 'chromium tab active again');
+  T.siteActions.menu(d.querySelector('.site-btn') || d.body);
+  await wait(80);
+  const pwaItem = Array.from(d.querySelectorAll('#overlay-root .menu .mi')).find((n) => n.textContent.indexOf('Instalar site como app') >= 0);
+  assert(pwaItem, 'site menu lists install-as-app');
+  const n1 = sent.length;
+  pwaItem.click();
+  assert(sent.length === n1 + 1 && sent[sent.length - 1].cmd === 'pwa_install', 'site menu sends pwa_install');
+  T.menus.close();
 });
 </script>
 </body></html>
