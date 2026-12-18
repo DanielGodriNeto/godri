@@ -399,10 +399,56 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
 /// How long quitting keeps dispatching messages after the views were destroyed.
 const VIEWS_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The Godri tile, 64x64 RGBA, drawn by `scripts/make-icon.py`.
-fn app_icon() -> Option<winit::window::Icon> {
-    const RGBA: &[u8] = include_bytes!("../assets/godri-64.rgba");
-    winit::window::Icon::from_rgba(RGBA.to_vec(), 64, 64).ok()
+/// Original Godri koi vector master on a 64x64 grid: `(x, y, w, h, 0xRRGGBB)`.
+/// Rendered at the exact physical size needed by the monitor DPI so the
+/// window/taskbar icon stays sharp instead of scaling one fixed bitmap.
+const KOI_RECTS: &[(f64, f64, f64, f64, u32)] = &[
+    (4.0, 4.0, 56.0, 56.0, 0x143546),
+    (8.0, 8.0, 48.0, 6.0, 0x1d4a5e),
+    (8.0, 50.0, 48.0, 6.0, 0x1d4a5e),
+    (14.0, 30.0, 10.0, 8.0, 0x3b7f8f),
+    (20.0, 24.0, 18.0, 16.0, 0xe86a3c),
+    (26.0, 20.0, 18.0, 20.0, 0xf5b041),
+    (34.0, 22.0, 14.0, 16.0, 0xf7e3c4),
+    (44.0, 24.0, 8.0, 12.0, 0xe86a3c),
+    (48.0, 20.0, 10.0, 8.0, 0xd9533f),
+    (12.0, 20.0, 10.0, 8.0, 0xd9533f),
+    (20.0, 18.0, 8.0, 8.0, 0xf5b041),
+    (30.0, 38.0, 12.0, 8.0, 0xf5b041),
+    (38.0, 16.0, 8.0, 6.0, 0xf7e3c4),
+    (40.0, 28.0, 4.0, 4.0, 0x143546),
+    (15.0, 15.0, 4.0, 4.0, 0x8fd3e8),
+    (51.0, 40.0, 4.0, 4.0, 0x8fd3e8),
+    (46.0, 46.0, 3.0, 3.0, 0x8fd3e8),
+];
+
+fn app_icon(px: u32) -> Option<winit::window::Icon> {
+    let size = px.clamp(16, 256);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let scale = 64.0 / size as f64;
+    for y in 0..size {
+        for x in 0..size {
+            let gx = (x as f64 + 0.5) * scale;
+            let gy = (y as f64 + 0.5) * scale;
+            if (gx < 4.0 || gx > 60.0) && (gy < 4.0 || gy > 60.0) {
+                continue;
+            }
+            let mut color = [0u8; 4];
+            for &(rx, ry, rw, rh, c) in KOI_RECTS {
+                if gx >= rx && gx < rx + rw && gy >= ry && gy < ry + rh {
+                    color = [
+                        ((c >> 16) & 0xff) as u8,
+                        ((c >> 8) & 0xff) as u8,
+                        (c & 0xff) as u8,
+                        255,
+                    ];
+                }
+            }
+            let o = ((y * size + x) * 4) as usize;
+            rgba[o..o + 4].copy_from_slice(&color);
+        }
+    }
+    winit::window::Icon::from_rgba(rgba, size, size).ok()
 }
 
 impl Browser {
@@ -412,7 +458,7 @@ impl Browser {
             .with_visible(false)
             .with_decorations(false)
             .with_undecorated_shadow(true)
-            .with_window_icon(app_icon())
+            .with_window_icon(app_icon(64))
             .with_inner_size(LogicalSize::new(1400.0, 880.0));
         startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
@@ -621,8 +667,12 @@ impl Browser {
     fn sync_native(&mut self) {
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
-            native.state.sync_tabs(&views, self.window.is_maximized(), self.native_toast.clone());
-            native.state.snap.bookmarks = self
+            let mut snap = native_ui::snapshot_from_tabs(
+                &views,
+                self.window.is_maximized(),
+                self.native_toast.clone(),
+            );
+            snap.bookmarks = self
                 .model
                 .library
                 .bookmarks
@@ -630,7 +680,7 @@ impl Browser {
                 .take(30)
                 .map(|b| (b.title.clone(), b.url.clone()))
                 .collect();
-            native.state.snap.history = self
+            snap.history = self
                 .model
                 .library
                 .history
@@ -638,7 +688,7 @@ impl Browser {
                 .take(30)
                 .map(|h| (h.title.clone(), h.url.clone()))
                 .collect();
-            native.state.snap.downloads = self
+            snap.downloads = self
                 .model
                 .downloads
                 .borrow()
@@ -647,7 +697,7 @@ impl Browser {
                 .take(30)
                 .map(|d| (d.file.clone(), format!("{:?}", d.state)))
                 .collect();
-            native.state.snap.notes = self
+            snap.notes = self
                 .model
                 .library
                 .notes
@@ -655,7 +705,7 @@ impl Browser {
                 .take(30)
                 .map(|n| (n.text.clone(), n.url.clone().unwrap_or_default()))
                 .collect();
-            native.state.snap.reading = self
+            snap.reading = self
                 .model
                 .library
                 .reading
@@ -663,25 +713,26 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
-            native.state.snap.memory_mb = memory::app_megabytes();
-            native.state.snap.workspaces = self.model.tabs.workspaces().to_vec();
+            snap.memory_mb = memory::app_megabytes();
+            snap.workspaces = self.model.tabs.workspaces().to_vec();
+
             let v = self.model.settings.value();
-            native.state.blocker_mode = match self.model.settings.adblock_mode() {
+            let blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
                 crate::blocker::Mode::Trackers => "trackers",
                 crate::blocker::Mode::Off => "off",
             };
-            native.state.https_only = self.model.settings.https_only();
-            native.state.clear_on_close = self.model.settings.clear_on_close().is_some();
-            native.state.proxy_mode = match v.get("proxyMode").and_then(|x| x.as_str()) {
+            let https_only = self.model.settings.https_only();
+            let clear_on_close = self.model.settings.clear_on_close().is_some();
+            let proxy_mode = match v.get("proxyMode").and_then(|x| x.as_str()) {
                 Some("none") => 1,
                 _ => 0,
             };
-            native.state.parallel_downloads = v
+            let parallel_downloads = v
                 .get("parallelDownloads")
                 .and_then(|x| x.as_bool())
                 .unwrap_or(true);
-            native.state.ai_provider = match v
+            let ai_provider = match v
                 .get("aiProvider")
                 .and_then(|p| p.get("kind"))
                 .and_then(|k| k.as_str())
@@ -692,8 +743,8 @@ impl Browser {
                 Some("lmstudio") => 4,
                 _ => 0,
             };
-            native.state.agent_mode = self.model.settings.agent_mode();
-            native.state.mods = native_ui::settings::MOD_NAMES
+            let agent_mode = self.model.settings.agent_mode();
+            let mods: Vec<bool> = native_ui::settings::MOD_NAMES
                 .iter()
                 .map(|name| {
                     v.get("visualMods")
@@ -702,6 +753,32 @@ impl Browser {
                         .unwrap_or(false)
                 })
                 .collect();
+
+            let snap_changed = snap != native.state.snap;
+            let state_changed = native.state.blocker_mode != blocker_mode
+                || native.state.https_only != https_only
+                || native.state.clear_on_close != clear_on_close
+                || native.state.proxy_mode != proxy_mode
+                || native.state.parallel_downloads != parallel_downloads
+                || native.state.ai_provider != ai_provider
+                || native.state.agent_mode != agent_mode
+                || native.state.mods != mods;
+            if !snap_changed && !state_changed {
+                return;
+            }
+            if snap_changed {
+                native.state.apply_snapshot(snap);
+            }
+            native.state.blocker_mode = blocker_mode;
+            native.state.https_only = https_only;
+            native.state.clear_on_close = clear_on_close;
+            native.state.proxy_mode = proxy_mode;
+            native.state.parallel_downloads = parallel_downloads;
+            native.state.ai_provider = ai_provider;
+            native.state.agent_mode = agent_mode;
+            native.state.mods = mods;
+            native.refresh_panel_scroll();
+            native.invalidate_full();
             self.window.request_redraw();
         }
     }
@@ -722,6 +799,9 @@ impl Browser {
         );
         if let Some(native) = &mut self.native {
             native.theme = native_ui::theme::from_settings(&self.model.settings);
+            native.refresh_panel_scroll();
+            native.invalidate_full();
+            self.window.request_redraw();
         }
         if let Some(message) = toast {
             self.native_toast = Some(message);
@@ -734,6 +814,11 @@ impl Browser {
         let cmd = match act {
             A::None => return false,
             A::Redraw => {
+                if let Some(n) = &mut self.native {
+                    if !n.has_damage() {
+                        n.invalidate_full();
+                    }
+                }
                 self.window.request_redraw();
                 return false;
             }
@@ -742,6 +827,9 @@ impl Browser {
                     self.model.tabs.request_chromium_prewarm();
                 } else if self.model.tabs.needs_servo_prewarm() {
                     let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+                }
+                if let Some(n) = &mut self.native {
+                    n.invalidate_omnibox();
                 }
                 self.window.request_redraw();
                 return false;
@@ -777,8 +865,11 @@ impl Browser {
                 UiCommand::Select { id: tab.id }
             }
             A::LayoutChanged => {
-                if let Some(n) = &self.native {
-                    self.model.tabs.set_layout(n.content_bounds());
+                if let Some(n) = &mut self.native {
+                    let bounds = n.content_bounds();
+                    self.model.tabs.set_layout(bounds);
+                    n.refresh_panel_scroll();
+                    n.invalidate_full();
                 }
                 self.window.request_redraw();
                 return false;
@@ -1056,7 +1147,10 @@ impl Browser {
         let mut redraw = false;
         if let Some(native) = &mut self.native {
             if native.state.suggest_seq == seq {
+                native.invalidate_suggestions();
                 native.state.suggestions = list.to_vec();
+                native.invalidate_suggestions();
+                native.invalidate_omnibox();
                 redraw = true;
             }
         }
@@ -1180,10 +1274,17 @@ impl Browser {
     fn on_resize(&mut self) {
         if let Some(native) = &mut self.native {
             let size = self.window.inner_size();
-            native.resize(size.width, size.height, self.window.scale_factor());
+            let scale = self.window.scale_factor();
+            let old_scale = native.scale_factor();
+            native.resize(size.width, size.height, scale);
             let bounds = native.content_bounds();
             self.model.tabs.set_layout(bounds);
-            native.state.sync_tabs(&self.model.tabs.view(), self.window.is_maximized(), self.native_toast.clone());
+            native.refresh_panel_scroll();
+            native.invalidate_full();
+            if (old_scale - scale).abs() > 0.01 {
+                let px = (32.0 * scale).round().clamp(16.0, 256.0) as u32;
+                self.window.set_window_icon(app_icon(px));
+            }
             self.window.request_redraw();
         }
         if self.native.is_some() {
@@ -1491,14 +1592,20 @@ impl ApplicationHandler<UserEvent> for App {
                 let mut query: Option<(u64, String)> = None;
                 let mut redraw = false;
                 let act = if let Some(native) = &mut b.native {
-                    let before = native.state.omnibox.text.clone();
+                    let had_menu = native.state.open_menu.is_some();
+                    let was_focused = native.state.omnibox.focused;
+                    let before_text = native.state.omnibox.text.clone();
                     let act = native.state.on_winit_key(
                         &event.logical_key,
                         event.physical_key,
                         event.text.as_deref(),
                         native.modifiers,
                     );
-                    if native.state.omnibox.focused && native.state.omnibox.text != before {
+                    let changed = native.state.omnibox.focused && native.state.omnibox.text != before_text;
+                    if changed {
+                        if !native.state.suggestions.is_empty() {
+                            native.invalidate_suggestions();
+                        }
                         native.state.suggest_seq += 1;
                         let seq = native.state.suggest_seq;
                         let text = native.state.omnibox.text.trim().to_string();
@@ -1507,6 +1614,16 @@ impl ApplicationHandler<UserEvent> for App {
                             query = Some((seq, text));
                         }
                         redraw = true;
+                    }
+                    let blurred = was_focused && !native.state.omnibox.focused;
+                    let closed_menu = had_menu && native.state.open_menu.is_none();
+                    let menu_redraw = had_menu && act == native_ui::NativeAction::Redraw;
+                    if act == native_ui::NativeAction::Redraw || changed || blurred || closed_menu || menu_redraw {
+                        if blurred || closed_menu || menu_redraw || !native.state.omnibox.focused {
+                            native.invalidate_full();
+                        } else {
+                            native.invalidate_omnibox();
+                        }
                     }
                     act
                 } else {
@@ -1521,6 +1638,69 @@ impl ApplicationHandler<UserEvent> for App {
                 if b.handle_native_action(act) {
                     b.clear_before_exit();
                     event_loop.exit();
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                let mut query: Option<(u64, String)> = None;
+                let mut redraw = false;
+                let act = if let Some(native) = &mut b.native {
+                    match ime {
+                        winit::event::Ime::Commit(text) => {
+                            let before = if native.state.omnibox.focused {
+                                Some(native.state.omnibox.text.clone())
+                            } else {
+                                None
+                            };
+                            let act = native.state.on_ime_commit(&text);
+                            let changed = native.state.omnibox.focused
+                                && before.as_deref() != Some(native.state.omnibox.text.as_str());
+                            if changed {
+                                if !native.state.suggestions.is_empty() {
+                                    native.invalidate_suggestions();
+                                }
+                                native.state.suggest_seq += 1;
+                                let seq = native.state.suggest_seq;
+                                let trimmed = native.state.omnibox.text.trim().to_string();
+                                native.state.suggestions.clear();
+                                if !trimmed.is_empty() {
+                                    query = Some((seq, trimmed));
+                                }
+                                redraw = true;
+                            }
+                            if act == native_ui::NativeAction::Redraw {
+                                if native.state.omnibox.focused {
+                                    native.invalidate_omnibox();
+                                } else {
+                                    native.invalidate_full();
+                                }
+                            }
+                            act
+                        }
+                        _ => native_ui::NativeAction::None,
+                    }
+                } else {
+                    native_ui::NativeAction::None
+                };
+                if redraw {
+                    b.window.request_redraw();
+                }
+                if let Some((seq, text)) = query {
+                    b.model.suggest(&text, seq);
+                }
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (lines, pixels) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => (y as f64, 0.0),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => (0.0, pos.y),
+                };
+                if let Some(native) = &mut b.native {
+                    if native.on_wheel(lines, pixels) {
+                        b.window.request_redraw();
+                    }
                 }
             }
             _ => {}

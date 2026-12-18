@@ -1,6 +1,6 @@
 //! Left icon rail and the side panel it opens (Favoritos, Histórico, etc.).
 
-use super::canvas::{Align, Canvas, Rect};
+use super::canvas::{Align, Canvas, Rect, RectExt};
 use super::theme::Theme;
 use super::{ChromeState, HitTarget, PanelKind};
 
@@ -11,7 +11,7 @@ const RAIL_PAD: f64 = 4.0;
 const HEADER_H: f64 = 38.0;
 const LIST_PAD_TOP: f64 = 6.0;
 const LIST_PAD_BOTTOM: f64 = 4.0;
-const ROW_H: f64 = 42.0;
+pub const ROW_H: f64 = 42.0;
 const ROW_PAD_X: f64 = 8.0;
 const CLOSE_SIZE: f64 = 28.0;
 
@@ -78,15 +78,37 @@ fn row_rect(panel: Rect, index: usize, scroll: f64) -> Rect {
     Rect::new(panel.x + ROW_PAD_X, y, panel.w - ROW_PAD_X * 2.0, ROW_H - 2.0)
 }
 
-fn visible_row_rect(panel: Rect, index: usize, scroll: f64) -> Option<Rect> {
+fn list_body(panel: Rect) -> Rect {
     let top = list_top(panel);
-    let bottom = panel.bottom() - LIST_PAD_BOTTOM;
+    let bottom = (panel.bottom() - LIST_PAD_BOTTOM).max(top);
+    Rect::new(panel.x, top, panel.w, bottom - top)
+}
+
+/// Row rect is returned when any part intersects the list body (including
+/// partially visible rows at the top/bottom edge); drawing is clipped by `list_body`.
+fn visible_row_rect(panel: Rect, index: usize, scroll: f64) -> Option<Rect> {
+    let body = list_body(panel);
     let r = row_rect(panel, index, scroll);
-    if r.y >= top - 0.001 && r.bottom() <= bottom + 0.001 {
-        Some(r)
-    } else {
-        None
+    r.intersect(body).map(|_| r)
+}
+
+/// Recomputes the active panel's scrollable range from its rows and viewport.
+pub fn update_scroll_bounds(state: &mut ChromeState, side: Rect, theme: &Theme) {
+    let Some(kind) = state.active_panel else {
+        state.panel_scroll.set_bounds(0.0, 1.0);
+        return;
+    };
+    let Some(panel) = panel_rect(side, state, theme) else { return };
+    if kind == PanelKind::Settings {
+        let body = Rect::new(panel.x, panel.y + HEADER_H + 1.0, panel.w, (panel.h - HEADER_H - 1.0).max(0.0));
+        let content = super::settings::content_height(state, theme, body);
+        state.panel_scroll.set_bounds(content, body.h);
+        return;
     }
+    let rows = panel_rows(state, kind).len() as f64;
+    let content = rows * ROW_H + LIST_PAD_TOP + LIST_PAD_BOTTOM;
+    let viewport = (panel.h - HEADER_H).max(0.0);
+    state.panel_scroll.set_bounds(content, viewport);
 }
 
 fn scroll_offset(state: &ChromeState) -> f64 {
@@ -179,7 +201,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
     if kind == PanelKind::Settings {
         let body = Rect::new(panel.x, panel.y + HEADER_H + 1.0, panel.w, (panel.h - HEADER_H - 1.0).max(0.0));
-        super::settings::draw_panel(c, body, state, theme);
+        c.with_clip(body, || super::settings::draw_panel(c, body, state, theme));
         return;
     }
 
@@ -193,18 +215,21 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         }
         return;
     }
-    for (i, (title, sub)) in rows.iter().enumerate() {
-        let Some(r) = visible_row_rect(panel, i, scroll) else {
-            continue;
-        };
-        if state.hovered == HitTarget::PanelItem(i) {
-            c.round_rect(r, 6.0, theme.bg3, None);
+    let body = list_body(panel);
+    c.with_clip(body, || {
+        for (i, (title, sub)) in rows.iter().enumerate() {
+            let Some(r) = visible_row_rect(panel, i, scroll) else {
+                continue;
+            };
+            if state.hovered == HitTarget::PanelItem(i) {
+                c.round_rect(r, 6.0, theme.bg3, None);
+            }
+            let title_r = Rect::new(r.x + 12.0, r.y + 4.0, r.w - 24.0, 18.0);
+            let sub_r = Rect::new(r.x + 12.0, r.y + 21.0, r.w - 24.0, 16.0);
+            c.text(c.fonts.ui, title, title_r, theme.text, Align::Left);
+            c.text(c.fonts.small, sub, sub_r, theme.text3, Align::Left);
         }
-        let title_r = Rect::new(r.x + 12.0, r.y + 4.0, r.w - 24.0, 18.0);
-        let sub_r = Rect::new(r.x + 12.0, r.y + 21.0, r.w - 24.0, 16.0);
-        c.text(c.fonts.ui, title, title_r, theme.text, Align::Left);
-        c.text(c.fonts.small, sub, sub_r, theme.text3, Align::Left);
-    }
+    });
 }
 
 pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {
@@ -237,6 +262,10 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
     }
     let scroll = scroll_offset(state);
     let rows = panel_rows(state, kind);
+    let body = list_body(panel);
+    if !body.contains(x, y) {
+        return HitTarget::None;
+    }
     for i in 0..rows.len() {
         if let Some(r) = visible_row_rect(panel, i, scroll) {
             if r.contains(x, y) {
@@ -426,5 +455,41 @@ mod tests {
         assert_eq!(hit_test(rect, &state, &theme, cx, cy), HitTarget::PanelItem(5));
         assert_eq!(panel_item_url(&state, 5).as_deref(), Some("https://e5.example"));
         assert!(visible_row_rect(panel, 0, scroll).is_none());
+    }
+
+    #[test]
+    fn partial_rows_are_visible_and_hit_clipped_to_list_body() {
+        let (theme, mut state, rect) = live_fixture(PanelKind::Bookmarks);
+        let panel = panel_rect(rect, &state, &theme).unwrap();
+        let body = list_body(panel);
+        let scroll = 12.0;
+        state.panel_scroll.offset = scroll;
+        let row0 = visible_row_rect(panel, 0, scroll).expect("partially visible row");
+        assert!(row0.y < body.y && row0.bottom() > body.y);
+        // Inside the list body (and the partially clipped row) hits row 0.
+        assert_eq!(
+            hit_test(rect, &state, &theme, row0.x + row0.w / 2.0, body.y + 4.0),
+            HitTarget::PanelItem(0)
+        );
+        // Above the list body is header/padding and must not hit the row.
+        assert_eq!(
+            hit_test(rect, &state, &theme, row0.x + row0.w / 2.0, row0.y + 2.0),
+            HitTarget::None
+        );
+    }
+
+    #[test]
+    fn scroll_bounds_depend_on_panel_viewport_and_rows() {
+        let (theme, mut state, rect) = fixture(Some(PanelKind::Bookmarks));
+        state.snap.bookmarks = (0..30).map(|i| (format!("Fav {i}"), format!("https://e{i}.example"))).collect();
+        update_scroll_bounds(&mut state, rect, &theme);
+        let panel = panel_rect(rect, &state, &theme).unwrap();
+        let content = 30.0 * ROW_H + LIST_PAD_TOP + LIST_PAD_BOTTOM;
+        let viewport = (panel.h - HEADER_H).max(0.0);
+        assert!((state.panel_scroll.max_scroll - (content - viewport).max(0.0)).abs() < 0.001);
+
+        state.active_panel = None;
+        update_scroll_bounds(&mut state, rect, &theme);
+        assert_eq!(state.panel_scroll.max_scroll, 0.0);
     }
 }
