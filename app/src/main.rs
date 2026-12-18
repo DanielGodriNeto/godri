@@ -72,6 +72,7 @@ mod permissions;
 mod perf_bench;
 mod pip;
 mod popup_layer;
+mod pwa;
 mod print;
 #[cfg(test)]
 mod proptest;
