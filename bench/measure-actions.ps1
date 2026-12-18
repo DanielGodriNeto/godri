@@ -48,6 +48,8 @@ if ($SelfTest) {
   & $check 'fixture server exposes lote9 routes' ((Select-String -Path (Join-Path $PSScriptRoot 'fixture-server.mjs') -Pattern "'/dl.exe'" -Quiet) -eq $true)
   & $check 'native helper present' ((Test-Path (Join-Path $PSScriptRoot 'NativeDesktop.cs')) -and (Test-Path (Join-Path $PSScriptRoot 'native-op.ps1')))
   & $check 'action suite has lote9 hooks' ((Select-String -Path (Join-Path $PSScriptRoot 'action-suite.mjs') -Pattern "add\('PG-36'" -Quiet) -eq $true)
+  & $check 'fixture server exposes pip/pwa/mcp routes' ((Select-String -Path (Join-Path $PSScriptRoot 'fixture-server.mjs') -Pattern "'/video'" -Quiet) -eq $true)
+  & $check 'action suite has remaining 4 hooks' ((Select-String -Path (Join-Path $PSScriptRoot 'action-suite.mjs') -Pattern "add\('AI-12'" -Quiet) -eq $true)
   exit ([int]($script:stFail -gt 0))
 }
 
@@ -110,6 +112,46 @@ function Stop-OwnTree([int]$root, [int[]]$tracked, [string]$marker, [int]$wrappe
 }
 
 # --- fixture server (single, hidden, low priority) ---
+function Backup-GodriRegistry {
+  $clientPath = 'HKCU:\Software\Clients\StartMenuInternet\Godri'
+  $hadClient = Test-Path $clientPath
+  $exportFile = $null
+  if ($hadClient) {
+    $exportFile = Join-Path $Scratch ("godri-client-" + [guid]::NewGuid().ToString('N') + '.reg')
+    try { & reg.exe export 'HKCU\Software\Clients\StartMenuInternet\Godri' $exportFile /y | Out-Null } catch {}
+  }
+  $raPath = 'HKCU:\Software\RegisteredApplications'
+  $hadValue = $null; $hadValuePresent = $false
+  if (Test-Path $raPath) {
+    try { $v = (Get-ItemProperty -Path $raPath -Name 'Godri' -ErrorAction Stop).'Godri'; $hadValue = $v; $hadValuePresent = $true } catch {}
+  }
+  return [pscustomobject]@{ HadClient = $hadClient; ExportFile = $exportFile; HadValuePresent = $hadValuePresent; HadValue = $hadValue }
+}
+function Restore-GodriRegistry($snap) {
+  $clientPath = 'HKCU:\Software\Clients\StartMenuInternet\Godri'
+  $raPath = 'HKCU:\Software\RegisteredApplications'
+  $restored = $true
+  try {
+    if (-not $snap.HadClient) {
+      if (Test-Path $clientPath) { Remove-Item -Path $clientPath -Recurse -Force -ErrorAction Stop }
+    } elseif ($snap.ExportFile -and (Test-Path $snap.ExportFile)) {
+      & reg.exe import $snap.ExportFile 2>$null | Out-Null
+      Remove-Item -Path $snap.ExportFile -Force -ErrorAction SilentlyContinue
+    }
+    if ($snap.HadValuePresent) {
+      if (-not (Test-Path $raPath)) { New-Item -Path $raPath -Force | Out-Null }
+      Set-ItemProperty -Path $raPath -Name 'Godri' -Value $snap.HadValue -ErrorAction Stop
+    } elseif (Test-Path $raPath) {
+      $has = $false
+      try { $null = Get-ItemProperty -Path $raPath -Name 'Godri' -ErrorAction Stop; $has = $true } catch {}
+      if ($has) { Remove-ItemProperty -Path $raPath -Name 'Godri' -ErrorAction Stop }
+    }
+  } catch { $restored = $false }
+  $valuePresent = $false
+  if (Test-Path $raPath) { try { $null = Get-ItemProperty -Path $raPath -Name 'Godri' -ErrorAction Stop; $valuePresent = $true } catch {} }
+  return [pscustomobject]@{ restored = $restored; clientExists = (Test-Path $clientPath); registeredValuePresent = $valuePresent }
+}
+
 $fixtureProc = $null
 $fixturePort = Get-FreePort
 $fixtureOut = Join-Path $Scratch 'fixture.out.log'
@@ -165,7 +207,8 @@ function Start-SuiteRun {
   $savedEnv = @{}
   foreach ($k in $overrides.Keys) { $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k); if ($null -eq $overrides[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $overrides[$k] } }
   $hp = $null; $root = 0; $nodeProc = $null
-  $run = [ordered]@{ runId = $runId; binary = $Name; exe = $ExePath; suite = $SuiteName; repetition = $Rep; profile = $prof; actions = @(); crash = $null; nodeError = $null; startedAt = (Get-Date).ToString('o') }
+  $regSnapshot = Backup-GodriRegistry
+  $run = [ordered]@{ runId = $runId; binary = $Name; exe = $ExePath; suite = $SuiteName; repetition = $Rep; profile = $prof; actions = @(); crash = $null; nodeError = $null; startedAt = (Get-Date).ToString('o'); registry = $null }
   try {
     $appLog = Join-Path $Out "$runId-app.log"
     try {
@@ -224,7 +267,7 @@ function Start-SuiteRun {
         $done = $false; $result = $null
         $peakRam = $beforeRam; $peakCpu = $beforeCpu; $peakRead = $beforeRead; $peakWrite = $beforeWrite; $peakProcs = $before.Count
         $lastGpu = -1000
-        $extraTimeouts = @{ 'BG-02' = 125; 'BG-03' = 55; 'BG-08' = 25; 'BG-10' = 35; 'TB-14' = 45; 'PG-36' = 40; 'AI-11' = 40; 'PG-32' = 40; 'PG-23' = 25; 'PG-24' = 25; 'WI-01' = 20; 'WI-05' = 20; 'WI-03' = 20; 'PG-21' = 25; 'BG-14' = 45; 'PG-34' = 25; 'PG-16' = 20; 'PG-08' = 25 }
+        $extraTimeouts = @{ 'BG-02' = 125; 'BG-03' = 55; 'BG-08' = 25; 'BG-10' = 35; 'TB-14' = 45; 'PG-36' = 40; 'AI-11' = 40; 'PG-32' = 40; 'PG-23' = 25; 'PG-24' = 25; 'WI-01' = 20; 'WI-05' = 20; 'WI-03' = 20; 'PG-21' = 25; 'BG-14' = 45; 'PG-34' = 25; 'PG-16' = 20; 'PG-08' = 25; 'PG-38' = 30; 'PG-39' = 20; 'CF-17' = 20; 'AI-12' = 60 }
         $effectiveTimeout = if ($extraTimeouts.ContainsKey($id)) { [Math]::Max($ActionTimeoutSec, $extraTimeouts[$id]) } else { $ActionTimeoutSec }
         while ($sw.Elapsed.TotalSeconds -lt $effectiveTimeout) {
           if ($sw.ElapsedMilliseconds - $lastGpu -ge 85 -and $sampler -and -not $isPrep) {
@@ -323,6 +366,13 @@ function Start-SuiteRun {
     try { $trackedArr = [int[]]@($tracked) } catch {}
     $remaining = Stop-OwnTree -root $root -tracked $trackedArr -marker $prof -wrapperPid 0
     $run.cleanup = [ordered]@{ remaining = $remaining; clean = ($remaining -eq 0) }
+    try {
+      $rr = Restore-GodriRegistry $regSnapshot
+      $run.registry = [ordered]@{
+        preexistingClient = $regSnapshot.HadClient; preexistingValue = $regSnapshot.HadValuePresent
+        restored = $rr.restored; clientAbsentAfter = (-not $rr.clientExists); valueAbsentAfter = (-not $rr.registeredValuePresent)
+      }
+    } catch { $run.registry = [ordered]@{ restored = $false; error = $_.Exception.Message } }
     if ($hp) { try { $hp.Dispose() } catch {} }
     if (-not $KeepScratch) { Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue }
   }

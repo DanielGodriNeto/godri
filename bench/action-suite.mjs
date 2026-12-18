@@ -171,8 +171,8 @@ async function filesIn(dir, ext) {
 async function installHooks() {
   await ev(`(()=>{
     if (window.__benchHooks) return true;
-    window.__ev={toasts:[],find:[],aiTest:[],assistant:[],translate:[],capture:[],obscura:[],feeds:[],suggest:[],reader:[],thumbs:[],pageMenu:[],pageMenuProbe:[],windowState:[],omnibox:[],extensions:[]};
-    const map={onToast:'toasts',onFind:'find',onAiTest:'aiTest',onAssistant:'assistant',onTranslate:'translate',onCapture:'capture',onObscura:'obscura',onFeeds:'feeds',onSuggest:'suggest',onReader:'reader',onThumb:'thumbs',onPageMenu:'pageMenu',onPageMenuProbe:'pageMenuProbe',onWindowState:'windowState',onOmnibox:'omnibox',onExtensions:'extensions'};
+    window.__ev={toasts:[],find:[],aiTest:[],assistant:[],translate:[],capture:[],obscura:[],feeds:[],suggest:[],reader:[],thumbs:[],pageMenu:[],pageMenuProbe:[],windowState:[],omnibox:[],extensions:[],pip:[],pwa:[],defaultBrowser:[],nl:[],mcp:[]};
+    const map={onToast:'toasts',onFind:'find',onAiTest:'aiTest',onAssistant:'assistant',onTranslate:'translate',onCapture:'capture',onObscura:'obscura',onFeeds:'feeds',onSuggest:'suggest',onReader:'reader',onThumb:'thumbs',onPageMenu:'pageMenu',onPageMenuProbe:'pageMenuProbe',onWindowState:'windowState',onOmnibox:'omnibox',onExtensions:'extensions',onPictureInPicture:'pip',onPwa:'pwa',onDefaultBrowser:'defaultBrowser',onNlCommand:'nl',onMcpTest:'mcp'};
     Object.keys(map).forEach(k=>{ const g=window.godri; if(!g) return; const orig=g[k]; if(typeof orig!=='function') return; g[k]=function(...a){ try{ window.__ev[map[k]].push(a); }catch(e){} return orig.apply(g,a); }; });
     window.__benchHooks=true; return true;
   })()`);
@@ -1805,6 +1805,90 @@ add('BG-10', async () => {
   const mem1 = await evJson(`JSON.stringify(T.store.get().memory || {})`);
   return { waitMs: Date.now() - t0, widgetElements: widgets, clock, requests: reqs.length, timer20sPresent: false, memoryBefore: mem0, memoryAfter: mem1 };
 });
+// ---------- Lote 9 remaining 4 (integ/playtest 411dd1f+) ----------
+add('PG-38', async () => {
+  await ensureTab(FI + '/video', 'Fixture PiP App', true);
+  await sleep(1200);
+  await clearEv('pip');
+  await sendIpc('picture_in_picture');
+  const enter = await waitFor(async () => { const a = await evArr('pip'); return a.length >= 1 ? a[0][0] : null; }, 10000, 'PiP entered reply');
+  if (!enter || enter.status !== 'entered') throw new Error('PiP did not enter: ' + JSON.stringify(enter));
+  await sleep(300);
+  await sendIpc('picture_in_picture');
+  const exit = await waitFor(async () => { const a = await evArr('pip'); return a.length >= 2 ? a[1][0] : null; }, 10000, 'PiP exited reply');
+  if (!exit || exit.status !== 'exited') throw new Error('PiP did not exit: ' + JSON.stringify(exit));
+  const a = await active();
+  return { entered: true, exited: true, enterMessage: enter.message, exitMessage: exit.message, engine: a && a.engine, title: a && a.title, url: a && a.url };
+});
+add('PG-39', async () => {
+  await ensureTab(FI + '/video', 'Fixture PiP App', true);
+  await sleep(300);
+  await clearEv('pwa');
+  const webappsJson = path.join(godriDir, 'webapps.json');
+  const lnkDir = path.join(godriDir, 'webapps');
+  try { fs.rmSync(webappsJson, { force: true }); } catch {}
+  try { fs.rmSync(lnkDir, { recursive: true, force: true }); } catch {}
+  await sendIpc('pwa_install');
+  const reply = await waitFor(async () => { const a = await evArr('pwa'); return a.length >= 1 ? a[0][0] : null; }, 12000, 'pwa install reply');
+  if (!reply || reply.status !== 'ok') throw new Error('pwa install failed: ' + JSON.stringify(reply));
+  await waitFor(() => { try { return fs.existsSync(webappsJson) && fs.readdirSync(lnkDir).some((f) => f.toLowerCase().endsWith('.lnk')); } catch { return false; } }, 5000, 'pwa profile files');
+  const reg = JSON.parse(fs.readFileSync(webappsJson, 'utf8'));
+  const lnks = fs.readdirSync(lnkDir).filter((f) => f.toLowerCase().endsWith('.lnk'));
+  const entry = Array.isArray(reg) ? (reg.find((x) => x && reply.shortcut && x.shortcut === reply.shortcut) || reg.find((x) => x && /Fixture/i.test(x.name || '')) || reg[0]) : null;
+  const lnkPath = path.join(lnkDir, lnks[0]);
+  return { status: reply.status, name: reply.name, startUrl: reply.startUrl, shortcut: reply.shortcut, message: reply.message, webappsJson: true, regEntries: Array.isArray(reg) ? reg.length : 0, regName: entry && entry.name, regStart: entry && entry.startUrl, lnk: lnks[0], lnkBytes: fs.statSync(lnkPath).size };
+});
+add('CF-17', async () => {
+  const regQuery = (args) => { try { return execFileSync('reg', ['query', ...args], { encoding: 'utf8', windowsHide: true }); } catch (e) { return String((e && e.stdout) || ''); } };
+  await clearEv('defaultBrowser');
+  await sendIpc('default_browser_get');
+  const before = await waitFor(async () => { const a = await evArr('defaultBrowser'); return a.length >= 1 ? a[0][0] : null; }, 6000, 'default browser get');
+  await sendIpc('default_browser_register');
+  const registered = await waitFor(async () => { const a = await evArr('defaultBrowser'); return a.length >= 2 ? a[1][0] : null; }, 8000, 'default browser register');
+  await sendIpc('default_browser_get');
+  const after = await waitFor(async () => { const a = await evArr('defaultBrowser'); return a.length >= 3 ? a[2][0] : null; }, 6000, 'default browser get after');
+  if (!registered || registered.registered !== true) throw new Error('register did not report registered: ' + JSON.stringify(registered));
+  if (!registered.matchesCurrent) throw new Error('register command does not match exe: ' + JSON.stringify(registered));
+  if (!after || after.registered !== true || after.matchesCurrent !== true) throw new Error('status after register invalid: ' + JSON.stringify(after));
+  const clientOut = regQuery(['HKCU\\Software\\Clients\\StartMenuInternet\\Godri', '/s']);
+  const raOut = regQuery(['HKCU\\Software\\RegisteredApplications', '/v', 'Godri']);
+  const regOk = clientOut.includes('StartMenuInternet\\Godri') && /Godri\s+REG_SZ\s+Software\\Clients\\StartMenuInternet\\Godri\\Capabilities/i.test(raOut);
+  if (!regOk) throw new Error('registry not populated: client=' + clientOut.slice(0, 220) + ' ra=' + raOut.slice(0, 220));
+  return { initialRegistered: before && before.registered, registered: registered.registered, matchesCurrent: registered.matchesCurrent, command: registered.command, message: registered.message, secondGet: { registered: after.registered, matchesCurrent: after.matchesCurrent }, registryClient: true, registryRegisteredApp: 'Software\\Clients\\StartMenuInternet\\Godri\\Capabilities' };
+});
+add('AI-12', async () => {
+  const autos = [{ match: '127.0.0.1', action: 'reader' }, { match: '127.0.0.1', action: 'mute' }];
+  await setSettings({ automations: autos, aiSkills: [{ name: 'Teste', prompt: 'Resuma.' }], mcpServers: [], aiBoost: 'Seja breve.' });
+  await waitFor(async () => { const s = (await state()).settings; return Array.isArray(s.automations) && s.automations.length === 2 && Array.isArray(s.aiSkills) && s.aiSkills.length === 1 && s.aiBoost === 'Seja breve.'; }, 5000, 'ai12 settings');
+  const url = FI + '/page/a12?ai12=' + Date.now();
+  await sendIpc('new_tab', { url });
+  const tab = await waitFor(async () => (await tabs()).find((x) => x.url === url && x.title === 'QA Alpha' && !x.loading && !x.hibernated) || null, 15000, 'ai12 fixture tab');
+  let auto;
+  try {
+    auto = await waitFor(async () => { const x = (await tabs()).find((y) => y.id === tab.id); return x && x.reader === true && x.muted === true ? x : null; }, 15000, 'automation reader+mute');
+  } catch (e) {
+    const x = (await tabs()).find((y) => y.id === tab.id);
+    const s = (await state()).settings;
+    throw new Error('automation not applied: tab=' + JSON.stringify({ reader: x && x.reader, muted: x && x.muted, engine: x && x.engine, url: x && x.url, loading: x && x.loading }) + ' automations=' + JSON.stringify(s.automations) + ' skills=' + JSON.stringify(s.aiSkills) + ' boost=' + JSON.stringify(s.aiBoost));
+  }
+  await clearEv('nl');
+  const n0 = (await tabs()).length;
+  await sendIpc('nl_command', { text: 'nova aba' });
+  const nl1 = await waitFor(async () => { const a = await evArr('nl'); const r = a.find((x) => x[0] && x[0].action === 'new_tab' && x[0].status === 'ok'); return r ? r[0] : null; }, 8000, 'nl new_tab');
+  await waitFor(async () => (await tabs()).length === n0 + 1, 6000, 'nl new tab opened');
+  await selectTabById(tab.id);
+  await sendIpc('nl_command', { text: 'zoom 150%' });
+  const nl2 = await waitFor(async () => { const a = await evArr('nl'); const r = a.find((x) => x[0] && x[0].action === 'zoom_set' && x[0].status === 'ok'); return r ? r[0] : null; }, 8000, 'nl zoom_set');
+  const zoomed = await waitFor(async () => { const x = (await tabs()).find((y) => y.id === tab.id); return x && Math.abs((x.zoom || 1) - 1.5) < 0.01 ? x : null; }, 6000, 'zoom 150%');
+  try { await fetch(FI + '/__reset'); } catch {}
+  await clearEv('mcp');
+  await sendIpc('mcp_test', { url: FI + '/mcp' });
+  const mcp = await waitFor(async () => { const a = await evArr('mcp'); return a.length ? a[0][0] : null; }, 12000, 'mcp test reply');
+  const seen = await (await fetch(FI + '/__mcp_seen')).json();
+  const mcpOk = mcp && mcp.status === 'ok' && Array.isArray(seen) && seen.length === 2 && seen[0].method === 'initialize' && seen[1].method === 'notifications/initialized' && seen[1].session === 'sess-ai12' && seen[0].proto === '2024-11-05';
+  if (!mcpOk) throw new Error('mcp handshake failed: reply=' + JSON.stringify(mcp) + ' seen=' + JSON.stringify(seen));
+  return { automation: { reader: auto.reader, muted: auto.muted, tabId: tab.id, engine: auto.engine }, nl: { newTab: nl1.action, tabs: (await tabs()).length, zoom: zoomed.zoom, zoomAction: nl2.action }, mcp: { status: mcp.status, message: mcp.message, methods: seen.map((x) => x.method), session: seen[1].session, protocol: seen[0].proto }, settings: { automations: autos.length, skills: 1, boost: 'Seja breve.', mcpServers: 0 } };
+});
 // ---------- Section 1: close app ----------
 add('ST-13', async () => {
   await sendIpc('window_close');
@@ -1855,7 +1939,9 @@ const CATALOG = suite === 'servo' ? S : suite === 'close' ? C : A;
 let ORDER;
 const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30', 'PG-12', 'PG-15', 'PG-24', 'AB-14', 'BG-04', 'TB-27',
   // lote 9 hooks: run explicitly with -Only (native input, long waits, dialogs, env hooks)
-  'ST-12', 'PG-08', 'PG-16', 'PG-17', 'PG-21', 'PG-23', 'PG-27', 'PG-29', 'PG-32', 'PG-33', 'PG-34', 'PG-36', 'AB-03', 'TB-14', 'WI-01', 'WI-03', 'WI-05', 'AI-08', 'AI-09', 'AI-11', 'BG-03', 'BG-05', 'BG-07', 'BG-08', 'BG-09', 'BG-10']);
+  'ST-12', 'PG-08', 'PG-16', 'PG-17', 'PG-21', 'PG-23', 'PG-27', 'PG-29', 'PG-32', 'PG-33', 'PG-34', 'PG-36', 'AB-03', 'TB-14', 'WI-01', 'WI-03', 'WI-05', 'AI-08', 'AI-09', 'AI-11', 'BG-03', 'BG-05', 'BG-07', 'BG-08', 'BG-09', 'BG-10',
+  // lote 9 remaining 4: explicit -Only, chromium suite
+  'PG-38', 'PG-39', 'CF-17', 'AI-12']);
 if (onlyArg) {
   ORDER = onlyArg.split(',').map((s) => s.trim()).filter((id) => CATALOG[id]);
 } else if (suite === 'servo') {

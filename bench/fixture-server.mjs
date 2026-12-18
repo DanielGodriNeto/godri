@@ -12,6 +12,26 @@ const root = path.resolve(dirArg);
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
 const requests = [];
+const mcpSeen = [];
+const pipVideo = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fixture PiP App</title>
+<link rel="manifest" href="/manifest.webmanifest"></head>
+<body style="margin:0;background:#111;color:#eee;font-family:sans-serif">
+<h1>Fixture PiP App</h1>
+<video id="v" muted autoplay playsinline width="320" height="180" style="background:#000"></video>
+<script>
+const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+const g = c.getContext('2d');
+setInterval(() => { g.fillStyle = '#123456'; g.fillRect(0, 0, 320, 180); g.fillStyle = '#fff'; g.fillText(new Date().toISOString(), 10, 20); }, 100);
+const v = document.getElementById('v');
+try { v.srcObject = c.captureStream(30); } catch (e) { window.__err = String(e); }
+v.muted = true;
+v.play().catch((e) => { window.__playErr = String(e); });
+</script>
+</body></html>`;
+const pwaManifest = JSON.stringify({
+  name: 'Fixture App', short_name: 'Fixture', start_url: '/video', display: 'standalone',
+  theme_color: '#123456', icons: [{ src: '/icon.png', sizes: '192x192', type: 'image/png' }],
+});
 const article = `<article><h2>Reader sample</h2>
 <p>This is the first paragraph of the article used to verify reader mode.</p>
 <p>Second paragraph with the unique word PLAYTESTNEEDLE for find in page.</p>
@@ -58,12 +78,55 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === '/__reset') {
     requests.length = 0;
+    mcpSeen.length = 0;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}');
     return;
   }
+  if (urlPath === '/__mcp_seen') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(mcpSeen));
+    return;
+  }
   requests.push(requestUrl);
   if (urlPath === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (urlPath === '/video' || urlPath === '/app/') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(pipVideo);
+    return;
+  }
+  if (urlPath === '/manifest.webmanifest') {
+    res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-store' });
+    res.end(pwaManifest);
+    return;
+  }
+  if (urlPath === '/icon.png') {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : png);
+    return;
+  }
+  if (urlPath === '/mcp' && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let msg = {};
+      try { msg = JSON.parse(raw); } catch {}
+      mcpSeen.push({ method: msg.method || '', session: String(req.headers['mcp-session-id'] || ''), ua: String(req.headers['user-agent'] || ''), proto: String(req.headers['mcp-protocol-version'] || '') });
+      if (msg.method === 'initialize') {
+        const out = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'ai12-fake', version: '1' } } });
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out), 'mcp-session-id': 'sess-ai12', connection: 'close' });
+        res.end(out);
+      } else if (msg.method === 'notifications/initialized') {
+        res.writeHead(202, { 'content-length': 0, connection: 'close' });
+        res.end();
+      } else {
+        res.writeHead(400, { 'content-length': 0, connection: 'close' });
+        res.end();
+      }
+    });
+    return;
+  }
   if (urlPath === '/tone.wav') {
     res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': toneWav.length, 'cache-control': 'no-store' });
     res.end(req.method === 'HEAD' ? undefined : toneWav);
@@ -119,6 +182,19 @@ const server = http.createServer((req, res) => {
     body = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>.h1{color:#123}.h2{color:#234}div{padding:2px}</style></head><body><h1>${title}</h1>${blocks}<script>for(let i=0;i<4000;i++){const e=document.createElement('i');e.textContent='x'+i;document.body.appendChild(e);}</script></body></html>`;
   }
   else if (urlPath === '/perm') { title = 'QA Perm'; body = page(title, '<script>try { navigator.geolocation.getCurrentPosition(function(){}, function(){}); } catch (e) {}</script>'); }
+  else if (urlPath === '/page/a12') {
+    title = 'QA Alpha';
+    const slowBody = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font:16px sans-serif;margin:24px;max-width:720px}article p{line-height:1.6}</style></head><body><h1>${title}</h1><p>${title} page for AI-12 hidden verification.</p>
+<article><h2>Reader sample</h2>
+<p>This is the first paragraph of the article used to verify reader mode with enough text to be extracted.</p>
+<p>Second paragraph with the unique word PLAYTESTNEEDLE for find in page and natural language find.</p>
+<p>Third paragraph with more text so reader mode has enough content to show a real article.</p>
+<p>Fourth paragraph adds a bit more body text so the extraction keeps the whole article.</p></article></body></html>`;
+    // Slow response so the renderer's Started load transition is observed before Completed
+    // on the hidden desktop (otherwise a fast local page can skip the automation hook).
+    setTimeout(() => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(slowBody), 'cache-control': 'no-store' }); res.end(slowBody); }, 500);
+    return;
+  }
   else if (urlPath === '/page/link') {
     title = 'QA Link';
     body = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>html,body{margin:0;height:100%}a{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font:32px sans-serif;background:#eef;color:#124}</style></head><body><a id="to-b" href="/page/b">GO</a></body></html>`;
