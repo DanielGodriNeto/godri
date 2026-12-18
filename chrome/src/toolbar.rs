@@ -64,6 +64,37 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> Layout {
     Layout { back, forward, reload, omni, shield, site, engine, suggest }
 }
 
+pub fn omnibox_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
+    layout(rect, state, theme).omni
+}
+
+pub fn suggest_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Option<Rect> {
+    layout(rect, state, theme).suggest
+}
+
+fn inflate(r: Rect, n: f64) -> Rect {
+    Rect::new(r.x - n, r.y - n, r.w + n * 2.0, r.h + n * 2.0)
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    let right = a.right().max(b.right());
+    let bottom = a.bottom().max(b.bottom());
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// Smallest rect covering the omnibox and open suggestion dropdown, each
+/// inflated by 2px for anti-aliased edges/shadows.
+pub fn dirty_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
+    let l = layout(rect, state, theme);
+    let omni = inflate(l.omni, 2.0);
+    match l.suggest {
+        Some(s) => union(omni, inflate(s, 2.0)),
+        None => omni,
+    }
+}
+
 fn suggest_item_rect(dd: Rect, i: usize) -> Rect {
     Rect::new(
         dd.x + SUGG_PAD,
@@ -380,6 +411,27 @@ mod tests {
         assert_eq!(connection_badge("http://[::1]:8080"), Some(ConnectionBadge::Local));
         assert_eq!(connection_badge("http://example.com"), None);
         assert_eq!(connection_badge(""), None);
+    }
+
+    #[test]
+    fn exposed_rects_match_layout_and_dirty_unions() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        let r = rect();
+        let l = layout(r, &state, &theme);
+        assert_eq!(omnibox_rect(r, &state, &theme), l.omni);
+        assert_eq!(suggest_rect(r, &state, &theme), None);
+        let d = dirty_rect(r, &state, &theme);
+        assert_eq!(d, Rect::new(l.omni.x - 2.0, l.omni.y - 2.0, l.omni.w + 4.0, l.omni.h + 4.0));
+
+        state.omnibox.focused = true;
+        state.suggestions = vec!["one".into(), "two".into()];
+        let dd = suggest_rect(r, &state, &theme).expect("suggest visible");
+        let d = dirty_rect(r, &state, &theme);
+        assert!(d.x <= l.omni.x - 2.0 && d.y <= l.omni.y - 2.0);
+        assert!(d.right() >= dd.right() + 2.0);
+        assert!(d.bottom() >= dd.bottom() + 2.0);
+        assert_eq!(d.y, l.omni.y - 2.0);
     }
 
     #[test]
