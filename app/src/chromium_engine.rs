@@ -144,6 +144,13 @@ fn with_gestures(
         })
 }
 
+/// Address a popup request (`window.open`, `target=_blank`) opens in a Godri tab.
+/// Only user tabs, while the view is still active, may open http(s) pages; agent tabs and
+/// panels stay in control of their own views.
+fn popup_target(role: ViewRole, active: bool, url: &str) -> Option<String> {
+    (active && role.is_user_tab()).then(|| crate::page_menu::web_url(url)).flatten()
+}
+
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
 /// with "only HTTPS" on hand an `http://` address back to the core as its `https://` twin.
 fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> impl Fn(String) -> bool + 'static {
@@ -562,6 +569,14 @@ impl ChromiumEngine {
         let pending_scroll = Rc::new(Cell::new(None));
         let load_scroll = pending_scroll.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let popup_proxy = proxy.clone();
+        let popup_active = active.clone();
+        let builder = builder.with_new_window_req_handler(move |url, _features| {
+            if let Some(target) = popup_target(role, popup_active.get(), &url) {
+                let _ = popup_proxy.send_event(UserEvent::NewWindowOpen(view_id, target));
+            }
+            wry::NewWindowResponse::Deny
+        });
         let view_slot = Rc::new(OnceCell::<Rc<wry::WebView>>::new());
         let load_view = view_slot.clone();
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
@@ -661,9 +676,19 @@ impl ChromiumEngine {
         });
         if role.is_user_tab() {
             let menu_proxy = guard_proxy.clone();
-            crate::webview2_ext::on_context_menu(&view, move |placement, goal| {
-                let _ = menu_proxy.send_event(UserEvent::PageMenuOpen(view_id, placement, goal));
-            });
+            let probe_proxy = guard_proxy.clone();
+            let probe = std::env::var_os("GODRI_DEVTOOLS_PORT").is_some();
+            crate::webview2_ext::on_context_menu(
+                &view,
+                move |placement, goal| {
+                    let _ = menu_proxy.send_event(UserEvent::PageMenuOpen(view_id, placement, goal));
+                },
+                move |json| {
+                    if probe {
+                        let _ = probe_proxy.send_event(UserEvent::PageMenuProbe(json));
+                    }
+                },
+            );
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
@@ -984,6 +1009,17 @@ mod tests {
 
         let bad_port = build_browser_args(Some("80"), None);
         assert!(!bad_port.contains("--remote-debugging-port"));
+    }
+
+    #[test]
+    fn popup_requests_open_user_tabs_with_http_urls_only() {
+        assert_eq!(popup_target(ViewRole::Tab, true, "https://example.com/a"), Some("https://example.com/a".into()));
+        assert_eq!(popup_target(ViewRole::Private, true, "http://127.0.0.1:9/page/b"), Some("http://127.0.0.1:9/page/b".into()));
+        assert_eq!(popup_target(ViewRole::Tab, true, "javascript:alert(1)"), None);
+        assert_eq!(popup_target(ViewRole::Tab, true, "file:///C:/x"), None);
+        assert_eq!(popup_target(ViewRole::Agent, true, "https://example.com"), None);
+        assert_eq!(popup_target(ViewRole::Panel, true, "https://example.com"), None);
+        assert_eq!(popup_target(ViewRole::Tab, false, "https://example.com"), None);
     }
 
     #[test]

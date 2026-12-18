@@ -722,15 +722,23 @@ impl NativeChrome {
         self.state.update_scroll_bounds(w, h, &self.theme);
     }
 
-    pub fn resize(&mut self, px_w: u32, px_h: u32, scale: f64) {
+    /// Applies a new physical size/scale. False when neither changed (repeated Resized events),
+    /// so callers do not invalidate and redraw the whole window for nothing.
+    pub fn resize(&mut self, px_w: u32, px_h: u32, scale: f64) -> bool {
+        let scale_changed = (self.scale - scale).abs() > 0.01;
+        let changed = self.px_size != (px_w, px_h) || scale_changed;
+        if !changed {
+            return false;
+        }
         self.px_size = (px_w, px_h);
-        if (self.scale - scale).abs() > 0.01 {
+        if scale_changed {
             self.scale = scale;
             self.fonts.destroy();
             self.fonts = Fonts::create(scale);
             self.cache.borrow_mut().clear();
         }
         self.damage.mark_full();
+        true
     }
 
     fn dirty_for_target(&self, target: &HitTarget) -> Rect {
@@ -870,6 +878,10 @@ impl NativeChrome {
         self.state.update_scroll_bounds(lw, lh, &self.theme);
         let mut dmg = std::mem::take(&mut self.damage);
         if !dmg.has_damage() {
+            if canvas::present_cached(self.hwnd, px_w, px_h, &self.backbuffer) {
+                crate::metrics::frame();
+                return;
+            }
             dmg.mark_full();
         }
         let theme = &self.theme;

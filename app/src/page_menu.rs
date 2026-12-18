@@ -176,6 +176,36 @@ fn push_tidy(slots: &mut Vec<Slot>, slot: Slot, custom_count: usize) {
     }
 }
 
+/// JSON summary of a built page menu, sent to the UI only when devtools/test hooks are on.
+pub fn probe_json(target: &Target, customs: &[Custom], names: &[(String, bool)], slots: &[Slot]) -> String {
+    let action = |action: &Action| match action {
+        Action::Open(Placement::Foreground, _) => "open-foreground",
+        Action::Open(Placement::Background, _) => "open-background",
+        Action::Open(Placement::Stack, _) => "open-stack",
+        Action::Copy(_) => "copy",
+        Action::Inspect => "inspect",
+    };
+    let customs: Vec<_> = customs.iter().map(|c| serde_json::json!({"label": c.label, "action": action(&c.action)})).collect();
+    let native: Vec<_> = names.iter().map(|(name, sep)| serde_json::json!({"name": name, "separator": sep})).collect();
+    let slots: Vec<_> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Custom(i) => serde_json::json!({"custom": i}),
+            Slot::Native(i) => serde_json::json!({"native": i}),
+            Slot::Separator => serde_json::json!({"separator": true}),
+        })
+        .collect();
+    serde_json::json!({
+        "link": target.link,
+        "selection": target.selection,
+        "editable": target.editable,
+        "customs": customs,
+        "native": native,
+        "slots": slots,
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +320,22 @@ mod tests {
         let native = n(&[("back", false), ("forward", false), ("", true), ("share", false), ("", true), ("print", false)]);
         let slots = layout(&native, 2);
         assert_eq!(slots, vec![Slot::Custom(0), Slot::Custom(1), Slot::Separator, Slot::Native(0), Slot::Native(1), Slot::Separator, Slot::Native(5)]);
+    }
+
+    #[test]
+    fn probe_json_reports_target_customs_native_and_slots() {
+        let target = Target { link: Some("https://a.com/b".into()), ..Target::default() };
+        let customs = customs(&target);
+        let native = n(&[("back", false), ("", true), ("share", false), ("copy", false)]);
+        let slots = layout(&native, customs.len());
+        let probe: serde_json::Value = serde_json::from_str(&probe_json(&target, &customs, &native, &slots)).unwrap();
+        assert_eq!(probe["link"], "https://a.com/b");
+        assert_eq!(probe["customs"][0]["label"], "Abrir link em nova aba");
+        assert_eq!(probe["customs"][0]["action"], "open-foreground");
+        assert_eq!(probe["customs"][3]["action"], "copy");
+        assert_eq!(probe["native"][0]["name"], "back");
+        assert_eq!(probe["native"][1]["separator"], true);
+        assert!(probe["slots"].as_array().is_some_and(|s| s.len() == slots.len()));
     }
 
     #[test]

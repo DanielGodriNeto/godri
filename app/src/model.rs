@@ -97,8 +97,8 @@ impl Model {
 
     pub fn new(parts: ModelParts) -> Self {
         let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
-        // Key hints come from the Credential Manager on a worker thread after the first frame
-        // (`UserEvent::AiKeyHints`), never on the startup path.
+        // Key hints come from the Credential Manager on a worker thread only when the settings
+        // page asks for them (`UserEvent::AiKeyHints`), never on the startup path.
         let ai_key_hints = std::collections::BTreeMap::new();
         let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints };
         model.sync_blocker();

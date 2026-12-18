@@ -74,6 +74,7 @@ public class TreeSnapshot {
   public double PrivateMB;
   public double ReadMB;
   public double WriteMB;
+  public ulong Cycles;
   public int Count;
 }
 
@@ -108,6 +109,7 @@ public static class BenchNative {
   [DllImport("kernel32", SetLastError = true)] static extern bool GetProcessTimes(IntPtr h, out FILETIME creation, out FILETIME exit, out FILETIME kernel, out FILETIME user);
   [DllImport("kernel32", SetLastError = true)] static extern bool GetProcessIoCounters(IntPtr h, out IO_COUNTERS io);
   [DllImport("kernel32", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+  [DllImport("kernel32", SetLastError = true)] static extern bool QueryProcessCycleTime(IntPtr h, out ulong cycles);
   [DllImport("psapi", SetLastError = true)] static extern bool GetProcessMemoryInfo(IntPtr h, ref PROCESS_MEMORY_COUNTERS_EX pmc, uint cb);
 
   static Dictionary<int, int> ParentMap() {
@@ -228,6 +230,7 @@ public static class BenchNative {
     }
     var ids = new List<int>();
     double cpu = 0, priv = 0, read = 0, write = 0;
+    ulong cycles = 0;
     foreach (int pid in seen) {
       IntPtr h = OpenProcess(0x0410, false, pid);
       if (h == IntPtr.Zero) h = OpenProcess(0x1000, false, pid);
@@ -247,6 +250,8 @@ public static class BenchNative {
           read += (double)io.ReadTransferCount / 1048576.0;
           write += (double)io.WriteTransferCount / 1048576.0;
         }
+        ulong cyc;
+        if (QueryProcessCycleTime(h, out cyc)) cycles += cyc;
         ids.Add(pid);
       } finally { CloseHandle(h); }
     }
@@ -256,6 +261,7 @@ public static class BenchNative {
     result.PrivateMB = priv;
     result.ReadMB = read;
     result.WriteMB = write;
+    result.Cycles = cycles;
     return result;
   }
 }

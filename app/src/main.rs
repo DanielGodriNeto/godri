@@ -193,6 +193,10 @@ pub enum UserEvent {
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
     PageMenuOpen(u64, page_menu::Placement, page_menu::Goal),
+    /// A Chromium user tab view `u64` requested a popup (`window.open`, `target=_blank`).
+    NewWindowOpen(u64, String),
+    /// Test probe of the Chromium page menu built for a right-click (devtools/harness only).
+    PageMenuProbe(String),
     /// A Servo page menu is waiting for the UI to draw it.
     /// Servo wants a page menu: `seq` numbers it, `selection` is what the page has selected.
     ServoMenu { seq: u64, selection: Option<String> },
@@ -241,6 +245,11 @@ fn full_rect(window: &Window) -> wry::Rect {
 
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// True when the active tab is the settings page, the only consumer of the AI key hints.
+fn wants_ai_key_hints(active_url: Option<&str>) -> bool {
+    active_url.is_some_and(|url| url.starts_with("godri://settings"))
 }
 
 /// Milliseconds from a Unix millisecond timestamp to the next whole minute.
@@ -360,6 +369,8 @@ struct Browser {
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
     first_paint_done: bool,
+    /// The AI key hints were requested (only when the settings page becomes active).
+    ai_hints_requested: bool,
     /// Last app memory MB published to the UI (status-bar RAM readout).
     last_app_mb: u64,
     /// Next minute boundary when the native start-page clock should be updated.
@@ -480,7 +491,6 @@ impl Browser {
     fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>, boot_settings: settings::Settings) -> Self {
         let attrs = Window::default_attributes()
             .with_title("Godri")
-            .with_visible(false)
             .with_decorations(false)
             .with_undecorated_shadow(true)
             .with_window_icon(app_icon(64))
@@ -518,7 +528,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -532,14 +542,6 @@ impl Browser {
         browser.lower_ui();
         browser.sync_native();
         startup_trace::mark("browser ready");
-        // Native chrome: draw the first frame into the hidden window, then show it from
-        // `on_first_paint`; the legacy UI waits for its JS `Ready`.
-        if browser.native.is_some() {
-            if let Some(native) = &mut browser.native {
-                native.paint();
-            }
-            browser.on_first_paint();
-        }
         browser
     }
 
@@ -552,16 +554,9 @@ impl Browser {
         self.first_paint_done = true;
         metrics::action_end();
         startup_trace::mark("first paint done");
-        self.window.set_visible(true);
-        self.window.focus_window();
-        self.window.request_redraw();
-        // Revive the active lazy CLI tab and read the AI key hints after the frame is up.
+        // Revive the active lazy CLI tab after the frame is up.
         let _ = self.proxy.send_event(UserEvent::LoadActiveTab);
-        let hints_proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
-            let _ = hints_proxy.send_event(UserEvent::AiKeyHints(hints));
-        });
+        self.maybe_load_ai_hints();
         let bms: Vec<(String, String)> = self
             .model
             .library
@@ -874,7 +869,9 @@ impl Browser {
             native.state.mods = mods;
             native.refresh_panel_scroll();
             native.invalidate_full();
-            self.window.request_redraw();
+            if self.first_paint_done {
+                self.window.request_redraw();
+            }
         }
     }
 
@@ -1024,7 +1021,22 @@ impl Browser {
         self.push_state_only();
     }
 
+    /// Reads the masked AI key hints from the Credential Manager off the main thread, only
+    /// once the settings page (the only consumer of `keyHints`) becomes the active tab.
+    fn maybe_load_ai_hints(&mut self) {
+        if self.ai_hints_requested || !wants_ai_key_hints(self.model.tabs.active_url()) {
+            return;
+        }
+        self.ai_hints_requested = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
+            let _ = proxy.send_event(UserEvent::AiKeyHints(hints));
+        });
+    }
+
     fn push_state_only(&mut self) {
+        self.maybe_load_ai_hints();
         if self.native.is_some() {
             self.sync_native();
         }
@@ -1233,6 +1245,11 @@ impl Browser {
         if self.model.open_from_view(view_id, goal, placement) {
             self.push_state();
         }
+    }
+
+    fn page_menu_probe(&self, json: &str) {
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenuProbe && window.godri.onPageMenuProbe({json})"));
     }
 
     /// Hands the waiting Servo page menu to the UI, which draws it.
@@ -1448,16 +1465,17 @@ impl Browser {
             let size = self.window.inner_size();
             let scale = self.window.scale_factor();
             let old_scale = native.scale_factor();
-            native.resize(size.width, size.height, scale);
-            let bounds = native.content_bounds();
-            self.model.tabs.set_layout(bounds);
-            native.refresh_panel_scroll();
-            native.invalidate_full();
-            if (old_scale - scale).abs() > 0.01 {
-                let px = (32.0 * scale).round().clamp(16.0, 256.0) as u32;
-                self.window.set_window_icon(app_icon(px));
+            if native.resize(size.width, size.height, scale) {
+                let bounds = native.content_bounds();
+                self.model.tabs.set_layout(bounds);
+                native.refresh_panel_scroll();
+                native.invalidate_full();
+                if (old_scale - scale).abs() > 0.01 {
+                    let px = (32.0 * scale).round().clamp(16.0, 256.0) as u32;
+                    self.window.set_window_icon(app_icon(px));
+                }
+                self.window.request_redraw();
             }
-            self.window.request_redraw();
         }
         if self.native.is_some() {
             self.sync_native();
@@ -1646,6 +1664,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
+            UserEvent::NewWindowOpen(view_id, url) => b.page_menu_open(view_id, page_menu::Placement::Foreground, &page_menu::Goal::Address(url)),
+            UserEvent::PageMenuProbe(json) => b.page_menu_probe(&json),
             UserEvent::HttpsUpgrade(view_id, url) => {
                 if b.model.tabs.upgrade_view(view_id, &url) {
                     b.push_state();
@@ -1981,6 +2001,15 @@ fn obscura_error(req: u64, message: &str) -> String {
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    #[test]
+    fn ai_key_hints_are_read_only_for_the_settings_page() {
+        assert!(wants_ai_key_hints(Some("godri://settings")));
+        assert!(wants_ai_key_hints(Some("godri://settings#modelo-ia")));
+        assert!(!wants_ai_key_hints(Some("godri://start")));
+        assert!(!wants_ai_key_hints(Some("https://example.com")));
+        assert!(!wants_ai_key_hints(None));
+    }
 
     #[test]
     fn clock_deadline_aligns_to_the_next_minute() {
