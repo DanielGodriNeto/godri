@@ -68,6 +68,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `ai_key_set` | `kind, key` | saves the key of `kind` in the Windows Credential Manager. It is never sent back; the toast is fixed text |
 | `ai_key_clear` | `kind` | deletes that key |
 | `ai_test` | none | tests the saved provider with a tiny request (15 s limit per phase, one at a time). Silent; the answer is `onAiTest` |
+| `nl_command` | `text` | local natural-language command (PT/EN, up to 300 characters): deterministic parser for new/close tab, reload, back/forward, zoom in/out/reset/set N% (25–500), reader on/off/toggle, find text, mute/unmute, open/search text. Dispatches the existing core actions, toasts the result and answers `onNlCommand`; never calls a model. Unknown text changes nothing |
+| `mcp_test` | `url?`, `index?` | tests an MCP server (the given `url` or the saved `mcpServers[index]`): validates the address and sends only the JSON-RPC `initialize` + `notifications/initialized` POST handshake (short timeout, one at a time). No tool is called and nothing is saved. Silent; the answer is `onMcpTest` |
 | `obscura_stealth` | `on, accept_version?` | the global stealth switch of the research helper (off by default). Turning it on needs `accept_version` equal to `state.obscura.noticeVersion` (the box was ticked for that text); otherwise a toast asks for the acceptance. Turning it off needs nothing. See docs/OBSCURA-STEALTH.md |
 | `obscura_run` | `req, task` | starts a read-only research task (at most 2000 characters). One at a time. Silent (no state push); the answer is `onObscura` |
 | `permission_answer` | `id, allow, remember?` | answers the site permission prompt `id` (`state.permissionPrompt`). Without an answer, within 45 s, or when the tab closes, the request is denied. `remember` is honoured only for http(s) origins |
@@ -121,6 +123,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `window.godri.onSuggest(seq, phrases)` — answer to `suggest_query`: at most 6 phrases, possibly none (timeout, error). The UI drops answers whose `seq` is not the last one.
 - `window.godri.onFind({n, ok})` — answer to `find`: `n` matches in the page text, `ok` true when one was selected.
 - `window.godri.onAiTest({status, message, action?})` — answer to `ai_test`. `status` is `ok` or `error`; `message` is a fixed sentence (never network text); `action` may be `open_settings`. The UI draws it with `textContent`.
+- `window.godri.onNlCommand({status, action, message})` — answer to `nl_command`. `status` is `ok`, `error` or `unknown`; `action` is the intent name or null; `message` is plain text.
+- `window.godri.onMcpTest({status, message})` — answer to `mcp_test`. `status` is `ok` or `error`; `message` is a fixed sentence (never server or network text). The UI draws it with `textContent`.
 - `window.godri.onAssistant({req, status, ...})` — answer to `assistant_ask` (same `req`; the UI drops other numbers). `status` is `done` (`text`, `citations: [{n, tab, title, url}]`, `skipped: [tab ids with no readable text]`), `consent` (`tabs: [{id, title}]` waiting for the user's yes) or `error` (`message`). `text` is plain text with `[n]` markers; the UI draws it with `textContent` and turns `[n]` into a button only when citation `n` exists and its `url` is http(s). A citation `url` is the page address plus a `#:~:text=` fragment of the quoted passage.
 - `window.godri.onFeeds({feeds, items, unread, busy})` — `feeds: [{id, title, url, unread, failed}]`, `items: [{feed, key, title, url, time, summary, read}]`. `summary` is plain text (markup stripped by the core); the UI draws it with `textContent`. The cache is erased with "limpar histórico"; subscriptions stay.
 - `window.godri.onFeedCandidates({feeds: [{url, title, subscribed}]})` — answer to `feed_detect`.
@@ -202,6 +206,10 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "pdfBackgrounds": false,                       // print background colours and images
   "downloadDir": "D:/Downloads",          // absolute local drive path (no UNC, no .., no device names); empty or invalid means the Windows Downloads folder, and the core drops an invalid value
   "adblockAllow": ["example.com"],        // sites without blocking (host and subdomains); core keeps valid host names, at most 500
+  "aiSkills": [{ "name": "Resumir", "prompt": "Resuma em 3 tópicos." }],   // UI only: assistant prompt snippets; name <= 40 chars, prompt <= 2000, at most 20 (ai_skills.rs)
+  "automations": [{ "match": "example.com", "action": "reader" }],       // per-site on load: match is host or *.host; action is "reader" or "mute"; at most 20; skips agent/private/non-Chromium tabs
+  "mcpServers": [{ "name": "Local", "url": "http://127.0.0.1:8787/mcp" }],   // https, or http only for loopback; no credentials/query/fragment; at most 10; no tokens stored
+  "aiBoost": "",                          // extra instruction for assistant/translation prompts; <= 500 chars, empty changes nothing
   "startPage": {
     "speedDial": [{ "title": "YouTube", "url": "https://youtube.com" }],
     "showClock": true, "showWeather": true, "showStats": true,

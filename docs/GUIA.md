@@ -346,8 +346,18 @@ Godri.exe agent close 3
 - Conexões ociosas por 60 s são fechadas. O limite é de 16 ao mesmo tempo.
 - Antivírus como o Avast podem rodar o CLI duas vezes. Se isso acontecer, libere a pasta de instalação do Godri.
 
+## Recursos de IA locais
+
+- **Skills do assistente** (Configurações > Modelo de IA): trechos de prompt com nome (até 20; nome com 40 caracteres, texto com 2000). No painel do assistente, um clique acrescenta o texto à pergunta; nada é enviado sozinho.
+- **Comandos em linguagem natural** (paleta > "Comando em linguagem natural"): parser local determinístico em português e inglês, sem chamar modelo. Reconhece nova aba, fechar aba, recarregar, voltar, avançar, zoom (aumentar, diminuir, normal, N% de 25 a 500), modo leitura (ligar, desligar, alternar), localizar texto, silenciar/desmutar e abrir/pesquisar texto. O resto é recusado sem mudar nada.
+- **Automações por site** (Configurações > Páginas da web): quando uma aba web do Chromium termina de carregar, aplica "modo leitura" ou "silenciar aba" se o endereço combinar com o site (`example.com` ou `*.example.com`). Até 20 regras; abas da IA, privadas, internas e Servo ficam de fora; roda uma vez por carregamento.
+- **Servidores MCP** (Configurações > Modelo de IA): lista com até 10 servidores. "Testar" faz só o aperto de mão JSON-RPC (`initialize` e `notifications/initialized`) por HTTP POST, com tempo curto; não chama ferramentas e não guarda tokens nem cabeçalhos. https para a internet; http só para localhost/127.0.0.1/::1. Em https a sessão devolvida pelo servidor não é reenviada no teste.
+- **Boost** (Configurações > Modelo de IA): instrução extra de até 500 caracteres acrescentada às instruções do assistente e da tradução; vazia não muda nada.
+- **Tema por descrição** (Configurações > Aparência): palavras em português ou inglês (escuro, claro, quente, vivaldi, verde, sistema, azul, laranja, rosa e outras) escolhem um tema existente de forma determinística, sem IA. Descrição desconhecida é recusada sem mudar o tema.
+
 ## Ainda não existe
 
+- Ferramentas MCP e tokens/autenticação de MCP (o Godri só valida o endereço e testa o aperto de mão).
 - Perfis de usuário (há um perfil só; abas privadas são temporárias).
 - Sincronização.
 - Troca de idioma da interface.
