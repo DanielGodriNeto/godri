@@ -613,6 +613,7 @@
     ] },
     { id: "modelo-ia", title: "Modelo de IA", icon: "bolt", lead: "Escolha o modelo que responde no assistente, na tradução e na pesquisa. Sem escolha, a IA fica desligada e nada sai do seu computador.", rows: [
       R({ label: "Provedor, modelo e chave", type: "custom", col: true, kw: "ia modelo provedor chave api openai anthropic ollama lm studio assistente", render: () => T.aiSettings.build() }),
+      R({ label: "Skills do assistente", desc: "Trechos de prompt com nome. No painel do assistente, um clique acrescenta o texto à pergunta; nada é enviado sozinho. Até 20 skills, nome com 40 caracteres e texto com 2000.", type: "custom", col: true, kw: "skills prompt atalhos assistente ia", render: () => T.aiTools.skillsCtl(), paths: ["aiSkills"] }),
     ] },
     { id: "ia", title: "IA (agentes)", icon: "shield", lead: "Deixe um agente de IA controlar abas do Godri por uma CLI local.", rows: [
       R({ label: "Modo IA", desc: "Desligado por padrão. Ligado, qualquer programa seu com o token local pode abrir e controlar abas do espaço Agentes. Essas abas usam os seus logins reais: a IA pode agir como você nos sites em que você está logado. Ligue só se confiar no agente.", type: "toggle", path: "agentMode", kw: "ia agente agent claude cli token" }),
