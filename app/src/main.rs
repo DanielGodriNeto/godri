@@ -1537,7 +1537,7 @@ fn build_model(
     startup_trace::mark("tabs created");
     let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
     if restore && settings.restore_session() && !launch.private && !launch.new_window {
-        tabs.restore(&session::load(), &settings);
+        tabs.restore_lazy(&session::load());
     }
     startup_trace::mark("session restored");
     // CLI URLs are created hibernated: no engine is built before the first frame. The active
