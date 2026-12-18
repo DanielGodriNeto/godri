@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<script src="harness.js"></script></head>
+<body>
+<div id="out"></div>
+<script>
+const opened = [];
+window.T = { ipc: { send: (cmd, f) => opened.push({ cmd, ...f }) } };
+</script>
+<script src="../js/markdown.js"></script>
+<script>
+const out = document.getElementById("out");
+const renderTo = (md) => {
+  out.textContent = "";
+  out.appendChild(T.markdown.render(md));
+  return out;
+};
+
+// 1. Casos de ataque XSS
+const attacks = [
+  '<img src=x onerror="alert(1)">',
+  '<script>alert(1)<\/script>',
+  '[x](javascript:alert(1))',
+  '[x](data:text/html,<script>alert(1)<\/script>)',
+  '[x](vbscript:msgbox(1))',
+  '![alt](https://evil.example/a.png)',
+  '<a href="javascript:alert(1)" onclick="alert(2)">hi</a>',
+];
+for (const a of attacks) {
+  renderTo(a);
+  T.assert(!out.querySelector("img,script,iframe,object,embed"), "no active/img element for: " + a);
+  for (const el of out.querySelectorAll("*")) {
+    for (const attr of el.attributes) {
+      T.assert(!attr.name.toLowerCase().startsWith("on"), "no on* attr: " + attr.name);
+      if (attr.name === "href") {
+        T.assert(attr.value.startsWith("https://") || attr.value.startsWith("http://"), "safe href: " + attr.value);
+      }
+    }
+  }
+}
+
+// 2. HTML cru aparece como texto
+renderTo("<b>ola</b>");
+T.assert(!out.querySelector("b"), "raw html not parsed");
+T.assert(out.textContent.includes("<b>ola</b>"), "raw html preserved as text");
+
+// 3. Blocos e inline
+renderTo("# Titulo\n\nTexto **negrito** e *italico* e `cod`.\n\n> Citacao\n\n- item 1\n- item 2\n\n```\nconst x = 1;\n```\n\n[link](https://example.com)");
+T.assert(out.querySelector("h1").textContent === "Titulo", "heading");
+T.assert(out.querySelector("strong").textContent === "negrito", "bold");
+T.assert(out.querySelector("em").textContent === "italico", "italic");
+T.assert(out.querySelector("code").textContent === "cod", "inline code");
+T.assert(out.querySelector("blockquote"), "blockquote");
+T.assert(out.querySelectorAll("li").length === 2, "list items");
+T.assert(out.querySelector("pre code").textContent.includes("const x = 1;"), "code block");
+const a = out.querySelector("a");
+T.assert(a.getAttribute("rel") === "noopener noreferrer", "rel noopener");
+a.click();
+T.assert(opened.length === 1 && opened[0].cmd === "open_url" && opened[0].url === "https://example.com", "open_url ipc");
+
+// 4. Performance: 200 KiB em < 100 ms
+const big = ("Paragrafo com **negrito** e `codigo` e [link](https://example.com).\n\n").repeat(3000).slice(0, 200 * 1024);
+const t0 = performance.now();
+renderTo(big);
+const dt = performance.now() - t0;
+T.assert(dt < 100, "200 KiB rendered in " + dt.toFixed(1) + " ms (< 100 ms)");
+
+T.done();
+</script></body></html>

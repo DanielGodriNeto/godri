@@ -113,12 +113,14 @@
 
   function answerNodes(m) {
     const byN = new Map(m.citations.map((c) => [Number(c.n), c]));
-    const paras = m.text.split(/\n{2,}/).filter((p) => p.trim()).map((p) => h("p", { class: "as-p" }, withCitations(p.trim(), byN)));
+    const body = !m.citations.length && T.markdown
+      ? T.markdown.render(m.text)
+      : m.text.split(/\n{2,}/).filter((p) => p.trim()).map((p) => h("p", { class: "as-p" }, withCitations(p.trim(), byN)));
     const used = m.citations.filter((c) => webLink(c.url));
     const sources = used.length ? h("div", { class: "as-src" }, used.map((c) => h("button", { title: c.url, onClick: () => T.actions.navigate(c.url, true) }, h("i", { class: "as-n" }, String(c.n)), h("span", null, String(c.title || T.util.host(c.url) || c.url))))) : null;
     const skipped = (m.skipped || []).map((id) => tabById(id)).filter(Boolean);
     const note = skipped.length ? h("p", { class: "as-wait" }, "Sem texto legível: " + skipped.map(titleOf).join(", ")) : null;
-    return [paras, sources, note];
+    return [body, sources, note];
   }
 
   function msgNode(m) {
