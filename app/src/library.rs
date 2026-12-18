@@ -448,7 +448,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn notes_create_then_update_by_id() {
         let mut lib = Library::default();
         lib.save_note(None, "one", None, None, 1);
