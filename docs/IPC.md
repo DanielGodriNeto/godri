@@ -33,7 +33,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `swap` | | active tab to the other engine |
 | `back` / `forward` / `reload` / `stop` | | active tab |
 | `zoom` | `level` (0.25–5.0) | active tab; also saved for the tab's site (`site_prefs.json`), so the site opens with it next time |
-| `site_pref` | `images?, scripts?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `reset` clears zoom and both switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
+| `site_pref` | `images?, scripts?, never_hibernate?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `never_hibernate` true keeps the site's tabs from being hibernated, `reset` clears zoom and all switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
 | `pick_downloads_dir` | | opens the system folder picker; the choice reaches the core only (never as text from the UI), is checked again and saved as `downloadDir`, and a toast says where downloads go |
 | `find` | `text, backwards?, clear?` | find in page, active tab. Chromium uses `window.find`; Servo walks the text and wraps matches in `<mark>` (a match split across elements is missed). Hibernated and internal tabs get a toast. `clear` drops the selection and the marks |
 | `reader` | `on?` | reader view of the active tab; `on` omitted toggles. Chromium only with a page open: others get a toast. Asks the page for its article (validated in `reader.rs`), then pushes `onReader` |
@@ -180,7 +180,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "ai": { "configured": false, "ready": false, "kind": null, "baseUrl": null, "model": null, "needsKey": false, "keyHints": { "openai": "••••1234" } },   // never a key, only masks
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
-  "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
+  "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
   "settings": { /* see below */ }
 }
 ```
