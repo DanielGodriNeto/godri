@@ -6,7 +6,7 @@
   let input = null, label = null, openState = false, lastTab = null, count = null;
   let timer = 0;
 
-  const canFind = (t) => !!t && t.engine === "chromium" && !t.hibernated;
+  const canFind = (t) => !!t && (t.engine === "chromium" || t.engine === "servo") && !t.hibernated;
 
   function send(text, opts) {
     T.ipc.send("find", Object.assign({ text }, opts || {}));
@@ -15,7 +15,7 @@
   function setLabel() {
     const t = S.activeTab();
     if (!openState) return;
-    if (!canFind(t)) label.textContent = t && t.hibernated ? "Aba hibernada" : "Só em abas Chromium";
+    if (!canFind(t)) label.textContent = t && t.hibernated ? "Aba hibernada" : "Aba sem página";
     else if (!input.value) label.textContent = "";
     else if (count == null) label.textContent = "…";
     else label.textContent = count ? (count === 1 ? "1 resultado" : count + " resultados") : "Sem resultados";
