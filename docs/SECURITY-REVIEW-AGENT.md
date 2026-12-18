@@ -73,5 +73,5 @@ Nothing was built or run; no live pipe ACL test (e.g. `icacls`/`pipelist` or a s
 Análise por leitura do código, **sem execução**; detalhes e matriz dos 7 casos em [research/ai-guard-restante.md](research/ai-guard-restante.md). A medição de cada caso é a issue #101.
 - O sim do `eval` basta para o próprio `eval`. Não basta para `click`: o clique final é nativo e o handler da página roda sem pergunta (`location=`, `fetch` POST, `requestSubmit`).
 - Abas do agente não têm filtro de requisição (`with_blocking` sai para `ViewRole::Agent`) e o filtro de navegação só barra rede privada. Sem handler de nova janela no código.
-- A guarda em runtime do `eval` não cobre `indexedDB` nem `caches` (comentário em #12).
+- A guarda em runtime do `eval` cobre `indexedDB` e `caches` desde #12 (corrigido).
 - Derivadas: #97 (navegação), #98 (janelas novas), #99 (verbos destrutivos), #100 (aviso no `eval`), #101 (medição); #11 e #12 recebem o desenho.

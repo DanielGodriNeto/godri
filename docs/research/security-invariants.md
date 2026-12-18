@@ -60,7 +60,7 @@ Mapeamento das invariantes implícitas, contraexemplos encontrados e lacunas res
 
 1. **`reads_secrets` e guarda em runtime do `script::eval` diante de ofuscação e APIs assíncronas (`app/src/agent/guard.rs`, `app/src/agent/script.rs`):**
    - `reads_secrets` usa busca literal em minúsculas (`"cookie"`, `"localstorage"`, `"sessionstorage"`, `"indexeddb"`). Ofuscações como `document['coo'+'kie']`, escapes `\u0063ookie` ou `atob` passam sem o aviso extra na caixa do `eval`.
-   - A guarda síncrona em `script::eval` não cobre `indexedDB`, `caches`, `new FormData(form)` (leitura de valor fora do getter de protótipo), `Element.prototype.setAttributeNS`, timers/promessas pós-`finally`, nem novos `<iframe>` de mesma origem. A segurança principal do `eval` segue dependendo da confirmação explícita do usuário mostrando o código.
+   - A guarda síncrona em `script::eval` cobre `indexedDB` e `caches` (#12), mas não cobre `new FormData(form)` (leitura de valor fora do getter de protótipo), `Element.prototype.setAttributeNS`, timers/promessas pós-`finally`, nem novos `<iframe>` de mesma origem. A segurança principal do `eval` segue dependendo da confirmação explícita do usuário mostrando o código.
 2. **`script::type_find` omite `ariaLabel` e `placeholder` (`app/src/agent/script.rs:116-118`):**
    - `ElementFacts` declara `aria_label` e `placeholder`, mas o JSON de `type_find` não os envia; assim, campos identificados apenas por `aria-label` ou `placeholder` só são barrados na segunda etapa (`type_apply` via `sensitive_fn`), não na primeira (`refuse_type`).
 3. **`vet_page` / `confirm_location` não valida `TaskSites` após redirecionamento público (`app/src/agent/mod.rs:218-236`):**
