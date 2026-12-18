@@ -76,7 +76,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `settings_set` | `settings` (full object) | persisted to `%APPDATA%\Godri\settings.json` |
 | `bookmark_add` | `url, title, folder?` | |
 | `bookmark_remove` | `id` | |
-| `note_save` | `id?, text, url?` | |
+| `note_save` | `id?, text, url?, quote?` | |
 | `note_remove` | `id` | |
 | `reading_add` | `url, title` | |
 | `reading_remove` | `id` | |
