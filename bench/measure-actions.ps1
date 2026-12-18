@@ -182,6 +182,10 @@ function Start-SuiteRun {
       return $run
     }
     $ids = @((Invoke-RestMethod -Uri "http://127.0.0.1:$ctlPort/actions" -TimeoutSec 5).ids)
+    if ($Only) {
+      $wanted = @($Only -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+      $ids = @($ids | Where-Object { $_.StartsWith('_') -or ($wanted -contains $_) })
+    }
     $sampler = [GpuSampler]::new()
     $tracked = [System.Collections.Generic.HashSet[int]]::new()
     $selfArr = $selfIds

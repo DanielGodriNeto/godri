@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script></head>
+<body>
+<div id="findbar"></div>
+<script>
+// Minimal UI mocks for findbar.js: headless test for Ctrl+F on Servo tabs.
+const T = window.T = {
+  dom: {
+    h(tag, attrs, ...children) {
+      const el = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs || {})) {
+        if (k === 'class') el.className = v;
+        else if (k === 'onClick') el.addEventListener('click', v);
+        else el.setAttribute(k, v);
+      }
+      for (const c of children) if (c != null) el.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+      return el;
+    },
+    mount(parent, node) { parent.appendChild(node); },
+  },
+  store: { activeTab: () => ({ id: 1, engine: 'servo', hibernated: false }) },
+  ipc: { sent: [], send(cmd, opts) { this.sent.push({ cmd, opts }); } },
+  icon: () => document.createElement('span'),
+};
+</script>
+<script src="../js/findbar.js"></script>
+<script>
+T_TEST(async () => {
+  T.findbar.open();
+  const input = document.querySelector('.fb-input');
+  assert(input, 'findbar input built');
+  input.value = 'PLAYTESTNEEDLE';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await new Promise((r) => setTimeout(r, 180));
+  assert(T.ipc.sent.some((x) => x.cmd === 'find' && x.opts.text === 'PLAYTESTNEEDLE'),
+    'Servo tab must send find: ' + JSON.stringify(T.ipc.sent));
+  T.findbar.onFind({ n: 1 });
+  const label = document.querySelector('.fb-count');
+  assert(label && label.textContent === '1 resultado',
+    'Servo find count label: ' + (label && label.textContent));
+});
+</script>
+</body></html>
