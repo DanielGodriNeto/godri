@@ -478,8 +478,8 @@
       const active = get("appIcon") || "koi-day";
       const custom = customSrc();
       const opts = [
-        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.png" },
-        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.png" },
+        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.svg" },
+        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.svg" },
       ];
       if (custom) opts.push({ id: "custom", label: "Personalizado", src: custom });
 
@@ -508,7 +508,7 @@
   }
 
   function aboutCtl() {
-    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.svg";
     return h("div", { style: { display: "grid", gap: ".875rem", width: "100%" } },
       h("div", { style: { display: "flex", gap: ".875rem", alignItems: "center" } },
         h("div", { class: "about-mark" }, h("img", { class: "app-icon-img about-icon-img", src, alt: "Godri" })),
@@ -536,7 +536,7 @@
     { id: "aparencia", title: "Aparência", icon: "paint", lead: "Tema, cor de destaque e densidade da interface.", rows: [
       R({ label: "Layout", desc: "Posição das abas, estilo das pilhas, densidade e barra de status de uma vez. Não muda tema nem cores.", type: "custom", col: true, kw: "layout preset predefinição abas lateral compacto foco", render: presetsCtl }),
       R({ label: "Tema", desc: "Sistema segue o modo do Windows.", type: "seg", path: "theme", options: [["dark", "Escuro"], ["light", "Claro"], ["system", "Sistema"]] }),
-      R({ label: "Estilo do tema escuro", desc: "Vivaldi: cinzas lisos, sem bordas. Quente: marrons e laranja.", type: "seg", path: "themeStyle", options: [["vivaldi", "Vivaldi"], ["warm", "Quente"]] }),
+      R({ label: "Estilo do tema escuro", desc: "Koi: tinta escura com acento crisântemo. Vivaldi: cinzas lisos, sem bordas. Quente: marrons e laranja.", type: "seg", path: "themeStyle", options: [["koi", "Koi"], ["vivaldi", "Vivaldi"], ["warm", "Quente"]] }),
       R({ label: "Agendar tema", desc: "Troca entre claro e escuro nos horários abaixo e ignora a escolha de tema acima.", type: "toggle", path: "themeSchedule.enabled" }),
       R({ label: "Horários do tema", desc: "Claro a partir da primeira hora, escuro a partir da segunda.", type: "custom", kw: "agendar horário claro escuro schedule", render: scheduleCtl }),
       R({ label: "Seguir o sol", desc: "Em vez dos horários fixos, troca ao nascer e ao pôr do sol da cidade. O nome da cidade vai ao Open-Meteo, que devolve a posição; só o nome e a posição ficam guardados.", type: "custom", col: true, kw: "sol nascer por do sol sunrise sunset agendar tema", render: sunCtl }),
