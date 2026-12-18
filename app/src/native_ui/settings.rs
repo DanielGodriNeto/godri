@@ -17,8 +17,11 @@ const SWATCH: f64 = 11.5;
 const SWATCH_GAP: f64 = 3.5;
 
 pub const ACCENTS: &[&str] = &[
-    "#e8743b", "#d9a441", "#8fb36a", "#4fa3a5", "#6f9fd8", "#c9788a", "#c27a5a", "#4d7cfe",
+    "#ef7d42", "#e8743b", "#d9a441", "#8fb36a", "#4fa3a5", "#6f9fd8", "#c9788a", "#c27a5a",
+    "#4d7cfe",
 ];
+
+const THEME_STYLES: &[&str] = &["koi", "vivaldi", "warm"];
 
 pub const MOD_NAMES: &[&str] = &[
     "Taskbar Flutuante",
@@ -64,8 +67,18 @@ pub struct SettingsSection {
 }
 
 /// Builds the pure settings model from the current chrome/theme state.
+fn theme_style_index(theme: &Theme) -> usize {
+    if theme.bg0 == Theme::koi_dark().bg0 {
+        0
+    } else if theme.bg0 == Theme::warm_dark().bg0 {
+        2
+    } else {
+        1
+    }
+}
+
 pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
-    let warm = theme.bg0 == Theme::warm_dark().bg0;
+    let style = theme_style_index(theme);
     let blocker = match state.blocker_mode {
         "ads" => 0,
         "trackers" => 1,
@@ -78,7 +91,7 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
         SettingsSection {
             title: "Aparência",
             items: vec![
-                SettingItem::choice("Estilo do tema", &["Vivaldi", "Quente"], usize::from(warm)),
+                SettingItem::choice("Estilo do tema", &["Koi", "Vivaldi", "Quente"], style),
                 SettingItem::choice(
                     "Densidade",
                     &["Confortável", "Compacta"],
@@ -144,7 +157,7 @@ pub struct SettingEdit {
 /// Cycles the control at flat index `idx` and returns the settings key to persist.
 pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<SettingEdit> {
     use serde_json::json;
-    let warm = theme.bg0 == Theme::warm_dark().bg0;
+    let style = theme_style_index(theme);
     let accent = ACCENTS
         .iter()
         .position(|h| parse_hex(h) == Some(theme.accent))
@@ -152,7 +165,7 @@ pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<Setting
     let edit = match idx {
         0 => SettingEdit {
             key: "themeStyle",
-            value: json!(if warm { "vivaldi" } else { "warm" }),
+            value: json!(THEME_STYLES[(style + 1) % THEME_STYLES.len()]),
         },
         1 => SettingEdit {
             key: "density",
@@ -231,9 +244,13 @@ struct SectionLayout {
 }
 
 fn layout(rect: Rect, sections: &[SettingsSection]) -> Vec<SectionLayout> {
+    layout_scrolled(rect, sections, 0.0)
+}
+
+fn layout_scrolled(rect: Rect, sections: &[SettingsSection], scroll: f64) -> Vec<SectionLayout> {
     let x = rect.x + PAD;
     let w = (rect.w - PAD * 2.0).max(0.0);
-    let mut y = rect.y + TOP;
+    let mut y = rect.y + TOP - scroll;
     let mut idx = 0;
     let mut out = Vec::with_capacity(sections.len());
     for sec in sections {
@@ -256,9 +273,19 @@ fn layout(rect: Rect, sections: &[SettingsSection]) -> Vec<SectionLayout> {
     out
 }
 
-pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+pub fn content_height(state: &ChromeState, theme: &Theme, rect: Rect) -> f64 {
     let secs = sections(state, theme);
     let lay = layout(rect, &secs);
+    let bottom = lay
+        .last()
+        .map(|sl| sl.rows.last().map(|(_, r)| r.bottom()).unwrap_or(sl.card.bottom()))
+        .unwrap_or(rect.y + TOP);
+    (bottom + GAP - rect.y).max(0.0)
+}
+
+pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let secs = sections(state, theme);
+    let lay = layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0));
     for (sec, sl) in secs.iter().zip(lay.iter()) {
         c.text(
             c.fonts.small,
@@ -343,9 +370,12 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
         return HitTarget::None;
     }
     let secs = sections(state, theme);
-    for sl in layout(rect, &secs) {
+    if rect.h <= 0.0 {
+        return HitTarget::None;
+    }
+    for sl in layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0)) {
         for (idx, row) in sl.rows {
-            if row.contains(x, y) {
+            if row.y < rect.bottom() && row.bottom() > rect.y && row.contains(x, y) {
                 return HitTarget::PanelItem(idx);
             }
         }
@@ -386,7 +416,7 @@ mod tests {
 
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Vivaldi", "Quente"], selected: 0 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 1 }
         );
         assert_eq!(
             item(&secs, "Aparência", "Densidade").control,
@@ -394,7 +424,7 @@ mod tests {
         );
         assert!(matches!(
             item(&secs, "Aparência", "Cor de destaque").control,
-            SettingControl::Swatches { colors, selected: Some(7) } if colors == ACCENTS
+            SettingControl::Swatches { colors, selected: Some(8) } if colors == ACCENTS
         ));
         assert_eq!(
             item(&secs, "Privacidade", "Bloqueador").control,
@@ -436,7 +466,7 @@ mod tests {
         );
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Vivaldi", "Quente"], selected: 1 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 2 }
         );
 
         state.blocker_mode = "off";
@@ -456,7 +486,7 @@ mod tests {
         );
         assert_eq!(
             item(&secs, "Aparência", "Cor de destaque").control,
-            SettingControl::Swatches { colors: ACCENTS, selected: Some(3) }
+            SettingControl::Swatches { colors: ACCENTS, selected: Some(4) }
         );
     }
 
@@ -595,5 +625,46 @@ mod tests {
         assert_eq!(mods.items[1].control, SettingControl::Toggle(true));
         assert_eq!(mods.items[3].control, SettingControl::Toggle(true));
         assert_eq!(mods.items[0].control, SettingControl::Toggle(false));
+    }
+
+    #[test]
+    fn koi_is_the_default_theme_choice_and_cycles_to_vivaldi() {
+        let theme = Theme::koi_dark();
+        let state = ChromeState::default();
+        let secs = sections(&state, &theme);
+        assert_eq!(
+            item(&secs, "Aparência", "Estilo do tema").control,
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 0 }
+        );
+        assert_eq!(
+            item(&secs, "Aparência", "Cor de destaque").control,
+            SettingControl::Swatches { colors: ACCENTS, selected: Some(0) }
+        );
+        let edit = edit_at(&state, &theme, 0).unwrap();
+        assert_eq!(edit.key, "themeStyle");
+        assert_eq!(edit.value, serde_json::json!("vivaldi"));
+    }
+
+    #[test]
+    fn settings_scroll_shifts_hit_test_and_clips_outside_rows() {
+        let (mut state, theme, rect) = fixture("ads", Theme::vivaldi_dark());
+        let secs = sections(&state, &theme);
+        let lay = layout_scrolled(rect, &secs, 0.0);
+        let first_row = lay[0].rows[0].1;
+        let (cx, cy) = (first_row.x + first_row.w / 2.0, first_row.y + first_row.h / 2.0);
+        assert_eq!(hit_test(rect, &state, &theme, cx, cy), HitTarget::PanelItem(0));
+
+        // Scroll the first row partly above the top edge: it stays hit-testable
+        // only inside the visible clipped part.
+        let scroll = first_row.y - rect.y + 4.0;
+        state.panel_scroll.offset = scroll;
+        let scrolled = layout_scrolled(rect, &secs, scroll);
+        let row = scrolled[0].rows[0].1;
+        assert!(row.y < rect.y && row.bottom() > rect.y);
+        assert_eq!(hit_test(rect, &state, &theme, cx, rect.y + 2.0), HitTarget::PanelItem(0));
+        assert_eq!(hit_test(rect, &state, &theme, cx, row.y + 2.0), HitTarget::None);
+
+        let content = content_height(&state, &theme, rect);
+        assert!(content > 0.0);
     }
 }

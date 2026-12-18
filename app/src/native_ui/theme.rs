@@ -10,8 +10,12 @@ pub fn from_settings(settings: &Settings) -> Theme {
         .get("themeStyle")
         .or_else(|| v.get("style"))
         .and_then(|s| s.as_str())
-        .unwrap_or("vivaldi");
-    let mut t = if style == "warm" { Theme::warm_dark() } else { Theme::vivaldi_dark() };
+        .unwrap_or("koi");
+    let mut t = match style {
+        "warm" => Theme::warm_dark(),
+        "vivaldi" => Theme::vivaldi_dark(),
+        _ => Theme::koi_dark(),
+    };
     if let Some(hex) = v.get("accent").and_then(|s| s.as_str()) {
         if let Some(c) = parse_hex(hex) {
             t.accent = c;
@@ -45,5 +49,17 @@ mod tests {
         assert!(hc.contrast);
         assert_ne!(hc.text, Theme::vivaldi_dark().text);
         assert_eq!(hc.text, rgb(0xff, 0xff, 0xff));
+    }
+
+    #[test]
+    fn missing_style_defaults_to_koi_and_legacy_styles_stay_selectable() {
+        let koi = from(json!({}));
+        assert_eq!(koi, Theme::koi_dark());
+        let via_style = from(json!({"style": "koi"}));
+        assert_eq!(via_style, Theme::koi_dark());
+        let vivaldi = from(json!({"themeStyle": "vivaldi"}));
+        assert_eq!(vivaldi, Theme::vivaldi_dark());
+        let warm = from(json!({"themeStyle": "warm"}));
+        assert_eq!(warm, Theme::warm_dark());
     }
 }

@@ -562,7 +562,7 @@
 
   /* Godri logo at the far left; the only way into the main menu. */
   function logoButton() {
-    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.svg";
     return h("button", { class: "logo-btn", title: "Menu do Godri", "aria-label": "Menu do Godri", "aria-haspopup": "menu", onClick: (e) => T.addressbar.mainMenu(e.currentTarget) },
       h("img", { class: "app-icon-img logo-icon-img", src, alt: "Godri" }),
       T.icon("chevD", 10));

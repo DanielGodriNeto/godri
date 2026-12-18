@@ -1,5 +1,7 @@
 //! Dependency-free geometry and drawing surface abstraction.
 
+use crate::icons::{self, Icon};
+
 pub type Color = u32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -56,4 +58,15 @@ pub trait Surface {
     fn polygon(&self, pts: &[(f64, f64)], fill: Option<Color>, stroke: Option<(Color, f64)>);
     fn circle(&self, cx: f64, cy: f64, r: f64, fill: Option<Color>, stroke: Option<(Color, f64)>);
     fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: Color, width: f64);
+
+    /// Draws a canonical vector icon inside `bounds`. The default flattens the
+    /// icon path into polylines; backends may override with a raster mask.
+    fn draw_icon(&self, icon: Icon, bounds: Rect, color: Color) {
+        icons::draw_path(self, icon, bounds, color);
+    }
+
+    /// Approximate advance width of `text` in pixels.
+    fn text_width(&self, _font: Font, text: &str) -> f64 {
+        text.chars().count() as f64 * 7.4
+    }
 }

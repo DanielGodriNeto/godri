@@ -22,11 +22,14 @@ T_TEST(async () => {
   T.addressbar.render(); await wait(50);
   assert(labels().length === 4, 'Home hides again');
 
-  // Vivaldi metrics measured on docs/vivaldi-vault/img/25: 20px glyphs, ~1.3px strokes, buttons 37px apart.
+  // Vivaldi metrics measured on docs/vivaldi-vault/img/25: 20px glyphs, buttons 37px apart.
+  // Canonical 24x24 art keeps 1.6 user-unit strokes (1.33px at 20px) via the SVG attribute.
   const back = left.querySelector('button[aria-label^=Voltar]');
   assert(Math.round(back.querySelector('.ico').getBoundingClientRect().width) === 20, 'toolbar glyph is 20px');
-  const stroke = parseFloat(w.getComputedStyle(back.querySelector('svg')).strokeWidth);
-  assert(stroke > 1.1 && stroke < 1.45, 'thin stroke: ' + stroke);
+  const svg = back.querySelector('svg');
+  const stroke = parseFloat(w.getComputedStyle(svg).strokeWidth);
+  assert(stroke > 1.55 && stroke < 1.65, 'canonical stroke: ' + stroke);
+  assert(Math.abs(parseFloat(svg.getAttribute('stroke-width')) - 1.6) < 1e-6, 'stroke-width attribute: ' + svg.getAttribute('stroke-width'));
   const [b1, b2] = [left.children[1].getBoundingClientRect(), left.children[2].getBoundingClientRect()];
   assert(Math.abs(b2.left - b1.left - 37) <= 1, 'button pitch 37px: ' + (b2.left - b1.left));
 

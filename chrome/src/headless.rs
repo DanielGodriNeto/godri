@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::hint::black_box;
 use std::time::Instant;
 
+use crate::icons::{self, Icon};
 use crate::state::ChromeState;
 use crate::surface::{Align, Color, Font, Rect, Surface};
 use crate::theme::Theme;
@@ -251,4 +252,169 @@ pub fn run(tabs: usize, iters: usize) -> Report {
     };
 
     Report { tabs, iters, layout, draw, open, switch, close }
+}
+
+/// Per-piece timing report: tabbar and toolbar layout/draw measured separately
+/// plus a contact-sheet pass that draws every `Icon::ALL` through the headless
+/// surface.
+#[derive(Clone, Copy, Debug)]
+pub struct PiecesReport {
+    pub tabs: usize,
+    pub iters: usize,
+    pub tab_layout: Metric,
+    pub tab_draw: Metric,
+    pub toolbar_layout: Metric,
+    pub toolbar_draw: Metric,
+    pub icons: Metric,
+}
+
+impl PiecesReport {
+    pub fn metrics(&self) -> [Metric; 5] {
+        [
+            self.tab_layout,
+            self.tab_draw,
+            self.toolbar_layout,
+            self.toolbar_draw,
+            self.icons,
+        ]
+    }
+}
+
+const ICON_CELL: f64 = 24.0;
+const ICON_GAP: f64 = 4.0;
+const ICON_COLS: usize = 10;
+
+/// Bounds of every icon cell in the headless contact sheet.
+pub fn icon_cells() -> Vec<Rect> {
+    Icon::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            let col = (i % ICON_COLS) as f64;
+            let row = (i / ICON_COLS) as f64;
+            Rect::new(col * (ICON_CELL + ICON_GAP), row * (ICON_CELL + ICON_GAP), ICON_CELL, ICON_CELL)
+        })
+        .collect()
+}
+
+pub fn pieces(tabs: usize, iters: usize) -> PiecesReport {
+    let tabs = tabs.max(1);
+    let iters = iters.max(1);
+    let theme = Theme::vivaldi_dark();
+    let (tb, nav) = bars(&theme);
+    let state = seeded(tabs);
+
+    let start = Instant::now();
+    let mut checksum = 0u64;
+    for _ in 0..iters {
+        let l = tabbar::layout(tb, &state, &theme);
+        checksum = checksum.rotate_left(1) ^ (l.normal.len() + l.pinned.len() + l.stack_lines.len()) as u64;
+        black_box(&l);
+    }
+    let tab_layout = Metric {
+        name: "tab-layout",
+        ops: iters as u64,
+        total_ns: start.elapsed().as_nanos(),
+        commands: 0,
+        checksum,
+    };
+
+    let surface = Headless::new();
+    let start = Instant::now();
+    for _ in 0..iters {
+        tabbar::draw(&surface, tb, &state, &theme);
+    }
+    let tab_draw = Metric {
+        name: "tab-draw",
+        ops: iters as u64,
+        total_ns: start.elapsed().as_nanos(),
+        commands: surface.commands(),
+        checksum: surface.checksum(),
+    };
+
+    let start = Instant::now();
+    let mut checksum = 0u64;
+    for _ in 0..iters {
+        let l = toolbar::layout(nav, &state, &theme);
+        checksum = checksum.rotate_left(1) ^ l.omni.w.to_bits() ^ l.back.x.to_bits();
+        black_box(&l);
+    }
+    let toolbar_layout = Metric {
+        name: "toolbar-layout",
+        ops: iters as u64,
+        total_ns: start.elapsed().as_nanos(),
+        commands: 0,
+        checksum,
+    };
+
+    let surface = Headless::new();
+    let start = Instant::now();
+    for _ in 0..iters {
+        toolbar::draw(&surface, nav, &state, &theme);
+    }
+    let toolbar_draw = Metric {
+        name: "toolbar-draw",
+        ops: iters as u64,
+        total_ns: start.elapsed().as_nanos(),
+        commands: surface.commands(),
+        checksum: surface.checksum(),
+    };
+
+    let cells = icon_cells();
+    let surface = Headless::new();
+    let start = Instant::now();
+    for _ in 0..iters {
+        for (&icon, &cell) in Icon::ALL.iter().zip(cells.iter()) {
+            icons::draw(&surface, icon, cell, 0x00ed_e8df);
+        }
+    }
+    let icons = Metric {
+        name: "icons",
+        ops: iters as u64,
+        total_ns: start.elapsed().as_nanos(),
+        commands: surface.commands(),
+        checksum: surface.checksum() ^ Icon::ALL.len() as u64,
+    };
+
+    PiecesReport {
+        tabs,
+        iters,
+        tab_layout,
+        tab_draw,
+        toolbar_layout,
+        toolbar_draw,
+        icons,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_measures_each_piece_with_commands() {
+        let r = pieces(8, 2);
+        assert_eq!(r.tabs, 8);
+        assert_eq!(r.iters, 2);
+        for m in r.metrics() {
+            assert_eq!(m.ops, 2, "{}", m.name);
+        }
+        assert_eq!(r.tab_layout.commands, 0);
+        assert_eq!(r.toolbar_layout.commands, 0);
+        assert!(r.tab_draw.commands > 0);
+        assert!(r.toolbar_draw.commands > 0);
+        assert!(r.icons.commands > 0);
+    }
+
+    #[test]
+    fn icon_cells_cover_every_icon_without_overlap() {
+        let cells = icon_cells();
+        assert_eq!(cells.len(), Icon::ALL.len());
+        assert_eq!(cells[0], Rect::new(0.0, 0.0, 24.0, 24.0));
+        for (i, a) in cells.iter().enumerate() {
+            for b in &cells[i + 1..] {
+                assert!(a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y);
+            }
+        }
+    }
 }

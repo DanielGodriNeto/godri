@@ -1,7 +1,8 @@
-/* Godri UI tokens. Warm-dark workshop: charcoal layers, hairlines, one accent used sparingly. */
+/* Godri UI tokens. Koi Ink (default): deep ink-slate layers, warm washi text, one persimmon accent.
+   Vivaldi (flat greys, no borders) and Quente (warm browns, orange) stay selectable via data-style. */
 :root{
-  --font-ui:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
-  --font-display:"Segoe UI Variable Display","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-display:"Bahnschrift","Segoe UI Variable Display","Segoe UI",sans-serif;
   --font-mono:"Cascadia Mono","Cascadia Code",Consolas,ui-monospace,monospace;
 
   --servo:#e8743b;
@@ -10,7 +11,7 @@
   --warn:#d9a441;
   --danger:#e0604f;
 
-  --accent:#e8743b;
+  --accent:#ef7d42;
   --accent-ink:#1a120c;
   --accent-soft:color-mix(in srgb,var(--accent) 16%,transparent);
   --accent-line:color-mix(in srgb,var(--accent) 55%,transparent);
@@ -52,28 +53,36 @@
 html{font-size:calc(16px * var(--ui-zoom))}
 [data-density=compact]{--tabbar-h:2.25rem;--tab-h:1.625rem;--pin-size:1.625rem;--toolbar-h:2.25rem;--omni-h:1.625rem;--status-h:1.75rem;--btn-size:1.875rem;--row-h:1.75rem}
 
+/* Koi Ink dark (default) */
 [data-theme=dark]{
   color-scheme:dark;
-  --bg0:#120f0c;
-  --bg1:#1a1612;
-  --bg2:#221d17;
-  --bg3:#2b251d;
-  --bg4:#362e24;
-  --line:#322a21;
-  --line-strong:#4a4034;
-  --sep:var(--line-strong);
-  --text:#ece4d8;
-  --text-2:#b8ad9d;
-  --text-3:#a39886;
+  --bg0:#0e1418;
+  --bg1:#131b20;
+  --bg2:#19242b;
+  --bg3:#223039;
+  --bg4:#2c3d48;
+  --line:#263640;
+  --line-strong:#3d5260;
+  --sep:#3d5260;
+  --text:#ede8df;
+  --text-2:#b8c0c4;
+  --text-3:#a7b4ba;
   --agent:#b0508a;
+  --accent:#ef7d42;
+  --accent-ink:#1a120c;
   --accent-fg:color-mix(in srgb,var(--accent) 86%,white);
-  --scrim:rgba(8,6,4,.62);
+  --scrim:rgba(8,12,14,.64);
   --shadow-pop:0 .5rem 1rem rgba(0,0,0,.42),0 0 0 1px rgba(0,0,0,.35);
-  --page-bg:#f4efe6;
-  --page-ink:#2a241c;
-  --page-soft:#e2d8c8;
+  --menu-bg:#19242b;
+  --menu-sep:#3d5260;
+  --menu-hover:#223039;
+  --set-nav:#131b20;
+  --set-main:#19242b;
+  --page-bg:#fffdf8;
+  --page-ink:#1a2226;
+  --page-soft:#e7dece;
 }
-/* Vivaldi Dark (default dark style): flat tones, no borders; the warm theme above stays selectable (data-style=warm). */
+/* Vivaldi Dark: flat tones, no borders. */
 [data-theme=dark][data-style=vivaldi]{
   --bg0:#202020;
   --bg1:#1c1c1c;
@@ -99,8 +108,60 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --menu-sep:#5e5e5e;
   --menu-hover:#383838;
 }
+/* Quente: the old warm-dark workshop palette. */
+[data-theme=dark][data-style=warm]{
+  --bg0:#120f0c;
+  --bg1:#1a1612;
+  --bg2:#221d17;
+  --bg3:#2b251d;
+  --bg4:#362e24;
+  --line:#322a21;
+  --line-strong:#4a4034;
+  --sep:var(--line-strong);
+  --text:#ece4d8;
+  --text-2:#b8ad9d;
+  --text-3:#a39886;
+  --agent:#b0508a;
+  --accent:#e8743b;
+  --accent-ink:#1a120c;
+  --accent-fg:color-mix(in srgb,var(--accent) 86%,white);
+  --scrim:rgba(8,6,4,.62);
+  --shadow-pop:0 .5rem 1rem rgba(0,0,0,.42),0 0 0 1px rgba(0,0,0,.35);
+  --page-bg:#f4efe6;
+  --page-ink:#2a241c;
+  --page-soft:#e2d8c8;
+  --menu-bg:var(--bg2);
+  --set-nav:var(--bg0);
+  --set-main:var(--bg1);
+  --menu-sep:var(--line);
+  --menu-hover:var(--bg4);
+}
+/* Koi Ink light (default light) */
 [data-theme=light]{
   color-scheme:light;
+  --bg0:#e9e3d8;
+  --bg1:#f5f1e8;
+  --bg2:#fcfaf5;
+  --bg3:#eee8dd;
+  --bg4:#e0d7c7;
+  --line:#d6ccba;
+  --line-strong:#b8aa93;
+  --sep:var(--line-strong);
+  --text:#1a2226;
+  --text-2:#445057;
+  --text-3:#4c585e;
+  --agent:#b0508a;
+  --accent:#b8501c;
+  --accent-ink:#ffffff;
+  --accent-fg:color-mix(in srgb,var(--accent) 60%,black);
+  --scrim:rgba(40,30,18,.38);
+  --shadow-pop:0 .5rem 1rem rgba(60,40,15,.18),0 0 0 1px rgba(60,40,15,.12);
+  --page-bg:#fffdf8;
+  --page-ink:#1a2226;
+  --page-soft:#e7dece;
+}
+/* Quente light: the old light workshop palette. */
+[data-theme=light][data-style=warm]{
   --bg0:#e6dfd3;
   --bg1:#f3eee6;
   --bg2:#fbf8f3;
@@ -112,7 +173,6 @@ html{font-size:calc(16px * var(--ui-zoom))}
   --text:#2a241c;
   --text-2:#554b3f;
   --text-3:#625849;
-  --agent:#b0508a;
   --accent:#b5561f;
   --accent-ink:#ffffff;
   --accent-fg:color-mix(in srgb,var(--accent) 60%,black);

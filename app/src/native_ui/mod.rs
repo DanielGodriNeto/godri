@@ -13,6 +13,7 @@ pub mod widgets;
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
 
@@ -24,7 +25,7 @@ use winit::window::Window;
 use crate::engine::Bounds;
 use crate::shortcut_keys::KeyPress;
 use crate::state::TabView;
-use canvas::{begin_frame, Fonts, GdiBackbuffer, Rect};
+use canvas::{begin_frame, Damage, Fonts, GdiBackbuffer, GdiCache, Rect};
 use theme::Theme;
 use widgets::ScrollState;
 
@@ -59,7 +60,7 @@ pub fn local_clock_strings() -> (String, String) {
     (hm, date)
 }
 
-fn snapshot_from_tabs(tabs: &[TabView], maximized: bool, toast: Option<String>) -> ChromeSnapshot {
+pub fn snapshot_from_tabs(tabs: &[TabView], maximized: bool, toast: Option<String>) -> ChromeSnapshot {
     let mut out = Vec::with_capacity(tabs.len());
     let (clock_hm, clock_date) = local_clock_strings();
     let mut s = ChromeSnapshot {
@@ -204,11 +205,33 @@ impl ChromeState {
         godri_chrome::ChromeState::display_url(url)
     }
 
-    pub fn sync_tabs(&mut self, tabs: &[TabView], maximized: bool, toast: Option<String>) {
-        self.snap = snapshot_from_tabs(tabs, maximized, toast);
+    pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
+        self.snap = snap;
         if !self.omnibox.focused {
             self.omnibox.text = Self::display_url(&self.snap.active_url).to_string();
             self.omnibox.select_all = false;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_tabs(&mut self, tabs: &[TabView], maximized: bool, toast: Option<String>) {
+        let snap = snapshot_from_tabs(tabs, maximized, toast);
+        self.apply_snapshot(snap);
+    }
+
+    pub fn sidebar_rect(&self, width: f64, height: f64, theme: &Theme) -> Rect {
+        let top = theme.tabbar_h() + theme.toolbar_h();
+        let bottom = (height - theme.statusbar_h()).max(top + 1.0);
+        let w = (theme.rail_w() + sidebar::panel_width(self)).min(width.max(0.0));
+        Rect::new(0.0, top, w, bottom - top)
+    }
+
+    pub fn update_scroll_bounds(&mut self, width: f64, height: f64, theme: &Theme) {
+        if self.active_panel.is_some() {
+            let side = self.sidebar_rect(width, height, theme);
+            sidebar::update_scroll_bounds(self, side, theme);
+        } else {
+            self.panel_scroll = ScrollState::default();
         }
     }
 
@@ -251,7 +274,7 @@ impl ChromeState {
         if sb_r.contains(x, y) {
             return statusbar::hit_test(sb_r, self, theme, x, y);
         }
-        let side_r = Rect::new(0.0, nav_r.bottom(), theme.rail_w() + sidebar::panel_width(self), sb_top - nav_r.bottom());
+        let side_r = self.sidebar_rect(width, height, theme);
         if side_r.contains(x, y) {
             return sidebar::hit_test(side_r, self, theme, x, y);
         }
@@ -362,10 +385,13 @@ impl ChromeState {
             HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
             HitTarget::RailToggle(kind) => {
                 self.active_panel = if self.active_panel == Some(kind) { None } else { Some(kind) };
+                self.panel_scroll = ScrollState::default();
+                self.open_menu = None;
                 NativeAction::LayoutChanged
             }
             HitTarget::PanelClose => {
                 self.active_panel = None;
+                self.panel_scroll = ScrollState::default();
                 NativeAction::LayoutChanged
             }
             HitTarget::PanelItem(idx) => {
@@ -520,6 +546,32 @@ impl ChromeState {
             }
         }
         if !self.omnibox.focused {
+            if self.active_panel.is_some() && !ctrl && !alt {
+                let step = match logical {
+                    Key::Named(NamedKey::ArrowUp) => Some(-sidebar::ROW_H),
+                    Key::Named(NamedKey::ArrowDown) => Some(sidebar::ROW_H),
+                    Key::Named(NamedKey::PageUp) => Some(-sidebar::ROW_H * 6.0),
+                    Key::Named(NamedKey::PageDown) => Some(sidebar::ROW_H * 6.0),
+                    _ => None,
+                };
+                let before = self.panel_scroll.offset;
+                match logical {
+                    Key::Named(NamedKey::Home) => {
+                        self.panel_scroll.scroll_by(-self.panel_scroll.offset);
+                    }
+                    Key::Named(NamedKey::End) => {
+                        self.panel_scroll.scroll_by(self.panel_scroll.max_scroll);
+                    }
+                    _ => {
+                        if let Some(delta) = step {
+                            self.panel_scroll.scroll_by(delta);
+                        }
+                    }
+                }
+                if (self.panel_scroll.offset - before).abs() > 0.001 {
+                    return NativeAction::Redraw;
+                }
+            }
             return NativeAction::None;
         }
         match logical {
@@ -553,6 +605,14 @@ impl ChromeState {
                 }
             }
         }
+    }
+
+    pub fn on_ime_commit(&mut self, text: &str) -> NativeAction {
+        if !self.omnibox.focused || text.is_empty() {
+            return NativeAction::None;
+        }
+        self.omnibox.push_str(text);
+        NativeAction::Redraw
     }
 }
 
@@ -595,11 +655,14 @@ pub struct NativeChrome {
     pub state: ChromeState,
     fonts: Fonts,
     backbuffer: Option<GdiBackbuffer>,
+    cache: RefCell<GdiCache>,
+    damage: Damage,
 }
 
 impl Drop for NativeChrome {
     fn drop(&mut self) {
         self.backbuffer = None;
+        self.cache.borrow_mut().clear();
         self.fonts.destroy();
     }
 }
@@ -612,6 +675,8 @@ impl NativeChrome {
         let hwnd = windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut c_void);
         let size = window.inner_size();
         let scale = window.scale_factor();
+        let mut damage = Damage::default();
+        damage.mark_full();
         Ok(Self {
             hwnd,
             px_size: (size.width, size.height),
@@ -622,6 +687,8 @@ impl NativeChrome {
             state: ChromeState::default(),
             fonts: Fonts::create(scale),
             backbuffer: None,
+            cache: RefCell::new(GdiCache::default()),
+            damage,
         })
     }
 
@@ -629,9 +696,30 @@ impl NativeChrome {
         (self.px_size.0 as f64 / self.scale, self.px_size.1 as f64 / self.scale)
     }
 
+    pub fn scale_factor(&self) -> f64 {
+        self.scale
+    }
+
     pub fn content_bounds(&self) -> Bounds {
         let (w, h) = self.logical_size();
         self.state.content_bounds(w, h, &self.theme)
+    }
+
+    pub fn invalidate_full(&mut self) {
+        self.damage.mark_full();
+    }
+
+    pub fn invalidate_rect(&mut self, r: Rect) {
+        self.damage.add(r);
+    }
+
+    pub fn has_damage(&self) -> bool {
+        self.damage.has_damage()
+    }
+
+    pub fn refresh_panel_scroll(&mut self) {
+        let (w, h) = self.logical_size();
+        self.state.update_scroll_bounds(w, h, &self.theme);
     }
 
     pub fn resize(&mut self, px_w: u32, px_h: u32, scale: f64) {
@@ -640,20 +728,111 @@ impl NativeChrome {
             self.scale = scale;
             self.fonts.destroy();
             self.fonts = Fonts::create(scale);
+            self.cache.borrow_mut().clear();
         }
-        self.backbuffer = None;
+        self.damage.mark_full();
+    }
+
+    fn dirty_for_target(&self, target: &HitTarget) -> Rect {
+        let (w, h) = self.logical_size();
+        let tb_h = self.theme.tabbar_h();
+        let nav_h = self.theme.toolbar_h();
+        match target {
+            HitTarget::WinMin | HitTarget::WinMax | HitTarget::WinClose | HitTarget::LogoMenu
+            | HitTarget::WorkspaceBtn | HitTarget::Tab(_) | HitTarget::TabClose(_) | HitTarget::NewTab
+            | HitTarget::TabListBtn | HitTarget::DragStrip | HitTarget::GroupNote(_) => {
+                Rect::new(0.0, 0.0, w, tb_h)
+            }
+            HitTarget::Back | HitTarget::Forward | HitTarget::Reload | HitTarget::Omnibox
+            | HitTarget::SuggestItem(_) | HitTarget::BlockerShield | HitTarget::SwapEngine
+            | HitTarget::SiteActions => toolbar::dirty_rect(Rect::new(0.0, tb_h, w, nav_h), &self.state, &self.theme),
+            HitTarget::ZoomMinus | HitTarget::ZoomReset | HitTarget::ZoomPlus | HitTarget::TileToggle => {
+                Rect::new(0.0, (h - self.theme.statusbar_h()).max(0.0), w, self.theme.statusbar_h())
+            }
+            HitTarget::RailToggle(_) | HitTarget::PanelClose | HitTarget::PanelItem(_) => {
+                self.state.sidebar_rect(w, h, &self.theme)
+            }
+            HitTarget::StartSearch | HitTarget::SpeedDial(_) => {
+                let cb = self.state.content_bounds(w, h, &self.theme);
+                Rect::new(cb.x, cb.y, cb.width, cb.height)
+            }
+            HitTarget::MenuItem(_) => {
+                if let Some(menu) = &self.state.open_menu {
+                    Rect::new(menu.rect.x - 8.0, menu.rect.y - 8.0, menu.rect.w + 16.0, menu.rect.h + 16.0)
+                } else {
+                    Rect::new(0.0, 0.0, w, h)
+                }
+            }
+            HitTarget::None => Rect::default(),
+        }
     }
 
     pub fn set_cursor(&mut self, px_x: f64, px_y: f64) -> bool {
         let (x, y) = (px_x / self.scale, px_y / self.scale);
         self.cursor_xy = (x, y);
         let (w, h) = self.logical_size();
-        self.state.on_cursor_move(w, h, &self.theme, x, y)
+        let old = self.state.hovered.clone();
+        let changed = self.state.on_cursor_move(w, h, &self.theme, x, y);
+        if changed {
+            let old_r = self.dirty_for_target(&old);
+            let new_r = self.dirty_for_target(&self.state.hovered);
+            self.damage.add(old_r);
+            self.damage.add(new_r);
+        }
+        changed
     }
 
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> NativeAction {
         let (w, h) = self.logical_size();
-        self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state)
+        let act = self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state);
+        if state == ElementState::Pressed {
+            self.damage.mark_full();
+            self.refresh_panel_scroll();
+        }
+        act
+    }
+
+    /// Native mouse wheel: only scrolls when the pointer is over an open side panel.
+    pub fn on_wheel(&mut self, line_delta: f64, pixel_delta: f64) -> bool {
+        if self.state.active_panel.is_none() {
+            return false;
+        }
+        let (w, h) = self.logical_size();
+        let side = self.state.sidebar_rect(w, h, &self.theme);
+        let panel_x = self.theme.rail_w();
+        let (cx, cy) = self.cursor_xy;
+        if cx < panel_x || cx >= side.x + side.w || cy < side.y || cy >= side.bottom() {
+            return false;
+        }
+        self.state.update_scroll_bounds(w, h, &self.theme);
+        let dy = if line_delta.abs() > 0.001 {
+            line_delta * sidebar::ROW_H
+        } else {
+            pixel_delta / self.scale
+        };
+        let before = self.state.panel_scroll.offset;
+        self.state.panel_scroll.scroll_by(-dy);
+        if (self.state.panel_scroll.offset - before).abs() > 0.001 {
+            self.invalidate_rect(Rect::new(panel_x, side.y, (side.w - panel_x).max(0.0), side.h));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn invalidate_omnibox(&mut self) {
+        let (w, _) = self.logical_size();
+        let tb_h = self.theme.tabbar_h();
+        let nav_r = Rect::new(0.0, tb_h, w, self.theme.toolbar_h());
+        self.damage.add(toolbar::dirty_rect(nav_r, &self.state, &self.theme));
+    }
+
+    pub fn invalidate_suggestions(&mut self) {
+        let (w, _) = self.logical_size();
+        let nav_r = Rect::new(0.0, self.theme.tabbar_h(), w, self.theme.toolbar_h());
+        if let Some(dd) = toolbar::suggest_rect(nav_r, &self.state, &self.theme) {
+            self.damage.add(dd);
+        }
     }
 
     /// Repaints only the start-page clock card when its text changed. False when nothing
@@ -688,31 +867,46 @@ impl NativeChrome {
         let px_w = self.px_size.0.max(1) as i32;
         let px_h = self.px_size.1.max(1) as i32;
         let (lw, lh) = self.logical_size();
+        self.state.update_scroll_bounds(lw, lh, &self.theme);
+        let mut dmg = std::mem::take(&mut self.damage);
+        if !dmg.has_damage() {
+            dmg.mark_full();
+        }
         let theme = &self.theme;
         let state = &self.state;
-        begin_frame(self.hwnd, px_w, px_h, self.scale, &self.fonts, &mut self.backbuffer, |c| {
-            c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
-            let tb_r = Rect::new(0.0, 0.0, lw, theme.tabbar_h());
-            tabbar::draw(c, tb_r, state, theme);
-            let nav_r = Rect::new(0.0, tb_r.bottom(), lw, theme.toolbar_h());
-            toolbar::draw(c, nav_r, state, theme);
-            let sb_top = (lh - theme.statusbar_h()).max(nav_r.bottom());
-            let sb_r = Rect::new(0.0, sb_top, lw, theme.statusbar_h());
-            let side_r = Rect::new(0.0, nav_r.bottom(), theme.rail_w() + sidebar::panel_width(state), sb_top - nav_r.bottom());
-            sidebar::draw(c, side_r, state, theme);
-            let cb = state.content_bounds(lw, lh, theme);
-            let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
-            if state.snap.active_url.starts_with("godri://") {
-                startpage::draw(c, cr, state, theme);
-            } else {
-                c.fill_rect(cr, theme.bg1);
-            }
-            statusbar::draw(c, sb_r, state, theme);
-            toolbar::draw_suggestions(c, nav_r, state, theme);
-            if let Some(menu) = &state.open_menu {
-                menus::draw(c, menu, state, theme);
-            }
-        });
+        begin_frame(
+            self.hwnd,
+            px_w,
+            px_h,
+            self.scale,
+            &self.fonts,
+            &mut self.backbuffer,
+            &self.cache,
+            &dmg,
+            |c| {
+                c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
+                let tb_r = Rect::new(0.0, 0.0, lw, theme.tabbar_h());
+                tabbar::draw(c, tb_r, state, theme);
+                let nav_r = Rect::new(0.0, tb_r.bottom(), lw, theme.toolbar_h());
+                toolbar::draw(c, nav_r, state, theme);
+                let sb_top = (lh - theme.statusbar_h()).max(nav_r.bottom());
+                let sb_r = Rect::new(0.0, sb_top, lw, theme.statusbar_h());
+                let side_r = state.sidebar_rect(lw, lh, theme);
+                sidebar::draw(c, side_r, state, theme);
+                let cb = state.content_bounds(lw, lh, theme);
+                let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+                if state.snap.active_url.starts_with("godri://") {
+                    startpage::draw(c, cr, state, theme);
+                } else {
+                    c.fill_rect(cr, theme.bg1);
+                }
+                statusbar::draw(c, sb_r, state, theme);
+                toolbar::draw_suggestions(c, nav_r, state, theme);
+                if let Some(menu) = &state.open_menu {
+                    menus::draw(c, menu, state, theme);
+                }
+            },
+        );
         crate::metrics::frame();
     }
 }

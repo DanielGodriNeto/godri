@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1100px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Canonical 24x24 vector icons from icons/icons.txt: stroke via SVG attribute, no CSS stroke override,
+// no non-scaling-stroke, SVG application logo.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const EXPECTED = [
+  'back','forward','reload','close','home','star','lock','shield','info','menu','dots','plus','minus','puzzle','phone',
+  'search','bookmark','download','history','rss','sparkle','note','reading','window','memory','sliders','panel','chevD',
+  'chevR','chevL','check','trash','folder','pin','moon','swap','external','edit','layers','globe','cloud','clock','grid',
+  'warn','keyboard','cmd','paint','bolt','tabs','layout','zoom','copy','undo','file','sound','muted','camera','reader',
+  'winMin','winMax','winRestore','winClose','godri','print','textSmaller','textLarger','thermo','settings','groupNote',
+];
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const names = T.iconNames;
+
+  // All canonical names from icons/icons.txt are present.
+  assert(Array.isArray(names) && names.length >= 67, 'icon count >= 67: ' + names.length);
+  const missing = EXPECTED.filter((n) => !names.includes(n));
+  assert(!missing.length, 'canonical icon names missing: ' + missing.join(', '));
+  for (const n of ['print', 'textSmaller', 'winClose', 'godri', 'settings', 'groupNote']) assert(names.includes(n), 'expected icon ' + n);
+
+  // Every icon renders an SVG on the 24x24 grid with a numeric stroke-width attribute.
+  const box = document.createElement('div');
+  document.body.appendChild(box);
+  for (const n of EXPECTED) {
+    const host = T.icon(n, 16);
+    box.appendChild(host);
+    const svg = host.querySelector('svg');
+    assert(svg, n + ' renders svg');
+    assert(svg.getAttribute('viewBox') === '0 0 24 24', n + ' viewBox 0 0 24 24: ' + svg.getAttribute('viewBox'));
+    const sw = parseFloat(svg.getAttribute('stroke-width'));
+    assert(Number.isFinite(sw) && sw >= 1.6, n + ' stroke-width attr: ' + svg.getAttribute('stroke-width'));
+    assert(svg.querySelector('path[d]'), n + ' has path data');
+    assert(!svg.querySelector('[vector-effect]'), n + ' has no vector-effect');
+  }
+  // Size-dependent stroke: 20px keeps 1.6, 10px window controls thicken to 2.4.
+  assert(T.icon('back', 20).querySelector('svg').getAttribute('stroke-width') === '1.6', '20px icon stroke 1.6');
+  assert(T.icon('winClose', 10).querySelector('svg').getAttribute('stroke-width') === '2.4', '10px icon stroke 2.4');
+  // Fallback for an unknown name still renders info.
+  assert(T.icon('does-not-exist', 16).querySelector('path').getAttribute('d') === T.icon('info', 16).querySelector('path').getAttribute('d'), 'unknown icon falls back to info');
+
+  // base.css no longer forces old fixed stroke widths or non-scaling-stroke.
+  const baseCss = await (await fetch('../css/base.css')).text();
+  assert(!baseCss.includes('non-scaling-stroke'), 'base.css has no non-scaling-stroke');
+  assert(!/\.ico\s+svg\s*\{[^}]*stroke-width/.test(baseCss), 'base.css does not override .ico svg stroke-width');
+  assert(!baseCss.includes('calc(1.3px'), 'base.css drops the 1.3px stroke calc');
+  const panelsCss = await (await fetch('../css/panels.css')).text();
+  assert(!/rail-btn[^{]*\{[^}]*stroke-width\s*:\s*1\.[0-5]/.test(panelsCss), 'rail icons keep canonical 1.6 stroke');
+
+  // Computed stroke on a real chrome icon follows the SVG attribute.
+  const backBtn = d.querySelector('#toolbar button[aria-label^=Voltar] svg');
+  if (backBtn) {
+    const cs = parseFloat(w.getComputedStyle(backBtn).strokeWidth);
+    const attr = parseFloat(backBtn.getAttribute('stroke-width'));
+    assert(Math.abs(cs - attr) < 1e-3, 'computed stroke follows attribute: ' + cs + ' vs ' + attr);
+  }
+
+  // Logo and icon picker use SVG assets.
+  const logo = d.querySelector('.logo-btn .app-icon-img');
+  assert(logo && /\.svg$/.test(logo.getAttribute('src')), 'logo src ends .svg: ' + (logo && logo.getAttribute('src')));
+  assert(/\.svg$/.test(T.theme.iconSrc({ appIcon: 'koi-night' })), 'koi-night suggests .svg');
+  assert(/\.svg$/.test(T.theme.iconSrc({ appIcon: 'koi-day' })), 'koi-day suggests .svg');
+  assert(/\.svg$/.test(T.theme.iconSrc({})), 'default icon suggests .svg');
+
+  // pages.css no longer pixelates the (now vector) app icon.
+  const pagesCss = await (await fetch('../css/pages.css')).text();
+  assert(!pagesCss.includes('image-rendering:pixelated'), 'pages.css has no pixelated app icon');
+});
+</script>
+</body></html>

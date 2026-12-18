@@ -15,8 +15,7 @@ input,textarea{user-select:text}
 ::-webkit-scrollbar{width:.5rem;height:.5rem}
 ::-webkit-scrollbar-thumb{background:var(--bg4);border-radius:1rem;border:2px solid transparent;background-clip:content-box}
 .ico{display:inline-grid;place-items:center;flex:none;line-height:0}
-.ico svg{fill:none;stroke:currentColor;stroke-width:calc(1.3px*var(--ui-zoom));stroke-linecap:round;stroke-linejoin:round}
-.ico svg *{vector-effect:non-scaling-stroke}
+.ico svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
 .ico.filled svg{fill:currentColor}
 .ibtn{width:var(--btn-size);height:var(--btn-size);border-radius:var(--r-md);display:inline-grid;place-items:center;color:var(--text-2);flex:none;}
 .ibtn:hover,.btn.ghost:hover,#statusbar .ibtn:hover,.as-tabs label:hover,.rd-btn:hover{background:var(--bg3);color:var(--text)}
@@ -59,7 +58,7 @@ input[type=range]:hover::-webkit-slider-thumb{background:#fff}
 .empty{display:grid;justify-items:center;gap:.5rem;padding:2rem 1rem;color:var(--text-3);text-align:center}
 .empty-art{width:7rem;height:7rem;border-radius:50%;border:.1875rem solid var(--bg4);display:grid;place-items:center;margin-bottom:.75rem}
 .empty-art .ico{color:var(--text-3)}
-.empty-art svg{stroke-width:1}
+.empty-art svg{stroke-width:1.6}
 .empty .ico{color:var(--text-3);opacity:.7}
 .empty b{color:var(--text);font-weight:600;font-size:1rem}
 .empty p{max-width:24ch;line-height:1.5}

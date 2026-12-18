@@ -87,6 +87,34 @@ impl Theme {
         }
     }
 
+    /// Godri "Koi" dark theme: deep teal-ink surfaces with warm koi-orange accent.
+    pub fn koi_dark() -> Self {
+        Self {
+            bg0: rgb(0x0e, 0x14, 0x18),
+            bg1: rgb(0x13, 0x1b, 0x20),
+            bg2: rgb(0x19, 0x24, 0x2b),
+            bg3: rgb(0x22, 0x30, 0x39),
+            bg4: rgb(0x2c, 0x3d, 0x48),
+            line: rgb(0x26, 0x36, 0x40),
+            line_strong: rgb(0x3d, 0x52, 0x60),
+            text: rgb(0xed, 0xe8, 0xdf),
+            text2: rgb(0xb8, 0xc0, 0xc4),
+            text3: rgb(0xa7, 0xb4, 0xba),
+            accent: rgb(0xef, 0x7d, 0x42),
+            servo: rgb(0xef, 0x7d, 0x42),
+            chromium: rgb(0x58, 0xb0, 0xad),
+            ok: rgb(0x8f, 0xb3, 0x6a),
+            warn: rgb(0xd9, 0xa4, 0x41),
+            danger: rgb(0xe0, 0x60, 0x4f),
+            menu_bg: rgb(0x19, 0x24, 0x2b),
+            menu_hover: rgb(0x22, 0x30, 0x39),
+            menu_sep: rgb(0x3d, 0x52, 0x60),
+            select_bg: rgb(0x3a, 0x2a, 0x20),
+            compact: false,
+            contrast: false,
+        }
+    }
+
     /// Raises text/line contrast and darkens surfaces for accessibility.
     pub fn high_contrast(mut self) -> Self {
         self.bg0 = rgb(0x00, 0x00, 0x00);
@@ -151,6 +179,33 @@ pub fn group_color(name: &str) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn koi_dark_matches_tokens() {
+        let t = Theme::koi_dark();
+        assert_eq!(t.bg0, parse_hex("#0e1418").unwrap());
+        assert_eq!(t.bg1, parse_hex("#131b20").unwrap());
+        assert_eq!(t.bg2, parse_hex("#19242b").unwrap());
+        assert_eq!(t.bg3, parse_hex("#223039").unwrap());
+        assert_eq!(t.bg4, parse_hex("#2c3d48").unwrap());
+        assert_eq!(t.line, parse_hex("#263640").unwrap());
+        assert_eq!(t.line_strong, parse_hex("#3d5260").unwrap());
+        assert_eq!(t.text, parse_hex("#ede8df").unwrap());
+        assert_eq!(t.text2, parse_hex("#b8c0c4").unwrap());
+        assert_eq!(t.text3, parse_hex("#a7b4ba").unwrap());
+        assert_eq!(t.accent, parse_hex("#ef7d42").unwrap());
+        assert_eq!(t.servo, parse_hex("#ef7d42").unwrap());
+        assert_eq!(t.chromium, parse_hex("#58b0ad").unwrap());
+        assert_eq!(t.ok, parse_hex("#8fb36a").unwrap());
+        assert_eq!(t.warn, parse_hex("#d9a441").unwrap());
+        assert_eq!(t.danger, parse_hex("#e0604f").unwrap());
+        assert_eq!(t.menu_bg, parse_hex("#19242b").unwrap());
+        assert_eq!(t.menu_hover, parse_hex("#223039").unwrap());
+        assert_eq!(t.menu_sep, parse_hex("#3d5260").unwrap());
+        assert_eq!(t.select_bg, parse_hex("#3a2a20").unwrap());
+        assert!(!t.compact);
+        assert!(!t.contrast);
+    }
 
     #[test]
     fn group_colors_are_stable_and_from_the_palette() {

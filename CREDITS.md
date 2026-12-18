@@ -15,3 +15,17 @@ O Godri é um navegador open-source e reconhece os seguintes projetos pelos mód
 | [microsoft/playwright](https://github.com/microsoft/playwright) | Apache-2.0 | Checagens de *actionability* (visibilidade, geometria e oclusão via `elementFromPoint`) antes de ações do agente (`app/src/agent/script.rs`). |
 
 > Nota sobre [qutebrowser/qutebrowser](https://github.com/qutebrowser/qutebrowser) (GPL-3.0): usado apenas como referência conceitual de atalhos de teclado; nenhum código GPL-3.0 foi copiado.
+
+## Chrome nativo, ícones vetoriais e ferramentas
+
+O conjunto de ícones vetoriais (`icons/icons.txt`, gerado para `chrome/src/icons.rs` e `app/ui/js/icons.js`), o rasterizador de máscara alfa do chrome nativo e o master vetorial do koi (`scripts/make-icon.py`, `app/ui/assets/icon-koi-*.svg`) são arte original deste repositório; nenhum path de terceiros foi copiado. O crate `godri-chrome` e a UI nativa também são código próprio do Godri.
+
+| Projeto / ferramenta | Licença | Uso / referência |
+|---|---|---|
+| [Chromium](https://github.com/chromium/chromium) | BSD-3-Clause | Referência de arquitetura de chrome (tab strip, omnibox, reconciliação incremental); nenhum código copiado. |
+| [Ladybird](https://github.com/LadybirdBrowser/ladybird) | BSD-2-Clause | Referência conceitual de chrome próprio e LibGUI; nenhum código copiado. |
+| [Electron](https://github.com/electron/electron) | MIT | Referência de menu/janela nativa; nenhum código copiado. |
+| [egui](https://github.com/emilk/egui) | MIT OR Apache-2.0 | Referência para CLI/ferramenta headless de medição; não linkado. |
+| [sccache](https://github.com/mozilla/sccache) | Apache-2.0 | Ferramenta de cache de compilação avaliada em pesquisa; não adotada no build. |
+| [Tabler Icons](https://github.com/tabler/tabler-icons) / [Lucide](https://github.com/lucide-icons/lucide) | MIT / ISC | Referência de grade 24x24 e traço; nenhum ícone copiado (arte original). |
+| [Pillow](https://python-pillow.org) | MIT-CMU | Dependência de build de `scripts/make-icon.py` para gerar o `.ico` multi-DPI; não embutida no runtime. |

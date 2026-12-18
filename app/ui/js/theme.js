@@ -84,20 +84,28 @@
     return s.theme === "system" ? !mq || mq.matches : s.theme !== "light";
   }
 
-  const WARM_ACCENT = "#e8743b", VIVALDI_ACCENT = "#4d7cfe";
+  const KOI_ACCENT = "#ef7d42", WARM_ACCENT = "#e8743b", VIVALDI_ACCENT = "#4d7cfe";
+
+  function styleOf(s) {
+    return s && s.themeStyle === "warm" ? "warm" : s && s.themeStyle === "vivaldi" ? "vivaldi" : "koi";
+  }
 
   /* The old default orange follows the Vivaldi style; any other chosen accent is kept. */
   function accentFor(s) {
-    return s.themeStyle !== "warm" && s.accent === WARM_ACCENT ? VIVALDI_ACCENT : s.accent;
+    const style = styleOf(s);
+    const accent = s && s.accent;
+    if (style === "vivaldi") return !accent || accent === WARM_ACCENT ? VIVALDI_ACCENT : accent;
+    if (style === "warm") return accent || WARM_ACCENT;
+    return accent || KOI_ACCENT;
   }
 
   function iconSrc(s) {
     const pick = s && s.appIcon;
-    if (pick === "koi-night") return "assets/icon-koi-night.png";
+    if (pick === "koi-night") return "assets/icon-koi-night.svg";
     if (pick === "custom" && s && typeof s.customAppIcon === "string" && s.customAppIcon.startsWith("data:image/")) {
       return s.customAppIcon;
     }
-    return "assets/icon-koi-day.png";
+    return "assets/icon-koi-day.svg";
   }
 
   function applyIcon(s) {
@@ -115,7 +123,7 @@
     scheduleTheme(s);
     const dark = isDark(s, new Date());
     const accent = accentFor(s);
-    const style = s.themeStyle === "warm" ? "warm" : "vivaldi";
+    const style = styleOf(s);
     const density = s.density === "compact" ? "compact" : "comfortable";
     const zoom = String(s.uiZoom || 1);
     const tabpos = ["top", "bottom", "left", "right"].includes(s.tabPosition) ? s.tabPosition : "top";

@@ -17,7 +17,7 @@
   const GESTURE_KEYS = ["L", "R", "U", "D", "DR", "DL", "UL", "UR"];
 
   const SCHEMA = {
-    theme: oneOf("dark", "light", "system"), themeStyle: oneOf("vivaldi", "warm"), accent: hex, density: oneOf("comfortable", "compact"),
+    theme: oneOf("dark", "light", "system"), themeStyle: oneOf("koi", "vivaldi", "warm"), accent: hex, density: oneOf("comfortable", "compact"),
     uiZoom: range(0.8, 1.5), defaultZoom: range(0.25, 5), tabPosition: oneOf("top", "bottom", "left", "right"), stackStyle: oneOf("flat", "two"),
     panelSide: oneOf("left", "right"), newTabAt: oneOf("end", "afterActive"), closeTabTo: oneOf("neighbor", "recent"), tabCycle: oneOf("recent", "order"),
     showStatusBar: bool, autoHideUi: bool, showTechDetails: bool, showHomeButton: bool, autoGroup: bool, restoreSession: bool, gestures: bool,

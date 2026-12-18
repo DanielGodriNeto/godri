@@ -56,7 +56,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
     // Left area: toast pill > hover URL > loading/ready status.
     if let Some(msg) = state.snap.toast.as_deref().filter(|m| !m.is_empty()) {
-        let est = msg.chars().count() as f64 * 6.5 + 24.0;
+        let est = c.text_width(small, msg) + 24.0;
         let pill = Rect::new(l.info.x, l.info.y, est.min(l.info.w), l.info.h);
         c.round_rect(pill, 7.0, theme.bg3, Some(theme.accent));
         c.text(
@@ -117,16 +117,20 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     super::icons::draw(c, super::icons::Icon::Tile, l.tile, tile_color);
 
     // Zoom controls.
-    let draw_btn = |r: Rect, label: &str, target: HitTarget| {
+    let draw_icon_btn = |r: Rect, icon: super::icons::Icon, target: HitTarget| {
         if state.hovered == target {
             c.round_rect(r, 6.0, theme.bg3, None);
         }
-        c.text(small, label, r, theme.text2, Align::Center);
+        let ir = Rect::new(r.x + (r.w - 16.0) * 0.5, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0);
+        super::icons::draw(c, icon, ir, theme.text2);
     };
-    draw_btn(l.zoom_minus, "-", HitTarget::ZoomMinus);
+    draw_icon_btn(l.zoom_minus, super::icons::Icon::Minus, HitTarget::ZoomMinus);
+    if state.hovered == HitTarget::ZoomReset {
+        c.round_rect(l.zoom_reset, 6.0, theme.bg3, None);
+    }
     let pct = format!("{}%", state.snap.zoom_pct);
-    draw_btn(l.zoom_reset, &pct, HitTarget::ZoomReset);
-    draw_btn(l.zoom_plus, "+", HitTarget::ZoomPlus);
+    c.text(small, &pct, l.zoom_reset, theme.text2, Align::Center);
+    draw_icon_btn(l.zoom_plus, super::icons::Icon::Plus, HitTarget::ZoomPlus);
 }
 
 pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {

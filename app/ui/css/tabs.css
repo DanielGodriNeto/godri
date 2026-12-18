@@ -31,6 +31,9 @@
 [data-style=vivaldi] .tabs-scroll .tab:not(.active):not(:hover):not(.pinned){background:color-mix(in srgb,var(--bg0) 93%,black)}
 [data-style=vivaldi] .tab.active{background:var(--bg4)}
 [data-style=vivaldi] .vt-list .tab.active{background:var(--bg3);box-shadow:none}
+/* Koi Ink signature: a single persimmon ink stroke under the active tab. */
+[data-style=koi] .tabs-scroll .tab.active,[data-style=koi] .vt-pins .tab.active{box-shadow:inset 0 -2px 0 var(--accent)}
+[data-style=koi] .vt-list .tab.active{box-shadow:inset 2px 0 0 var(--accent),0 0 0 1px var(--line)}
 .tab .tt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;unicode-bidi:plaintext}
 .tab.hib{color:var(--text-3)}
 .tab.hib .fav{opacity:.55}

@@ -5,4 +5,8 @@ edition = "2021"
 publish = false
 description = "Native browser chrome (tab strip, toolbar, address bar): pure layout, drawing commands and headless timing CLI"
 
+[[bin]]
+name = "godri-chrome-cli"
+path = "src/bin/godri-chrome-cli.rs"
+
 [dependencies]
