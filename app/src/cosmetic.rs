@@ -27,7 +27,7 @@ pub fn inject_script(slot: u8, css: &str) -> String {
         buf.extend_from_slice(b"\"\"");
     }
     buf.extend_from_slice(
-        b");var l=Array.from(d.adoptedStyleSheets).filter(function(x){return x!==d[k]});l.push(s);d.adoptedStyleSheets=l;d[k]=s;}}catch(e){}})()",
+        b");var l=Array.from(d.adoptedStyleSheets).filter(function(x){return x!==d[k]});l.push(s);d.adoptedStyleSheets=l;d[k]=s;}catch(e){}})()",
     );
     // SAFETY: prefix, suffix, and `serde_json::to_writer` output are all valid UTF-8.
     unsafe { String::from_utf8_unchecked(buf) }
@@ -74,6 +74,10 @@ mod tests {
         assert!(script.contains(r#"s.replaceSync("a{display:none!important}\nb[x=\"y\"]{display:none!important}")"#), "{script}");
         assert!(script.contains("godri.cosmetic.1") && script.contains("adoptedStyleSheets"));
         assert!(!script.contains("<style"));
+        // One `}` closes try, one closes catch, one closes the function body: no doubled brace
+        // that would leave the script unparseable and silently swallowed by catch-free failure.
+        assert!(script.ends_with(";d[k]=s;}catch(e){}})()"), "{script}");
+        assert!(!script.contains("}}catch"), "{script}");
     }
 
     #[test]

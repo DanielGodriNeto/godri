@@ -7,9 +7,7 @@ use std::sync::{mpsc, Arc};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2_19, ICoreWebView2_3,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2_3,
 };
 use webview2_com::{
     wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
@@ -50,6 +48,8 @@ struct PageInfo {
     can_forward: bool,
     audible: bool,
     muted: bool,
+    /// Last scroll offset reported by the page, kept in memory for discard/restore.
+    scroll: (f64, f64),
 }
 
 /// The Win32 handle of the app window, 0 when it cannot be read (a dialog then has no owner).
@@ -117,6 +117,7 @@ fn with_gestures(
     view_id: u64,
     proxy: EventLoopProxy<UserEvent>,
     form_dirty: Rc<Cell<bool>>,
+    info: Rc<RefCell<PageInfo>>,
 ) -> wry::WebViewBuilder {
     if !role.has_gestures() {
         return builder;
@@ -126,13 +127,30 @@ fn with_gestures(
     // Its own nonce: a page that sees this one (it is posted on every edit) must not be able to forge gestures.
     let form_nonce = crate::gesture::new_nonce();
     let form_script = crate::form_guard::script(&form_nonce);
-    builder.with_initialization_script(script).with_initialization_script(form_script).with_ipc_handler(move |request| {
-        if let Some(strokes) = crate::gesture::from_message(&nonce, request.body()) {
-            let _ = proxy.send_event(UserEvent::Gesture(view_id, strokes.to_string()));
-        } else if let Some(dirty) = crate::form_guard::from_message(&form_nonce, request.body()) {
-            form_dirty.set(dirty);
-        }
-    })
+    let scroll_nonce = crate::gesture::new_nonce();
+    let scroll_script = crate::scroll_memory::script(&scroll_nonce);
+    builder
+        .with_initialization_script(script)
+        .with_initialization_script(form_script)
+        .with_initialization_script(scroll_script)
+        .with_ipc_handler(move |request| {
+            if let Some(strokes) = crate::gesture::from_message(&nonce, request.body()) {
+                let _ = proxy.send_event(UserEvent::Gesture(view_id, strokes.to_string()));
+            } else if let Some(gesture) = crate::gesture::from_rocker_message(&nonce, request.body()) {
+                let _ = proxy.send_event(UserEvent::Rocker(view_id, gesture));
+            } else if let Some(dirty) = crate::form_guard::from_message(&form_nonce, request.body()) {
+                form_dirty.set(dirty);
+            } else if let Some((x, y)) = crate::scroll_memory::from_message(&scroll_nonce, request.body()) {
+                info.borrow_mut().scroll = (x, y);
+            }
+        })
+}
+
+/// Address a popup request (`window.open`, `target=_blank`) opens in a Godri tab.
+/// Only user tabs, while the view is still active, may open http(s) pages; agent tabs and
+/// panels stay in control of their own views.
+fn popup_target(role: ViewRole, active: bool, url: &str) -> Option<String> {
+    (active && role.is_user_tab()).then(|| crate::page_menu::web_url(url)).flatten()
 }
 
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
@@ -166,16 +184,39 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
 /// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
 /// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
 #[allow(clippy::too_many_arguments)]
-fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) {
+fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> Option<Rc<crate::webview2_ext::RequestFilter>> {
     if !role.is_user_tab() {
-        return;
+        return None;
     }
+    let notifier = Notifier::new(proxy);
+    let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active.clone());
+    let (decide_blocker, decide_sites, decide_guard) = (blocker.clone(), sites.clone(), guard.clone());
+    let requests = crate::webview2_ext::on_requests(
+        view,
+        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
+        move |uri, load| {
+            let info_ref = info.borrow();
+            let page = info_ref.url.as_deref();
+            if crate::site_actions::drops_for_site(&decide_sites.borrow(), page, load) {
+                return true;
+            }
+            let dropped = decide_guard.should_drop(&decide_blocker, uri, page, load);
+            if dropped {
+                notifier.wake();
+            }
+            dropped
+        },
+    );
     // Weak: WebView2 owns this handler, so a strong reference would make the view live forever.
-    let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites.clone(), guard.clone(), active.clone());
+    let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites, guard, active.clone());
+    let nav_filter = requests.clone();
     let scripts_enabled = Cell::new(true);
     crate::webview2_ext::on_navigation_start(view, move |uri| {
         if !nav_active.get() {
             return;
+        }
+        if let Some(filter) = &nav_filter {
+            filter.sync();
         }
         nav_guard.navigating(uri);
         let prefs = script_sites.borrow();
@@ -191,36 +232,40 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             }
         }
     });
-    let notifier = Notifier::new(proxy);
     let (cosmetic, cosmetic_active, cos_on) = (blocker.clone(), blocker.clone(), active.clone());
     crate::webview2_ext::on_cosmetics(
         view,
         move || cos_on.get() && cosmetic_active.mode() == crate::blocker::Mode::Ads && cosmetic_active.ready(),
         move |uri, found| cosmetic.cosmetic_css(uri, found),
     );
-    let (scriptlets, scriptlets_active, scr_on) = (blocker.clone(), blocker.clone(), active.clone());
+    let (scriptlets, scriptlets_active, scr_on) = (blocker.clone(), blocker, active);
     crate::webview2_ext::on_page_script(
         view,
         move || scr_on.get() && scriptlets_active.mode() == crate::blocker::Mode::Ads && scriptlets_active.ready(),
         move |uri| scriptlets.scriptlet_js(uri),
     );
-    let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active);
-    crate::webview2_ext::on_requests(
-        view,
-        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
-        move |uri, load| {
-            let info_ref = info.borrow();
-            let page = info_ref.url.as_deref();
-            if crate::site_actions::drops_for_site(&sites.borrow(), page, load) {
-                return true;
-            }
-            let dropped = guard.should_drop(&blocker, uri, page, load);
-            if dropped {
-                notifier.wake();
-            }
-            dropped
-        },
-    );
+    requests
+}
+
+/// Script that navigates the current document while replacing its history entry, so the
+/// bootstrap/warm `about:blank` does not stay behind as a Back target.
+fn replace_script(url: &str) -> String {
+    format!("location.replace({})", serde_json::to_string(url).unwrap_or_else(|_| "\"about:blank\"".into()))
+}
+
+/// First real navigation of a view that was created on `about:blank`: replaces that entry.
+fn navigate_initial(view: &wry::WebView, url: &str) -> wry::Result<()> {
+    if view.evaluate_script(&replace_script(url)).is_err() {
+        view.load_url(url)?;
+    }
+    Ok(())
+}
+
+/// True for the bootstrap `about:blank` load events of a view that was created with a real
+/// address: they must not clear the loading flag or overwrite the page URL while the real
+/// navigation is pending (and they must not count as a page change).
+fn ignore_bootstrap_blank(initial_is_blank: bool, event_url: &str) -> bool {
+    !initial_is_blank && event_url.eq_ignore_ascii_case("about:blank")
 }
 
 /// Only normal user tabs (`ViewRole::Tab`) may claim or populate a pre-warmed WebView2.
@@ -240,13 +285,16 @@ const LEAN_BROWSER_FLAGS: &[&str] = &[
     "--disable-breakpad",
     "--disable-component-update",
     "--disable-domain-reliability",
+    // Many tabs share a small renderer pool instead of one renderer each.
+    "--renderer-process-limit=4",
+    "--process-per-site",
 ];
 
 fn parse_devtools_port(value: &str) -> Option<u16> {
     value.trim().parse::<u16>().ok().filter(|p| *p >= 1024)
 }
 
-fn build_browser_args(devtools_port: Option<&str>, proxy_arg: Option<&str>) -> String {
+pub(crate) fn build_browser_args(devtools_port: Option<&str>, proxy_arg: Option<&str>) -> String {
     let mut args = format!("--disable-features={LEAN_DISABLED_FEATURES}");
     for flag in LEAN_BROWSER_FLAGS {
         args.push(' ');
@@ -326,22 +374,6 @@ pub fn shared_environment(user_data_dir: Option<&Path>) -> Option<ICoreWebView2E
     Some(env)
 }
 
-fn memory_target_level(normal: bool) -> COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL {
-    if normal {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-    } else {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-    }
-}
-
-fn set_memory_usage_target(view: &wry::WebView, normal: bool) {
-    let Ok(core19) = view.webview().cast::<ICoreWebView2_19>() else {
-        return;
-    };
-    // SAFETY: `core19` is a live `ICoreWebView2_19` interface on this view.
-    let _ = unsafe { core19.SetMemoryUsageTargetLevel(memory_target_level(normal)) };
-}
-
 fn should_suspend_on_hide(active: bool, audible: bool, loading: bool, role: ViewRole) -> bool {
     active && !audible && !loading && role != ViewRole::Panel
 }
@@ -393,6 +425,8 @@ pub struct ChromiumEngine {
     visible: Cell<bool>,
     /// Tracks renderer suspension state and invalidates stale async `TrySuspend` completions.
     suspend_state: Rc<SuspendState>,
+    /// Scroll offset to apply once the page finishes loading (after a discard/restore).
+    pending_scroll: Rc<Cell<Option<(f64, f64)>>>,
     /// False only while an unclaimed `WarmView` is waiting in the pool.
     active: Rc<Cell<bool>>,
     role: ViewRole,
@@ -405,6 +439,8 @@ pub struct ChromiumEngine {
     form_dirty: Rc<Cell<bool>>,
     /// Prompts this view raised are denied when it goes away.
     permissions: crate::permissions::Shared,
+    /// Attached WebView2 request filter, toggled with the blocker and site preferences.
+    request_filter: Option<Rc<crate::webview2_ext::RequestFilter>>,
 }
 
 impl ChromiumEngine {
@@ -456,12 +492,15 @@ impl ChromiumEngine {
         let WarmView { engine, active } = warm;
         engine.clear_suspended_and_resume();
         *engine.info.borrow_mut() = PageInfo { loading: true, ..PageInfo::default() };
+        engine.pending_scroll.set(None);
         engine.form_dirty.set(false);
         engine.guard.reset();
         engine.bounds.set(bounds);
         let _ = engine.view.set_bounds(to_rect(bounds));
         crate::webview2_ext::set_password_autofill(&engine.view, ViewRole::Tab.autofill(autofill));
         active.set(true);
+        // The warm view was built inactive (filter detached); attach it before the first request.
+        engine.sync_request_filter();
         if !cookies.is_empty() {
             for raw in cookies {
                 if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
@@ -469,7 +508,7 @@ impl ChromiumEngine {
                 }
             }
         }
-        engine.view.load_url(url)?;
+        navigate_initial(&engine.view, url)?;
         Ok(engine)
     }
 
@@ -531,8 +570,8 @@ impl ChromiumEngine {
         active: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
         let for_agent = role == ViewRole::Agent;
-        let first_url = if cookies.is_empty() { url } else { "about:blank" };
-        let initial_loading = !first_url.eq_ignore_ascii_case("about:blank");
+        let initial_is_blank = url.eq_ignore_ascii_case("about:blank");
+        let initial_loading = !initial_is_blank;
         let info = Rc::new(RefCell::new(PageInfo { loading: initial_loading, ..PageInfo::default() }));
         let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
         let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
@@ -552,13 +591,25 @@ impl ChromiumEngine {
         let builder = with_downloads(crate::extensions::enable(builder), downloads, proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
+        let pending_scroll = Rc::new(Cell::new(None));
+        let load_scroll = pending_scroll.clone();
         let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let popup_proxy = proxy.clone();
+        let popup_active = active.clone();
+        let builder = builder.with_new_window_req_handler(move |url, _features| {
+            if let Some(target) = popup_target(role, popup_active.get(), &url) {
+                let _ = popup_proxy.send_event(UserEvent::NewWindowOpen(view_id, target));
+            }
+            wry::NewWindowResponse::Deny
+        });
         let view_slot = Rc::new(OnceCell::<Rc<wry::WebView>>::new());
         let load_view = view_slot.clone();
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
-        let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone())
+        let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone(), info.clone())
             .with_navigation_handler(navigation)
-            .with_url(first_url)
+            // Load the first page only after the blocking handlers are registered below;
+            // navigating here would race the DOMContentLoaded/NavigationCompleted listeners.
+            .with_url("about:blank")
             .with_bounds(to_rect(bounds))
             .with_document_title_changed_handler(move |title| {
                 if !title_active.get() {
@@ -571,11 +622,17 @@ impl ChromiumEngine {
                 if !load_active.get() {
                     return;
                 }
+                if ignore_bootstrap_blank(initial_is_blank, &url) {
+                    return;
+                }
                 if matches!(event, wry::PageLoadEvent::Started) {
                     load_dirty.set(false);
                 }
                 let flags = load_view.get().map(|v| crate::webview2_ext::history_flags(v));
                 let mut info = load_info.borrow_mut();
+                if matches!(event, wry::PageLoadEvent::Started) && info.url.as_deref().is_some_and(|old| old != url) {
+                    info.scroll = (0.0, 0.0);
+                }
                 info.url = Some(url);
                 info.loading = matches!(event, wry::PageLoadEvent::Started);
                 if let Some((back, forward)) = flags {
@@ -583,6 +640,14 @@ impl ChromiumEngine {
                     info.can_forward = forward;
                 }
                 drop(info);
+                if matches!(event, wry::PageLoadEvent::Finished) {
+                    if let Some((x, y)) = load_scroll.take() {
+                        load_info.borrow_mut().scroll = (x, y);
+                        if let Some(view) = load_view.get() {
+                            let _ = view.evaluate_script(&format!("window.scrollTo({x},{y})"));
+                        }
+                    }
+                }
                 let _ = load_proxy.send_event(UserEvent::PageChanged);
             })
             .build_as_child(window)?;
@@ -641,29 +706,42 @@ impl ChromiumEngine {
         });
         if role.is_user_tab() {
             let menu_proxy = guard_proxy.clone();
-            crate::webview2_ext::on_context_menu(&view, move |placement, goal| {
-                let _ = menu_proxy.send_event(UserEvent::PageMenuOpen(view_id, placement, goal));
-            });
+            let note_proxy = guard_proxy.clone();
+            let probe_proxy = guard_proxy.clone();
+            let probe = std::env::var_os("GODRI_DEVTOOLS_PORT").is_some();
+            crate::webview2_ext::on_context_menu(
+                &view,
+                move |placement, goal| {
+                    let _ = menu_proxy.send_event(UserEvent::PageMenuOpen(view_id, placement, goal));
+                },
+                move |text| {
+                    let _ = note_proxy.send_event(UserEvent::PageNote(view_id, text));
+                },
+                move |json| {
+                    if probe {
+                        let _ = probe_proxy.send_event(UserEvent::PageMenuProbe(json));
+                    }
+                },
+            );
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
-        with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
-        if !cookies.is_empty() {
-            for raw in cookies {
-                if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
-                    let _ = view.set_cookie(&cookie);
-                }
+        let request_filter = with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
+        for raw in cookies {
+            if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
+                let _ = view.set_cookie(&cookie);
             }
-            if !url.eq_ignore_ascii_case("about:blank") {
-                info.borrow_mut().loading = true;
-            }
-            view.load_url(url)?;
+        }
+        if !url.eq_ignore_ascii_case("about:blank") {
+            info.borrow_mut().loading = true;
+            navigate_initial(&view, url)?;
         }
         Ok(Self {
             view,
             view_id,
             visible: Cell::new(visible),
             suspend_state: Rc::new(SuspendState::default()),
+            pending_scroll,
             active,
             role,
             bounds: Rc::new(Cell::new(bounds)),
@@ -671,14 +749,14 @@ impl ChromiumEngine {
             guard,
             form_dirty,
             permissions,
+            request_filter,
         })
     }
 
-    /// Hides the view, lowers its memory target, and suspends loaded, silent user tabs.
+    /// Hides the view and suspends loaded, silent user tabs (no memory target mixing).
     pub fn hide(&self) {
         self.visible.set(false);
         let _ = self.view.set_visible(false);
-        set_memory_usage_target(&self.view, false);
         let (audible, loading) = {
             let info = self.info.borrow();
             (info.audible, info.loading)
@@ -688,12 +766,12 @@ impl ChromiumEngine {
         }
     }
 
-    /// Resumes any suspended renderer, restores the Normal memory target, and shows the view.
+    /// Resumes any suspended renderer and shows the view.
     pub fn show(&self) {
         self.clear_suspended_and_resume();
         self.visible.set(true);
-        set_memory_usage_target(&self.view, true);
         let _ = self.view.set_visible(true);
+        self.sync_request_filter();
     }
 
     fn try_suspend_view(&self) {
@@ -725,6 +803,13 @@ impl ChromiumEngine {
 
     fn run(&self, js: &str) {
         let _ = self.view.evaluate_script(js);
+    }
+
+    /// Applies a pending scroll restore now (the page is already loaded).
+    fn apply_pending_scroll(&self) {
+        let Some((x, y)) = self.pending_scroll.take() else { return };
+        self.info.borrow_mut().scroll = (x, y);
+        let _ = self.view.evaluate_script(&format!("window.scrollTo({x},{y})"));
     }
 }
 
@@ -822,6 +907,20 @@ impl Engine for ChromiumEngine {
         }
     }
 
+    fn scroll(&self) -> (f64, f64) {
+        self.info.borrow().scroll
+    }
+
+    fn scroll_to(&self, x: f64, y: f64) {
+        if !crate::scroll_memory::valid(x, y) || (x == 0.0 && y == 0.0) {
+            return;
+        }
+        self.pending_scroll.set(Some((x, y)));
+        if !self.info.borrow().loading {
+            self.apply_pending_scroll();
+        }
+    }
+
     fn set_bounds(&self, bounds: Bounds) {
         self.bounds.set(bounds);
         let _ = self.view.set_bounds(to_rect(bounds));
@@ -897,6 +996,12 @@ impl Engine for ChromiumEngine {
         crate::webview2_ext::set_password_autofill(&self.view, on);
     }
 
+    fn sync_request_filter(&self) {
+        if let Some(filter) = &self.request_filter {
+            filter.sync();
+        }
+    }
+
     fn set_muted(&self, muted: bool) {
         crate::webview2_ext::set_muted(&self.view, muted);
         self.info.borrow_mut().muted = crate::webview2_ext::is_muted(&self.view);
@@ -915,6 +1020,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bootstrap_blank_load_events_are_ignored_for_real_pages() {
+        assert!(ignore_bootstrap_blank(false, "about:blank"));
+        assert!(ignore_bootstrap_blank(false, "ABOUT:BLANK"));
+        assert!(!ignore_bootstrap_blank(true, "about:blank"));
+        assert!(!ignore_bootstrap_blank(false, "https://example.com/"));
+    }
+
+    #[test]
+    fn initial_navigation_replaces_the_blank_history_entry() {
+        assert_eq!(replace_script("https://example.com/a?b=1"), "location.replace(\"https://example.com/a?b=1\")");
+        assert_eq!(replace_script("https://a.com/\"x"), "location.replace(\"https://a.com/\\\"x\")");
+    }
+
+    #[test]
     fn lean_browser_args_preserve_wry_defaults_without_disabling_gpu() {
         let args = build_browser_args(None, None);
         assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter"));
@@ -922,6 +1041,8 @@ mod tests {
         assert!(args.contains("--disable-breakpad"));
         assert!(args.contains("--disable-component-update"));
         assert!(args.contains("--disable-domain-reliability"));
+        assert!(args.contains("--renderer-process-limit=4"));
+        assert!(args.contains("--process-per-site"));
         assert!(!args.contains("--disable-gpu"));
     }
 
@@ -937,9 +1058,14 @@ mod tests {
     }
 
     #[test]
-    fn memory_target_levels_match_webview2_constants() {
-        assert_eq!(memory_target_level(true), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-        assert_eq!(memory_target_level(false), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    fn popup_requests_open_user_tabs_with_http_urls_only() {
+        assert_eq!(popup_target(ViewRole::Tab, true, "https://example.com/a"), Some("https://example.com/a".into()));
+        assert_eq!(popup_target(ViewRole::Private, true, "http://127.0.0.1:9/page/b"), Some("http://127.0.0.1:9/page/b".into()));
+        assert_eq!(popup_target(ViewRole::Tab, true, "javascript:alert(1)"), None);
+        assert_eq!(popup_target(ViewRole::Tab, true, "file:///C:/x"), None);
+        assert_eq!(popup_target(ViewRole::Agent, true, "https://example.com"), None);
+        assert_eq!(popup_target(ViewRole::Panel, true, "https://example.com"), None);
+        assert_eq!(popup_target(ViewRole::Tab, false, "https://example.com"), None);
     }
 
     #[test]

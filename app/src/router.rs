@@ -11,6 +11,8 @@ use crate::settings::EnginePolicy;
 const CHROMIUM_HOSTS: &[(&str, Basis, &str)] = &[
     ("web.whatsapp.com", Basis::Measured, "matriz: tela do QR vermelha, o site recusa o navegador (pede Firefox 115+)"),
     ("youtube.com", Basis::Measured, "matriz: início e busca vermelhos (esqueleto ou branco); /watch vermelho (player diz que não toca o vídeo)"),
+    ("youtu.be", Basis::Reasoned, "atalho de vídeo do YouTube; o destino é o mesmo player reprovado no Servo"),
+    ("youtube-nocookie.com", Basis::Reasoned, "embeds do YouTube; o player é o mesmo reprovado no Servo"),
     ("docs.google.com", Basis::Reasoned, "editor pesado; não medido"),
     ("mail.google.com", Basis::Reasoned, "app pesado; não medido"),
     ("drive.google.com", Basis::Reasoned, "app pesado; não medido"),
@@ -129,6 +131,8 @@ mod tests {
     #[test]
     fn routes_known_hosts_to_chromium() {
         assert_eq!(pick("https://www.youtube.com/watch"), EngineKind::Chromium);
+        assert_eq!(pick("https://youtu.be/abc"), EngineKind::Chromium);
+        assert_eq!(pick("https://www.youtube-nocookie.com/embed/abc"), EngineKind::Chromium);
         assert_eq!(pick("https://docs.google.com/x"), EngineKind::Chromium);
     }
 

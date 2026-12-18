@@ -40,6 +40,38 @@ const THUMB_DELAY: Duration = Duration::from_millis(1200);
 /// Fewest time between two thumbnails of one tab.
 const THUMB_GAP: Duration = Duration::from_secs(4);
 
+/// One coalesced event-loop timer for the active tab's thumbnail instead of a thread
+/// sleeping per activation or page load.
+#[derive(Default)]
+struct ThumbQueue {
+    due: Option<(u32, Instant)>,
+}
+
+impl ThumbQueue {
+    fn schedule(&mut self, id: u32, now: Instant) {
+        self.due = Some((id, now + THUMB_DELAY));
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.due.map(|(_, at)| at)
+    }
+
+    fn take_due(&mut self, now: Instant) -> Option<u32> {
+        let (id, at) = self.due?;
+        if now < at {
+            return None;
+        }
+        self.due = None;
+        Some(id)
+    }
+
+    fn cancel(&mut self, id: u32) {
+        if self.due.is_some_and(|(cur, _)| cur == id) {
+            self.due = None;
+        }
+    }
+}
+
 struct Tab {
     id: u32,
     url: String,
@@ -60,10 +92,14 @@ struct Tab {
     /// False until the tab's first page view got the zoom its site (or the default) asks for.
     zoom_known: bool,
     last_active: Instant,
+    /// The engine was told to pause after this idle stretch; cleared when shown again.
+    suspended: bool,
     /// When the user last made this tab the active one (for "close to the most recent").
     used_at: Option<Instant>,
     /// When the last thumbnail of this tab was requested.
     last_thumb: Option<Instant>,
+    /// Last known page scroll offset (CSS px), kept across a discard/restore in memory only.
+    scroll: (f64, f64),
     /// Set only on tabs the browser created for an AI agent.
     agent: Option<AgentTab>,
     /// The article shown in place of the page (reader view), if on.
@@ -219,6 +255,10 @@ pub struct Tabs {
     reuse: Reuse,
     /// Last visibility/bounds given to each live view, so sync only sends changes.
     views: ViewStates,
+    /// Last background working-set trim, for the trim cooldown.
+    last_trim: Option<Instant>,
+    /// Pending thumbnail capture timer for the active Chromium tab.
+    thumb_due: ThumbQueue,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -247,6 +287,8 @@ impl Tabs {
             popups: Vec::new(),
             reuse: reuse::load(),
             views: ViewStates::default(),
+            last_trim: None,
+            thumb_due: ThumbQueue::default(),
         }
     }
 
@@ -274,6 +316,23 @@ impl Tabs {
     pub fn needs_servo_prewarm(&self) -> bool {
         !self.factory.has_servo()
     }
+
+    /// Which idle prewarms the current tabs call for under `policy`: `(chromium, servo)`.
+    pub fn prewarm_plan(&self, policy: EnginePolicy) -> (bool, bool) {
+        prewarm_plan_for(&self.tabs, &self.rules, policy)
+    }
+
+    /// Earliest pending thumbnail capture, for the event loop deadline.
+    pub fn thumb_deadline(&self) -> Option<Instant> {
+        self.thumb_due.deadline()
+    }
+
+    /// Takes the pending thumbnail if its delay has passed.
+    pub fn fire_thumb_due(&mut self, now: Instant) {
+        if let Some(id) = self.thumb_due.take_due(now) {
+            self.capture_thumb(id);
+        }
+    }
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }
@@ -286,6 +345,11 @@ impl Tabs {
     /// Turns mouse gestures on or off. The flag is checked in Rust on every message.
     pub fn set_gestures(&self, on: bool) {
         self.factory.gestures.set(on);
+    }
+
+    /// Turns two-button (rocker) gestures on or off. Checked in Rust on every message.
+    pub fn set_rocker(&self, on: bool) {
+        self.factory.rocker.set(on);
     }
 
     /// Turns "only HTTPS" on or off for the open user tabs and the new ones.
@@ -311,8 +375,21 @@ impl Tabs {
         }
     }
 
+    /// Re-evaluates each view's network request filter after a blocker or site preference change.
+    pub fn sync_request_filters(&self) {
+        for tab in &self.tabs {
+            if let Some(engine) = &tab.engine {
+                engine.sync_request_filter();
+            }
+        }
+    }
+
     pub fn gestures_on(&self) -> bool {
         self.factory.gestures.get()
+    }
+
+    pub fn rocker_on(&self) -> bool {
+        self.factory.rocker.get()
     }
 
     /// The gesture sender id of the active tab's view, if it has one.
@@ -336,11 +413,27 @@ impl Tabs {
         self.open_as(text, settings, true);
     }
 
+    /// Like `open`, but the tab is created hibernated (no engine yet) and becomes the active
+    /// tab; the engine is built later by `load_active` (CLI URLs wait for the first frame).
+    pub fn open_lazy(&mut self, text: &str, settings: &Settings) {
+        self.open_with(text, settings, false, true);
+    }
+
+    /// Like `open_lazy`, for a private tab (never uses the warm pool; does not persist).
+    pub fn open_private_lazy(&mut self, text: &str, settings: &Settings) {
+        self.open_with(text, settings, true, true);
+    }
+
     fn open_as(&mut self, text: &str, settings: &Settings, private: bool) {
+        self.open_with(text, settings, private, false);
+    }
+
+    fn open_with(&mut self, text: &str, settings: &Settings, private: bool, lazy: bool) {
         let url = to_url(text, settings.search_engine());
         let workspace = self.active_workspace();
         let beside = self.tabs.get(self.active).map(|t| (self.active, t.pinned));
-        self.push_tab(url.clone(), initial_title(&url), workspace, false);
+        let hibernated = lazy && lazy_tab_flags(&url, private).0;
+        self.push_tab(url.clone(), initial_title(&url), workspace, hibernated);
         if let Some(tab) = self.tabs.last_mut() {
             tab.private = private;
         }
@@ -348,7 +441,27 @@ impl Tabs {
         if let Some(tab) = self.tabs.pop() {
             self.tabs.insert(at, tab);
         }
-        self.activate(at, settings);
+        if lazy {
+            let now = Instant::now();
+            self.touch_shown_at(now);
+            self.active = at;
+            if let Some(tab) = self.tabs.get_mut(at) {
+                tab.last_active = now;
+                tab.used_at = Some(now);
+            }
+        } else {
+            self.activate(at, settings);
+        }
+    }
+
+    /// Builds the engine of the active tab if it is a web tab still hibernated (lazy CLI open).
+    pub fn load_active(&mut self, settings: &Settings) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else { return false };
+        if !needs_engine(tab) {
+            return false;
+        }
+        self.activate(self.active, settings);
+        true
     }
 
     /// Opens a page from the page menu of the tab whose view has
@@ -363,6 +476,24 @@ impl Tabs {
     pub fn open_from_servo(&mut self, id: servo::WebViewId, goal: &Goal, placement: Placement, settings: &Settings) -> bool {
         let owner = |t: &Tab| t.agent.is_none() && t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id);
         self.open_next_to(owner, goal, placement, settings)
+    }
+
+    /// Page address of the user tab that owns Chromium view `view_id`, for notes from the page
+    /// menu. Private and agent tabs give `None`: nothing chosen in them may be kept.
+    pub fn url_of_view(&self, view_id: u64) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| !t.private && t.agent.is_none() && t.engine.as_ref().and_then(|e| e.view_id()) == Some(view_id))?;
+        self.kept_page_url(tab)
+    }
+
+    /// Like `url_of_view`, for the Servo view `id`.
+    pub fn url_of_servo(&self, id: servo::WebViewId) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| !t.private && t.agent.is_none() && t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id))?;
+        self.kept_page_url(tab)
+    }
+
+    fn kept_page_url(&self, tab: &Tab) -> Option<String> {
+        let url = tab.url.clone();
+        (!url.is_empty() && !crate::tab_meta::is_internal(&url)).then_some(url)
     }
 
     fn open_next_to(&mut self, owner: impl Fn(&Tab) -> bool, goal: &Goal, placement: Placement, settings: &Settings) -> bool {
@@ -449,6 +580,7 @@ impl Tabs {
     fn close_tab(&mut self, id: u32, settings: &Settings, remember: bool) {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
+        self.thumb_due.cancel(tab.id);
         self.views.tabs.remove(&tab.id);
         self.tile.remove(id);
         if let Some(entry) = closed_entry(&tab, remember) {
@@ -502,8 +634,10 @@ impl Tabs {
             zoom: 1.0,
             zoom_known: false,
             last_active: Instant::now(),
+            suspended: false,
             used_at: None,
             last_thumb: None,
+            scroll: (0.0, 0.0),
             agent: None,
             reader: None,
             private: false,
@@ -531,26 +665,33 @@ impl Tabs {
         self.active = index;
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.last_active = now;
+            tab.suspended = false;
             tab.used_at = Some(now);
         }
         self.ensure_engine(index, settings);
         self.sync_views();
-        if let Some(tab) = self.tabs.get(index).filter(|t| {
+        let thumb_id = self.tabs.get(index).filter(|t| {
             t.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) && may_thumbnail(t)
-        }) {
-            if !tab.last_thumb.is_some_and(|t| now.saturating_duration_since(t) < THUMB_GAP) {
-                self.schedule_thumb(tab.id);
-            }
+        }).map(|t| t.id);
+        if let Some(id) = thumb_id {
+            self.schedule_thumb(id);
         }
     }
 
-    /// Asks the event loop for a thumbnail of `id` once its page has painted.
-    fn schedule_thumb(&self, id: u32) {
-        let proxy = self.factory.proxy.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(THUMB_DELAY);
-            let _ = proxy.send_event(crate::UserEvent::CaptureDue(id));
-        });
+    /// Coalesces a thumbnail timer for `id` into the event loop instead of spawning a
+    /// sleeping thread per activation or page load.
+    fn schedule_thumb(&mut self, id: u32) {
+        if !self.is_active(id) {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
+        if !may_thumbnail(tab) || !tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) {
+            return;
+        }
+        if tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP) {
+            return;
+        }
+        self.thumb_due.schedule(id, Instant::now());
     }
 
     /// Takes a thumbnail of the active tab for the hover card and the cycler.
@@ -577,7 +718,7 @@ impl Tabs {
     /// Gives a web tab without an engine one (new or hibernated tab).
     fn ensure_engine(&mut self, index: usize, settings: &Settings) {
         let Some(tab) = self.tabs.get(index) else { return };
-        if tab.engine.is_some() || is_internal(&tab.url) {
+        if !needs_engine(tab) {
             return;
         }
         // Agent tabs always run on Chromium: Servo views get no agent role, so no agent guards.
@@ -609,9 +750,12 @@ impl Tabs {
         engine.on_focus(Box::new(move || {
             let _ = proxy.send_event(crate::UserEvent::TileFocus(id));
         }));
+        let restore_scroll = tab.scroll;
+        engine.scroll_to(restore_scroll.0, restore_scroll.1);
         tab.engine = Some(engine);
         tab.kind = kind;
         tab.hibernated = false;
+        tab.suspended = false;
         self.views.tab_spawned(id, kind, spawn_bounds);
         true
     }
@@ -687,6 +831,7 @@ impl Tabs {
         let single = if self.tile.ids().is_empty() { self.single_shown() } else { None };
         let mut servo_shown = false;
         let mut hidden_any = false;
+        let mut shown_now = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(engine) = &tab.engine else { continue };
             let kind = engine.kind();
@@ -703,7 +848,9 @@ impl Tabs {
             }
             if change.visible {
                 engine.set_visible(change.show);
-                if !change.show {
+                if change.show {
+                    shown_now.push(i);
+                } else {
                     hidden_any = true;
                 }
             }
@@ -711,8 +858,11 @@ impl Tabs {
                 servo_shown = true;
             }
         }
+        for i in shown_now {
+            self.tabs[i].suspended = false;
+        }
         if hidden_any {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         if servo_shown {
             self.views.servo_shown = true;
@@ -1073,6 +1223,71 @@ impl Tabs {
         }
     }
 
+    /// What the active tab is, for the Picture-in-Picture gate (`None` without tabs).
+    pub fn pip_facts(&self) -> Option<crate::pip::TabFacts> {
+        let tab = self.tabs.get(self.active)?;
+        Some(crate::pip::TabFacts {
+            internal: is_internal(&tab.url),
+            agent: tab.agent.is_some(),
+            hibernated: tab.hibernated,
+            engine: tab.engine.as_ref().map(|e| e.kind()),
+        })
+    }
+
+    /// Starts the Picture-in-Picture toggle on the active tab. False when it cannot run.
+    /// The page's answer reaches the event loop later as `UserEvent::PictureInPicture`.
+    pub fn start_picture_in_picture(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && !t.hibernated) else { return false };
+        let Some(engine) = tab.engine.as_ref() else { return false };
+        let (proxy, id) = (self.factory.proxy.clone(), tab.id);
+        engine.eval(
+            crate::pip::SCRIPT,
+            Box::new(move |json| {
+                let _ = proxy.send_event(crate::UserEvent::PictureInPicture(id, 0, json));
+            }),
+        )
+    }
+
+    /// What the active tab is, for the install-as-app gate (`None` without tabs).
+    pub fn pwa_facts(&self) -> Option<crate::pwa::TabFacts> {
+        let tab = self.tabs.get(self.active)?;
+        Some(crate::pwa::TabFacts {
+            internal: is_internal(&tab.url),
+            agent: tab.agent.is_some(),
+            private: tab.private,
+            hibernated: tab.hibernated,
+            has_engine: tab.engine.is_some(),
+            web: tab.url.starts_with("https://") || tab.url.starts_with("http://"),
+        })
+    }
+
+    /// Asks the active tab for its manifest link and manifest text. The answer reaches the
+    /// event loop later as `UserEvent::PwaPage`. False when the tab cannot be asked.
+    pub fn collect_pwa(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && !t.private && !t.hibernated && !is_internal(&t.url)) else { return false };
+        let Some(engine) = tab.engine.as_ref() else { return false };
+        let proxy = self.factory.proxy.clone();
+        engine.eval(
+            crate::pwa::SCRIPT,
+            Box::new(move |json| {
+                let _ = proxy.send_event(crate::UserEvent::PwaPage(json));
+            }),
+        )
+    }
+
+    /// Reads the settled answer of the Picture-in-Picture script from tab `id`.
+    pub fn poll_picture_in_picture(&self, id: u32, attempt: u32) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        let Some(engine) = tab.engine.as_ref() else { return false };
+        let proxy = self.factory.proxy.clone();
+        engine.eval(
+            crate::pip::POLL,
+            Box::new(move |json| {
+                let _ = proxy.send_event(crate::UserEvent::PictureInPicture(id, attempt, json));
+            }),
+        )
+    }
+
     /// Starts a find-in-page step on the active tab. False when its engine
     /// cannot run a search (hibernated or internal tabs). The page's
     /// answer reaches the UI later as `UserEvent::FindResult`.
@@ -1095,10 +1310,17 @@ impl Tabs {
     }
 
     /// Starts reading the active tab's page for the reader view. False when
-    /// it cannot (Servo, hibernated, internal or agent tabs). The article
+    /// it cannot (hibernated, internal or agent tabs). The article
     /// reaches the event loop later as `UserEvent::Reader`.
     pub fn start_reader(&self) -> bool {
-        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.reader.is_none()) else { return false };
+        let Some(id) = self.tabs.get(self.active).map(|t| t.id) else { return false };
+        self.start_reader_on(id)
+    }
+
+    /// Like `start_reader`, for tab `id` (an automation can open the reader of a tab that
+    /// just finished loading, active or not). Same refusals.
+    pub fn start_reader_on(&self, id: u32) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id).filter(|t| t.agent.is_none() && t.reader.is_none()) else { return false };
         let Some(engine) = tab.engine.as_ref() else { return false };
         let (proxy, id, url) = (self.factory.proxy.clone(), tab.id, tab.url.clone());
         engine.eval(
@@ -1107,6 +1329,15 @@ impl Tabs {
                 let _ = proxy.send_event(crate::UserEvent::Reader(id, url.clone(), json));
             }),
         )
+    }
+
+    /// What the automation hook needs about tab `id`: its address and load flags. `None` for
+    /// an unknown tab.
+    pub fn automation_load(&self, id: u32) -> Option<(String, crate::ai_automations::TabLoad)> {
+        let tab = self.tabs.iter().find(|t| t.id == id)?;
+        let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
+        let chromium = tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium);
+        Some((tab.url.clone(), crate::ai_automations::TabLoad { agent: tab.agent.is_some(), private: tab.private, readable: web && chromium, reader_on: tab.reader.is_some() }))
     }
 
     /// Asks the active web page which feeds it announces. The answer reaches the event loop later
@@ -1130,15 +1361,17 @@ impl Tabs {
     /// unknown tab.
     pub fn assistant_tab(&self, id: u32) -> Option<AssistantTab> {
         let tab = self.tabs.iter().find(|t| t.id == id)?;
-        let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
-        let chromium = tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium);
-        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable: web && chromium })
+        let readable = readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind()));
+        Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable })
     }
 
     /// Asks tab `id` for its text for the assistant. The answer reaches the event loop later as
     /// `UserEvent::AssistantPage`. False when the tab cannot be read now.
     pub fn read_for_assistant(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
+            return false;
+        }
         let Some(engine) = tab.engine.as_ref() else { return false };
         let (proxy, url) = (self.factory.proxy.clone(), tab.url.clone());
         engine.eval(
@@ -1150,9 +1383,13 @@ impl Tabs {
     }
 
     /// Asks tab `id` for its text to translate. The answer reaches the event loop later as
-    /// `UserEvent::TranslatePage`. False when the tab cannot be read now.
+    /// `UserEvent::TranslatePage`. False when the tab cannot be read now: only web pages in a
+    /// Chromium view can run the extraction script, so a Servo tab never waits on a callback.
     pub fn read_for_translation(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
+            return false;
+        }
         let Some(engine) = tab.engine.as_ref() else { return false };
         let (proxy, url) = (self.factory.proxy.clone(), tab.url.clone());
         engine.eval(
@@ -1277,7 +1514,11 @@ impl Tabs {
         if !may_unload(tab) {
             return false;
         }
-        tab.engine = None;
+        remember_page(tab);
+        // Close the WebView2 controller now so its renderer exits before the next tick.
+        if let Some(engine) = tab.engine.take() {
+            let _ = engine.destroy();
+        }
         tab.hibernated = true;
         tab.loading = false;
         let id = tab.id;
@@ -1302,7 +1543,7 @@ impl Tabs {
         let ids: Vec<u32> = self.candidates().iter().filter(|c| c.unloadable()).map(|c| c.id).collect();
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         unloaded
     }
@@ -1317,9 +1558,28 @@ impl Tabs {
         let ids = hibernate::inactive_due(&candidates, Instant::now(), max_idle);
         let unloaded = ids.into_iter().filter(|&id| self.hibernate(id)).count();
         if unloaded > 0 {
-            self.trim_background_memory();
+            self.trim_background_memory(false);
         }
         unloaded
+    }
+
+    /// Candidates for scheduling checks (no reuse-model lookup).
+    fn scheduling_candidates(&self) -> Vec<Candidate> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| candidate_of(t, i == self.active, self.tile.contains(t.id), crate::reuse::NEUTRAL))
+            .collect()
+    }
+
+    /// Earliest instant the idle policy has new work for the current tabs.
+    pub fn idle_deadline(&self, now: Instant, minutes: u64, downloading: bool) -> Option<Instant> {
+        hibernate::next_deadline(&self.scheduling_candidates(), now, minutes, downloading)
+    }
+
+    /// Whether any tab could be paused/unloaded if idle enough.
+    pub fn has_unloadable(&self) -> bool {
+        self.scheduling_candidates().iter().any(Candidate::unloadable)
     }
 
     /// Pauses hidden tabs and unloads the ones `hibernate::plan` picks: idle longer than
@@ -1334,28 +1594,38 @@ impl Tabs {
         let plan = hibernate::plan(&candidates, now, minutes, used_mb, ceiling_mb, downloading);
         let suspended_any = !plan.suspend.is_empty();
         for id in plan.suspend {
-            if let Some(engine) = self.position(id).and_then(|i| self.tabs[i].engine.as_ref()) {
-                engine.suspend();
+            if let Some(i) = self.position(id) {
+                let tab = &mut self.tabs[i];
+                if let Some(engine) = tab.engine.as_ref() {
+                    engine.suspend();
+                    tab.suspended = true;
+                }
             }
         }
         let mut any = false;
         for id in plan.unload {
             any |= self.hibernate(id);
         }
-        if ceiling_mb > 0 && used_mb > ceiling_mb {
+        let over_ceiling = ceiling_mb > 0 && used_mb > ceiling_mb;
+        if over_ceiling {
             self.factory.clear_warm();
         }
         if hibernate::should_trim(&candidates, used_mb, ceiling_mb, suspended_any, any) {
-            self.trim_background_memory();
+            self.trim_background_memory(over_ceiling);
         }
         any
     }
 
-    /// Integration hook for trimming background process working sets after reclamation or
-    /// under memory/tab-count pressure.
-    fn trim_background_memory(&self) {
+    /// Trims background process working sets after reclamation or memory pressure, at most once
+    /// per cooldown. Clears Servo's HTTP cache only under real pressure (above the ceiling).
+    fn trim_background_memory(&mut self, clear_http_cache: bool) {
+        let now = Instant::now();
+        if !hibernate::trim_due(self.last_trim, now) {
+            return;
+        }
+        self.last_trim = Some(now);
         if let Some(host) = self.factory.servo.get() {
-            host.trim_memory();
+            host.trim_memory(clear_http_cache);
         }
         let _ = crate::memory::trim_tree_working_set();
     }
@@ -1488,7 +1758,9 @@ impl Tabs {
             self.sync_views();
         }
         for id in out.loaded.clone() {
-            self.schedule_thumb(id);
+            if self.is_active(id) {
+                self.schedule_thumb(id);
+            }
         }
         out
     }
@@ -1559,10 +1831,63 @@ impl Tabs {
         session_of(&self.tabs, self.active, &self.workspaces)
     }
 
+    /// Cheap fingerprint of the fields `session()` serializes, to skip serialization when
+    /// nothing about the saved session changed.
+    pub fn session_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let mut saved_active = 0usize;
+        let mut idx = 0usize;
+        for t in self.tabs.iter().filter(|t| t.agent.is_none() && t.persists()) {
+            if Some(t.id) == active_id {
+                saved_active = idx;
+            }
+            t.url.hash(&mut h);
+            t.title.hash(&mut h);
+            t.pinned.hash(&mut h);
+            t.group.hash(&mut h);
+            t.group_suggested.hash(&mut h);
+            t.group_locked.hash(&mut h);
+            t.workspace.hash(&mut h);
+            idx += 1;
+        }
+        saved_active.hash(&mut h);
+        for w in self.workspaces.iter().filter(|w| **w != scope::WORKSPACE) {
+            w.hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// Recreates saved tabs; all but the active one start hibernated.
     /// False when the session had no tabs.
     pub fn restore(&mut self, session: &Session, settings: &Settings) -> bool {
         self.append_session(session, settings)
+    }
+
+    /// Like `restore`, but the active web tab also starts hibernated and is only built
+    /// after the first frame (`load_active`), so restoring a session does not delay
+    /// startup paint. False when the session had no tabs.
+    pub fn restore_lazy(&mut self, session: &Session) -> bool {
+        if session.tabs.is_empty() {
+            return false;
+        }
+        for name in session.workspaces.iter().filter(|w| *w != scope::WORKSPACE) {
+            self.ensure_workspace(name);
+        }
+        let first = self.tabs.len();
+        for saved in &session.tabs {
+            self.push_restored(saved);
+        }
+        let at = first + session.active.min(session.tabs.len() - 1);
+        let now = Instant::now();
+        self.touch_shown_at(now);
+        self.active = at;
+        if let Some(tab) = self.tabs.get_mut(at) {
+            tab.last_active = now;
+            tab.used_at = Some(now);
+        }
+        true
     }
 
     /// Adds the tabs of `session` after the open ones and shows its active
@@ -1598,8 +1923,36 @@ impl Tabs {
     }
 }
 
+/// True while a tab still waits for its first engine (web tab opened hibernated).
+fn needs_engine(tab: &Tab) -> bool {
+    tab.engine.is_none() && !is_internal(&tab.url)
+}
+
+/// Whether a lazily opened tab starts hibernated (web pages) or already live (internal pages).
+/// The second value is the requested privacy, kept here so the rule is testable on its own.
+fn lazy_tab_flags(url: &str, private: bool) -> (bool, bool) {
+    (!is_internal(url), private)
+}
+
 fn may_unload(tab: &Tab) -> bool {
     tab.engine.is_some() && tab.persists() && tab.agent.is_none()
+}
+
+/// Saves what a live page still knows (latest URL/title and scroll offset) into the tab
+/// before its engine is discarded. Scroll stays in memory only.
+fn remember_page(tab: &mut Tab) {
+    let Some(engine) = tab.engine.as_ref() else { return };
+    let (url, title) = engine.snapshot();
+    let scroll = engine.scroll();
+    if let Some(url) = url.filter(|u| !u.is_empty() && u != "about:blank") {
+        tab.url = url;
+    }
+    if let Some(title) = title.filter(|t| !t.is_empty()) {
+        tab.title = title;
+    }
+    if crate::scroll_memory::valid(scroll.0, scroll.1) {
+        tab.scroll = scroll;
+    }
 }
 
 /// How the hibernation plan sees a tab. A private tab is never unloaded: its page would have to
@@ -1614,6 +1967,7 @@ fn candidate_of(t: &Tab, active: bool, tiled: bool, reuse: u32) -> Candidate {
         audible: t.engine.as_ref().is_some_and(|e| e.audible()),
         dirty: t.engine.as_ref().is_some_and(|e| e.form_dirty()),
         reuse,
+        suspended: t.suspended,
     }
 }
 
@@ -1676,10 +2030,37 @@ fn may_thumbnail(tab: &Tab) -> bool {
     may_remember_site(tab)
 }
 
-/// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
-/// close that must not be undone, or for a private tab.
+/// A page the assistant/translation extractor may read: an http(s) URL in a Chromium view.
+/// Servo has no message channel back from `eval`, so it is never asked.
+fn readable_page(url: &str, kind: Option<EngineKind>) -> bool {
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    web && kind == Some(EngineKind::Chromium)
+}
+
+/// Explicit policies keep their engine warm even on the start page; Auto only warms
+/// engines that a user's normal web tab (live or hibernated) will actually use.
+fn prewarm_plan_for(tabs: &[Tab], rules: &Rules, policy: EnginePolicy) -> (bool, bool) {
+    match policy {
+        EnginePolicy::Chromium => (true, false),
+        EnginePolicy::Servo => (false, true),
+        EnginePolicy::Auto => {
+            let (mut chromium, mut servo) = (false, false);
+            for tab in tabs.iter().filter(|t| t.agent.is_none() && t.persists() && !is_internal(&t.url)) {
+                match engine_for(tab, pick_engine(&tab.url, rules, policy)) {
+                    EngineKind::Chromium => chromium = true,
+                    EngineKind::Servo => servo = true,
+                }
+            }
+            (chromium, servo)
+        }
+    }
+}
+
+/// What "reopen closed tab" keeps of a tab being closed; nothing for a close that must not be
+/// undone or for a private tab. Internal pages (`godri://start`, `godri://settings`) come back
+/// too, like any other tab.
 fn closed_entry(tab: &Tab, remember: bool) -> Option<ClosedTab> {
-    (remember && tab.persists() && !is_internal(&tab.url)).then(|| ClosedTab { url: tab.url.clone(), title: tab.title.clone() })
+    (remember && tab.persists()).then(|| ClosedTab { url: tab.url.clone(), title: tab.title.clone() })
 }
 
 /// Counts that `from` was left and `back` came to the front. Agent tabs and private tabs write
@@ -1758,6 +2139,7 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
     let url_changed = new_url.is_some();
     if url_changed {
         tab.reader = None;
+        tab.scroll = (0.0, 0.0);
     }
     tab.url = new_url.unwrap_or_else(|| tab.url.clone());
     tab.title = new_title.unwrap_or_else(|| tab.title.clone());
@@ -1987,11 +2369,146 @@ mod tests {
         ];
         assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
     }
+
+    #[test]
+    fn lazy_tabs_start_hibernated_without_engine_and_keep_privacy() {
+        let (hibernated, private) = lazy_tab_flags("https://example.com/", true);
+        assert!(hibernated && private);
+        assert_eq!(lazy_tab_flags(crate::tabs::START_PAGE, false), (false, false));
+        let mut tab = crate::tabs::private::tests::blank(1, "https://example.com/", true);
+        tab.hibernated = true;
+        assert!(tab.engine.is_none() && tab.hibernated);
+        assert!(needs_engine(&tab), "a lazy web tab needs its engine when shown");
+        assert!(!needs_engine(&crate::tabs::private::tests::blank(2, crate::tabs::START_PAGE, false)));
+    }
+
+    #[test]
+    fn a_tab_with_engine_or_internal_page_is_not_revived_again() {
+        let mut live = crate::tabs::private::tests::blank(1, "https://example.com/", false);
+        live.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://example.com/", title: "Example" }));
+        assert!(!needs_engine(&live));
+        let mut private = crate::tabs::private::tests::blank(2, "https://secret.example/", true);
+        private.hibernated = true;
+        assert!(needs_engine(&private), "a lazy private web tab still needs its Chromium engine on click");
+        private.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://secret.example/", title: "Secret" }));
+        assert!(!needs_engine(&private));
+    }
+
+    struct Scrolled {
+        url: &'static str,
+        title: &'static str,
+        pos: (f64, f64),
+    }
+
+    impl Engine for Scrolled {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Chromium
+        }
+        fn load(&self, _: &str) {}
+        fn back(&self) {}
+        fn forward(&self) {}
+        fn reload(&self) {}
+        fn stop(&self) {}
+        fn set_zoom(&self, _: f64) {}
+        fn loading(&self) -> bool {
+            false
+        }
+        fn set_visible(&self, _: bool) {}
+        fn set_bounds(&self, _: Bounds) {}
+        fn scroll(&self) -> (f64, f64) {
+            self.pos
+        }
+        fn snapshot(&self) -> (Option<String>, Option<String>) {
+            (Some(self.url.into()), Some(self.title.into()))
+        }
+        fn cookies(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn thumbnail_timer_is_coalesced_and_keeps_one_deadline() {
+        let t0 = Instant::now();
+        let mut q = ThumbQueue::default();
+        assert_eq!(q.deadline(), None);
+        q.schedule(1, t0);
+        assert_eq!(q.deadline(), Some(t0 + THUMB_DELAY));
+        q.schedule(2, t0);
+        assert_eq!(q.deadline(), Some(t0 + THUMB_DELAY), "a newer capture replaces the old one");
+        assert_eq!(q.take_due(t0 + THUMB_DELAY - Duration::from_millis(1)), None);
+        assert_eq!(q.take_due(t0 + THUMB_DELAY), Some(2));
+        assert_eq!(q.take_due(t0 + THUMB_DELAY), None, "due fires once");
+        q.schedule(3, t0);
+        q.cancel(4);
+        assert_eq!(q.deadline(), Some(t0 + THUMB_DELAY));
+        q.cancel(3);
+        assert_eq!(q.deadline(), None);
+    }
+
+    #[test]
+    fn auto_prewarm_follows_the_engines_normal_web_tabs_use() {
+        let mut rules = Rules::default();
+        let servo = vec![crate::tabs::private::tests::blank(1, "https://servo.org/", false)];
+        let chromium = vec![crate::tabs::private::tests::blank(2, "https://www.youtube.com/watch", false)];
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Auto), (false, true));
+        assert_eq!(prewarm_plan_for(&chromium, &rules, EnginePolicy::Auto), (true, false));
+        let private = vec![crate::tabs::private::tests::blank(3, "https://youtube.com/", true)];
+        assert_eq!(prewarm_plan_for(&private, &rules, EnginePolicy::Auto), (false, false));
+        let internal = vec![crate::tabs::private::tests::blank(4, START_PAGE, false)];
+        assert_eq!(prewarm_plan_for(&internal, &rules, EnginePolicy::Auto), (false, false));
+        let mixed = vec![
+            crate::tabs::private::tests::blank(5, "https://youtu.be/x", false),
+            crate::tabs::private::tests::blank(6, "https://servo.org/", false),
+        ];
+        assert_eq!(prewarm_plan_for(&mixed, &rules, EnginePolicy::Auto), (true, true));
+        rules.remember("https://servo.org/", EngineKind::Chromium);
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Auto), (true, false));
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Chromium), (true, false));
+        assert_eq!(prewarm_plan_for(&chromium, &rules, EnginePolicy::Servo), (false, true));
+    }
+
+    #[test]
+    fn discarding_remembers_url_title_and_scroll_and_a_new_url_resets_scroll() {
+        let mut tab = crate::tabs::private::tests::blank(1, "https://old.test/", false);
+        tab.engine = Some(Box::new(Scrolled { url: "https://site.test/page", title: "Page", pos: (12.0, 345.0) }));
+        remember_page(&mut tab);
+        assert_eq!(tab.url, "https://site.test/page");
+        assert_eq!(tab.title, "Page");
+        assert_eq!(tab.scroll, (12.0, 345.0));
+
+        tab.engine = Some(Box::new(Scrolled { url: "https://site.test/next", title: "Next", pos: (0.0, 0.0) }));
+        let mut out = Refresh::default();
+        refresh_tab(&mut tab, &mut out);
+        assert_eq!(tab.url, "https://site.test/next");
+        assert_eq!(tab.scroll, (0.0, 0.0), "a navigation must not carry the old page's scroll");
+    }
+
+    #[test]
+    fn only_web_pages_in_chromium_are_readable_for_ai_and_translation() {
+        assert!(readable_page("https://site.test/a", Some(EngineKind::Chromium)));
+        assert!(readable_page("http://127.0.0.1:8080/a", Some(EngineKind::Chromium)));
+        assert!(!readable_page("https://site.test/a", Some(EngineKind::Servo)), "Servo has no eval callback");
+        assert!(!readable_page("https://site.test/a", None));
+        assert!(!readable_page("godri://settings", Some(EngineKind::Chromium)));
+        assert!(!readable_page("about:blank", Some(EngineKind::Chromium)));
+    }
 }
 
 #[cfg(test)]
 mod grouping_source_tests {
     use super::*;
+
+    #[test]
+    fn closing_an_internal_tab_can_be_undone_like_a_web_tab() {
+        let internal = crate::tabs::private::tests::blank(1, "godri://settings", false);
+        let entry = closed_entry(&internal, true).expect("internal tab remembered");
+        assert_eq!(entry.url, "godri://settings");
+        let web = crate::tabs::private::tests::blank(2, "https://example.com/", false);
+        assert_eq!(closed_entry(&web, true).map(|e| e.url), Some("https://example.com/".into()));
+        let private = crate::tabs::private::tests::blank(3, "godri://start", true);
+        assert!(closed_entry(&private, true).is_none());
+        assert!(closed_entry(&internal, false).is_none(), "a close that must not be undone");
+    }
 
     #[test]
     fn moving_a_tab_teaches_manual_and_accepting_a_suggestion_teaches_accepted() {

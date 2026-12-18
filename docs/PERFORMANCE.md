@@ -186,3 +186,88 @@ Medições em build `--release` via `cargo test --release -p godri perf_bench --
 ## Avaliacao do agrupamento (M1b)
 
 Fixture publica (306 linhas): somente sementes P 0,958 / R 0,936 / acuracia 0,922; 5 dobras treinadas P 0,904 / R 0,968 / acuracia 0,895; 5 dobras por host P 0,903 / R 0,891 / acuracia 0,840. Perfil local em 2026-12-16: 0 linhas manuais rotuladas, nada medido. Comando: `scripts/grouping-eval.ps1` (TSV temporario fora do repositorio, apagado ao fim; saida so com numeros e grupos por indice).
+
+## Ociosidade por eventos (perf/idle, 2026-12-17)
+
+Trabalho proprio ocioso virou evento/deadline em vez de polling: o tick de 30 s do hibernador (`UserEvent::Tick`) e o thread `spawn_ticker` sairam; `about_to_wait` usa `ControlFlow::WaitUntil` no proximo prazo real (suspender aba oculta em 30 s, hibernar por inatividade 10/15 min ou teto de abas, expiracao de prompt de permissao, recheque de filtros a cada 24 h, `feeds::Hub::next_due` por refresh/retry/rodada, e varredura de memoria a cada 30 s so com teto de memoria e aba oculta desocultavel). Sem prazo, o loop fica em `ControlFlow::Wait` (zero wakeups proprios). Aba ja suspensa nao repete o suspend; o relogio do startpage nativo repinta so a regiao do texto (hora/data) no minuto certo. Na UI legada, os `setInterval` de 20 s (startpage), 15 s (statusbar) e 60 s (tema) viraram timeouts alinhados ao minuto, `visibilitychange` e a proxima transicao do tema/meia-noite.
+
+Medido em 2026-12-17 com `scripts/idle-bench.ps1` (`-SettleSec 15 -SampleSec 30`), Windows 11, build release, UI nativa (1 processo), janela minimizada sem foco e perfil descartavel isolado (`APPDATA`, `LOCALAPPDATA`, `WEBVIEW2_USER_DATA_FOLDER` sob `%TEMP%`, removido no fim; 0 processos restantes). Soma de `QueryProcessCycleTime` e `TotalProcessorTime` da arvore do processo:
+
+| Build | Ciclos em 30 s | Ciclos/s | CPU em 30 s |
+|---|---|---|---|
+| `main` 501acad (exe fixado antes da frente) | 214 936 360 | 7 164 545 | 0,0625 s (~0,21 % de 1 nucleo) |
+| `perf/idle` 4658c39 | 352 640 | 11 755 | 0,000 s (abaixo do grão de ~15,6 ms) |
+
+Razao observada: **~609x** menos ciclos. Amostras extras de `TotalProcessorTime` no mesmo metodo: antes 0,031-0,125 s por 30 s (3 execucoes, ruido da maquina compartilhada); depois 0,0 s em 30 s e 60 s (2 execucoes). Piso/limites: sem prazo proprio o processo dorme, mas continuam acordando o relogio do minuto quando o startpage/barra esta visivel, a troca de tema no horario agendado, o poll de memoria de 30 s (so com teto de memoria e aba oculta) e os prazos de feeds/permissao/bloqueador. Nao medido aqui: UI legada WebView2, abas de pagina carregadas, GPU e o piso de refresh do monitor; cada build foi medido uma vez em janela minimizada, sem inventar numero para esses casos.
+## Contadores no processo e driver de medicao (perf/metrics, 2026-12-17)
+
+`app/src/metrics.rs` mede acoes do app sem depender de relogio de parede como sinal principal. Tudo e no-op (uma carga atomica relaxada) quando desligado; liga so com `GODRI_METRICS=1`, `--metrics`, `--measure` ou `--measure-*`.
+
+### O que e medido
+
+Cada acao e um intervalo `action_begin(nome)` -> `action_end()` (ou ate o proximo `action_begin`), e vira um registro JSON camelCase:
+
+- `name`, `startNs`, `endNs`, `wallMs` (relogio de parede);
+- `cycles` (soma de `QueryProcessCycleTime` do processo e descendentes, independente da carga da maquina);
+- `privateBytes`, `privateBytesDelta`, `processes` (`K32GetProcessMemoryInfo` + tabela de processos);
+- `wakeups` (entradas no event loop), `framesDrawn` (frames pintados pelo chrome nativo/Servo);
+- `bytesRead`, `bytesWritten`, `bytesOther` (`GetProcessIoCounters` da arvore);
+- `marks`: marcas de tempo da acao; o relatorio tambem traz `marks` globais (`startup_trace`).
+
+Nomes de acao das UI commands (`UiCommand::metric_name`): `navigate`, `new_tab`, `new_private_tab`, `select`, `close`, `reload`, `back`, `forward`, `stop`, `swap`, `zoom`, `hibernate`, `free_memory`, `settings_set` e `command` para o resto. Acoes medidas no chrome nativo e `startup` tambem aparecem.
+
+### Como invocar
+
+```powershell
+$scratch = Join-Path $env:TEMP 'godri-measure'
+$env:APPDATA = Join-Path $scratch 'Roaming'
+$env:LOCALAPPDATA = Join-Path $scratch 'Local'
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $scratch 'WebView2'
+$env:GODRI_METRICS_OUT = Join-Path $scratch 'report.json'
+target\release\godri.exe --measure-actions=new-tab,wait:300,select:1,wait:150,reload,close:2
+```
+
+- `--measure`: mede so o `startup` ate o primeiro frame, imprime o JSON e sai.
+- `--measure-actions=<lista>` (ou `--measure-actions <lista>`): roda o roteiro e sai; cada acao e separada por virgula: `new-tab[:url]`, `open:url`, `navigate:url`, `select:<id>`, `close:<id>`, `reload`, `wait:<ms>`.
+- `--metrics`: liga os contadores num uso normal (sem driver). `GODRI_METRICS_OUT=<arquivo>` grava o JSON ao sair.
+- O driver ignora restauracao/sessao, agente, atualizacao do Jump List e prewarm ocioso de Servo/Chromium; espera o redraw do chrome nativo com limite de seguranca de 1500 ms por acao. Rode com `APPDATA`/`LOCALAPPDATA`/`WEBVIEW2_USER_DATA_FOLDER` descartaveis e janela oculta (area de trabalho Win32 separada, sem foco). Sai sozinho; 0 processos restantes nos testes.
+
+### Valores medidos (execucao real, 2026-12-17)
+
+Build release, Windows 11, perfil descartavel, area de trabalho oculta; um run de `new-tab,wait:300,new-tab,wait:300,select:1,wait:150,reload,wait:150,close:2,wait:200`:
+
+| Acao | wallMs | cycles | wakeups | frames | privateBytes (delta) | processos |
+|---|---|---|---|---|---|---|
+| startup | 101,3 | 832 195 440 | 5 | 1 | 6,94 MB (+3,86 MB) | 1 |
+| new_tab (1a) | 11,2 | 255 549 620 | 1 | 1 | 7,93 MB (+0,34 MB) | 1 |
+| new_tab (2a) | 11,4 | 196 521 560 | 1 | 1 | 8,04 MB (0) | 1 |
+| select | 11,0 | 202 054 740 | 1 | 1 | 8,04 MB (0) | 1 |
+| reload | 10,2 | 180 512 920 | 1 | 1 | 8,04 MB (0) | 1 |
+| close | 8,4 | 162 385 020 | 1 | 1 | 8,04 MB (0) | 1 |
+| wait (300 ms) | 300,7 | 158 026 420 | 0 | 0 | 8,04 MB (+0,11 MB) | 1 |
+
+Marcas da partida nesse run (ms desde a configuracao): event loop built 43,2; main window created 107,2; native chrome built 107,5; build_model start 108,3; tabs created 108,6; model built 110,9; browser ready 111,3; first paint done 135,9. Ou seja, do trabalho proprio no `build_model` (tabs + modelo) sao ~2,6 ms; a janela Win32 e o primeiro frame nativo dominam o startup. Em 6 runs consecutivos do mesmo roteiro: exit 0 em 6/6, `new_tab` 7,3-12,7 ms, `select` 7,2-11,0 ms, `reload` 8,2-10,2 ms, `close` 7,4-12,8 ms; `open:godri://start` e `navigate:godri://settings` tambem fecharam com exit 0.
+
+Repetir o fixture com `scripts/bench.ps1`, `scripts/bench-gate.ps1` e `scripts/sim-actions.ps1` continua valendo para memoria/RAM e latencias de UI; este driver mede o caminho nativo/startpage direto no processo.
+
+### Limites e piso
+
+- `wallMs` vai do despacho ate o proximo frame do chrome nativo (ou fim do `wait`); nao inclui carregamento de pagina/rede dentro de Servo/WebView2. O run acima nao carrega paginas externas.
+- `cycles` e a diferenca entre duas fotos da arvore de processos; o proprio snapshot (Toolhelp + contadores) entra no delta e da um piso de ~130-260 M cycles mesmo em `wait` ocioso. Use `cycles` para comparar a mesma acao antes/depois, nao como instrucoes exatas.
+- A memoria privada e a soma da arvore no fim da acao (nao pico); `privateBytesDelta` e a diferenca para o inicio. `processes` fica 1 no modo UI nativa sem pagina externa.
+- O driver nao atualiza Jump List, sessao nem faz prewarm ocioso de proposito (medicao isolada e sem efeitos no perfil do usuario); o startup medido aqui e o do chrome nativo, nao o dos ~5 s com paginas/Servo do inicio deste documento.
+- Piso de memoria fora do nosso codigo: o custo fixo da UI/WebView2 (~103 MB com 1 aba no `sim-actions`, ~100 MB de WebView2 na linha de base) nao e alcancavel por otimizacao de acao; metas de 10x/100x de memoria ou de startup completo esbarram nesse piso e na criacao da janela/primeiro frame, medidos aqui como ~90 ms de `startup` fora do modelo proprio. Ganhos de 100x+ comprovados seguem os microbenchmarks de hot path (tabela acima: `scriptlet_js`, `cosmetic_css`, `site_actions::drops_for_site`, `rules::get`).
+
+## Prewarm, miniaturas e rede (perf/prewarm, 2026-12-17)
+
+- **Rede**: `ChromiumEngine::claim_warm` sincroniza o filtro de requisicoes antes de `load_url` (o WarmView nasce inativo, com o filtro desanexado). A resposta 403 de bloqueio e criada uma vez por view e reutilizada (helper `cached`, sem cache de erro). O filtro continua desanexado com `adblock=off` (0 eventos `WebResourceRequested`), preservando o bug #5764 evitado.
+- **Prewarm**: `prewarm_plan_for` decide por abas normais abertas (vivas ou hibernadas, excluindo privadas, agente e internas): em `Auto`, so aquece o motor que alguma aba vai usar; politicas explicitas `Chromium`/`Servo` continuam aquecendo o motor escolhido. `ServoHost::trim_memory` so descarta views warm e limpa o cache HTTP sob pressao real (acima do teto); trim normal preserva a view warm para a proxima aba.
+- **Miniaturas**: `schedule_thumb` deixou de criar uma thread com `sleep(1200 ms)` por ativacao/carregamento; o `ThumbQueue` guarda um unico prazo no loop de eventos (`next_wake`/`about_to_wait`), cancela ao fechar a aba e so agenda a aba ativa Chromium. `UserEvent::CaptureDue` foi removido.
+- **Medicao** (perfil descartavel, desktop Win32 oculto, release; baseline `integ/playtest` c074cde sha256 `1D8B4929...96A5` vs `perf/prewarm` 47fa561 sha256 `1AE70F66...9593`, 3 execucoes, mediana):
+  - abrir aba local (driver `--measure-actions`, engine Chromium): 1a fria 442,9 -> 395,6 ms; 2a quente (warm view) 156,9 -> 171,9 ms (ruido; sem regressao comprovada);
+  - navegar (action `navigate` local): 6,43 -> 5,16 ms;
+  - page load local (CDP `reload`, 4 requests): load 17,6 -> 14,5 ms, TTFB 4,0 -> 3,2 ms, FCP 28 -> 28 ms;
+  - page load real `https://example.com/` (CDP `reload`, 2 requests): load 31,7 -> 31,0 ms, TTFB 17,1 -> 17,0 ms, FCP 44 -> 40 ms;
+  - rajada de 8 aberturas (driver): wakeups do ultimo wait 6/3/6 -> 2/2/2; wakeups totais 63-64 -> 54; nenhuma thread dormindo por miniatura.
+- **Piso comprovado (100x impossivel)**: page load real medido em ~31-33 ms de load, ~17-20 ms de TTFB e ~40-44 ms de FCP nesta maquina; 100x de 33 ms = 0,33 ms, abaixo de um RTT/DNS/TCP/TLS (pesquisa: DNS comum 80-120 ms, nome incomum 200-300 ms; o harness local de loopback ja e ~14-18 ms de load). Navegar mede ~5-6 ms ate o proximo frame do chrome (1 quadro = 16,7 ms a 60 Hz; 100x = 0,05 ms). Abrir aba quente custa ~150-170 ms (claim da view + navegacao local) e o motor frio externo custa 95-228 ms de controlador WebView2, 276 ms de `prewarm` e ~330 ms de `ServoHost`; 100x de 150 ms = 1,5 ms, abaixo do proprio primeiro carregamento local. Nao existe 100x em abrir/navegar/page load; o ganho medido aqui e funcional (filtro/bloqueio, prewarm sem desperdicio, menos threads/wakeups) e de nao regressao.
+- **Testes**: `cargo test --release -p godri --locked` (CARGO_BUILD_JOBS=3, BelowNormal, oculto) 1027 passed no commit de rede, 1028 no de prewarm e 1029 no de miniaturas, 0 falhas, 6 ignorados; `cargo build --release -p godri --locked` ok. Novos testes: `webview2_ext::tests::a_cached_value_is_reused_and_errors_are_not_cached`, `tabs::tests::auto_prewarm_follows_the_engines_normal_web_tabs_use`, `tabs::tests::thumbnail_timer_is_coalesced_and_keeps_one_deadline`.

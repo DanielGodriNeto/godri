@@ -17,7 +17,10 @@ let tabs = [
   { id: 4, url: "https://c.example/", title: "Agente", engine: "chromium", workspace: "Geral", agent: true },
 ];
 T.ipc = { send: (cmd, f) => sent.push({ cmd, ...f }) };
-T.store = { get: () => ({ tabs }), activeTab: () => tabs.find((t) => t.active), wsTabs: () => tabs, ui: { workspace: "Geral" } };
+T.store = {
+  get: () => ({ tabs }), activeTab: () => tabs.find((t) => t.active), wsTabs: () => tabs, ui: { workspace: "Geral" },
+  settings: () => ({ aiSkills: [{ name: "Resumir <b>x</b>", prompt: "Resuma em tópicos." }, { name: "", prompt: "sem nome" }, { name: "Sem texto", prompt: "  " }] }),
+};
 const settingsOpened = [];
 T.actions = { navigate: (url, tab) => opened.push({ url, tab }), openInternal: (url, cat) => settingsOpened.push({ url, cat }) };
 T.toast = { show() {} };
@@ -34,6 +37,16 @@ T_TEST(async () => {
 
   const root = T.assistant.build();
   $('#host').append(root);
+
+  /* skills: only valid ones are shown, the name is text, picking one fills the question and sends nothing */
+  assert($$('.as-skill', root).length === 1 && !$('.as-skill b', root) && $('.as-skill', root).textContent === 'Resumir <b>x</b>', 'valid skills only, as text');
+  const skillsSent = sent.length;
+  $('.as-skill', root).click();
+  assert($('.as-input').value === 'Resuma em tópicos.' && sent.length === skillsSent, 'picking a skill only fills the question');
+  $('.as-input').value = 'Explique';
+  $('.as-skill', root).click();
+  assert($('.as-input').value === 'Explique\n\nResuma em tópicos.' && sent.length === skillsSent, 'picking a skill appends to the question');
+  $('.as-input').value = '';
 
   /* summary of the current page */
   $('[data-act=summary]').click();

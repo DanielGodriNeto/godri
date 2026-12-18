@@ -4,8 +4,9 @@
 use std::ffi::c_void;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget,
-    ICoreWebView2Environment9, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2_22, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget,
+    ICoreWebView2Environment9, ICoreWebView2WebResourceResponse, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2Settings2, ICoreWebView2Settings4, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
@@ -328,19 +329,75 @@ pub fn context_of(raw: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Load {
     Load::Resource(kind)
 }
 
-/// Asks `decide(uri, context)` about every request the page makes; when `is_active()` is false
-/// it returns immediately without reading the request URI from COM. When `decide` says true the
-/// request is answered with an empty 403 and never reaches the network. Runs on the event-loop
-/// thread. False when the view cannot filter requests.
+/// Adds and removes the WebView2 request filter as blocking turns on and off. Only a view with
+/// the filter attached sees `WebResourceRequested` events (and WebView2's Service Worker static
+/// routing bug is avoided while the filter is off).
+pub struct RequestFilter {
+    core: ICoreWebView2,
+    attached: std::cell::Cell<bool>,
+    is_active: std::rc::Rc<dyn Fn() -> bool>,
+}
+
+impl RequestFilter {
+    /// Re-evaluates whether the filter must be attached. Uses the source-kind API when the
+    /// runtime has `ICoreWebView2_22` (covers OOPIFs, shared and service workers), else the
+    /// original filter call.
+    pub fn sync(&self) {
+        let wanted = (self.is_active)();
+        if wanted == self.attached.get() {
+            return;
+        }
+        let changed = if wanted {
+            if let Ok(core22) = self.core.cast::<ICoreWebView2_22>() {
+                // SAFETY: the filter targets a live view on the event-loop thread.
+                unsafe { core22.AddWebResourceRequestedFilterWithRequestSourceKinds(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL) }.is_ok()
+            } else {
+                // SAFETY: as above; older runtimes only have the original filter call.
+                unsafe { self.core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) }.is_ok()
+            }
+        } else if let Ok(core22) = self.core.cast::<ICoreWebView2_22>() {
+            // SAFETY: as above.
+            unsafe { core22.RemoveWebResourceRequestedFilterWithRequestSourceKinds(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL) }.is_ok()
+        } else {
+            // SAFETY: as above.
+            unsafe { self.core.RemoveWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) }.is_ok()
+        };
+        if changed {
+            self.attached.set(wanted);
+        }
+    }
+}
+
+/// Reuses one value per view so repeated decisions (for example every blocked request) do not
+/// repeat the COM factory call. Errors are never cached.
+fn cached<T: Clone, E>(slot: &std::cell::RefCell<Option<T>>, make: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    let existing = slot.borrow().as_ref().cloned();
+    if let Some(value) = existing {
+        return Ok(value);
+    }
+    let value = make()?;
+    *slot.borrow_mut() = Some(value.clone());
+    Ok(value)
+}
+
+/// Asks `decide(uri, context)` about every request the page makes while `is_active()` is true;
+/// the filter is attached only then, and removed again when it turns false. When `decide` says
+/// true the request is answered with an empty 403 and never reaches the network. Runs on the
+/// event-loop thread. `None` when the view cannot filter requests.
 pub fn on_requests(
     view: &wry::WebView,
     is_active: impl Fn() -> bool + 'static,
     decide: impl Fn(&str, Load) -> bool + 'static,
-) -> bool {
+) -> Option<std::rc::Rc<RequestFilter>> {
     let core = view.webview();
-    let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return false };
+    let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return None };
+    let active: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(is_active);
+    let handler_active = active.clone();
+    let blocked: std::rc::Rc<std::cell::RefCell<Option<ICoreWebView2WebResourceResponse>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let handler_blocked = blocked.clone();
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-        if !is_active() {
+        if !handler_active() {
             return Ok(());
         }
         let Some(args) = args else { return Ok(()) };
@@ -354,16 +411,19 @@ pub fn on_requests(
         };
         if decide(&uri, context_of(raw)) {
             // SAFETY: the response is built from constants and handed to WebView2.
-            let response = unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) }?;
+            let response = cached(&handler_blocked, || unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) })?;
             unsafe { args.SetResponse(&response)? };
         }
         Ok(())
     }));
     let mut token = 0i64;
     // SAFETY: the handler is reference counted by WebView2 for the life of the view.
-    unsafe {
-        core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL).is_ok() && core.add_WebResourceRequested(&handler, &mut token).is_ok()
+    if unsafe { core.add_WebResourceRequested(&handler, &mut token) }.is_err() {
+        return None;
     }
+    let filter = std::rc::Rc::new(RequestFilter { core: core.clone(), attached: std::cell::Cell::new(false), is_active: active });
+    filter.sync();
+    Some(filter)
 }
 
 /// Lets the view's pages run scripts or not. WebView2 applies it to the next navigation, so
@@ -685,13 +745,16 @@ fn disable_devtools_on_navigation(core: &webview2_com::Microsoft::Web::WebView2:
 }
 
 /// Replaces the page's right-click menu: Godri's entries first, then the native ones it keeps
-/// (`page_menu`). `open` gets the pages the user asks to open. Copy and Inspect run here.
+/// (`page_menu`). `open` gets the pages the user asks to open and `note` the excerpts to save as
+/// notes. Copy and Inspect run here.
 /// Runs on the event-loop thread. False when the view cannot customise its menu.
-pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'static) -> bool {
+pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'static, note: impl Fn(String) + 'static, built: impl Fn(String) + 'static) -> bool {
     let core = view.webview();
     let Ok(menu_core) = core.cast::<ICoreWebView2_11>() else { return false };
     let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }).and_then(|e| e.cast::<ICoreWebView2Environment9>()) else { return false };
     let open = std::rc::Rc::new(open);
+    let note = std::rc::Rc::new(note);
+    let built = std::rc::Rc::new(built);
     let page = core.clone();
     let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
@@ -712,13 +775,14 @@ pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'st
                 .map(|custom| environment.CreateContextMenuItem(&HSTRING::from(custom.label.as_str()), None::<&IStream>, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND))
                 .collect::<windows::core::Result<_>>()?;
             for (item, custom) in custom_items.iter().zip(&customs) {
-                let (action, open, page) = (custom.action.clone(), open.clone(), page.clone());
+                let (action, open, note, page) = (custom.action.clone(), open.clone(), note.clone(), page.clone());
                 let selected = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
                     match &action {
                         Action::Open(placement, goal) => open(*placement, goal.clone()),
                         Action::Copy(text) => {
                             crate::clipboard::set_text(text);
                         }
+                        Action::Note(text) => note(text.clone()),
                         Action::Inspect => inspect(&page),
                     }
                     Ok(())
@@ -736,6 +800,7 @@ pub fn on_context_menu(view: &wry::WebView, open: impl Fn(Placement, Goal) + 'st
                 }
             }
         }
+        built(page_menu::probe_json(&target, &customs, &names, &slots));
         Ok(())
     }));
     let mut token = 0i64;
@@ -794,6 +859,19 @@ fn held(vk: VIRTUAL_KEY) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_value_is_reused_and_errors_are_not_cached() {
+        let slot = std::cell::RefCell::new(None);
+        let mut calls = 0;
+        assert_eq!(cached(&slot, || { calls += 1; Ok::<u32, ()>(7) }), Ok(7));
+        assert_eq!(cached(&slot, || { calls += 1; Ok::<u32, ()>(9) }), Ok(7));
+        assert_eq!(calls, 1);
+        let errors = std::cell::RefCell::new(None);
+        assert_eq!(cached(&errors, || { calls += 1; Err::<u32, ()>(()) }), Err(()));
+        assert_eq!(cached(&errors, || { calls += 1; Ok::<u32, ()>(3) }), Ok(3));
+        assert_eq!(calls, 3);
+    }
 
     #[test]
     fn only_views_out_of_sight_get_the_low_memory_target() {

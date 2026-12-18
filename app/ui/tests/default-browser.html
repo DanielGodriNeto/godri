@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:900px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Settings > Navegador padrão: reads the core's registration status, sends the explicit
+// registration and Windows Settings commands, and renders every string as text.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+
+  const sent = [];
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sent.push(Object.assign({ cmd }, fields)); return realSend(cmd, fields); };
+
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  assert(T.settingsPage.categories().some((c) => c.id === 'navegador'), 'the default browser category is listed');
+  T.settingsPage.goto('navegador');
+  await wait(300);
+
+  const main = () => d.querySelector('.set-main');
+  const q = (s) => main().querySelector(s);
+  const status = () => q('[data-act=default-browser-status]');
+  assert(status(), 'the status line exists');
+  assert(sent.some((m) => m.cmd === 'default_browser_get'), 'opening the section asks the core for the status');
+  const gets = sent.filter((m) => m.cmd === 'default_browser_get').length;
+  assert(gets === 1, 'the status is asked once per opening: ' + gets);
+
+  w.godri.onDefaultBrowser({ registered: false, matchesCurrent: false, command: null, message: null });
+  await wait(60);
+  assert(status().textContent.includes('ainda n'), 'an unregistered browser is told to the user: ' + status().textContent);
+  assert(q('[data-act=default-browser-register]'), 'the register button exists');
+
+  sent.length = 0;
+  q('[data-act=default-browser-register]').click();
+  assert(sent.length === 1 && sent[0].cmd === 'default_browser_register', 'register sends default_browser_register');
+
+  w.godri.onDefaultBrowser({ registered: true, matchesCurrent: true, command: '"godri.exe" "%1"', message: 'Godri registrado.' });
+  await wait(60);
+  assert(status().textContent.includes('registrado como candidato'), 'registration success replaces the status: ' + status().textContent);
+
+  w.godri.onDefaultBrowser({ registered: true, matchesCurrent: false, command: '"old.exe" "%1"', message: null });
+  await wait(60);
+  assert(status().textContent.includes('outro execut'), 'an older executable is reported: ' + status().textContent);
+
+  sent.length = 0;
+  q('[data-act=default-browser-open]').click();
+  assert(sent.length === 1 && sent[0].cmd === 'default_browser_open_settings', 'open sends default_browser_open_settings');
+
+  // A message with markup stays plain text and never runs.
+  sent.length = 0;
+  q('[data-act=default-browser-register]').click();
+  w.godri.onDefaultBrowser({ registered: true, matchesCurrent: true, command: '"x" "%1"', message: '<img src=x onerror="window.pwned=1">' });
+  await wait(100);
+  assert(!main().querySelector('img'), 'no markup is created from a message');
+  assert(w.pwned === undefined, 'nothing ran');
+});
+</script>
+</body></html>

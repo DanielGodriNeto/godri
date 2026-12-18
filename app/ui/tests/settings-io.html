@@ -36,12 +36,14 @@ T_TEST(async () => {
   assert(s.newTabAt === 'afterActive', 'valid enum kept');
   ['theme', 'accent', 'uiZoom', 'hibernateMinutes', 'x', 'panels'].forEach((k) => assert(!(k in s), 'bad value dropped: ' + k));
   assert(s.gestureMap.L === 'reload' && !('D' in s.gestureMap) && !('Z' in s.gestureMap), 'gesture map typed per key');
+  assert(IO.parse('{"rocker":false}').settings.rocker === false && IO.parse('{"rocker":"no"}').error, 'rocker import is boolean');
   assert(s.startPage.columns === 6 && !('speedDial' in s.startPage) && !('city' in s.startPage), 'start page: number kept, lists dropped');
   assert(s.themeSchedule.light === '07:30' && !('dark' in s.themeSchedule) && !('place' in s.themeSchedule), 'schedule typed');
   assert(IO.parse(JSON.stringify({ panels: ['notes', 'history'], accent: '#aabbcc' })).settings.panels.length === 2, 'valid panels kept');
   ['not json', '[]', '"x"', '{"evil":1}'].forEach((t) => assert(IO.parse(t).error, 'refused: ' + t));
 
   // Shortcuts: known actions, valid combinations, no conflicts.
+  assert(T.actions.bindings().get('Ctrl+Shift+R') === 'reload', 'Ctrl+Shift+R reloads (not swallowed with no action)');
   const acts = T.actions.list().filter((a) => a.kbd);
   const [a1, a2] = acts;
   const sc = IO.parse(JSON.stringify({ shortcuts: { [a1.id]: '', nope: 'Ctrl+Q', [a2.id]: 'Ctrl+Shift+F9', [acts[2].id]: 'Ctrl+Shift+F9', [acts[3].id]: 'a', [acts[4].id]: 7, [acts[5].id]: acts[6].kbd } })).settings.shortcuts;

@@ -11,6 +11,10 @@ T_TEST(async () => {
   const f = document.getElementById('f');
   await wait(1500);
   const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  // These are Vivaldi's measured colours; Koi is the app default, so select Vivaldi explicitly.
+  T.store.updateSettings((s) => { s.themeStyle = 'vivaldi'; s.accent = '#4d7cfe'; });
+  T.theme.apply(T.store.settings());
+  await wait(100);
   T.menus.show([
     { label: 'Com ícone', icon: 'plus', kbd: 'Ctrl+T' },
     { sep: true },

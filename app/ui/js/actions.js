@@ -8,6 +8,10 @@
     S.ui.pendingWs = S.ui.workspace;
     send("new_tab", url ? { url } : {});
   }
+  function newPrivateTab() {
+    S.ui.pendingWs = S.ui.workspace;
+    send("new_private_tab", {});
+  }
   const selectTab = (id) => send("select", { id });
   function closeTab(id) {
     if (T.tabs.isClosing && T.tabs.isClosing(id)) return Promise.resolve(false);
@@ -84,6 +88,18 @@
   function zoomBy(step) { const t = active(); if (t) setZoom((t.zoom || 1) + step); }
 
   function toggleStatus() { S.updateSettings((s) => { s.showStatusBar = !s.showStatusBar; }); }
+
+  /* Local natural-language command: asks for one line in the standard dialog and sends it to the core. */
+  async function runNlCommand() {
+    const r = await T.dialog.ask({
+      title: "Comando em linguagem natural",
+      text: "Exemplos: nova aba, fechar aba, recarregar, voltar, zoom 125%, modo leitura, localizar texto, silenciar aba, abrir example.com. O comando roda no computador e não chama nenhuma IA.",
+      fields: [{ key: "text", label: "Comando", placeholder: "nova aba" }],
+      ok: "Executar",
+    });
+    if (!r || !r.text) return;
+    send("nl_command", { text: r.text });
+  }
 
   async function newWorkspace() {
     const r = await T.dialog.ask({ title: "Novo espaço de trabalho", fields: [{ key: "name", label: "Nome", placeholder: "Ex.: Estudos" }], ok: "Criar" });
@@ -175,6 +191,7 @@
 
   const A = [
     { id: "new-tab", label: "Nova aba", icon: "plus", kbd: "Ctrl+T", run: () => newTab() },
+    { id: "new-private-tab", label: "Nova aba privada", icon: "lock", kbd: "Ctrl+Shift+N", run: newPrivateTab },
     { id: "close-duplicates", label: "Fechar abas duplicadas", icon: "close", run: closeDuplicates },
     { id: "close-tab", label: "Fechar aba", icon: "close", kbd: "Ctrl+W", run: () => { const t = active(); if (t) closeTab(t.id); } },
     { id: "reopen", label: "Reabrir aba fechada", icon: "undo", kbd: "Ctrl+Shift+T", run: () => send("reopen_closed") },
@@ -182,12 +199,14 @@
     { id: "next-tab", label: "Próxima aba (ordem da barra)", icon: "chevR", kbd: "Ctrl+PageDown", run: () => cycle(1) },
     { id: "prev-tab", label: "Aba anterior (ordem da barra)", icon: "chevL", kbd: "Ctrl+PageUp", run: () => cycle(-1) },
     { id: "bookmark", label: "Adicionar/remover favorito", icon: "star", kbd: "Ctrl+D", run: toggleBookmark },
-    { id: "reload", label: "Recarregar", icon: "reload", kbd: "F5", run: () => send("reload") },
+    { id: "reload", label: "Recarregar", icon: "reload", kbd: "F5", alt: ["Ctrl+R", "Ctrl+Shift+R"], run: () => send("reload") },
     { id: "back", label: "Voltar", icon: "back", kbd: "Alt+←", run: () => send("back") },
     { id: "forward", label: "Avançar", icon: "forward", kbd: "Alt+→", run: () => send("forward") },
     { id: "find", label: "Localizar na página", icon: "search", kbd: "Ctrl+F", alt: ["F3"], run: () => T.findbar.open() },
     { id: "print", label: "Imprimir", icon: "download", kbd: "Ctrl+P", run: () => send("print") },
     { id: "save-pdf", label: "Salvar página como PDF", icon: "download", run: () => send("save_pdf") },
+    { id: "picture-in-picture", label: "Picture-in-Picture do vídeo", icon: "external", run: () => send("picture_in_picture") },
+    { id: "install-pwa", label: "Instalar site como app", icon: "window", run: () => send("pwa_install") },
     { id: "reader", label: "Modo leitura", icon: "reader", kbd: "F9", run: () => T.reader.toggle() },
     { id: "capture-page", label: "Capturar a página", icon: "camera", kbd: "Ctrl+Shift+S", run: () => T.capture.page() },
     { id: "capture-area", label: "Capturar uma área", icon: "camera", kbd: "Ctrl+Shift+A", run: () => T.capture.area() },
@@ -198,6 +217,7 @@
     { id: "untile", label: "Separar abas lado a lado", icon: "layout", run: () => T.tiling.untile() },
     { id: "tile-save", label: "Salvar layout lado a lado…", icon: "layout", run: () => T.tiling.saveLayout() },
     { id: "palette", label: "Comandos rápidos", icon: "cmd", kbd: "Ctrl+K", alt: ["F2"], run: () => T.palette.open() },
+    { id: "nl-command", label: "Comando em linguagem natural", icon: "cmd", kw: "comando linguagem natural nl texto", run: runNlCommand },
     { id: "panel-assistant", label: "Assistente de IA", icon: "sparkle", run: () => togglePanel("assistant") },
     { id: "summarize-tabs", label: "Resumir abas abertas…", icon: "sparkle", run: () => { S.setUi({ panel: "assistant" }, "panel"); T.assistant.startMulti(); T.panels.render(); } },
     { id: "translate", label: "Traduzir a página", icon: "globe", run: () => T.translate.start() },
@@ -230,7 +250,7 @@
   T.actions = {
     list: () => A, bindings, keysOf, keyLabel, tip, setShortcut,
     run: (id) => { const a = A.find((x) => x.id === id); if (a) a.run(); },
-    newTab, selectTab, closeTab, openInternal, navigate, cycle, gotoIndex, toggleBookmark, togglePanel,
+    newTab, newPrivateTab, selectTab, closeTab, openInternal, navigate, cycle, gotoIndex, toggleBookmark, togglePanel,
     swapEngine, hibernate, setZoom, zoomBy, newWorkspace, switchWorkspace, newGroupFor, renameGroup, ungroup, closeOthers, toggleStatus, duplicateTab, closeRightOf, closeDuplicates, duplicates,
   };
 })((window.T = window.T || {}));

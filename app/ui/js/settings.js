@@ -378,6 +378,28 @@
   }
   function setExtensions(list) { extList = list; if (root) update(true); }
 
+  /* Default browser: status comes from the core's per-user Windows registration check. */
+  let dbState = null, dbAsked = false;
+  function setDefaultBrowser(res) {
+    dbState = res && typeof res === "object" ? res : null;
+    dbAsked = true;
+    if (res && res.message) T.toast.show(String(res.message));
+    if (root) update(true);
+  }
+  function defaultBrowserCtl() {
+    if (!dbAsked) { dbAsked = true; send("default_browser_get"); }
+    const s = dbState;
+    const text = !s ? "Verificando o registro do Windows."
+      : s.registered ? (s.matchesCurrent ? "O Godri está registrado como candidato a navegador padrão neste computador." : "O Godri está registrado, mas apontando para outro executável.")
+      : "O Godri ainda não está registrado como navegador padrão.";
+    const reg = h("button", { class: "btn primary", "data-act": "default-browser-register", onClick: () => send("default_browser_register") }, "Registrar como navegador padrão");
+    const open = h("button", { class: "btn", "data-act": "default-browser-open", onClick: () => send("default_browser_open_settings") }, "Abrir Configurações do Windows");
+    return h("div", { class: "ai-form", style: { display: "grid", gap: ".625rem" } },
+      h("p", { class: "ai-note", "data-act": "default-browser-status", role: "status", "aria-live": "polite" }, text),
+      h("div", { class: "ai-actions" }, reg, open),
+      h("p", { class: "ai-note" }, "O Windows não deixa um programa se tornar o padrão sozinho: depois de registrar, escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão."));
+  }
+
   const searchOptions = () => Object.entries(U.ENGINES).map(([k, e]) => [k, e.name]).concat(U.customEngines(S.settings()).map((e) => ["custom:" + e.nick, e.name + " (" + e.nick + ")"]));
 
   /* Sites where the blocker is off. Matches the host and its subdomains. */
@@ -478,8 +500,8 @@
       const active = get("appIcon") || "koi-day";
       const custom = customSrc();
       const opts = [
-        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.png" },
-        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.png" },
+        { id: "koi-day", label: "Koi — Dia", src: "assets/icon-koi-day.svg" },
+        { id: "koi-night", label: "Koi — Noite", src: "assets/icon-koi-night.svg" },
       ];
       if (custom) opts.push({ id: "custom", label: "Personalizado", src: custom });
 
@@ -508,7 +530,7 @@
   }
 
   function aboutCtl() {
-    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.svg";
     return h("div", { style: { display: "grid", gap: ".875rem", width: "100%" } },
       h("div", { style: { display: "flex", gap: ".875rem", alignItems: "center" } },
         h("div", { class: "about-mark" }, h("img", { class: "app-icon-img about-icon-img", src, alt: "Godri" })),
@@ -536,7 +558,8 @@
     { id: "aparencia", title: "Aparência", icon: "paint", lead: "Tema, cor de destaque e densidade da interface.", rows: [
       R({ label: "Layout", desc: "Posição das abas, estilo das pilhas, densidade e barra de status de uma vez. Não muda tema nem cores.", type: "custom", col: true, kw: "layout preset predefinição abas lateral compacto foco", render: presetsCtl }),
       R({ label: "Tema", desc: "Sistema segue o modo do Windows.", type: "seg", path: "theme", options: [["dark", "Escuro"], ["light", "Claro"], ["system", "Sistema"]] }),
-      R({ label: "Estilo do tema escuro", desc: "Vivaldi: cinzas lisos, sem bordas. Quente: marrons e laranja.", type: "seg", path: "themeStyle", options: [["vivaldi", "Vivaldi"], ["warm", "Quente"]] }),
+      R({ label: "Tema por descrição", desc: "Escreva o tema em poucas palavras (português ou inglês): escuro, claro, quente, vivaldi, verde, sistema… A escolha é local e determinística, sem IA.", type: "custom", col: true, kw: "tema descrição ia theme descrever claro escuro quente", render: () => T.aiTools.themeCtl() }),
+      R({ label: "Estilo do tema escuro", desc: "Koi: tinta escura com acento crisântemo. Vivaldi: cinzas lisos, sem bordas. Quente: marrons e laranja.", type: "seg", path: "themeStyle", options: [["koi", "Koi"], ["vivaldi", "Vivaldi"], ["warm", "Quente"]] }),
       R({ label: "Agendar tema", desc: "Troca entre claro e escuro nos horários abaixo e ignora a escolha de tema acima.", type: "toggle", path: "themeSchedule.enabled" }),
       R({ label: "Horários do tema", desc: "Claro a partir da primeira hora, escuro a partir da segunda.", type: "custom", kw: "agendar horário claro escuro schedule", render: scheduleCtl }),
       R({ label: "Seguir o sol", desc: "Em vez dos horários fixos, troca ao nascer e ao pôr do sol da cidade. O nome da cidade vai ao Open-Meteo, que devolve a posição; só o nome e a posição ficam guardados.", type: "custom", col: true, kw: "sol nascer por do sol sunrise sunset agendar tema", render: sunCtl }),
@@ -549,6 +572,9 @@
       R({ label: "Esconder a barra de ferramentas", desc: "Recolhe a barra a uma faixa fina quando o mouse sai dela. Ela volta ao passar o mouse, ao focar o endereço ou ao abrir um menu.", type: "toggle", path: "autoHideUi", kw: "auto esconder ocultar barra ferramentas hide" }),
       R({ label: "Botões da barra", desc: "Mostre, esconda ou mude a ordem dos botões ao lado do endereço.", type: "custom", col: true, kw: "barra ferramentas botoes ordem esconder toolbar editor", render: toolbarCtl }),
     ] },
+    { id: "navegador", title: "Navegador padrão", icon: "globe", lead: "Registro do Godri como candidato a navegador padrão no Windows.", rows: [
+      R({ label: "Navegador padrão", desc: "Registra este executável nas chaves do Windows e mostra o que falta para ser o padrão. O Windows exige que você confirme nas Configurações dele.", type: "custom", col: true, kw: "navegador padrao default browser registrar windows aplicativos", render: defaultBrowserCtl }),
+    ] },
     { id: "abas", title: "Abas", icon: "tabs", lead: "Posição, comportamento e agrupamento automático.", rows: [
       R({ label: "Posição das abas", desc: "Em barra no topo ou embaixo, ou em lista vertical à esquerda ou à direita.", type: "seg", path: "tabPosition", options: [["top", "Topo"], ["bottom", "Embaixo"], ["left", "Esquerda"], ["right", "Direita"]] }),
       R({ label: "Onde abre a aba nova", desc: "No fim da barra ou logo depois da aba ativa. Abas fixadas nunca recebem a nova aba no meio delas.", type: "seg", path: "newTabAt", kw: "nova aba posição abrir ao lado fim", options: [["end", "No fim"], ["afterActive", "Ao lado da ativa"]] }),
@@ -560,6 +586,7 @@
     ] },
     { id: "paginas", title: "Páginas da web", icon: "globe", lead: "Como as páginas abrem, antes de qualquer ajuste por site.", rows: [
       R({ label: "Zoom padrão das páginas", desc: "Vale para todo site sem zoom próprio. O zoom que você escolhe num site continua valendo para ele. Abas já abertas mudam na próxima navegação.", type: "slider", path: "defaultZoom", min: 50, max: 300, step: 5, kw: "zoom página tamanho letra acessibilidade", to: (v) => Math.round(v * 100), from: (v) => v / 100, fmt: (v) => v + "%" }),
+      R({ label: "Automações por site", desc: "Quando uma aba web do Chromium termina de carregar, aplica a ação escolhida se o endereço combinar com o site. *.example.com vale para o site e os subdomínios. Abas da IA e privadas ficam de fora. Até 20 regras.", type: "custom", col: true, kw: "automações automação regras site leitura silenciar reader mute", render: () => T.aiTools.automationsCtl(), paths: ["automations"] }),
     ] },
     { id: "desempenho", title: "Desempenho", icon: "bolt", lead: "Memória e abas em segundo plano. Abas com som, em download ou com formulário alterado não são descarregadas.", rows: [
       R({ label: "Hibernar abas inativas", desc: "Descarrega o motor depois deste tempo sem uso. 0 = nunca.", kw: "memória hibernação ram", type: "slider", path: "hibernateMinutes", min: 0, max: 120, step: 5, fmt: (v) => (v === 0 ? "Nunca" : v + " min") }),
@@ -592,7 +619,8 @@
         ["servo", "Sempre Servo", "Motor em Rust, leve e independente. Algumas páginas complexas podem quebrar.", "servo"],
         ["chromium", "Sempre Chromium", "Máxima compatibilidade com a web, com mais memória.", "chromium"]] }),
       R({ label: "Mostrar detalhes técnicos", desc: "Mostra o motor da página (Servo ou Chromium) na barra de endereço e na barra de status, e o uso de memória. Desligado, o Godri escolhe o motor sozinho.", type: "toggle", path: "showTechDetails", kw: "motor engine memória chromium servo técnico" }),
-      R({ label: "Gestos do mouse", desc: "Segure o botão direito e arraste. Só em abas Chromium; o Servo não tem gestos.", type: "toggle", path: "gestures", kw: "gesto mouse arrastar gesture" }),
+      R({ label: "Gestos do mouse", desc: "Segure o botão direito e arraste. Funciona em abas Chromium e Servo, inclusive dentro de iframes no Chromium.", type: "toggle", path: "gestures", kw: "gesto mouse arrastar gesture" }),
+      R({ label: "Gestos de dois botões (rocker)", desc: "Segure um botão e clique no outro: direito + esquerdo volta, esquerdo + direito avança. Funciona em abas Chromium e Servo.", type: "toggle", path: "rocker", kw: "rocker gesto dois botões voltar avançar" }),
       R({ label: "O que cada gesto faz", desc: "Escolha a ação de cada movimento. Ações iguais em movimentos diferentes são permitidas.", type: "custom", col: true, kw: "gesto mouse arrastar gesture ação voltar avançar recarregar", render: gesturesCtl, paths: ["gestureMap"] }),
     ] },
     { id: "privacidade", title: "Privacidade", icon: "shield", lead: "O que o Godri guarda e o que sai da sua máquina.", rows: [
@@ -613,6 +641,9 @@
     ] },
     { id: "modelo-ia", title: "Modelo de IA", icon: "bolt", lead: "Escolha o modelo que responde no assistente, na tradução e na pesquisa. Sem escolha, a IA fica desligada e nada sai do seu computador.", rows: [
       R({ label: "Provedor, modelo e chave", type: "custom", col: true, kw: "ia modelo provedor chave api openai anthropic ollama lm studio assistente", render: () => T.aiSettings.build() }),
+      R({ label: "Skills do assistente", desc: "Trechos de prompt com nome. No painel do assistente, um clique acrescenta o texto à pergunta; nada é enviado sozinho. Até 20 skills, nome com 40 caracteres e texto com 2000.", type: "custom", col: true, kw: "skills prompt atalhos assistente ia", render: () => T.aiTools.skillsCtl(), paths: ["aiSkills"] }),
+      R({ label: "Servidores MCP", desc: "Servidores Model Context Protocol para testar a conexão. O teste faz só o aperto de mão JSON-RPC (initialize e notifications/initialized), sem chamar ferramentas. Tokens e cabeçalhos não são guardados aqui. https para a internet; http só para este computador. Até 10 servidores.", type: "custom", col: true, kw: "mcp servidor model context protocol ferramentas ia", render: () => T.aiTools.mcpCtl(), paths: ["mcpServers"] }),
+      R({ label: "Instrução extra (boost)", desc: "Texto curto (até 500 caracteres) acrescentado às instruções do assistente e da tradução. Não substitui as regras sobre texto de página; vazio não muda nada.", type: "custom", col: true, kw: "boost instrução extra prompt ia assistente tradução", render: () => T.aiTools.boostCtl(), paths: ["aiBoost"] }),
     ] },
     { id: "ia", title: "IA (agentes)", icon: "shield", lead: "Deixe um agente de IA controlar abas do Godri por uma CLI local.", rows: [
       R({ label: "Modo IA", desc: "Desligado por padrão. Ligado, qualquer programa seu com o token local pode abrir e controlar abas do espaço Agentes. Essas abas usam os seus logins reais: a IA pode agir como você nos sites em que você está logado. Ligue só se confiar no agente.", type: "toggle", path: "agentMode", kw: "ia agente agent claude cli token" }),
@@ -731,5 +762,5 @@
 
   function goto(cat) { S.ui.settingsCat = cat; query = ""; if (search) search.value = ""; update(true); }
 
-  T.settingsPage = { setExtensions, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
+  T.settingsPage = { setExtensions, setDefaultBrowser, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
 })((window.T = window.T || {}));

@@ -68,6 +68,11 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `ai_key_set` | `kind, key` | saves the key of `kind` in the Windows Credential Manager. It is never sent back; the toast is fixed text |
 | `ai_key_clear` | `kind` | deletes that key |
 | `ai_test` | none | tests the saved provider with a tiny request (15 s limit per phase, one at a time). Silent; the answer is `onAiTest` |
+| `default_browser_get` | none | reads the per-user Windows registration of Godri as a default browser candidate and answers with `onDefaultBrowser`. Silent |
+| `default_browser_register` | none | writes this executable into `HKCU\Software\Clients\StartMenuInternet\Godri` (client, open command, icon, http/https capabilities) and `HKCU\Software\RegisteredApplications`. It never changes the Windows default: the user still picks Godri in Windows Settings. Answers with `onDefaultBrowser` including a fixed message. Silent; explicit user action only |
+| `default_browser_open_settings` | none | opens the Windows default-apps settings page (`ms-settings:defaultapps`). Silent; explicit user action only |
+| `nl_command` | `text` | local natural-language command (PT/EN, up to 300 characters): deterministic parser for new/close tab, reload, back/forward, zoom in/out/reset/set N% (25–500), reader on/off/toggle, find text, mute/unmute, open/search text. Dispatches the existing core actions, toasts the result and answers `onNlCommand`; never calls a model. Unknown text changes nothing |
+| `mcp_test` | `url?`, `index?` | tests an MCP server (the given `url` or the saved `mcpServers[index]`): validates the address and sends only the JSON-RPC `initialize` + `notifications/initialized` POST handshake (short timeout, one at a time). No tool is called and nothing is saved. Silent; the answer is `onMcpTest` |
 | `obscura_stealth` | `on, accept_version?` | the global stealth switch of the research helper (off by default). Turning it on needs `accept_version` equal to `state.obscura.noticeVersion` (the box was ticked for that text); otherwise a toast asks for the acceptance. Turning it off needs nothing. See docs/OBSCURA-STEALTH.md |
 | `obscura_run` | `req, task` | starts a read-only research task (at most 2000 characters). One at a time. Silent (no state push); the answer is `onObscura` |
 | `permission_answer` | `id, allow, remember?` | answers the site permission prompt `id` (`state.permissionPrompt`). Without an answer, within 45 s, or when the tab closes, the request is denied. `remember` is honoured only for http(s) origins |
@@ -76,7 +81,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `settings_set` | `settings` (full object) | persisted to `%APPDATA%\Godri\settings.json` |
 | `bookmark_add` | `url, title, folder?` | |
 | `bookmark_remove` | `id` | |
-| `note_save` | `id?, text, url?` | |
+| `note_save` | `id?, text, url?, quote?` | |
 | `note_remove` | `id` | |
 | `reading_add` | `url, title` | |
 | `reading_remove` | `id` | |
@@ -94,6 +99,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `feed_read` | `feed, key` | marks one item read (`key` is the item key from `onFeeds`). Silent |
 | `feed_detect` | | looks for `<link rel=alternate>` feeds in the active tab; the answer is `onFeedCandidates`. Silent |
 | `translate` | `req, id, lang, confirm?` | translates the readable text of tab `id` into `lang` (a short whitelist of language tags) with the configured AI provider. Page text goes as untrusted data in a fenced block. Agent or private tabs need `confirm: true`, otherwise the core answers `status: "consent"`. With no provider the answer is a clear `error` and nothing is sent. The page is not changed; the answer is `onTranslate`. Silent |
+| `picture_in_picture` | | toggles Picture-in-Picture on the active Chromium tab: leaves PiP when a video is in it, otherwise asks the playing `<video>` (or the first one) for PiP. Internal, agent, hibernated, Servo and tab-less cases are refused with a toast; a page without the API or a browser refusal (for example `NotAllowedError`) becomes a clear message. The answer is `onPictureInPicture`. Silent |
+| `pwa_install` | | installs the active http(s) site as a web app: reads `<link rel=manifest>` and its manifest (falling back to the page title and URL when there is none), validates name/start URL/display/color/icon (start URL stays on the page's origin), writes a real `.lnk` shortcut under `%APPDATA%\Godri\webapps\<slug>.lnk` pointing to the exe with `--new-window <url>`, and updates `%APPDATA%\Godri\webapps.json` with `{name,start_url,shortcut}`. Private, agent, internal, hibernated and non-http(s) tabs are refused. The answer is `onPwa`. Silent |
 | `download_open` | `id` | open the file's folder |
 | `group_rename` | `from, to` | |
 
@@ -121,9 +128,14 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `window.godri.onSuggest(seq, phrases)` — answer to `suggest_query`: at most 6 phrases, possibly none (timeout, error). The UI drops answers whose `seq` is not the last one.
 - `window.godri.onFind({n, ok})` — answer to `find`: `n` matches in the page text, `ok` true when one was selected.
 - `window.godri.onAiTest({status, message, action?})` — answer to `ai_test`. `status` is `ok` or `error`; `message` is a fixed sentence (never network text); `action` may be `open_settings`. The UI draws it with `textContent`.
+- `window.godri.onDefaultBrowser({registered, matchesCurrent, command?, message?})` - answer to `default_browser_get`/`default_browser_register`. `registered` is true when the open command and the `RegisteredApplications` entry exist; `matchesCurrent` compares the open command with this executable; `message` is a fixed sentence shown as text. The UI draws every field with `textContent`.
+- `window.godri.onNlCommand({status, action, message})` — answer to `nl_command`. `status` is `ok`, `error` or `unknown`; `action` is the intent name or null; `message` is plain text.
+- `window.godri.onMcpTest({status, message})` — answer to `mcp_test`. `status` is `ok` or `error`; `message` is a fixed sentence (never server or network text). The UI draws it with `textContent`.
 - `window.godri.onAssistant({req, status, ...})` — answer to `assistant_ask` (same `req`; the UI drops other numbers). `status` is `done` (`text`, `citations: [{n, tab, title, url}]`, `skipped: [tab ids with no readable text]`), `consent` (`tabs: [{id, title}]` waiting for the user's yes) or `error` (`message`). `text` is plain text with `[n]` markers; the UI draws it with `textContent` and turns `[n]` into a button only when citation `n` exists and its `url` is http(s). A citation `url` is the page address plus a `#:~:text=` fragment of the quoted passage.
 - `window.godri.onFeeds({feeds, items, unread, busy})` — `feeds: [{id, title, url, unread, failed}]`, `items: [{feed, key, title, url, time, summary, read}]`. `summary` is plain text (markup stripped by the core); the UI draws it with `textContent`. The cache is erased with "limpar histórico"; subscriptions stay.
-- `window.godri.onFeedCandidates({feeds: [{url, title, subscribed}]})` — answer to `feed_detect`.
+- `window.godri.onFeedCandidates({feeds: [{url, title, subscribed}]})` - answer to `feed_detect`.
+- `window.godri.onPictureInPicture({status, message})` - answer to `picture_in_picture`. `status` is `entered`, `exited`, `no-video`, `unsupported` or `error`; `message` is a fixed plain sentence for the toast (never page text).
+- `window.godri.onPwa({status, ...})` - answer to `pwa_install`. `status` is `ok` (`name`, `start_url`, `shortcut`, `path`, `display`, `theme_color`, `icon`, `message`) or `error` (`message`). `shortcut` is relative to the profile data folder (`webapps/<slug>.lnk`); `path` is the full file path.
 - `window.godri.onTranslate({req, status, ...})` — answer to `translate`. `status` is `done` (`lang`, `url`, `title`, `paragraphs`, `truncated`), `consent` (`tabs`) or `error` (`message`). The UI shows the text in a reading dialog with `textContent`; the page DOM is not rewritten.
 - `window.godri.onObscura({req, status, ...})` — answer to `obscura_run` (same `req`). `status` is `done` (`text`, plain text written by the model from web pages: the UI draws it with text nodes only), `captcha` (`message`: a site asked for a CAPTCHA and the task stopped) or `error` (`message`). `state.obscura` is `{stealth, needsNotice, noticeVersion, noticeText, binary}` with `binary` one of `ready`, `missing` or `unpinned`.
 - `window.godri.onReader(id, article)` — article for the reader view of tab `id`: `{title, byline, site, lang, minutes, blocks}`, blocks being `{t:"h2"|"h3"|"p"|"li"|"quote"|"pre", x}` or `{t:"img", src, alt}` (https only). Without an article the core sends a toast and no `onReader`. The UI draws it with `textContent` only.
@@ -202,6 +214,10 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "pdfBackgrounds": false,                       // print background colours and images
   "downloadDir": "D:/Downloads",          // absolute local drive path (no UNC, no .., no device names); empty or invalid means the Windows Downloads folder, and the core drops an invalid value
   "adblockAllow": ["example.com"],        // sites without blocking (host and subdomains); core keeps valid host names, at most 500
+  "aiSkills": [{ "name": "Resumir", "prompt": "Resuma em 3 tópicos." }],   // UI only: assistant prompt snippets; name <= 40 chars, prompt <= 2000, at most 20 (ai_skills.rs)
+  "automations": [{ "match": "example.com", "action": "reader" }],       // per-site on load: match is host or *.host; action is "reader" or "mute"; at most 20; skips agent/private/non-Chromium tabs
+  "mcpServers": [{ "name": "Local", "url": "http://127.0.0.1:8787/mcp" }],   // https, or http only for loopback; no credentials/query/fragment; at most 10; no tokens stored
+  "aiBoost": "",                          // extra instruction for assistant/translation prompts; <= 500 chars, empty changes nothing
   "startPage": {
     "speedDial": [{ "title": "YouTube", "url": "https://youtube.com" }],
     "showClock": true, "showWeather": true, "showStats": true,

@@ -74,6 +74,26 @@ impl Settings {
         crate::ai_provider::from_settings(&self.0)
     }
 
+    /// Valid assistant skills from `aiSkills`, in order.
+    pub fn ai_skills(&self) -> Vec<crate::ai_skills::Skill> {
+        crate::ai_skills::from_settings(&self.0)
+    }
+
+    /// Valid per-site automation rules from `automations`, in order.
+    pub fn automations(&self) -> Vec<crate::ai_automations::Automation> {
+        crate::ai_automations::from_settings(&self.0)
+    }
+
+    /// Valid MCP servers from `mcpServers`, in order.
+    pub fn mcp_servers(&self) -> Vec<crate::ai_mcp::McpServer> {
+        crate::ai_mcp::from_settings(&self.0)
+    }
+
+    /// Extra instruction for the assistant and translation prompts, if set and valid.
+    pub fn ai_boost(&self) -> Option<String> {
+        crate::ai_boost::from_settings(&self.0)
+    }
+
     /// The path the user gave for `obscura.exe`, if any. `obscura::pin::resolve_binary` decides if it is acceptable.
     pub fn obscura_path(&self) -> Option<&str> {
         self.0.get("obscuraPath").and_then(Value::as_str)
@@ -149,9 +169,15 @@ impl Settings {
         self.0.get("autoGroup").and_then(Value::as_bool).unwrap_or(true)
     }
 
-    /// Right-button mouse gestures in Chromium tabs; on unless the user turned them off.
+    /// Mouse gestures (right-button drags and rocker) in user tabs; on unless turned off.
     pub fn gestures(&self) -> bool {
         self.0.get("gestures").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    /// Two-button (rocker) gestures: hold right and click left = back; hold left and click
+    /// right = forward. On unless the user turned it off.
+    pub fn rocker(&self) -> bool {
+        self.0.get("rocker").and_then(Value::as_bool).unwrap_or(true)
     }
 
     /// What a stroke pattern does. A pattern the user did not set, or set to an unknown name,
@@ -472,6 +498,9 @@ mod tests {
         assert!(settings(json!({})).gestures());
         assert!(settings(json!({"gestures": "no"})).gestures());
         assert!(!settings(json!({"gestures": false})).gestures());
+        assert!(settings(json!({})).rocker());
+        assert!(settings(json!({"rocker": "no"})).rocker());
+        assert!(!settings(json!({"rocker": false})).rocker());
     }
 
     #[test]

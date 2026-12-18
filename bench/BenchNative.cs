@@ -23,6 +23,7 @@ public class HiddenProcess : IDisposable {
   [DllImport("user32")] static extern bool CloseDesktop(IntPtr h);
   IntPtr desktop = IntPtr.Zero, process = IntPtr.Zero;
   public int Pid;
+  public string DesktopName;
   public static HiddenProcess Start(string exe, string args, bool hiddenDesktop, short show, string logPath = null) {
     var hp = new HiddenProcess();
     string desktopName = null;
@@ -30,6 +31,7 @@ public class HiddenProcess : IDisposable {
       desktopName = "bench-" + Guid.NewGuid().ToString("N");
       hp.desktop = CreateDesktop(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
       if (hp.desktop == IntPtr.Zero) throw new Exception("CreateDesktop failed: " + Marshal.GetLastWin32Error());
+      hp.DesktopName = desktopName;
     }
     var si = new STARTUPINFO();
     si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
@@ -72,8 +74,11 @@ public class TreeSnapshot {
   public int[] Ids = new int[0];
   public double CpuSec;
   public double PrivateMB;
+  public double WorkingSetMB;
+  public double PageFaults;
   public double ReadMB;
   public double WriteMB;
+  public ulong Cycles;
   public int Count;
 }
 
@@ -108,6 +113,7 @@ public static class BenchNative {
   [DllImport("kernel32", SetLastError = true)] static extern bool GetProcessTimes(IntPtr h, out FILETIME creation, out FILETIME exit, out FILETIME kernel, out FILETIME user);
   [DllImport("kernel32", SetLastError = true)] static extern bool GetProcessIoCounters(IntPtr h, out IO_COUNTERS io);
   [DllImport("kernel32", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+  [DllImport("kernel32", SetLastError = true)] static extern bool QueryProcessCycleTime(IntPtr h, out ulong cycles);
   [DllImport("psapi", SetLastError = true)] static extern bool GetProcessMemoryInfo(IntPtr h, ref PROCESS_MEMORY_COUNTERS_EX pmc, uint cb);
 
   static Dictionary<int, int> ParentMap() {
@@ -227,7 +233,8 @@ public static class BenchNative {
       }
     }
     var ids = new List<int>();
-    double cpu = 0, priv = 0, read = 0, write = 0;
+    double cpu = 0, priv = 0, read = 0, write = 0, ws = 0, faults = 0;
+    ulong cycles = 0;
     foreach (int pid in seen) {
       IntPtr h = OpenProcess(0x0410, false, pid);
       if (h == IntPtr.Zero) h = OpenProcess(0x1000, false, pid);
@@ -241,12 +248,18 @@ public static class BenchNative {
         }
         var pmc = new PROCESS_MEMORY_COUNTERS_EX();
         pmc.cb = (uint)Marshal.SizeOf(typeof(PROCESS_MEMORY_COUNTERS_EX));
-        if (GetProcessMemoryInfo(h, ref pmc, pmc.cb)) priv += (double)pmc.PrivateUsage.ToUInt64() / 1048576.0;
+        if (GetProcessMemoryInfo(h, ref pmc, pmc.cb)) {
+          priv += (double)pmc.PrivateUsage.ToUInt64() / 1048576.0;
+          ws += (double)pmc.WorkingSetSize.ToUInt64() / 1048576.0;
+          faults += pmc.PageFaultCount;
+        }
         IO_COUNTERS io;
         if (GetProcessIoCounters(h, out io)) {
           read += (double)io.ReadTransferCount / 1048576.0;
           write += (double)io.WriteTransferCount / 1048576.0;
         }
+        ulong cyc;
+        if (QueryProcessCycleTime(h, out cyc)) cycles += cyc;
         ids.Add(pid);
       } finally { CloseHandle(h); }
     }
@@ -254,8 +267,11 @@ public static class BenchNative {
     result.Count = ids.Count;
     result.CpuSec = cpu;
     result.PrivateMB = priv;
+    result.WorkingSetMB = ws;
+    result.PageFaults = faults;
     result.ReadMB = read;
     result.WriteMB = write;
+    result.Cycles = cycles;
     return result;
   }
 }

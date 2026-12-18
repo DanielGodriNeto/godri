@@ -26,11 +26,18 @@ pub struct ServoSlot {
     proxy: EventLoopProxy<UserEvent>,
     blocker: Arc<Blocker>,
     sites: Rc<RefCell<SitePrefs>>,
+    https_only: Rc<Cell<bool>>,
 }
 
 impl ServoSlot {
-    pub fn new(window: Rc<Window>, proxy: EventLoopProxy<UserEvent>, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>) -> Self {
-        Self { host: OnceCell::new(), window, proxy, blocker, sites }
+    pub fn new(
+        window: Rc<Window>,
+        proxy: EventLoopProxy<UserEvent>,
+        blocker: Arc<Blocker>,
+        sites: Rc<RefCell<SitePrefs>>,
+        https_only: Rc<Cell<bool>>,
+    ) -> Self {
+        Self { host: OnceCell::new(), window, proxy, blocker, sites, https_only }
     }
 
     /// The host if it was already built.
@@ -61,7 +68,7 @@ impl ServoSlot {
             return Some(host.clone());
         }
         let _span = crate::startup_trace::span("ServoSlot::ensure(new)");
-        let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone()))?;
+        let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone(), self.https_only.clone()))?;
         host.window.set_visible(false);
         let _ = self.host.set(host.clone());
         Some(host)
@@ -76,6 +83,8 @@ pub struct EngineFactory {
     pub bounds: Cell<Bounds>,
     /// The user's gesture setting. Kept in Rust only; pages cannot reach it.
     pub gestures: Cell<bool>,
+    /// The user's two-button (rocker) gesture setting, kept in Rust only like `gestures`.
+    pub rocker: Cell<bool>,
     /// The user's "save and fill passwords" setting; only user tabs ever get it.
     pub passwords: Cell<bool>,
     /// The user's "only HTTPS" setting; shared with the navigation handlers of normal tabs.
@@ -172,13 +181,15 @@ impl EngineFactory {
     pub fn create(&self, kind: EngineKind, url: &str, cookies: &[String], role: ViewRole) -> wry::Result<Box<dyn Engine>> {
         match kind {
             EngineKind::Servo => match self.servo.ensure(self.bounds.get()) {
-                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies))),
+                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone()))),
                 // No event callback to build Servo in: the page opens in Chromium instead.
                 None => self.create(EngineKind::Chromium, url, cookies, role),
             },
             EngineKind::Chromium => {
                 if allows_warm(role) {
-                    if let Some(warm) = self.warm.borrow_mut().take() {
+                    // Drop the RefCell guard before `request_prewarm` borrows `warm` again.
+                    let warm = self.warm.borrow_mut().take();
+                    if let Some(warm) = warm {
                         if let Ok(engine) = ChromiumEngine::claim_warm(warm, url, cookies, self.bounds.get(), self.passwords.get()) {
                             self.request_prewarm();
                             return Ok(Box::new(engine));

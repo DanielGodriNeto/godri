@@ -6,7 +6,21 @@
 
 use crate::engine::Bounds;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE};
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    RegisterClassW, TranslateMessage, HICON, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    QS_ALLINPUT, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_INPUT, WNDCLASSW, WNDCLASS_STYLES,
+};
 
 /// Rect in physical pixels of the window client area: left, top, right, bottom.
 pub type PxRect = [i32; 4];
@@ -56,16 +70,21 @@ const HWND_BOTTOM: Hwnd = 1 as Hwnd;
 const SWP_FLAGS: u32 = 0x0001 | 0x0002 | 0x0010; // NOSIZE | NOMOVE | NOACTIVATE
 const RGN_OR: i32 = 2;
 const RGN_DIFF: i32 = 4;
-const VK_LBUTTON: i32 = 0x01;
-const VK_RBUTTON: i32 = 0x02;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+}
 
 #[link(name = "user32")]
 extern "system" {
     fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetWindowRgn(h: Hwnd, rgn: Hrgn, redraw: i32) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
-    fn GetAsyncKeyState(key: i32) -> i16;
 }
+
+static CHANGE_EVENT: AtomicIsize = AtomicIsize::new(0);
+static PRESSED: AtomicBool = AtomicBool::new(false);
 
 #[link(name = "gdi32")]
 extern "system" {
@@ -111,12 +130,6 @@ pub fn lower_full(hwnd: isize) {
     }
 }
 
-/// Whether a mouse button is down right now.
-pub fn button_down() -> bool {
-    // SAFETY: plain state query. The high bit means the key is down.
-    unsafe { GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0 }
-}
-
 /// Cursor position in screen pixels.
 pub fn cursor() -> Option<(i32, i32)> {
     let mut p = Point { x: 0, y: 0 };
@@ -124,21 +137,144 @@ pub fn cursor() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
 }
 
-/// Polls the mouse while popups are open and calls `on_press` on each new press.
+/// Updates whether popups are open; the input thread only listens while true, so it sleeps
+/// (zero wakeups) when no popup is shown.
+pub fn set_active(on: bool) {
+    if ACTIVE.swap(on, Ordering::AcqRel) == on {
+        return;
+    }
+    let h = CHANGE_EVENT.load(Ordering::Acquire);
+    if h != 0 {
+        // SAFETY: the event handle is live for the whole process.
+        unsafe {
+            let _ = SetEvent(HANDLE(h as *mut c_void));
+        }
+    }
+}
+
+fn is_press(flags: u16) -> bool {
+    let hits = (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN) as u16;
+    flags & hits != 0
+}
+
+unsafe extern "system" fn raw_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_INPUT {
+        let mut raw = RAWINPUT::default();
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let got = GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut c_void),
+            RID_INPUT,
+            Some(&mut raw as *mut RAWINPUT as *mut c_void),
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if got != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
+            let mouse = raw.data.mouse;
+            let flags = mouse.Anonymous.Anonymous.usButtonFlags;
+            if is_press(flags) {
+                PRESSED.store(true, Ordering::Release);
+            }
+        }
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn make_input_window() -> Option<HWND> {
+    let class: Vec<u16> = "GodriPopupInput\0".encode_utf16().collect();
+    // SAFETY: plain Win32 window registration with pointers valid for the call.
+    unsafe {
+        let instance = windows::Win32::Foundation::HINSTANCE(GetModuleHandleW(std::ptr::null()));
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0),
+            lpfnWndProc: Some(raw_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: HICON::default(),
+            hCursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR::default(),
+            hbrBackground: HBRUSH::default(),
+            lpszMenuName: PCWSTR::null(),
+            lpszClassName: PCWSTR(class.as_ptr()),
+        };
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance),
+            None,
+        )
+        .ok()
+    }
+}
+
+fn set_mouse_listening(hwnd: HWND, on: bool) {
+    let dev = if on {
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }
+    } else {
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() }
+    };
+    // SAFETY: the device descriptor is valid for the call.
+    unsafe {
+        let _ = RegisterRawInputDevices(&[dev], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
+/// Reports each new left/right press while popups are open. Uses raw mouse input on a
+/// message-only window: no polling loop at all, and no wakeups while popups are closed.
 pub fn spawn_press_poller(on_press: impl Fn() + Send + 'static) {
+    // SAFETY: plain auto-reset event; the handle stays alive in the worker thread.
+    let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else { return };
+    let raw = event.0 as isize;
+    CHANGE_EVENT.store(raw, Ordering::Release);
+    if ACTIVE.load(Ordering::Acquire) {
+        // SAFETY: handle is valid.
+        unsafe {
+            let _ = SetEvent(event);
+        }
+    }
     std::thread::spawn(move || {
-        let mut was_down = false;
+        // SAFETY: reconstruct the handle created above; it is live for this thread's life.
+        let event = HANDLE(raw as *mut c_void);
+        let Some(hwnd) = make_input_window() else { return };
+        let mut listening = false;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(15));
-            if !ACTIVE.load(Ordering::Relaxed) {
-                was_down = true; // a press that began before the popup opened is not an outside click
+            if !ACTIVE.load(Ordering::Acquire) {
+                if listening {
+                    set_mouse_listening(hwnd, false);
+                    listening = false;
+                }
+                // SAFETY: blocking wait on our own live event.
+                let _ = unsafe { WaitForSingleObject(event, INFINITE) };
                 continue;
             }
-            let down = button_down();
-            if down && !was_down {
+            if !listening {
+                set_mouse_listening(hwnd, true);
+                listening = true;
+            }
+            // SAFETY: waiting on the change event and this thread's messages.
+            let r = unsafe { MsgWaitForMultipleObjectsEx(Some(&[event]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+            if r == windows::Win32::Foundation::WAIT_OBJECT_0 {
+                continue;
+            }
+            // SAFETY: plain message pump for the message-only window.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    let _ = DispatchMessageW(&msg);
+                }
+            }
+            if PRESSED.swap(false, Ordering::AcqRel) {
                 on_press();
             }
-            was_down = down;
         }
     });
 }
@@ -159,6 +295,14 @@ mod tests {
     #[test]
     fn empty_rects_are_dropped() {
         assert!(to_physical(&[b(0.0, 0.0, 0.0, 10.0)], 1.0).is_empty());
+    }
+
+    #[test]
+    fn only_left_and_right_button_down_flags_are_presses() {
+        assert!(is_press(RI_MOUSE_LEFT_BUTTON_DOWN as u16));
+        assert!(is_press(RI_MOUSE_RIGHT_BUTTON_DOWN as u16));
+        assert!(!is_press(0));
+        assert!(!is_press(0x0002)); // left button up
     }
 
     #[test]

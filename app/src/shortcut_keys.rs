@@ -69,7 +69,7 @@ pub fn translate(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<KeyPress
 pub fn swallow(press: &KeyPress) -> bool {
     let function = press.key.starts_with('F') && press.key.len() > 1;
     if function {
-        return matches!(press.key, "F2" | "F3" | "F9");
+        return matches!(press.key, "F2" | "F3" | "F4" | "F5" | "F9");
     }
     if press.alt {
         return matches!(press.key, "ArrowLeft" | "ArrowRight" | "Enter");
@@ -79,7 +79,7 @@ pub fn swallow(press: &KeyPress) -> bool {
     }
     matches!(
         press.key,
-        "t" | "w" | "l" | "f" | "k" | "d" | "b" | "h" | "j" | "n" | "p" | "," | "=" | "-" | "0" | "Tab" | "PageUp" | "PageDown"
+        "t" | "w" | "l" | "f" | "k" | "d" | "b" | "h" | "j" | "n" | "p" | "r" | "," | "=" | "-" | "0" | "Tab" | "PageUp" | "PageDown"
     ) || (press.key.len() == 1 && DIGITS.contains(&press.key))
         || (press.shift && matches!(press.key, "s" | "a"))
 }
@@ -128,15 +128,20 @@ mod tests {
         assert!(swallow(&press(0x09, true, false, false)));
         assert!(swallow(&press(0x35, true, false, false)));
         assert!(swallow(&press(0x78, false, false, false)));
+        assert!(swallow(&press(0x73, false, false, false)), "F4 toggles the panel");
+        assert!(swallow(&press(0x74, false, false, false)), "F5 reloads");
         assert!(swallow(&press(0x25, false, false, true)));
         assert!(swallow(&press(0x53, true, true, false)));
         assert!(swallow(&press(0x41, true, true, false)));
         assert!(swallow(&press(0x50, true, false, false)));
+        assert!(swallow(&press(0x52, true, false, false)));
         assert!(!swallow(&press(0x53, true, false, false)));
         for vk in [0x43, 0x56, 0x58, 0x41, 0x5A, 0x59] {
             assert!(!swallow(&press(vk, true, false, false)), "{vk:#x}");
         }
-        assert!(!swallow(&press(0x74, false, false, false)));
+        for vk in [0x70, 0x76, 0x77, 0x79, 0x7A, 0x7B] {
+            assert!(!swallow(&press(vk, false, false, false)), "{vk:#x} unbound F-key passes to the page");
+        }
     }
 
     #[test]

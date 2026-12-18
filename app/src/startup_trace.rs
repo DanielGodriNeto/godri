@@ -17,6 +17,7 @@ pub fn enabled() -> bool {
 }
 
 pub fn mark(label: &str) {
+    crate::metrics::mark(label);
     if !enabled() {
         return;
     }

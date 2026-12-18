@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Notes linked to a page excerpt: quote block, page host, comment kept on edit, palette search.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+
+  // A note created from a selected excerpt (core sends text empty, quote filled, url set).
+  w.T.ipc.send('note_save', { text: '', url: 'https://example.com/artigo', quote: 'Trecho selecionado na pagina de exemplo' });
+  await wait(250);
+  const created = S.get().notes[0];
+  assert(created && created.quote === 'Trecho selecionado na pagina de exemplo', 'quote saved: ' + JSON.stringify(created));
+  assert(created.text === '' && created.url === 'https://example.com/artigo', 'url kept, text empty');
+  T.panels.showNote(created.id);
+  await wait(300);
+  assert(S.ui.panel === 'notes', 'notes panel open: ' + S.ui.panel);
+  const card = d.querySelector('#panel .note[data-note-id="' + created.id + '"]');
+  assert(card, 'card rendered');
+  const quote = card.querySelector('blockquote.note-quote');
+  assert(quote && quote.textContent.includes('Trecho selecionado na pagina de exemplo'), 'quote shown in card');
+  assert(quote.textContent.includes('example.com'), 'page host shown with the quote');
+  const p = card.querySelector('p.note-text');
+  assert(p && p.classList.contains('empty'), 'empty comment is marked');
+
+  // Editing the comment keeps the quote and the page URL.
+  p.click();
+  await wait(150);
+  const ta = card.querySelector('textarea');
+  assert(ta, 'editor opened');
+  ta.value = 'Meu comentario sobre o trecho';
+  ta.dispatchEvent(new w.Event('blur'));
+  await wait(300);
+  const edited = S.get().notes.find((n) => n.id === created.id);
+  assert(edited.text === 'Meu comentario sobre o trecho', 'comment saved: ' + JSON.stringify(edited));
+  assert(edited.quote === 'Trecho selecionado na pagina de exemplo', 'quote preserved after editing the comment');
+  assert(edited.url === 'https://example.com/artigo', 'url preserved after editing the comment');
+
+  // The palette finds the note by its quoted excerpt too.
+  T.palette.open();
+  const input = d.querySelector('.pal input');
+  input.value = 'trecho selecionado';
+  input.dispatchEvent(new w.Event('input'));
+  await wait(250);
+  const row = [...d.querySelectorAll('.pal .pi')].find((r) => r.textContent.includes('Meu comentario sobre o trecho'));
+  assert(row, 'note found by quote text');
+  assert([...d.querySelectorAll('.pal-h')].some((h) => h.textContent === 'Notas'), 'under Notas header');
+  assert(row.textContent.includes('example.com'), 'row carries host');
+  input.value = '';
+  input.dispatchEvent(new w.Event('input'));
+  T.palette.close();
+  await wait(100);
+
+  // An old note without a quote renders no blockquote.
+  const old = S.get().notes.find((n) => n.id === 2);
+  T.panels.showNote(old.id);
+  await wait(300);
+  const oldCard = d.querySelector('#panel .note[data-note-id="2"]');
+  assert(oldCard && !oldCard.querySelector('blockquote'), 'legacy note has no quote block');
+});
+</script>
+</body></html>

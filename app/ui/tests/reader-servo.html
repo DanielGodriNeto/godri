@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Reader view works on a Servo tab too: F9/action opens the article, exit restores the page.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+
+  const servo = S.get().tabs.find((t) => t.engine === 'servo' && !t.hibernated && !t.pinned);
+  assert(servo, 'a live servo tab exists in the mock');
+  T.actions.selectTab(servo.id);
+  await wait(200);
+  assert(S.activeTab().engine === 'servo', 'active tab is Servo: ' + S.activeTab().engine);
+
+  T.reader.toggle();
+  await wait(400);
+  assert(S.activeTab().reader === true, 'core marked the Servo tab as reader');
+  const view = d.querySelector('article.reader');
+  assert(view && view.textContent.includes(servo.title), 'reader renders the Servo article title');
+  assert(view.textContent.includes('min de leitura'), 'reader shows reading time');
+  assert(view.querySelectorAll('p').length >= 2, 'reader renders article paragraphs');
+
+  // Exiting returns to the normal page view.
+  T.reader.toggle();
+  await wait(300);
+  assert(S.activeTab().reader !== true, 'reader closed');
+  assert(!T.reader.has(S.activeTab()), 'reader view no longer shown');
+
+  // Internal pages are still refused with a toast.
+  const start = S.get().tabs.find((t) => t.engine === 'internal');
+  T.actions.selectTab(start.id);
+  await wait(200);
+  const before = S.activeTab().reader;
+  T.reader.toggle();
+  await wait(200);
+  assert(S.activeTab().reader === before, 'internal tab stays out of reader');
+});
+</script>
+</body></html>

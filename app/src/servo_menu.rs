@@ -54,6 +54,8 @@ pub enum Do {
     Open(Placement, Goal),
     /// Godri puts the text on the clipboard.
     Copy(String),
+    /// Godri saves the text as a note linked to the page.
+    Note(String),
 }
 
 /// One line of the menu: an entry, or a separator when `what` is `None`.
@@ -84,6 +86,7 @@ pub fn entries(input: &Input) -> Vec<Entry> {
         match custom.action {
             Action::Open(placement, goal) => customs.push(Entry::item(&custom.label, Do::Open(placement, goal))),
             Action::Copy(text) => customs.push(Entry::item(&custom.label, Do::Copy(text))),
+            Action::Note(text) => customs.push(Entry::item(&custom.label, Do::Note(text))),
             Action::Inspect => {}
         }
     }
@@ -141,8 +144,9 @@ mod tests {
     fn a_selection_adds_a_search_entry_that_is_never_an_address() {
         let input = Input { selection: Some("  rust   browser ".into()), natives: natives(&[(Native::Reload, true)]), ..Input::default() };
         let out = entries(&input);
-        assert_eq!(labels(&out), ["Pesquisar \"rust browser\"", "", "Recarregar"]);
+        assert_eq!(labels(&out), ["Pesquisar \"rust browser\"", "Salvar seleção em nota", "", "Recarregar"]);
         assert_eq!(out[0].what, Some(Do::Open(Placement::Foreground, Goal::Search("rust browser".into()))));
+        assert_eq!(out[1].what, Some(Do::Note("rust browser".into())));
         let address = entries(&Input { selection: Some("javascript:alert(1)".into()), ..Input::default() });
         assert!(matches!(&address[0].what, Some(Do::Open(_, Goal::Search(_)))), "an address-like selection is still a search");
         let field = entries(&Input { selection: Some("typed words".into()), editable: true, natives: natives(&[(Native::Paste, true)]), ..Input::default() });

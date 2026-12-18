@@ -79,16 +79,42 @@ impl Model {
         let refresh = self.tabs.refresh(self.settings.engine_policy());
         let mut history_changed = false;
         for event in refresh.events {
-            history_changed |= match event {
-                PageEvent::Committed { url, title } => self.library.record_visit(&url, &title, now),
-                PageEvent::Retitled { url, title } => self.library.retitle(&url, &title),
-            };
+            history_changed |= apply_page_event(&mut self.library, event, now);
         }
         if history_changed {
             self.history_dirty = true;
         }
         let grouped = self.settings.auto_group() && self.tabs.suggest_groups();
-        refresh.changed || grouped
+        let automated = self.apply_automations(&refresh.loaded);
+        refresh.changed || grouped || automated
+    }
+
+    /// Applies the per-site automations of tabs that just finished loading (once per load).
+    /// Agent, private and non-Chromium tabs are skipped by `actions_for_load`.
+    fn apply_automations(&mut self, loaded: &[u32]) -> bool {
+        let rules = self.settings.automations();
+        if rules.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for &id in loaded {
+            let Some((url, tab)) = self.tabs.automation_load(id) else { continue };
+            for action in crate::ai_automations::actions_for_load(&rules, &url, tab) {
+                match action {
+                    crate::ai_automations::Action::Reader => {
+                        if self.tabs.start_reader_on(id) {
+                            changed = true;
+                        }
+                    }
+                    crate::ai_automations::Action::Mute => {
+                        if self.tabs.set_muted(id, true) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
     }
 
     pub fn flush_history(&mut self) {
@@ -100,7 +126,9 @@ impl Model {
 
     pub fn new(parts: ModelParts) -> Self {
         let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
-        let ai_key_hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
+        // Key hints come from the Credential Manager on a worker thread only when the settings
+        // page asks for them (`UserEvent::AiKeyHints`), never on the startup path.
+        let ai_key_hints = std::collections::BTreeMap::new();
         let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints };
         model.sync_blocker();
         model.sync_download_dir();
@@ -117,22 +145,41 @@ impl Model {
         downloads.set_reveal_when_done(self.settings.reveal_downloads());
     }
 
-    /// Hibernates idle tabs and renews old filter lists; true when any engine was unloaded.
+    /// Hibernates idle tabs and renews old filter lists; true when visible state changed
+    /// (a prompt expired or any engine was unloaded).
     pub fn tick(&mut self) -> bool {
         self.flush_history();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
+        let prompted = !expired.is_empty();
         crate::permissions::deny_all(expired);
         if self.settings.adblock_mode() != blocker::Mode::Off && filter_lists::recheck_due(self.blocker_checked, Instant::now()) {
             self.load_blocker_rules();
         }
+        let (live_tabs, _) = self.tabs.counts();
         let downloading = self.downloads.borrow().any_running();
         self.tabs.save_reuse();
-        self.tabs.hibernate_idle(
+        // No live page can be over a memory ceiling: skip the process-tree scan.
+        let used_mb = if live_tabs == 0 { 0 } else { crate::memory::tree_megabytes() };
+        let unloaded = self.tabs.hibernate_idle(
             self.settings.hibernate_minutes(),
-            crate::memory::tree_megabytes(),
+            used_mb,
             self.settings.memory_ceiling_mb(),
             downloading,
-        )
+        );
+        prompted || unloaded
+    }
+
+    /// When the oldest waiting permission prompt expires.
+    pub fn next_permission_deadline(&self) -> Option<Instant> {
+        self.permissions.borrow().next_expire()
+    }
+
+    /// When the filter-list renewal check is due, if blocking is on.
+    pub fn next_blocker_deadline(&self, now: Instant) -> Option<Instant> {
+        if self.settings.adblock_mode() == blocker::Mode::Off {
+            return None;
+        }
+        Some(self.blocker_checked.map_or(now, |t| t + filter_lists::RECHECK))
     }
 
     /// Opens a page asked for by the page menu of the Chromium view `view_id`.
@@ -146,6 +193,7 @@ impl Model {
         if self.blocker.configure(mode, self.settings.adblock_allow()) {
             self.load_blocker_rules();
         }
+        self.tabs.sync_request_filters();
     }
 
     /// Compiles the rules for the current mode on a worker thread: first from the
@@ -238,5 +286,50 @@ impl Model {
     /// Diffs the current state against `cache`, returning only the changed sections (or `None` if identical).
     pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
         self.with_state(|state| cache.diff(state))
+    }
+}
+
+/// Applies one engine page event to the history; true when history changed.
+/// A title-only event for a URL not yet in history (the tab URL was set before
+/// the engine reported) records the visit instead of being dropped.
+fn apply_page_event(library: &mut Library, event: PageEvent, now: i64) -> bool {
+    match event {
+        PageEvent::Committed { url, title } => library.record_visit(&url, &title, now),
+        PageEvent::Retitled { url, title } => library.retitle(&url, &title) || library.record_visit(&url, &title, now),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retitled_for_unknown_url_records_the_visit() {
+        let mut library = Library::default();
+        let changed = apply_page_event(&mut library, PageEvent::Retitled { url: "https://a.com/".into(), title: "A".into() }, 1);
+        assert!(changed);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].url, "https://a.com/");
+        assert_eq!(library.history[0].title, "A");
+    }
+
+    #[test]
+    fn retitled_for_existing_url_only_retitles() {
+        let mut library = Library::default();
+        assert!(library.record_visit("https://a.com/", "Old", 1));
+        let changed = apply_page_event(&mut library, PageEvent::Retitled { url: "https://a.com/".into(), title: "New".into() }, 2);
+        assert!(changed);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].title, "New");
+    }
+
+    #[test]
+    fn committed_records_the_visit() {
+        let mut library = Library::default();
+        let changed = apply_page_event(&mut library, PageEvent::Committed { url: "https://a.com/".into(), title: "A".into() }, 1);
+        assert!(changed);
+        assert_eq!(library.history.len(), 1);
+        assert_eq!(library.history[0].url, "https://a.com/");
+        assert_eq!(library.history[0].title, "A");
     }
 }

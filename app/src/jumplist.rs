@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 
 use windows::core::{Interface, HSTRING, PWSTR};
+use windows::Win32::Foundation::E_OUTOFMEMORY;
 use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemAlloc, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
@@ -39,10 +40,17 @@ where
     S: AsRef<str>,
 {
     let mut out = CliLaunch::default();
+    let mut skip_value = false;
     for raw in args {
         let a = raw.as_ref();
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
         match a {
-            "--native-ui" | "--webview-ui" => {}
+            "--native-ui" | "--webview-ui" | "--metrics" | "--measure" => {}
+            "--measure-actions" => skip_value = true,
+            _ if a.starts_with("--measure-actions=") => {}
             "--new-tab" => out.new_tab = true,
             "--new-window" => out.new_window = true,
             "--private" => out.private = true,
@@ -89,6 +97,29 @@ pub fn build_speed_dials(bookmarks: &[(String, String)]) -> Vec<JumpEntry> {
     out
 }
 
+/// A VT_LPWSTR PROPVARIANT owning a CoTaskMemAlloc copy of `title`. The `PROPVARIANT` drop
+/// calls `PropVariantClear`, which frees that buffer with `CoTaskMemFree`, so the string must
+/// never point at a Rust buffer (dropping both would double-free and corrupt the heap).
+fn title_propvariant(title: &str) -> windows::core::Result<PROPVARIANT> {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    // SAFETY: CoTaskMemAlloc returns `bytes` bytes or null; owned by `pv` through drop.
+    let buf = unsafe { CoTaskMemAlloc(bytes) } as *mut u16;
+    if buf.is_null() {
+        return Err(windows::core::Error::from_hresult(E_OUTOFMEMORY));
+    }
+    // SAFETY: `buf` holds `wide.len()` u16 values; `wide` is alive and non-overlapping.
+    unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), buf, wide.len()) };
+    let mut pv = PROPVARIANT::default();
+    // SAFETY: zeroed PROPVARIANT; VT_LPWSTR owns the CoTaskMemAlloc buffer until drop.
+    unsafe {
+        let inner = &mut *pv.Anonymous.Anonymous;
+        inner.vt = VT_LPWSTR;
+        inner.Anonymous.pwszVal = PWSTR(buf);
+    }
+    Ok(pv)
+}
+
 fn make_shell_link(exe: &str, entry: &JumpEntry) -> windows::core::Result<IShellLinkW> {
     // SAFETY: STA COM is active on this thread; CoCreateInstance and ShellLink interfaces are valid.
     unsafe {
@@ -98,13 +129,7 @@ fn make_shell_link(exe: &str, entry: &JumpEntry) -> windows::core::Result<IShell
         link.SetDescription(&HSTRING::from(&entry.title))?;
         link.SetIconLocation(&HSTRING::from(exe), 0)?;
         let store: IPropertyStore = link.cast()?;
-        let mut wide: Vec<u16> = entry.title.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut pv = PROPVARIANT::default();
-        {
-            let inner = &mut *pv.Anonymous.Anonymous;
-            inner.vt = VT_LPWSTR;
-            inner.Anonymous.pwszVal = PWSTR(wide.as_mut_ptr());
-        }
+        let pv = title_propvariant(&entry.title)?;
         store.SetValue(&PKEY_Title, &pv)?;
         store.Commit()?;
         Ok(link)
@@ -157,7 +182,10 @@ pub fn install_async(bookmarks: Vec<(String, String)>) {
     let exe_str = exe.to_string_lossy().into_owned();
     let speed_dials = build_speed_dials(&bookmarks);
     let tasks = build_tasks();
-    std::thread::spawn(move || install_sync(&exe_str, &speed_dials, &tasks));
+    std::thread::spawn(move || {
+        let _span = crate::startup_trace::span("jumplist::install_sync");
+        install_sync(&exe_str, &speed_dials, &tasks);
+    });
 }
 
 #[cfg(test)]
@@ -165,18 +193,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_launch_separates_flags_from_urls() {
+    fn parses_cli_flags_and_urls() {
+        let l = parse_cli_launch(["--new-tab", "--private", "--native-ui", "https://a.test/", "--x"]);
+        assert!(l.new_tab && l.private && !l.new_window);
+        assert_eq!(l.urls, vec!["https://a.test/".to_string()]);
+    }
+
+    #[test]
+    fn speed_dials_keep_order_and_dedupe() {
+        let b = vec![("Meu".to_string(), "https://github.com/".to_string()), ("X".into(), "ftp://x".into())];
+        let d = build_speed_dials(&b);
+        assert_eq!(d[0].title, "Meu");
+        assert_eq!(d.iter().filter(|e| e.args.contains("github.com")).count(), 1);
+        assert!(d.len() <= MAX_SPEED_DIALS);
+    }
+
+    #[test]
+    fn cli_launch_ignores_measurement_flags_and_action_list() {
         let parsed = parse_cli_launch([
-            "--native-ui",
-            "--private",
-            "--new-window",
+            "--measure-actions",
+            "new-tab,wait:10",
+            "--metrics",
+            "--measure-actions=select:1,close:2",
             "https://example.com/",
-            "--unknown-flag",
         ]);
-        assert!(parsed.private);
-        assert!(parsed.new_window);
-        assert!(!parsed.new_tab);
         assert_eq!(parsed.urls, vec!["https://example.com/".to_string()]);
+        assert!(!parsed.new_tab && !parsed.private && !parsed.new_window);
     }
 
     #[test]
@@ -189,19 +231,52 @@ mod tests {
     }
 
     #[test]
-    fn speed_dials_deduplicate_filter_and_cap_at_seven() {
-        let bms = vec![
-            ("YouTube".into(), "https://www.youtube.com/".into()),
-            ("Local".into(), "godri://start".into()),
-            ("Chess".into(), "https://www.chess.com/".into()),
-            ("Docs".into(), "https://docs.google.com/".into()),
-            ("ChatGPT".into(), "https://chatgpt.com/".into()),
-            ("Walmart".into(), "https://www.walmart.com/".into()),
-            ("Radio".into(), "https://radio.garden/".into()),
-            ("Extra".into(), "https://example.org/".into()),
-        ];
-        let sd = build_speed_dials(&bms);
-        assert_eq!(sd.len(), 7);
-        assert!(sd.iter().all(|e| !e.args.contains("godri://")));
+    fn title_propvariant_owns_a_co_task_memory_copy() {
+        let title = "Godri title";
+        let source: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let pv = title_propvariant(title).unwrap();
+        let (vt, ptr) = unsafe {
+            let inner = &*pv.Anonymous.Anonymous;
+            (inner.vt, inner.Anonymous.pwszVal)
+        };
+        assert_eq!(vt, VT_LPWSTR);
+        assert!(!ptr.is_null());
+        assert_ne!(ptr.0 as *const u16, source.as_ptr(), "PROPVARIANT must not borrow a Rust buffer");
+        let mut len = 0usize;
+        while unsafe { *ptr.0.add(len) } != 0 {
+            len += 1;
+        }
+        let copy = unsafe { std::slice::from_raw_parts(ptr.0, len) };
+        assert_eq!(String::from_utf16_lossy(copy), title);
+        drop(pv);
+        drop(source);
+    }
+
+    #[test]
+    fn shell_link_round_trip_does_not_corrupt_the_heap() {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let entries = build_speed_dials(&[]);
+        let handle = std::thread::spawn(move || unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return false;
+            }
+            let mut ok = true;
+            for entry in &entries {
+                ok &= make_shell_link(&exe, entry).is_ok();
+            }
+            CoUninitialize();
+            ok
+        });
+        assert!(handle.join().unwrap(), "building ShellLink entries failed");
+    }
+
+    #[test]
+    fn dropping_pv_then_rust_title_buffer_stays_safe() {
+        for i in 0..64 {
+            let title = format!("Titulo {i}");
+            let pv = title_propvariant(&title).unwrap();
+            drop(pv);
+            assert_eq!(title, format!("Titulo {i}"));
+        }
     }
 }

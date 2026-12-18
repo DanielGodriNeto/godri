@@ -96,8 +96,15 @@ impl UiCommand {
             | C::AiKeySet { .. }
             | C::AiKeyClear { .. }
             | C::AiTest
+            | C::DefaultBrowserGet
+            | C::DefaultBrowserRegister
+            | C::DefaultBrowserOpenSettings
+            | C::NlCommand { .. }
+            | C::McpTest { .. }
             | C::ObscuraStealth { .. }
-            | C::ObscuraRun { .. } => false,
+            | C::ObscuraRun { .. }
+            | C::PictureInPicture
+            | C::PwaInstall => false,
         }
     }
 }
@@ -156,6 +163,9 @@ mod tests {
         r#"{"cmd":"ai_provider_set","kind":"ollama","model":"m"}"#,
         r#"{"cmd":"ai_key_set","kind":"openai","key":"k"}"#,
         r#"{"cmd":"ai_key_clear","kind":"openai"}"#,
+        r#"{"cmd":"default_browser_get"}"#,
+        r#"{"cmd":"default_browser_register"}"#,
+        r#"{"cmd":"default_browser_open_settings"}"#,
         r#"{"cmd":"settings_set","settings":{}}"#,
         r#"{"cmd":"site_pref","scripts":true}"#,
         r#"{"cmd":"permission_answer","id":1,"allow":true}"#,
@@ -166,6 +176,8 @@ mod tests {
         r#"{"cmd":"agent_stop"}"#,
         r#"{"cmd":"assistant_ask","req":1,"mode":"summary","ids":[1]}"#,
         r#"{"cmd":"translate","req":1,"id":1,"lang":"pt-BR"}"#,
+        r#"{"cmd":"nl_command","text":"nova aba"}"#,
+        r#"{"cmd":"mcp_test","url":"https://a.example.com/mcp"}"#,
         r#"{"cmd":"history_clear"}"#,
         r#"{"cmd":"history_remove","id":1}"#,
         r#"{"cmd":"history_remove_url","url":"https://a.test"}"#,

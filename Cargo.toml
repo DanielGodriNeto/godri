@@ -1,7 +1,27 @@
 [workspace]
 resolver = "2"
-members = ["spike", "app"]
+members = ["spike", "app", "chrome"]
 
 [profile.release]
 debug = false
+
+# Dev enxuto: mantem backtrace com arquivo/linha, mas sem DWARF completo
+# (o PDB padrao passava de 1 GB e dominava o link).
+[profile.dev]
+debug = "line-tables-only"
+
+# Iteracao rapida: sem debuginfo, incremental explicito.
+[profile.fast]
+inherits = "dev"
+debug = 0
+incremental = true
+codegen-units = 256
+lto = false
+
+# Iteracao de release (nao e o binario enviado): mantem opt-level=3 do release,
+# mas incremental e codegen-units=256 para recompilar mais rapido.
+[profile.release-iter]
+inherits = "release"
+incremental = true
+codegen-units = 256
 

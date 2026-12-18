@@ -85,6 +85,25 @@ pub fn tab_context_menu(tab_id: u32) -> OpenMenu {
     )
 }
 
+pub fn tab_context_menu_at(tab: &super::ChromeTab, x: f64, y: f64) -> OpenMenu {
+    let mut entries = vec![
+        MenuEntry::item("Nova aba", "Ctrl+T", NativeAction::NewTab(None)),
+        MenuEntry::item("Recarregar", "Ctrl+R", NativeAction::Reload),
+        MenuEntry::separator(),
+        MenuEntry::item(
+            if tab.pinned { "Desafixar aba" } else { "Fixar aba" },
+            "",
+            NativeAction::PinTab(tab.id, !tab.pinned),
+        ),
+    ];
+    if tab.group.is_some() {
+        entries.push(MenuEntry::item("Remover da pilha", "", NativeAction::SetGroup(tab.id, None)));
+    }
+    entries.push(MenuEntry::separator());
+    entries.push(MenuEntry::item("Fechar aba", "Ctrl+W", NativeAction::CloseTab(tab.id)));
+    OpenMenu::new(Rect::new(x, y, 210.0, 0.0), entries)
+}
+
 pub fn tabs_menu(tabs: &[super::ChromeTab], x: f64) -> OpenMenu {
     let mut entries = Vec::with_capacity(tabs.len().max(1));
     for tab in tabs {
@@ -99,6 +118,10 @@ pub fn tabs_menu(tabs: &[super::ChromeTab], x: f64) -> OpenMenu {
 }
 
 pub fn workspace_menu(workspaces: &[String], current: &str) -> OpenMenu {
+    workspace_menu_at(workspaces, current, 0.0, 0.0)
+}
+
+pub fn workspace_menu_at(workspaces: &[String], current: &str, x: f64, y: f64) -> OpenMenu {
     let mut entries = Vec::with_capacity(workspaces.len() + 2);
     if workspaces.is_empty() {
         entries.push(MenuEntry::item("Geral", "", NativeAction::Redraw));
@@ -106,12 +129,39 @@ pub fn workspace_menu(workspaces: &[String], current: &str) -> OpenMenu {
         for ws in workspaces {
             let active = ws == current;
             let label = if active { format!("● {}", ws) } else { ws.clone() };
-            entries.push(MenuEntry::item(label, "", NativeAction::Redraw));
+            entries.push(MenuEntry::item(label, "", NativeAction::SwitchWorkspace(ws.clone())));
         }
     }
     entries.push(MenuEntry::separator());
     entries.push(MenuEntry::item("Novo espaço de trabalho", "", NativeAction::Redraw));
-    OpenMenu::new(Rect::new(0.0, 0.0, 220.0, 0.0), entries)
+    OpenMenu::new(Rect::new(x, y, 220.0, 0.0), entries)
+}
+
+/// First non-separator menu row, used when a menu opens for keyboard navigation.
+pub fn first_selectable(menu: &OpenMenu) -> Option<usize> {
+    menu.entries.iter().position(|e| !e.separator)
+}
+
+/// Moves the keyboard selection by `delta`, skipping separators and wrapping.
+pub fn step_selection(menu: &OpenMenu, current: Option<usize>, delta: i32) -> Option<usize> {
+    let rows: Vec<usize> = menu
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.separator)
+        .map(|(i, _)| i)
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let pos = current.and_then(|c| rows.iter().position(|&i| i == c));
+    let next = match (pos, delta.signum()) {
+        (Some(p), 1) => (p + 1) % rows.len(),
+        (Some(p), -1) => (p + rows.len() - 1) % rows.len(),
+        (None, -1) => rows.len() - 1,
+        _ => 0,
+    };
+    Some(rows[next])
 }
 
 /// Returns the row rectangle for entry `idx` (including separators), if any.
@@ -147,7 +197,8 @@ pub fn draw(c: &Canvas<'_>, menu: &OpenMenu, state: &ChromeState, theme: &Theme)
             continue;
         }
         let row = Rect::new(menu.rect.x + PAD_X, y, (menu.rect.w - PAD_X * 2.0).max(0.0), ROW_H);
-        let hovered = state.hovered == HitTarget::MenuItem(i);
+        let hovered =
+            state.hovered == HitTarget::MenuItem(i) || state.menu_selected == Some(i);
         if hovered {
             c.round_rect(row, 4.0, theme.menu_hover, None);
         }
@@ -263,5 +314,59 @@ mod tests {
 
         let empty = workspace_menu(&[], "Geral");
         assert_eq!(empty.entries[0].label, "Geral");
+        assert_eq!(activate(&m, 1), NativeAction::SwitchWorkspace("Trabalho".into()));
+    }
+
+    fn fixture_tab(id: u32, pinned: bool, group: Option<&str>) -> super::super::ChromeTab {
+        super::super::ChromeTab {
+            id,
+            title: "T".into(),
+            url: "https://example.com".into(),
+            active: false,
+            loading: false,
+            pinned,
+            hibernated: false,
+            audible: false,
+            muted: false,
+            tiled: false,
+            private: false,
+            group: group.map(str::to_string),
+            group_suggested: false,
+            workspace: "Geral".into(),
+            zoom: 1.0,
+            blocked: 0,
+            engine: "servo",
+        }
+    }
+
+    #[test]
+    fn tab_context_menu_positions_and_exposes_pin_and_stack_actions() {
+        let tab = fixture_tab(7, false, Some("Work"));
+        let m = tab_context_menu_at(&tab, 120.0, 30.0);
+        assert_eq!((m.rect.x, m.rect.y), (120.0, 30.0));
+        let actions: Vec<NativeAction> = m.entries.iter().map(|e| e.action.clone()).collect();
+        assert!(actions.contains(&NativeAction::PinTab(7, true)));
+        assert!(actions.contains(&NativeAction::SetGroup(7, None)));
+        assert_eq!(actions.last(), Some(&NativeAction::CloseTab(7)));
+
+        let pinned = tab_context_menu_at(&fixture_tab(8, true, None), 0.0, 0.0);
+        assert!(pinned.entries.iter().any(|e| e.action == NativeAction::PinTab(8, false)));
+        assert!(!pinned.entries.iter().any(|e| matches!(e.action, NativeAction::SetGroup(..))));
+    }
+
+    #[test]
+    fn keyboard_selection_skips_separators_and_wraps() {
+        let m = main_menu();
+        let sep = m.entries.iter().position(|e| e.separator).unwrap();
+        assert_eq!(first_selectable(&m), Some(0));
+        assert_eq!(step_selection(&m, None, 1), Some(0));
+        assert_eq!(step_selection(&m, None, -1), Some(m.entries.len() - 1));
+        let after = step_selection(&m, Some(sep - 1), 1).unwrap();
+        assert!(after > sep, "separator skipped: {after}");
+        assert_ne!(after, sep);
+        let back = step_selection(&m, Some(after), -1).unwrap();
+        assert_ne!(back, sep);
+        assert_eq!(step_selection(&m, Some(m.entries.len() - 1), 1), Some(0));
+        assert_eq!(step_selection(&m, Some(0), -1), Some(m.entries.len() - 1));
     }
 }

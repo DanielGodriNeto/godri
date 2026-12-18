@@ -702,17 +702,21 @@ impl Notifier {
     }
 }
 
-/// Servo's name for what a request loads (its `Destination`, as text) in our terms.
-/// A document that is not the main frame is an iframe; `None` covers fetch and XHR.
+/// Servo's name for what a request loads (its `Destination::as_str`, lowercase; debug names
+/// accepted too) in our terms. A document that is not the main frame is an iframe; `None`
+/// covers fetch and XHR.
 pub fn servo_kind(destination: &str) -> Kind {
     match destination {
-        "Script" | "Worker" | "SharedWorker" | "ServiceWorker" | "AudioWorklet" | "PaintWorklet" => Kind::Script,
-        "Style" | "Xslt" => Kind::Style,
-        "Image" => Kind::Image,
-        "Audio" | "Video" | "Track" => Kind::Media,
-        "Font" => Kind::Font,
-        "Document" | "Frame" | "IFrame" | "Embed" | "Object" => Kind::Subdocument,
-        "None" | "Json" | "Text" => Kind::Xhr,
+        "script" | "Script" | "worker" | "Worker" | "sharedworker" | "SharedWorker"
+        | "serviceworker" | "ServiceWorker" | "audioworklet" | "AudioWorklet"
+        | "paintworklet" | "PaintWorklet" => Kind::Script,
+        "style" | "Style" | "xslt" | "Xslt" => Kind::Style,
+        "image" | "Image" => Kind::Image,
+        "audio" | "Audio" | "video" | "Video" | "track" | "Track" => Kind::Media,
+        "font" | "Font" => Kind::Font,
+        "document" | "Document" | "frame" | "Frame" | "iframe" | "IFrame" | "embed" | "Embed"
+        | "object" | "Object" => Kind::Subdocument,
+        "" | "none" | "None" | "json" | "Json" | "text" | "Text" => Kind::Xhr,
         _ => Kind::Other,
     }
 }
@@ -1098,6 +1102,10 @@ e.example##+js(addEventListener-defuser, load)
         assert_eq!(servo_kind("IFrame"), Kind::Subdocument);
         assert_eq!(servo_kind("None"), Kind::Xhr);
         assert_eq!(servo_kind("Report"), Kind::Other);
+        assert_eq!(servo_kind("script"), Kind::Script);
+        assert_eq!(servo_kind("iframe"), Kind::Subdocument);
+        assert_eq!(servo_kind(""), Kind::Xhr);
+        assert_eq!(servo_kind("report"), Kind::Other);
     }
 
     fn ads_blocker() -> Blocker {

@@ -31,6 +31,8 @@
       onState: (s) => S.setState(s),
       onStatePatch: (p) => S.patchState(p),
       onToast: (t) => T.toast.show(String(t)),
+      onPictureInPicture: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
+      onPwa: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
       onExtensions: (list) => T.settingsPage.setExtensions(Array.isArray(list) ? list : []),
       onFind: (r) => T.findbar.onFind(r),
       onSuggest: (n, list) => T.suggest.onSuggest(n, list),
@@ -41,6 +43,9 @@
       onObscura: (res) => T.obscura.onObscura(res),
       onTranslate: (res) => T.translate.onTranslate(res),
       onAiTest: (res) => T.aiSettings.onAiTest(res),
+      onDefaultBrowser: (res) => T.settingsPage.setDefaultBrowser(res),
+      onNlCommand: (res) => T.aiTools.onNlCommand(res),
+      onMcpTest: (res) => T.aiTools.onMcpTest(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
       onFeedCandidates: (d) => T.feeds.onCandidates(d),
       onCapture: (url, mode) => T.capture.onCapture(url, mode),
@@ -48,6 +53,7 @@
       onPopupDismiss: () => { T.menus.close(); T.addressbar.closeSuggestions(); },
       onKey: (info) => T.shortcuts.replay(info),
       onPageMenu: (m) => T.menus.show(m.items.map((it, i) => (it.sep ? { sep: true } : { label: it.label, disabled: !it.enabled, onClick: () => T.ipc.send("page_menu_pick", { index: i }) })), m.x, m.y, () => setTimeout(() => T.ipc.send("page_menu_close"), 0)),
+      onPageMenuProbe: () => {},
     };
     T.thumbs.init();
     T.hovercard.init();
@@ -65,7 +71,6 @@
     T.ipc.send("ready");
     T.ipc.send("feeds_get");
     if (T.ipc.isMock) window.godri.onState(T.mock.initial());
-    setInterval(() => { if (document.hidden) return; T.startpage.update(); }, 20000);
   }
 
   document.addEventListener("DOMContentLoaded", boot);

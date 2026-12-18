@@ -33,6 +33,8 @@ pub enum Action {
     Open(Placement, Goal),
     /// Puts the text on the clipboard.
     Copy(String),
+    /// Saves the selected text as a note linked to the page.
+    Note(String),
     /// Opens the page's DevTools.
     Inspect,
 }
@@ -96,7 +98,8 @@ pub fn customs(target: &Target) -> Vec<Custom> {
         out.push(entry("Copiar endereço do link", Action::Copy(link)));
     }
     if let Some(words) = target.selection.as_deref().and_then(search_words).filter(|_| !target.editable) {
-        out.push(Custom { label: format!("Pesquisar \"{}\"", shorten(&words)), action: Action::Open(Placement::Foreground, Goal::Search(words)) });
+        out.push(Custom { label: format!("Pesquisar \"{}\"", shorten(&words)), action: Action::Open(Placement::Foreground, Goal::Search(words.clone())) });
+        out.push(Custom { label: "Salvar seleção em nota".to_string(), action: Action::Note(words) });
     }
     out.push(Custom { label: "Inspecionar".to_string(), action: Action::Inspect });
     out
@@ -176,6 +179,37 @@ fn push_tidy(slots: &mut Vec<Slot>, slot: Slot, custom_count: usize) {
     }
 }
 
+/// JSON summary of a built page menu, sent to the UI only when devtools/test hooks are on.
+pub fn probe_json(target: &Target, customs: &[Custom], names: &[(String, bool)], slots: &[Slot]) -> String {
+    let action = |action: &Action| match action {
+        Action::Open(Placement::Foreground, _) => "open-foreground",
+        Action::Open(Placement::Background, _) => "open-background",
+        Action::Open(Placement::Stack, _) => "open-stack",
+        Action::Copy(_) => "copy",
+        Action::Note(_) => "note",
+        Action::Inspect => "inspect",
+    };
+    let customs: Vec<_> = customs.iter().map(|c| serde_json::json!({"label": c.label, "action": action(&c.action)})).collect();
+    let native: Vec<_> = names.iter().map(|(name, sep)| serde_json::json!({"name": name, "separator": sep})).collect();
+    let slots: Vec<_> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Custom(i) => serde_json::json!({"custom": i}),
+            Slot::Native(i) => serde_json::json!({"native": i}),
+            Slot::Separator => serde_json::json!({"separator": true}),
+        })
+        .collect();
+    serde_json::json!({
+        "link": target.link,
+        "selection": target.selection,
+        "editable": target.editable,
+        "customs": customs,
+        "native": native,
+        "slots": slots,
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,11 +253,14 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_adds_a_search_but_not_in_a_text_field() {
+    fn a_selection_adds_a_search_and_a_note_but_not_in_a_text_field() {
         let t = Target { selection: Some("rust  browser".into()), ..Target::default() };
         let c = customs(&t);
         assert_eq!(c[0].label, "Pesquisar \"rust browser\"");
         assert_eq!(c[0].action, Action::Open(Placement::Foreground, Goal::Search("rust browser".into())));
+        assert_eq!(c[1].label, "Salvar seleção em nota");
+        assert_eq!(c[1].action, Action::Note("rust browser".into()));
+        assert_eq!(c[2].action, Action::Inspect);
         let field = Target { selection: Some("secret".into()), editable: true, ..Target::default() };
         assert_eq!(customs(&field).len(), 1);
     }
@@ -290,6 +327,22 @@ mod tests {
         let native = n(&[("back", false), ("forward", false), ("", true), ("share", false), ("", true), ("print", false)]);
         let slots = layout(&native, 2);
         assert_eq!(slots, vec![Slot::Custom(0), Slot::Custom(1), Slot::Separator, Slot::Native(0), Slot::Native(1), Slot::Separator, Slot::Native(5)]);
+    }
+
+    #[test]
+    fn probe_json_reports_target_customs_native_and_slots() {
+        let target = Target { link: Some("https://a.com/b".into()), ..Target::default() };
+        let customs = customs(&target);
+        let native = n(&[("back", false), ("", true), ("share", false), ("copy", false)]);
+        let slots = layout(&native, customs.len());
+        let probe: serde_json::Value = serde_json::from_str(&probe_json(&target, &customs, &native, &slots)).unwrap();
+        assert_eq!(probe["link"], "https://a.com/b");
+        assert_eq!(probe["customs"][0]["label"], "Abrir link em nova aba");
+        assert_eq!(probe["customs"][0]["action"], "open-foreground");
+        assert_eq!(probe["customs"][3]["action"], "copy");
+        assert_eq!(probe["native"][0]["name"], "back");
+        assert_eq!(probe["native"][1]["separator"], true);
+        assert!(probe["slots"].as_array().is_some_and(|s| s.len() == slots.len()));
     }
 
     #[test]

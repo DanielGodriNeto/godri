@@ -25,6 +25,7 @@ use winit::window::{Window, WindowId};
 
 use crate::blocker::{self, Blocker, Load, Notifier};
 use crate::engine::{Bounds, Engine, EngineKind};
+use crate::https_only::{Upgrader, Verdict};
 use crate::servo_menu::{self, Do, Entry, Native};
 use crate::site_actions::drops_for_site;
 use crate::site_prefs::SitePrefs;
@@ -36,6 +37,28 @@ const HTTP_DISK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const SESSION_HISTORY_LIMIT: i64 = 6;
 const ASYNC_RUNTIME_WORKERS_MAX: u64 = 4;
 const CANVAS_WORKERS_MAX: u64 = 2;
+
+/// Scripts queued to run after the current Servo event-loop spin. A JS evaluation callback
+/// runs while Servo holds its evaluator borrowed, so calling `evaluate_javascript` from inside
+/// one panics with `RefCell already borrowed` (servo.rs:1244). The second cosmetic pass is
+/// queued and flushed by `ServoHost::spin` once the spin is over.
+struct Deferred<T>(RefCell<Vec<T>>);
+
+impl<T> Default for Deferred<T> {
+    fn default() -> Self {
+        Self(RefCell::new(Vec::new()))
+    }
+}
+
+impl<T> Deferred<T> {
+    fn push(&self, item: T) {
+        self.0.borrow_mut().push(item);
+    }
+
+    fn take(&self) -> Vec<T> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+}
 
 /// Coalesces bursts of background wakeups into one pending `UserEvent::ServoWake`.
 #[derive(Clone, Default)]
@@ -140,9 +163,60 @@ fn warm_blank_history_action(entries: &[Url], current: usize) -> BlankHistoryAct
     }
 }
 
+/// Per-view "only HTTPS" decisions for navigations a Servo page starts by itself (links and
+/// redirects). Top-level load/`new` decisions share the same `Upgrader` through this gate so a
+/// redirect back to an address that was just upgraded is blocked instead of looping.
+struct ViewHttps {
+    upgrader: Rc<RefCell<Upgrader>>,
+    /// Last address of the view that was allowed (for undoing a blocked bounce).
+    safe: Option<String>,
+}
+
+struct HttpsGate<K: Eq + std::hash::Hash + Copy = servo::WebViewId> {
+    only: Rc<Cell<bool>>,
+    views: RefCell<HashMap<K, ViewHttps>>,
+}
+
+impl<K: Eq + std::hash::Hash + Copy> HttpsGate<K> {
+    fn new(only: Rc<Cell<bool>>) -> Self {
+        Self { only, views: RefCell::new(HashMap::new()) }
+    }
+
+    fn register(&self, id: K, upgrader: Rc<RefCell<Upgrader>>) {
+        self.views.borrow_mut().insert(id, ViewHttps { upgrader, safe: None });
+    }
+
+    fn release(&self, id: K) {
+        self.views.borrow_mut().remove(&id);
+    }
+
+    fn decide(&self, id: K, next: &str) -> Verdict {
+        if !self.only.get() {
+            return Verdict::Pass;
+        }
+        let Some(upgrader) = self.views.borrow().get(&id).map(|view| view.upgrader.clone()) else { return Verdict::Pass };
+        let verdict = upgrader.borrow_mut().decide(next);
+        verdict
+    }
+
+    fn note_safe(&self, id: K, url: &str) {
+        if let Some(view) = self.views.borrow_mut().get_mut(&id) {
+            view.safe = Some(url.to_string());
+        }
+    }
+
+    fn safe_for(&self, id: K) -> Option<String> {
+        self.views.borrow().get(&id).and_then(|view| view.safe.clone())
+    }
+}
+
 struct Delegate {
     proxy: EventLoopProxy<UserEvent>,
     blocker: Arc<Blocker>,
+    https: HttpsGate,
+    /// Main-frame addresses to load after the current spin: the http request was cancelled and
+    /// its https twin takes over.
+    main_nav: Rc<Deferred<(WebView, String)>>,
     /// Per-site choices; images off drops the site's image requests.
     sites: Rc<RefCell<SitePrefs>>,
     notifier: Notifier,
@@ -162,6 +236,15 @@ struct Delegate {
     ready_warm_ids: RefCell<Vec<servo::WebViewId>>,
     /// Views claimed from the warm pool whose initial `about:blank` history entry should be trimmed.
     claimed_warm: RefCell<Vec<servo::WebViewId>>,
+    /// Scripts waiting for the current spin to end before being evaluated: (view, page address
+    /// the script was prepared for, script). The page is checked again at flush time so a
+    /// navigation that happened while the script was queued drops it.
+    deferred: Rc<Deferred<(WebView, String, String)>>,
+    /// Gesture sender id of each live Servo tab view (`gesture::new_view_id`).
+    gesture_ids: RefCell<HashMap<servo::WebViewId, u64>>,
+    /// True after a right-button drag was eaten as a gesture, so Servo's own context menu is
+    /// skipped once; cleared on the next right-button press.
+    gesture_ate: Cell<bool>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -243,7 +326,17 @@ fn run_scriptlets(webview: &WebView, blocker: &Blocker) {
 /// is set, then the generic rules for the classes and ids the page uses. Main document only.
 /// A pass whose page has been left by the time the page answers is dropped. Servo has no page
 /// observer here, so elements added after the load event are caught only by a later pass.
-fn hide_elements(webview: &WebView, blocker: &Arc<Blocker>, site: bool) {
+/// True while the view is still on the page a queued cosmetic pass was prepared for.
+fn deferred_matches(expected: &str, current: Option<Url>) -> bool {
+    current.is_some_and(|url| url.as_str() == expected)
+}
+
+fn hide_elements(
+    webview: &WebView,
+    blocker: &Arc<Blocker>,
+    site: bool,
+    deferred: &Rc<Deferred<(WebView, String, String)>>,
+) {
     if blocker.mode() != blocker::Mode::Ads {
         return;
     }
@@ -253,12 +346,13 @@ fn hide_elements(webview: &WebView, blocker: &Arc<Blocker>, site: bool) {
             webview.evaluate_javascript(crate::cosmetic::inject_script(0, &css), |_| {});
         }
     }
-    let (view, blocker) = (webview.clone(), blocker.clone());
+    let (view, blocker, uri_for_push) = (webview.clone(), blocker.clone(), uri.clone());
+    let deferred = deferred.clone();
     webview.evaluate_javascript(crate::cosmetic::COLLECT_SCRIPT, move |result| {
-        let same_page = view.url().is_some_and(|u| u.as_str() == uri);
+        let same_page = deferred_matches(&uri, view.url());
         let Some((classes, ids)) = names_of(&result).filter(|_| same_page) else { return };
         if let Some(css) = blocker.cosmetic_css(&uri, Some((&classes, &ids))) {
-            view.evaluate_javascript(crate::cosmetic::inject_script(1, &css), |_| {});
+            deferred.push((view.clone(), uri_for_push.clone(), crate::cosmetic::inject_script(1, &css)));
         }
     });
 }
@@ -368,6 +462,7 @@ impl Delegate {
         if self.active_id.get() == Some(id) {
             self.active_id.set(None);
         }
+        self.https.release(id);
         self.clear_hover(id);
         self.blocked.borrow_mut().remove(&id);
         self.clear_menu_for(id);
@@ -411,21 +506,44 @@ impl WebViewDelegate for Delegate {
             return;
         }
         if load.request.is_for_main_frame {
-            self.blocked.borrow_mut().remove(&webview.id());
+            let id = webview.id();
+            self.blocked.borrow_mut().remove(&id);
+            let url = load.request.url.as_url().clone();
+            match self.https.decide(id, url.as_str()) {
+                Verdict::Pass => {}
+                Verdict::Upgrade(secure) => {
+                    let response = servo::WebResourceResponse::new(url);
+                    load.intercept(response).cancel();
+                    self.main_nav.push((webview, secure));
+                    let _ = self.proxy.send_event(UserEvent::HttpsUpgraded);
+                }
+                Verdict::Block => {
+                    let response = servo::WebResourceResponse::new(url);
+                    load.intercept(response).cancel();
+                    let _ = self.proxy.send_event(UserEvent::HttpsBounced);
+                }
+            }
+            return;
+        }
+        let mode = self.blocker.mode();
+        if mode == blocker::Mode::Off && !self.sites.borrow().has_no_images() {
             return;
         }
         let Some(page) = webview.url() else { return };
-        let kind = blocker::servo_kind(&format!("{:?}", load.request.destination));
-        let url = load.request.url.as_url().clone();
+        let kind = blocker::servo_kind(load.request.destination.as_str());
+        let url = load.request.url.as_url();
         if drops_for_site(&self.sites.borrow(), Some(page.as_str()), Load::Resource(kind)) {
-            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            let response = servo::WebResourceResponse::new(url.clone());
+            load.intercept(response).cancel();
             return;
         }
-        if self.blocker.mode() == blocker::Mode::Off || !self.blocker.blocks(url.as_str(), page.as_str(), kind) {
+        if mode == blocker::Mode::Off || !self.blocker.blocks(url.as_str(), page.as_str(), kind) {
             return;
         }
+        let url = load.request.url.as_url().clone();
         *self.blocked.borrow_mut().entry(webview.id()).or_insert(0) += 1;
-        load.intercept(servo::WebResourceResponse::new(url)).cancel();
+        let response = servo::WebResourceResponse::new(url.clone());
+        load.intercept(response).cancel();
         self.notifier.wake();
     }
 
@@ -436,6 +554,9 @@ impl WebViewDelegate for Delegate {
             return;
         }
         let servo::EmbedderControl::ContextMenu(menu) = control else { return };
+        if self.gesture_ate.replace(false) {
+            return;
+        }
         let seq = self.menu_seq.get() + 1;
         self.menu_seq.set(seq);
         let input = menu_input(&menu);
@@ -460,10 +581,28 @@ impl WebViewDelegate for Delegate {
         }
     }
 
-    fn notify_url_changed(&self, webview: WebView, _: Url) {
-        if !self.is_warm(webview.id()) {
-            let _ = self.proxy.send_event(UserEvent::PageChanged);
+    /// Server redirects do not pass through `load_web_resource` with the target address (Servo
+    /// reports the first URL of the chain), so the committed address is checked here too: an
+    /// open-web `http://` address is replaced by its `https://` twin when it was reached by
+    /// redirect, and a bounce back to a just-upgraded address returns to the last safe page.
+    fn notify_url_changed(&self, webview: WebView, url: Url) {
+        let id = webview.id();
+        if self.is_warm(id) {
+            return;
         }
+        match self.https.decide(id, url.as_str()) {
+            Verdict::Pass => self.https.note_safe(id, url.as_str()),
+            Verdict::Upgrade(secure) => {
+                self.main_nav.push((webview, secure));
+                let _ = self.proxy.send_event(UserEvent::HttpsUpgraded);
+            }
+            Verdict::Block => {
+                let back = self.https.safe_for(id).unwrap_or_else(|| "about:blank".into());
+                self.main_nav.push((webview, back));
+                let _ = self.proxy.send_event(UserEvent::HttpsBounced);
+            }
+        }
+        let _ = self.proxy.send_event(UserEvent::PageChanged);
     }
 
     fn notify_page_title_changed(&self, webview: WebView, _: Option<String>) {
@@ -511,7 +650,7 @@ impl WebViewDelegate for Delegate {
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
             run_scriptlets(&webview, &self.blocker);
-            hide_elements(&webview, &self.blocker, true);
+            hide_elements(&webview, &self.blocker, true, &self.deferred);
         }
         if status != LoadStatus::Complete {
             return;
@@ -520,7 +659,7 @@ impl WebViewDelegate for Delegate {
             return;
         }
         // The head pass can fail while the document is still changing, so the site rules go again.
-        hide_elements(&webview, &self.blocker, true);
+        hide_elements(&webview, &self.blocker, true, &self.deferred);
         let proxy = self.proxy.clone();
         let id = webview.id();
         webview.evaluate_javascript(crate::servo_fallback::PROBE_SCRIPT, move |result| {
@@ -551,6 +690,8 @@ pub struct ServoHost {
     frames: Cell<u32>,
     /// Where the child window sits in the main window, for placing the page menu.
     bounds: Cell<Bounds>,
+    /// Right-button drag state for mouse gestures on the active Servo tab.
+    gesture: RefCell<crate::gesture::Tracker>,
 }
 
 impl ServoHost {
@@ -561,6 +702,7 @@ impl ServoHost {
         proxy: EventLoopProxy<UserEvent>,
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
+        https_only: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let parent_handle = parent.window_handle().expect("parent handle").as_raw();
         // SAFETY: the parent window outlives this child; both live in App.
@@ -591,6 +733,8 @@ impl ServoHost {
             context,
             delegate: Rc::new(Delegate {
                 notifier: Notifier::new(proxy.clone()),
+                https: HttpsGate::new(https_only),
+                main_nav: Rc::new(Deferred::default()),
                 proxy,
                 blocker,
                 sites,
@@ -602,6 +746,9 @@ impl ServoHost {
                 warm_ids: RefCell::new(Vec::new()),
                 ready_warm_ids: RefCell::new(Vec::new()),
                 claimed_warm: RefCell::new(Vec::new()),
+                deferred: Rc::new(Deferred::default()),
+                gesture_ids: RefCell::new(HashMap::new()),
+                gesture_ate: Cell::new(false),
             }),
             active: RefCell::new(None),
             warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
@@ -610,12 +757,29 @@ impl ServoHost {
             modifiers: Cell::new(Modifiers::empty()),
             frames: Cell::new(0),
             bounds: Cell::new(bounds),
+            gesture: RefCell::new(crate::gesture::Tracker::default()),
         })
     }
 
     pub fn spin(&self) {
         self.wake_gate.reset();
         self.servo.spin_event_loop();
+        self.flush_deferred();
+        for (view, url) in self.delegate.main_nav.take() {
+            if let Ok(url) = Url::parse(&url) {
+                view.load(url);
+            }
+        }
+    }
+
+    /// Runs scripts queued by evaluation callbacks after the spin released Servo's evaluator.
+    /// A pass whose view navigated away while it waited is dropped instead of touching the new page.
+    fn flush_deferred(&self) {
+        for (view, uri, script) in self.delegate.deferred.take() {
+            if deferred_matches(&uri, view.url()) {
+                view.evaluate_javascript(script, |_| {});
+            }
+        }
     }
 
     /// Pre-warms up to `MAX_WARM_VIEWS` hidden blank `WebView` so the next Servo tab
@@ -660,13 +824,16 @@ impl ServoHost {
         }
     }
 
-    /// Releases idle warm views, clears Servo's in-memory HTTP cache, and shrinks
-    /// delegate maps. `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
-    pub fn trim_memory(&self) {
-        for view in self.warm.borrow_mut().drain_all() {
-            self.delegate.unmark_warm(view.id());
+    /// Under real memory pressure, releases idle warm views and clears Servo's in-memory HTTP
+    /// cache; a normal trim only shrinks delegate maps so the warm view survives to serve the
+    /// next tab. `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
+    pub fn trim_memory(&self, pressure: bool) {
+        if pressure {
+            for view in self.warm.borrow_mut().drain_all() {
+                self.delegate.unmark_warm(view.id());
+            }
+            self.servo.network_manager().clear_cache();
         }
-        self.servo.network_manager().clear_cache();
         self.delegate.trim_caches();
     }
 
@@ -677,6 +844,7 @@ impl ServoHost {
         self.debug_snapshot();
         drop(active);
         self.context.present();
+        crate::metrics::frame();
     }
 
     /// With GODRI_SNAPSHOT=<file.ppm>, saves the framebuffer after 20 frames.
@@ -781,8 +949,56 @@ impl ServoHost {
         }
         let active = self.active.borrow();
         let Some(view) = active.as_ref() else { return };
-        if let Some(input) = self.translate(event) {
+        let input = self.translate(event);
+        self.track_gesture(event, view.id());
+        if let Some(input) = input {
             view.notify_input_event(input);
+        }
+    }
+
+    /// Feeds the right-button drag and the two-button rocker to the gesture tracker. On release,
+    /// a valid pattern goes to the core as `UserEvent::Gesture`; a rocker press goes as
+    /// `UserEvent::Rocker`. In both cases Servo's context menu for that click is skipped.
+    fn track_gesture(&self, event: &WindowEvent, view: servo::WebViewId) {
+        // winit reports physical pixels; the stroke reducer (like the Chromium page script) works
+        // in logical pixels, so a 30 px step means the same on any display scale.
+        let scale = self.window.scale_factor().max(0.01);
+        let pos = |p: &PhysicalPosition<f64>| (p.x / scale, p.y / scale);
+        let rocker = |gesture: crate::gesture::Gesture| {
+            let Some(id) = self.delegate.gesture_ids.borrow().get(&view).copied() else { return };
+            self.delegate.gesture_ate.set(true);
+            *self.delegate.menu.borrow_mut() = None;
+            let _ = self.delegate.proxy.send_event(UserEvent::Rocker(id, gesture));
+        };
+        match event {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
+                let gesture = self.gesture.borrow_mut().press_right(pos(&self.cursor.get()));
+                if let Some(gesture) = gesture {
+                    rocker(gesture);
+                } else {
+                    self.delegate.gesture_ate.set(false);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Left, .. } => {
+                if let Some(gesture) = self.gesture.borrow_mut().press_left() {
+                    rocker(gesture);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: winit::event::MouseButton::Left, .. } => {
+                self.gesture.borrow_mut().release_left();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.gesture.borrow_mut().motion((position.x / scale, position.y / scale));
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: winit::event::MouseButton::Right, .. } => {
+                let strokes = self.gesture.borrow_mut().release_right(pos(&self.cursor.get()));
+                let Some(strokes) = strokes else { return };
+                let Some(id) = self.delegate.gesture_ids.borrow().get(&view).copied() else { return };
+                self.delegate.gesture_ate.set(true);
+                *self.delegate.menu.borrow_mut() = None;
+                let _ = self.delegate.proxy.send_event(UserEvent::Gesture(id, strokes));
+            }
+            _ => {}
         }
     }
 
@@ -896,15 +1112,44 @@ fn key_location(location: winit::keyboard::KeyLocation) -> Location {
     }
 }
 
+/// The "only HTTPS" decision for a top-level Servo address. Off passes everything through;
+/// on upgrades open-web `http://` and blocks a bounce back right after an upgrade.
+fn servo_verdict(https_only: bool, upgrader: &mut Upgrader, next: &str) -> Verdict {
+    if https_only {
+        upgrader.decide(next)
+    } else {
+        Verdict::Pass
+    }
+}
+
 pub struct ServoEngine {
     host: Rc<ServoHost>,
     view: WebView,
+    https_only: Rc<Cell<bool>>,
+    upgrader: Rc<RefCell<Upgrader>>,
+    /// Sender id of this tab's gesture events (native right-button tracker).
+    view_id: u64,
+}
+
+/// Wraps an expression script so Servo hands its value back as a JSON string (`JSValue::String`)
+/// instead of an object the embedder API cannot carry.
+fn json_script(js: &str) -> String {
+    format!("(function(){{try{{return JSON.stringify(({js}));}}catch(e){{return '';}}}})()")
 }
 
 impl ServoEngine {
     /// `cookies` (Set-Cookie strings) go into Servo's store before the first request.
-    pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String]) -> Self {
-        let url = Url::parse(url).unwrap_or_else(|_| Url::parse("about:blank").expect("static"));
+    pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String], https_only: Rc<Cell<bool>>) -> Self {
+        let upgrader = Rc::new(RefCell::new(Upgrader::default()));
+        let (target, upgraded) = match servo_verdict(https_only.get(), &mut upgrader.borrow_mut(), url) {
+            Verdict::Upgrade(secure) => (secure, true),
+            Verdict::Pass => (url.to_string(), false),
+            Verdict::Block => ("about:blank".to_string(), false),
+        };
+        if upgraded {
+            let _ = host.delegate.proxy.send_event(UserEvent::HttpsUpgraded);
+        }
+        let url = Url::parse(&target).unwrap_or_else(|_| Url::parse("about:blank").expect("static"));
         let store = host.servo.site_data_manager();
         for raw in cookies {
             if let Ok(cookie) = cookie::Cookie::parse(raw.clone()) {
@@ -925,8 +1170,11 @@ impl ServoEngine {
                 .delegate(host.delegate.clone())
                 .build()
         };
+        let view_id = crate::gesture::new_view_id();
+        host.delegate.gesture_ids.borrow_mut().insert(view.id(), view_id);
+        host.delegate.https.register(view.id(), upgrader.clone());
         let _ = host.delegate.proxy.send_event(UserEvent::PrewarmServo);
-        Self { host, view }
+        Self { host, view, https_only, upgrader, view_id }
     }
 
     /// Hides and unfocuses this view, clearing transient hover/menu state and releasing
@@ -954,7 +1202,19 @@ impl Engine for ServoEngine {
     }
 
     fn load(&self, url: &str) {
-        if let Ok(url) = Url::parse(url) {
+        let verdict = servo_verdict(self.https_only.get(), &mut self.upgrader.borrow_mut(), url);
+        let target = match verdict {
+            Verdict::Pass => url.to_string(),
+            Verdict::Upgrade(secure) => {
+                let _ = self.host.delegate.proxy.send_event(UserEvent::HttpsUpgraded);
+                secure
+            }
+            Verdict::Block => {
+                let _ = self.host.delegate.proxy.send_event(UserEvent::HttpsBounced);
+                return;
+            }
+        };
+        if let Ok(url) = Url::parse(&target) {
             self.view.load(url);
         }
     }
@@ -967,6 +1227,17 @@ impl Engine for ServoEngine {
 
     fn find(&self, text: &str, backwards: bool, clear: bool, done: Box<dyn Fn(String) + Send>) -> bool {
         self.view.evaluate_javascript(crate::find::servo_script(text, backwards, clear), move |result| {
+            if let Ok(JSValue::String(json)) = result {
+                done(json);
+            }
+        });
+        true
+    }
+
+    /// Runs `js` (an expression, such as the reader extraction) in Servo and hands back its JSON
+    /// text. This is what gives Servo the reader view, feed detection and page text reading.
+    fn eval(&self, js: &str, done: Box<dyn Fn(String) + Send>) -> bool {
+        self.view.evaluate_javascript(json_script(js), move |result| {
             if let Ok(JSValue::String(json)) = result {
                 done(json);
             }
@@ -1052,6 +1323,10 @@ impl Engine for ServoEngine {
     fn servo_id(&self) -> Option<servo::WebViewId> {
         Some(self.view.id())
     }
+
+    fn view_id(&self) -> Option<u64> {
+        Some(self.view_id)
+    }
 }
 
 #[cfg(test)]
@@ -1065,6 +1340,16 @@ mod tests {
         assert_eq!(logical_key(&WKey::Named(WNamed::F5)), Some(Key::Named(NamedKey::F5)));
         assert_eq!(logical_key(&WKey::Character("á".into())), Some(Key::Character("á".into())));
         assert_eq!(logical_key(&WKey::Named(WNamed::Space)), Some(Key::Character(" ".into())));
+    }
+
+    #[test]
+    fn eval_scripts_are_wrapped_so_servo_returns_json_text() {
+        let wrapped = json_script("(function(){return {a:1};})()");
+        assert!(wrapped.starts_with("(function(){try{return JSON.stringify(("), "{wrapped}");
+        assert!(wrapped.ends_with("));}catch(e){return '';}})()"), "{wrapped}");
+        assert!(wrapped.contains("(function(){return {a:1};})()"));
+        let article = json_script(crate::reader::SCRIPT);
+        assert!(article.contains("JSON.stringify(("));
     }
 
     #[test]
@@ -1104,6 +1389,57 @@ mod tests {
         assert_eq!(pool.drain_all(), vec!["blank-3"]);
         assert_eq!(pool.len(), 0);
         assert!(pool.needs_replenish());
+    }
+
+    #[test]
+    fn deferred_scripts_wait_for_the_flush() {
+        let q: Deferred<(u32, &str)> = Deferred::default();
+        assert!(q.take().is_empty());
+        q.push((1, "first"));
+        q.push((2, "second"));
+        assert_eq!(q.take(), vec![(1, "first"), (2, "second")]);
+        assert!(q.take().is_empty());
+    }
+
+    #[test]
+    fn servo_https_only_upgrades_open_web_and_blocks_bounces() {
+        let mut up = Upgrader::default();
+        assert_eq!(servo_verdict(false, &mut up, "http://example.com/"), Verdict::Pass);
+        assert_eq!(servo_verdict(true, &mut up, "http://example.com/"), Verdict::Upgrade("https://example.com/".into()));
+        assert_eq!(servo_verdict(true, &mut up, "http://example.com/"), Verdict::Block);
+        assert_eq!(servo_verdict(true, &mut up, "https://example.com/"), Verdict::Pass);
+        assert_eq!(servo_verdict(true, &mut up, "http://127.0.0.1:8080/"), Verdict::Pass);
+    }
+
+    #[test]
+    fn internal_servo_navigations_use_the_same_https_decisions_as_loads() {
+        let only = Rc::new(Cell::new(true));
+        let gate = HttpsGate::<u32>::new(only.clone());
+        let upgrader = Rc::new(RefCell::new(Upgrader::default()));
+        let id = 7;
+        assert_eq!(gate.decide(id, "http://example.com/"), Verdict::Pass, "unregistered view");
+        gate.register(id, upgrader.clone());
+        assert_eq!(gate.decide(id, "http://example.com/"), Verdict::Upgrade("https://example.com/".into()));
+        assert_eq!(gate.decide(id, "http://example.com/"), Verdict::Block, "redirect back to the upgraded address");
+        assert_eq!(gate.decide(id, "https://example.com/"), Verdict::Pass);
+        assert_eq!(gate.decide(id, "http://127.0.0.1:8080/"), Verdict::Pass);
+        gate.note_safe(id, "https://example.com/");
+        assert_eq!(gate.safe_for(id).as_deref(), Some("https://example.com/"));
+        only.set(false);
+        assert_eq!(gate.decide(id, "http://example.org/"), Verdict::Pass, "setting off passes");
+        gate.release(id);
+        assert_eq!(gate.safe_for(id), None);
+        only.set(true);
+        assert_eq!(gate.decide(id, "http://example.org/"), Verdict::Pass, "released view");
+    }
+
+    #[test]
+    fn deferred_scripts_drop_pages_left_before_the_flush() {
+        let a = Url::parse("https://example.com/a").ok();
+        let b = Url::parse("https://example.com/b").ok();
+        assert!(deferred_matches("https://example.com/a", a.clone()));
+        assert!(!deferred_matches("https://example.com/a", b));
+        assert!(!deferred_matches("https://example.com/a", None));
     }
 
     #[test]
@@ -1179,6 +1515,7 @@ impl Drop for ServoHost {
 
 impl Drop for ServoEngine {
     fn drop(&mut self) {
+        self.host.delegate.gesture_ids.borrow_mut().remove(&self.view.id());
         self.host.clear_active_if(self.view.id());
         self.host.delegate.release_view(self.view.id());
     }

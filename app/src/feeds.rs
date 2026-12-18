@@ -205,7 +205,7 @@ fn fetch_target(mut target: Target) -> Result<feed_parse::Feed, Failure> {
                 Some(next) => target = next,
                 None => return Err(Failure::Network),
             },
-            Err(http_get::HttpError::Network) => return Err(Failure::Network),
+            Err(http_get::HttpError::Network | http_get::HttpError::Blocked | http_get::HttpError::Tls | http_get::HttpError::Protocol) => return Err(Failure::Network),
             Err(http_get::HttpError::Status(code)) => return Err(Failure::Status(code)),
             Err(http_get::HttpError::TooBig) => return Err(Failure::TooBig),
         }
@@ -307,6 +307,24 @@ impl Hub {
 
     pub fn has_subs(&self) -> bool {
         !self.subs.is_empty()
+    }
+
+    /// Unix second when the next subscription is due, or when a lost running round may be
+    /// replaced; `None` without subscriptions or while a fresh round is still running.
+    pub fn next_due(&self, now: i64) -> Option<i64> {
+        if self.subs.is_empty() {
+            return None;
+        }
+        if let Some(since) = self.busy_since {
+            if now - since < STALE_BUSY_SECS {
+                return Some(since + STALE_BUSY_SECS);
+            }
+        }
+        let refresh = refresh_secs();
+        self.subs
+            .iter()
+            .map(|s| if s.checked == 0 { now } else { s.checked + if s.failed { RETRY_SECS } else { refresh } })
+            .min()
     }
 
     /// Feeds to download now: every one when `all`, else those whose time has come. An empty
@@ -416,8 +434,17 @@ impl Hub {
     }
 }
 
+/// Periodic refresh period; `GODRI_BENCH_FEED_SECS` shortens it for bench/tests.
+fn refresh_secs_from(value: Option<&str>) -> i64 {
+    value.and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| (1..=REFRESH_SECS).contains(v)).unwrap_or(REFRESH_SECS)
+}
+
+fn refresh_secs() -> i64 {
+    refresh_secs_from(std::env::var("GODRI_BENCH_FEED_SECS").ok().as_deref())
+}
+
 fn is_due(sub: &Sub, now: i64) -> bool {
-    let wait = if sub.failed { RETRY_SECS } else { REFRESH_SECS };
+    let wait = if sub.failed { RETRY_SECS } else { refresh_secs() };
     sub.checked == 0 || now - sub.checked >= wait
 }
 
@@ -500,6 +527,19 @@ mod tests {
         }
         assert!(check_url(&format!("https://a.org/{}", "x".repeat(3_000))).is_err());
         assert!(check_url("https://a.org:443/f").is_ok());
+    }
+
+    #[test]
+    fn next_due_tracks_refresh_retry_and_running_round() {
+        let (mut hub, id) = hub_with_one();
+        assert_eq!(hub.next_due(10), Some(10), "never read: due now");
+        assert_eq!(hub.start_round(10, false).len(), 1);
+        assert_eq!(hub.next_due(10), Some(10 + STALE_BUSY_SECS), "waits for the running round");
+        hub.apply(vec![Fetched { id, result: Ok(feed(vec![parsed("a", 50)])) }], 20);
+        assert_eq!(hub.next_due(20), Some(20 + REFRESH_SECS));
+        assert_eq!(hub.start_round(20 + REFRESH_SECS, false).len(), 1);
+        hub.apply(vec![Fetched { id, result: Err(Failure::Status(503)) }], 30);
+        assert_eq!(hub.next_due(30), Some(30 + RETRY_SECS));
     }
 
     #[test]
@@ -602,6 +642,15 @@ mod tests {
         hub.forget_reading();
         assert!(hub.has_subs() && hub.items.is_empty());
         assert_eq!(hub.start_round(101, false).len(), 1, "read again at the next round");
+    }
+
+    #[test]
+    fn bench_feed_seconds_override_is_clamped_to_the_real_period() {
+        assert_eq!(refresh_secs_from(None), REFRESH_SECS);
+        assert_eq!(refresh_secs_from(Some("3")), 3);
+        assert_eq!(refresh_secs_from(Some("0")), REFRESH_SECS);
+        assert_eq!(refresh_secs_from(Some("9999999")), REFRESH_SECS);
+        assert_eq!(refresh_secs_from(Some("soon")), REFRESH_SECS);
     }
 
     #[test]

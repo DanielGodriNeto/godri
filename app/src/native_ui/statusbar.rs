@@ -9,9 +9,11 @@ const GAP: f64 = 2.0;
 const CLUSTER_GAP: f64 = 10.0;
 const ENGINE_W: f64 = 78.0;
 const TABS_W: f64 = 64.0;
+const MEM_W: f64 = 74.0;
 
 struct Layout {
     info: Rect,
+    mem: Rect,
     tabs: Rect,
     engine: Rect,
     tile: Rect,
@@ -36,11 +38,13 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     let engine = Rect::new(x - ENGINE_W, cy, ENGINE_W, ch);
     x = engine.x - CLUSTER_GAP;
     let tabs = Rect::new(x - TABS_W, cy, TABS_W, ch);
+    x = tabs.x - CLUSTER_GAP;
+    let mem = Rect::new(x - MEM_W, cy, MEM_W, ch);
 
-    let info_w = (tabs.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
+    let info_w = (mem.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
     let info = Rect::new(rect.x + PAD, cy, info_w, ch);
     let _ = state;
-    Layout { info, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
+    Layout { info, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
@@ -52,7 +56,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
     // Left area: toast pill > hover URL > loading/ready status.
     if let Some(msg) = state.snap.toast.as_deref().filter(|m| !m.is_empty()) {
-        let est = msg.chars().count() as f64 * 6.5 + 24.0;
+        let est = c.text_width(small, msg) + 24.0;
         let pill = Rect::new(l.info.x, l.info.y, est.min(l.info.w), l.info.h);
         c.round_rect(pill, 7.0, theme.bg3, Some(theme.accent));
         c.text(
@@ -73,7 +77,9 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         c.text(small, label, l.info, color, Align::Left);
     }
 
-    // Right cluster: tab count.
+    // Right cluster: memory, tab count.
+    let mem_label = format!("{} MB", state.snap.memory_mb);
+    c.text(small, &mem_label, l.mem, theme.text3, Align::Right);
     let tabs_label = format!("{} abas", state.snap.tabs.len());
     c.text(small, &tabs_label, l.tabs, theme.text3, Align::Right);
 
@@ -111,16 +117,20 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     super::icons::draw(c, super::icons::Icon::Tile, l.tile, tile_color);
 
     // Zoom controls.
-    let draw_btn = |r: Rect, label: &str, target: HitTarget| {
+    let draw_icon_btn = |r: Rect, icon: super::icons::Icon, target: HitTarget| {
         if state.hovered == target {
             c.round_rect(r, 6.0, theme.bg3, None);
         }
-        c.text(small, label, r, theme.text2, Align::Center);
+        let ir = Rect::new(r.x + (r.w - 16.0) * 0.5, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0);
+        super::icons::draw(c, icon, ir, theme.text2);
     };
-    draw_btn(l.zoom_minus, "-", HitTarget::ZoomMinus);
+    draw_icon_btn(l.zoom_minus, super::icons::Icon::Minus, HitTarget::ZoomMinus);
+    if state.hovered == HitTarget::ZoomReset {
+        c.round_rect(l.zoom_reset, 6.0, theme.bg3, None);
+    }
     let pct = format!("{}%", state.snap.zoom_pct);
-    draw_btn(l.zoom_reset, &pct, HitTarget::ZoomReset);
-    draw_btn(l.zoom_plus, "+", HitTarget::ZoomPlus);
+    c.text(small, &pct, l.zoom_reset, theme.text2, Align::Center);
+    draw_icon_btn(l.zoom_plus, super::icons::Icon::Plus, HitTarget::ZoomPlus);
 }
 
 pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) -> HitTarget {
@@ -184,6 +194,7 @@ mod tests {
         let state = ChromeState::default();
         let rect = Rect::new(0.0, 0.0, 800.0, 32.0);
         let l = layout(rect, &state);
+        assert!(l.mem.right() <= l.tabs.x);
         assert!(l.tabs.right() <= l.engine.x);
         assert!(l.engine.right() <= l.tile.x);
         assert!(l.tile.right() <= l.zoom_minus.x);

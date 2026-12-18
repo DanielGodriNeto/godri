@@ -39,15 +39,34 @@ impl Drop for Handle {
     }
 }
 
+/// Bench/tests: `GODRI_BENCH_HTTP_BASE=host:port` sends the GET to this plain-HTTP local
+/// fixture instead of the real HTTPS host (same path and query).
+pub(crate) fn bench_http_base() -> Option<(String, u16)> {
+    let base = std::env::var("GODRI_BENCH_HTTP_BASE").ok()?;
+    parse_host_port(&base)
+}
+
+fn parse_host_port(base: &str) -> Option<(String, u16)> {
+    let rest = base.trim().trim_start_matches("http://").trim_end_matches('/');
+    let (host, port) = rest.rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    (!host.is_empty() && port > 0).then(|| (host.to_string(), port))
+}
+
 /// The body of `https://host/path` when the answer is 200 and fits, within about one second.
 pub fn get(host: &str, path: &str) -> Option<Vec<u8>> {
     let deadline = Instant::now() + TIMEOUT;
+    let (connect_host, port, secure) = match bench_http_base() {
+        Some((h, p)) => (h, p, false),
+        None => (host.to_string(), HTTPS_PORT, true),
+    };
+    let flags = if secure { WINHTTP_FLAG_SECURE } else { windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0) };
     // SAFETY: plain WinHTTP calls on handles owned by `Handle`; every pointer outlives its call.
     unsafe {
         let session = Handle::open(crate::net_proxy::open_winhttp_session(&HSTRING::from("Mozilla/5.0")))?;
         WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS).ok()?;
-        let connection = Handle::open(WinHttpConnect(session.0, &HSTRING::from(host), HTTPS_PORT, 0))?;
-        let request = Handle::open(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let connection = Handle::open(WinHttpConnect(session.0, &HSTRING::from(connect_host), port, 0))?;
+        let request = Handle::open(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS).to_ne_bytes();
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).ok()?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?;
@@ -81,5 +100,19 @@ pub(crate) unsafe fn read_body(request: &Handle, max: usize, deadline: Option<In
             return Err(ReadError::TooBig);
         }
         body.extend_from_slice(&chunk[..read as usize]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_http_base_parses_host_and_port_only() {
+        assert_eq!(parse_host_port("127.0.0.1:8123"), Some(("127.0.0.1".into(), 8123)));
+        assert_eq!(parse_host_port("http://127.0.0.1:8123/"), Some(("127.0.0.1".into(), 8123)));
+        for bad in ["", "127.0.0.1", "http://127.0.0.1", ":80", "127.0.0.1:0", "127.0.0.1:x", "127.0.0.1:99999"] {
+            assert_eq!(parse_host_port(bad), None, "{bad}");
+        }
     }
 }

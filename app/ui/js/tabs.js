@@ -45,7 +45,7 @@
     const isAnim = el.classList.contains("anim");
     const isDrag = el.classList.contains("dragging");
     const picked = T.tiling.isPicked(t.id);
-    const cls = ["tab", t.engine, t.active && !isClosing && "active", t.pinned && "pinned", t.hibernated && "hib", t.agent && "agent", t.agentWaiting && "waiting", t.tiled && "tiled", picked && "picked", isClosing && "closing", isAnim && "anim", isDrag && "dragging"].filter(Boolean).join(" ");
+    const cls = ["tab", t.engine, t.active && !isClosing && "active", t.pinned && "pinned", t.hibernated && "hib", t.agent && "agent", t.agentWaiting && "waiting", t.private && "private", t.tiled && "tiled", picked && "picked", isClosing && "closing", isAnim && "anim", isDrag && "dragging"].filter(Boolean).join(" ");
     if (cls !== r.cls) { el.className = cls; r.cls = cls; }
     const sel = String(!!t.active && !isClosing);
     if (sel !== r.sel) { el.setAttribute("aria-selected", sel); r.sel = sel; }
@@ -82,6 +82,19 @@
         r.snd.replaceChildren(T.icon(t.muted ? "muted" : "sound", 12));
       }
       r.sndKey = sndKey;
+    }
+
+    const privKey = t.private ? "priv" : "";
+    if (privKey !== r.privKey) {
+      if (!privKey) {
+        if (r.priv) { r.priv.remove(); r.priv = null; }
+      } else {
+        if (!r.priv) {
+          r.priv = h("span", { class: "priv-badge", title: "Aba privada", "aria-label": "Aba privada" }, T.icon("lock", 11));
+          el.insertBefore(r.priv, r.ai || r.x);
+        }
+      }
+      r.privKey = privKey;
     }
 
     const aiKey = t.agent ? (t.agentWaiting ? "wait" : "ai") : "";
@@ -562,7 +575,7 @@
 
   /* Godri logo at the far left; the only way into the main menu. */
   function logoButton() {
-    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.png";
+    const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.svg";
     return h("button", { class: "logo-btn", title: "Menu do Godri", "aria-label": "Menu do Godri", "aria-haspopup": "menu", onClick: (e) => T.addressbar.mainMenu(e.currentTarget) },
       h("img", { class: "app-icon-img logo-icon-img", src, alt: "Godri" }),
       T.icon("chevD", 10));

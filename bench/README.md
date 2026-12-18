@@ -114,3 +114,71 @@ the file name is synthetic (no machine paths).
   CPU/GPU/disk) and count a dead root as one process; the noise gate is a pre-launch point
   sample and fails open on null readings; UI interactions and per-action latency are not
   covered.
+
+## Per-action catalog (`measure-actions.ps1` + `action-suite.mjs`)
+
+Drives a release exe through a catalog keyed by the inventory action IDs (`guia/inventario-acoes.md`)
+on a hidden Win32 desktop with an isolated profile, and samples the whole process tree around
+each action. Two binaries run A/B interleaved across repetitions.
+
+```powershell
+# two binaries, 3 repetitions, all suites (chromium, auto, servo)
+pwsh -NoProfile -File bench\measure-actions.ps1 `
+  -IntegExe C:\path\integ\target\release\godri.exe -MainExe C:\path\main\target\release\godri.exe `
+  -IntegName integ -MainName main -Repeat 3 -Suite all -Out bench-out\actions
+
+# single suite / self-test
+pwsh -NoProfile -File bench\measure-actions.ps1 -IntegExe <a> -MainExe <b> -Suite auto -Repeat 1 -Out <out>
+pwsh -NoProfile -File bench\measure-actions.ps1 -SelfTest
+```
+
+- **Suites**: `chromium` (UI WebView2 with `enginePolicy:chromium`; only one exe can run it when
+  an unpatched main crashes with `0xC0000374` on the first web page), `auto` (`enginePolicy:auto`:
+  loopback fixture pages go to Servo, so UI/IPC actions can still be compared on both binaries),
+  `servo` (Servo-specific page actions: load, find, reader, attachment fallback), `close`
+  (`ST-14` only: clear-on-close, exits the app).
+- **Driver**: `action-suite.mjs` is a persistent Node stdlib CDP driver with a local HTTP control
+  port (`/health`, `/actions`, `/begin`, `/status`, `/reset`, `/cleanup`, `/shutdown`). Actions call
+  the same UI handlers/actions registry/IPC as a user; scroll, hover and page clicks use CDP page
+  input. The fixture server (`fixture-server.mjs`) serves `/page/a|b|c|bar`, `/lazy/N`, `/tall`,
+  `/popup`, `/dl`, `/feed.xml`, `/audio`, `/tone.wav` in memory and accepts absolute-form proxy
+  requests. `-Only id[,id]` passes an explicit id list to the driver (preps such as `_prep_alpha`
+  can be included; `BG-02` is skipped in the default order because it waits ~60 s and must be run
+  with `-Only BG-02`; its timeout is raised to 125 s).
+- **Per action metrics**: `wallMs` (driver + external), `cycles` (sum of `QueryProcessCycleTime`
+  over the live tree before/after the action, including WebView2 children), `cpuSecDelta`,
+  `ramPeakMB`/`ramDeltaMB`, `gpuSumPct`/`gpuMaxEnginePct` (PDH sampled ~85 ms during the action),
+  `processes`, `diskReadMB`/`diskWriteMB`, and a verification `detail`/`error`.
+- **Limits**: GPU is a short PDH sample per action (noisy; useful for heavy/long actions); RAM peak
+  is polled every ~15-20 ms; actions are driven by the UI/CDP on a hidden desktop rather than
+  physical clicks; the Chromium WebView2 right-click menu is native and not observable through
+  the UI DOM, and `window.open`/`target=_blank` is not implemented on this build; capture-to-disk
+  actions are skipped because they write to the user's `Pictures\Godri` (isolated profiles do not
+  isolate `USERPROFILE` without breaking the WebView2 control port).
+
+## Launch/scenario catalog (`measure-scenarios.ps1`)
+
+Measures the native UI launch path on a hidden desktop with an isolated profile: startup time to
+`first paint done` (startup trace), CLI URL batches (1/10/100 fixture URLs), lazy loading (how
+many `/lazy/N` pages the fixture actually receives), peak private RAM, CPU cycles/seconds, GPU and
+idle sampling after first paint.
+
+```powershell
+pwsh -NoProfile -File bench\measure-scenarios.ps1 `
+  -IntegExe <integ.exe> -MainExe <main.exe> -Repeat 2 `
+  -Scenarios startup,cli10,cli100,idle1,idle10,idle100 -Out bench-out\scenarios
+pwsh -NoProfile -File bench\measure-scenarios.ps1 -SelfTest
+```
+
+- `startup`: no URL; first paint trace marks and snapshot.
+- `cli10` / `cli100`: launch with 10/100 loopback `/lazy/N` URLs (`enginePolicy:auto`); first paint,
+  cycles, peak RAM/processes, requests actually received by the fixture.
+- `idle1` / `idle10` / `idle100`: same launch, then 1.2 s settle and a sample window (32 s for 1
+  tab to cover the 30 s ticker; 12 s / 8 s for 10/100) of cycles and CPU.
+- `cli10chrom`: optional 10 URLs with `enginePolicy:chromium` to expose the first-Chromium-page
+  crash on unpatched binaries.
+- `restore10`: `restoreSession: true` with a seeded `session.json` of 10 `/lazy/N` tabs (active 0);
+  first paint, cycles, RAM, requests and the `session restored` trace mark.
+- `proxyStartup` / `proxy10`: manual proxy pointing at the local fixture port, with no URL / 10
+  `/lazy/N` URLs.
+- Output `results.json` keeps every run (`runs`) plus medians per scenario/binary (`summary`).

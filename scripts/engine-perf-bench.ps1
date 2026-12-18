@@ -296,6 +296,18 @@ function Run-Scenario([string]$Name, [string]$Policy, [string[]]$Paths, [bool]$W
     $postSettle = [DateTime]::UtcNow.AddMilliseconds(2000)
     while ([DateTime]::UtcNow -lt $postSettle) { Pump-PerfHttp 40 8 }
 
+    $firstPaintMs = $null
+    if (Test-Path $logPath) {
+      $trace = @(Get-Content -Path $logPath -ErrorAction SilentlyContinue)
+      $t0Ms = ([DateTimeOffset]$t0).ToUnixTimeMilliseconds()
+      for ($ti = $trace.Count - 1; $ti -ge 0; $ti--) {
+        if ($trace[$ti] -match 'wall=(\d+)\s+first paint done') {
+          $firstPaintMs = [math]::Round([int64]$matches[1] - $t0Ms, 0)
+          break
+        }
+      }
+    }
+
     $ids = @([PerfWin]::Descendants($rootPid) | Where-Object { -not $selfIds.Contains($_) })
     $ram = Get-PrivateMB $ids
     $firstMs = if ($Paths.Count -gt 0 -and $script:perfHitTimes.ContainsKey($Paths[0])) {
@@ -310,6 +322,7 @@ function Run-Scenario([string]$Name, [string]$Policy, [string[]]$Paths, [bool]$W
       scenario = $Name
       policy = $Policy
       launchMs = $launchMs
+      firstPaintMs = $firstPaintMs
       firstHitMs = $firstMs
       allHitsMs = $lastMs
       warmNavMs = $warmNavMs
@@ -338,7 +351,7 @@ $results = [ordered]@{
 
 $results | ConvertTo-Json -Depth 8 | Set-Content -Path $OutJson -Encoding utf8
 foreach ($s in $results.scenarios) {
-  Write-Host ("{0,-20} | launch={1,4}ms | firstHit={2,5}ms | allHits={3,5}ms | warmNav={4,5}ms | procs={5,2} | RAM={6,5} MB" -f $s.scenario, $s.launchMs, $s.firstHitMs, $s.allHitsMs, $(if ($null -ne $s.warmNavMs) { $s.warmNavMs } else { '-' }), $s.processes, $s.privateMB)
+  Write-Host ("{0,-20} | launch={1,4}ms | paint={2,5}ms | firstHit={3,5}ms | allHits={4,5}ms | warmNav={5,5}ms | procs={6,2} | RAM={7,5} MB" -f $s.scenario, $s.launchMs, $(if ($null -ne $s.firstPaintMs) { $s.firstPaintMs } else { '-' }), $s.firstHitMs, $s.allHitsMs, $(if ($null -ne $s.warmNavMs) { $s.warmNavMs } else { '-' }), $s.processes, $s.privateMB)
 }
 Write-Host "SAVED=$OutJson"
 Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue

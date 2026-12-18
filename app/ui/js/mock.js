@@ -73,9 +73,9 @@
     ],
     memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 },
     settings: {
-      theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#4d7cfe", themeStyle: "vivaldi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
+      theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
-      searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, passwords: true, restoreSession: true,
+      searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
       startPage: {
         speedDial: [
           { title: "YouTube", url: "https://youtube.com" }, { title: "GitHub", url: "https://github.com" },
@@ -250,6 +250,27 @@
       else T.toast.show("Captura salva em Imagens\\Godri: Godri (mock).png");
     },
     capture_save() { T.toast.show("Captura salva em Imagens\\Godri: Godri (mock).png"); },
+    picture_in_picture() {
+      const t = active();
+      if (!t || t.engine === "internal") return toast("Páginas internas não têm vídeo para o Picture-in-Picture.");
+      if (t.hibernated) return toast("A aba está hibernada; abra a página para usar o Picture-in-Picture.");
+      if (t.agent) return toast("Picture-in-Picture não funciona em abas de agente; use uma aba Chromium normal.");
+      if (t.engine !== "chromium") return toast("Picture-in-Picture só funciona em abas Chromium abertas. Troque o motor da aba.");
+      setTimeout(() => window.godri && window.godri.onPictureInPicture({ status: "no-video", message: "Nenhum vídeo encontrado nesta página." }), 20);
+    },
+    pwa_install() {
+      const t = active();
+      const fail = (message) => setTimeout(() => window.godri && window.godri.onPwa({ status: "error", message }), 20);
+      if (!t || t.engine === "internal") return fail("Páginas internas não podem ser instaladas como app.");
+      if (t.private) return fail("Não é possível instalar sites a partir de abas privadas.");
+      if (t.agent) return fail("Não é possível instalar sites a partir de abas de agente.");
+      if (t.hibernated) return fail("A aba está hibernada; abra a página para instalar como app.");
+      if (!/^https?:\/\//.test(t.url)) return fail("Só é possível instalar sites http:// ou https:// como app.");
+      const name = (t.title || T.util.host(t.url) || "App").slice(0, 80);
+      const slug = (T.util.host(t.url) || "app").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
+      const shortcut = "webapps/" + slug + ".lnk";
+      setTimeout(() => window.godri && window.godri.onPwa({ status: "ok", name, start_url: t.url, shortcut, message: "App \"" + name + "\" instalado: " + shortcut }), 20);
+    },
     find(m) {
       const t = active();
       if (!t || m.clear) return;
@@ -347,7 +368,7 @@
       const t = active();
       const want = m.on == null ? !(t && t.reader) : m.on;
       if (!want) { if (t) t.reader = false; return; }
-      if (!t || t.engine !== "chromium") return toast("O modo leitura só funciona em abas Chromium com uma página aberta. Troque o motor da aba.");
+      if (!t || t.engine === "internal" || t.hibernated) return toast("O modo leitura precisa de uma aba com uma página aberta (não vale para páginas internas nem abas hibernadas).");
       t.reader = true;
       setTimeout(() => { emit(); window.godri.onReader(t.id, sampleArticle(t)); }, 40);
     },
@@ -389,6 +410,19 @@
     ai_test() {
       const ok = S.ai.configured && S.ai.ready;
       setTimeout(() => window.godri.onAiTest(ok ? { status: "ok", message: "Conexão funcionando: o modelo respondeu." } : { status: "error", message: "Nenhum modelo de IA está configurado. Escolha um nas configurações.", action: "open_settings" }), 300);
+    },
+    default_browser_get() {
+      setTimeout(() => window.godri.onDefaultBrowser({ registered: false, matchesCurrent: false, command: null, message: null }), 10);
+    },
+    default_browser_register() {
+      setTimeout(() => window.godri.onDefaultBrowser({ registered: true, matchesCurrent: true, command: "\"godri.exe\" \"%1\"", message: "Godri registrado. Escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão." }), 10);
+    },
+    default_browser_open_settings() {},
+    nl_command(m) {
+      setTimeout(() => window.godri.onNlCommand({ status: "ok", action: "mock", message: "Comando recebido: " + String(m.text || "") }), 20);
+    },
+    mcp_test() {
+      setTimeout(() => window.godri.onMcpTest({ status: "ok", message: "MCP: initialize e notifications/initialized responderam." }), 200);
     },
     feeds_get() { pushFeeds(); },
     feed_add(m) {
@@ -448,7 +482,8 @@
     bookmark_remove(m) { S.bookmarks = S.bookmarks.filter((b) => b.id !== m.id); toast("Favorito removido"); },
     note_save(m) {
       const n = m.id && S.notes.find((x) => x.id === m.id);
-      if (n) { n.text = m.text; } else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, time: Math.floor(Date.now() / 1000) });
+      if (n) { n.text = m.text; n.url = m.url || null; if (m.quote) n.quote = m.quote; else delete n.quote; }
+      else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, quote: m.quote || null, time: Math.floor(Date.now() / 1000) });
     },
     note_remove(m) { S.notes = S.notes.filter((n) => n.id !== m.id); },
     reading_add(m) { S.reading.unshift({ id: nextId++, url: m.url, title: m.title, time: Math.floor(Date.now() / 1000) }); toast("Salvo na lista de leitura"); },
@@ -495,7 +530,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];

@@ -17,8 +17,11 @@ const SWATCH: f64 = 11.5;
 const SWATCH_GAP: f64 = 3.5;
 
 pub const ACCENTS: &[&str] = &[
-    "#e8743b", "#d9a441", "#8fb36a", "#4fa3a5", "#6f9fd8", "#c9788a", "#c27a5a", "#4d7cfe",
+    "#ef7d42", "#e8743b", "#d9a441", "#8fb36a", "#4fa3a5", "#6f9fd8", "#c9788a", "#c27a5a",
+    "#4d7cfe",
 ];
+
+const THEME_STYLES: &[&str] = &["koi", "vivaldi", "warm"];
 
 pub const MOD_NAMES: &[&str] = &[
     "Taskbar Flutuante",
@@ -64,20 +67,31 @@ pub struct SettingsSection {
 }
 
 /// Builds the pure settings model from the current chrome/theme state.
+fn theme_style_index(theme: &Theme) -> usize {
+    if theme.bg0 == Theme::koi_dark().bg0 {
+        0
+    } else if theme.bg0 == Theme::warm_dark().bg0 {
+        2
+    } else {
+        1
+    }
+}
+
 pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
-    let warm = theme.bg0 == Theme::warm_dark().bg0;
+    let style = theme_style_index(theme);
     let blocker = match state.blocker_mode {
         "ads" => 0,
         "trackers" => 1,
         _ => 2,
     };
     let accent = ACCENTS.iter().position(|h| parse_hex(h) == Some(theme.accent));
+    let ai = state.ai_provider.min(4);
 
     vec![
         SettingsSection {
             title: "Aparência",
             items: vec![
-                SettingItem::choice("Estilo do tema", &["Vivaldi", "Quente"], usize::from(warm)),
+                SettingItem::choice("Estilo do tema", &["Koi", "Vivaldi", "Quente"], style),
                 SettingItem::choice(
                     "Densidade",
                     &["Confortável", "Compacta"],
@@ -87,6 +101,7 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
                     label: "Cor de destaque",
                     control: SettingControl::Swatches { colors: ACCENTS, selected: accent },
                 },
+                SettingItem::choice("Contraste", &["Normal", "Alto"], usize::from(theme.contrast)),
             ],
         },
         SettingsSection {
@@ -97,15 +112,15 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
                     &["Anúncios", "Rastreadores", "Desligado"],
                     blocker,
                 ),
-                SettingItem::toggle("Limpar ao fechar", false),
-                SettingItem::toggle("Só HTTPS", false),
+                SettingItem::toggle("Limpar ao fechar", state.clear_on_close),
+                SettingItem::toggle("Só HTTPS", state.https_only),
             ],
         },
         SettingsSection {
             title: "Rede",
             items: vec![
-                SettingItem::choice("Proxy", &["Sistema", "Sem proxy", "Manual"], 0),
-                SettingItem::toggle("Downloads paralelos", true),
+                SettingItem::choice("Proxy", &["Sistema", "Sem proxy"], state.proxy_mode.min(1)),
+                SettingItem::toggle("Downloads paralelos", state.parallel_downloads),
             ],
         },
         SettingsSection {
@@ -114,16 +129,112 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
                 SettingItem::choice(
                     "Provedor de IA",
                     &["Desligado", "OpenAI", "Anthropic", "Ollama", "Local"],
-                    0,
+                    ai,
                 ),
-                SettingItem::toggle("Modo agente", false),
+                SettingItem::toggle("Modo agente", state.agent_mode),
             ],
         },
         SettingsSection {
             title: "Mods visuais",
-            items: MOD_NAMES.iter().map(|name| SettingItem::toggle(name, false)).collect(),
+            items: MOD_NAMES
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    SettingItem::toggle(name, state.mods.get(i).copied().unwrap_or(false))
+                })
+                .collect(),
         },
     ]
+}
+
+/// A settings.json update triggered by clicking the row at flat index `idx`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingEdit {
+    pub key: &'static str,
+    pub value: serde_json::Value,
+}
+
+/// Cycles the control at flat index `idx` and returns the settings key to persist.
+pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<SettingEdit> {
+    use serde_json::json;
+    let style = theme_style_index(theme);
+    let accent = ACCENTS
+        .iter()
+        .position(|h| parse_hex(h) == Some(theme.accent))
+        .unwrap_or(ACCENTS.len() - 1);
+    let edit = match idx {
+        0 => SettingEdit {
+            key: "themeStyle",
+            value: json!(THEME_STYLES[(style + 1) % THEME_STYLES.len()]),
+        },
+        1 => SettingEdit {
+            key: "density",
+            value: json!(if theme.compact { "comfortable" } else { "compact" }),
+        },
+        2 => SettingEdit {
+            key: "accent",
+            value: json!(ACCENTS[(accent + 1) % ACCENTS.len()]),
+        },
+        3 => SettingEdit {
+            key: "contrast",
+            value: json!(if theme.contrast { "normal" } else { "high" }),
+        },
+        4 => SettingEdit {
+            key: "adblock",
+            value: json!(match state.blocker_mode {
+                "ads" => "trackers",
+                "trackers" => "off",
+                _ => "ads",
+            }),
+        },
+        5 => SettingEdit {
+            key: "clearOnClose",
+            value: json!({
+                "enabled": !state.clear_on_close,
+                "cookies": true,
+                "cache": true,
+                "history": true,
+                "siteData": true,
+                "permissions": true
+            }),
+        },
+        6 => SettingEdit { key: "httpsOnly", value: json!(!state.https_only) },
+        7 => SettingEdit {
+            key: "proxyMode",
+            value: json!(if state.proxy_mode == 0 { "none" } else { "system" }),
+        },
+        8 => SettingEdit {
+            key: "parallelDownloads",
+            value: json!(!state.parallel_downloads),
+        },
+        9 => {
+            let next = (state.ai_provider.min(4) + 1) % 5;
+            let provider = match next {
+                1 => json!({"kind": "openai", "baseUrl": "", "model": "gpt-4o-mini"}),
+                2 => json!({"kind": "anthropic", "baseUrl": "", "model": "claude-sonnet-4-5"}),
+                3 => json!({"kind": "ollama", "baseUrl": "", "model": "llama3.2"}),
+                4 => json!({"kind": "lmstudio", "baseUrl": "", "model": "local-model"}),
+                _ => serde_json::Value::Null,
+            };
+            SettingEdit { key: "aiProvider", value: provider }
+        }
+        10 => SettingEdit { key: "agentMode", value: json!(!state.agent_mode) },
+        i if i >= 11 && i < 11 + MOD_NAMES.len() => {
+            let slot = i - 11;
+            let mut map = serde_json::Map::new();
+            for (j, name) in MOD_NAMES.iter().enumerate() {
+                let on = if j == slot {
+                    !state.mods.get(j).copied().unwrap_or(false)
+                } else {
+                    state.mods.get(j).copied().unwrap_or(false)
+                };
+                map.insert((*name).to_string(), serde_json::Value::Bool(on));
+            }
+            SettingEdit { key: "visualMods", value: serde_json::Value::Object(map) }
+        }
+        _ => return None,
+    };
+    Some(edit)
 }
 
 struct SectionLayout {
@@ -133,9 +244,13 @@ struct SectionLayout {
 }
 
 fn layout(rect: Rect, sections: &[SettingsSection]) -> Vec<SectionLayout> {
+    layout_scrolled(rect, sections, 0.0)
+}
+
+fn layout_scrolled(rect: Rect, sections: &[SettingsSection], scroll: f64) -> Vec<SectionLayout> {
     let x = rect.x + PAD;
     let w = (rect.w - PAD * 2.0).max(0.0);
-    let mut y = rect.y + TOP;
+    let mut y = rect.y + TOP - scroll;
     let mut idx = 0;
     let mut out = Vec::with_capacity(sections.len());
     for sec in sections {
@@ -158,9 +273,19 @@ fn layout(rect: Rect, sections: &[SettingsSection]) -> Vec<SectionLayout> {
     out
 }
 
-pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+pub fn content_height(state: &ChromeState, theme: &Theme, rect: Rect) -> f64 {
     let secs = sections(state, theme);
     let lay = layout(rect, &secs);
+    let bottom = lay
+        .last()
+        .map(|sl| sl.rows.last().map(|(_, r)| r.bottom()).unwrap_or(sl.card.bottom()))
+        .unwrap_or(rect.y + TOP);
+    (bottom + GAP - rect.y).max(0.0)
+}
+
+pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let secs = sections(state, theme);
+    let lay = layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0));
     for (sec, sl) in secs.iter().zip(lay.iter()) {
         c.text(
             c.fonts.small,
@@ -245,9 +370,12 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
         return HitTarget::None;
     }
     let secs = sections(state, theme);
-    for sl in layout(rect, &secs) {
+    if rect.h <= 0.0 {
+        return HitTarget::None;
+    }
+    for sl in layout_scrolled(rect, &secs, state.panel_scroll.offset.max(0.0)) {
         for (idx, row) in sl.rows {
-            if row.contains(x, y) {
+            if row.y < rect.bottom() && row.bottom() > rect.y && row.contains(x, y) {
                 return HitTarget::PanelItem(idx);
             }
         }
@@ -288,7 +416,7 @@ mod tests {
 
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Vivaldi", "Quente"], selected: 0 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 1 }
         );
         assert_eq!(
             item(&secs, "Aparência", "Densidade").control,
@@ -296,7 +424,7 @@ mod tests {
         );
         assert!(matches!(
             item(&secs, "Aparência", "Cor de destaque").control,
-            SettingControl::Swatches { colors, selected: Some(7) } if colors == ACCENTS
+            SettingControl::Swatches { colors, selected: Some(8) } if colors == ACCENTS
         ));
         assert_eq!(
             item(&secs, "Privacidade", "Bloqueador").control,
@@ -305,8 +433,12 @@ mod tests {
         assert_eq!(item(&secs, "Privacidade", "Limpar ao fechar").control, SettingControl::Toggle(false));
         assert_eq!(item(&secs, "Privacidade", "Só HTTPS").control, SettingControl::Toggle(false));
         assert_eq!(
+            item(&secs, "Aparência", "Contraste").control,
+            SettingControl::Choice { options: &["Normal", "Alto"], selected: 0 }
+        );
+        assert_eq!(
             item(&secs, "Rede", "Proxy").control,
-            SettingControl::Choice { options: &["Sistema", "Sem proxy", "Manual"], selected: 0 }
+            SettingControl::Choice { options: &["Sistema", "Sem proxy"], selected: 0 }
         );
         assert_eq!(item(&secs, "Rede", "Downloads paralelos").control, SettingControl::Toggle(true));
         assert_eq!(item(&secs, "IA", "Provedor de IA").control, SettingControl::Choice {
@@ -334,7 +466,7 @@ mod tests {
         );
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Vivaldi", "Quente"], selected: 1 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 2 }
         );
 
         state.blocker_mode = "off";
@@ -354,7 +486,7 @@ mod tests {
         );
         assert_eq!(
             item(&secs, "Aparência", "Cor de destaque").control,
-            SettingControl::Swatches { colors: ACCENTS, selected: Some(3) }
+            SettingControl::Swatches { colors: ACCENTS, selected: Some(4) }
         );
     }
 
@@ -373,7 +505,7 @@ mod tests {
         }
         seen.sort_unstable();
         assert_eq!(seen, (0..total).collect::<Vec<_>>());
-        assert_eq!(total, 15);
+        assert_eq!(total, 16);
     }
 
     #[test]
@@ -412,5 +544,127 @@ mod tests {
         let last = lay.last().unwrap();
         let last_row = last.rows.last().unwrap().1;
         assert!(last_row.bottom() <= rect.bottom(), "all rows fit in 700px panel");
+    }
+
+    #[test]
+    fn every_row_cycles_to_a_persisted_setting() {
+        let theme = Theme::vivaldi_dark();
+        let state = ChromeState::default();
+        let keys = [
+            "themeStyle",
+            "density",
+            "accent",
+            "contrast",
+            "adblock",
+            "clearOnClose",
+            "httpsOnly",
+            "proxyMode",
+            "parallelDownloads",
+            "aiProvider",
+            "agentMode",
+            "visualMods",
+            "visualMods",
+            "visualMods",
+            "visualMods",
+            "visualMods",
+        ];
+        for (idx, expected) in keys.iter().enumerate() {
+            let edit = edit_at(&state, &theme, idx).expect("edit for row");
+            assert_eq!(edit.key, *expected, "row {idx}");
+            assert!(!edit.value.is_string() || !edit.value.as_str().unwrap_or("").is_empty());
+            assert_ne!(edit.value, serde_json::Value::Null, "row {idx}");
+        }
+        assert_eq!(edit_at(&state, &theme, keys.len()), None);
+
+        let e = edit_at(&state, &theme, 0).unwrap();
+        assert_eq!(e.value, serde_json::json!("warm"));
+        let e = edit_at(&state, &theme, 2).unwrap();
+        assert_eq!(e.value, serde_json::json!(ACCENTS[0]));
+        let e = edit_at(&state, &theme, 3).unwrap();
+        assert_eq!(e.value, serde_json::json!("high"));
+        let e = edit_at(&state, &theme, 5).unwrap();
+        assert_eq!(e.value["enabled"], serde_json::json!(true));
+        let e = edit_at(&state, &theme, 7).unwrap();
+        assert_eq!(e.value, serde_json::json!("none"));
+        let e = edit_at(&state, &theme, 9).unwrap();
+        assert_eq!(e.value["kind"], serde_json::json!("openai"));
+        let e = edit_at(&state, &theme, 11).unwrap();
+        assert_eq!(e.value[MOD_NAMES[0]], serde_json::json!(true));
+        assert_eq!(e.value[MOD_NAMES[1]], serde_json::json!(false));
+    }
+
+    #[test]
+    fn sections_reflect_persisted_state() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        state.https_only = true;
+        state.clear_on_close = true;
+        state.proxy_mode = 1;
+        state.parallel_downloads = false;
+        state.ai_provider = 2;
+        state.agent_mode = true;
+        state.mods[1] = true;
+        state.mods[3] = true;
+        let secs = sections(&state, &theme);
+        assert_eq!(item(&secs, "Privacidade", "Limpar ao fechar").control, SettingControl::Toggle(true));
+        assert_eq!(item(&secs, "Privacidade", "Só HTTPS").control, SettingControl::Toggle(true));
+        assert_eq!(
+            item(&secs, "Rede", "Proxy").control,
+            SettingControl::Choice { options: &["Sistema", "Sem proxy"], selected: 1 }
+        );
+        assert_eq!(item(&secs, "Rede", "Downloads paralelos").control, SettingControl::Toggle(false));
+        assert_eq!(
+            item(&secs, "IA", "Provedor de IA").control,
+            SettingControl::Choice {
+                options: &["Desligado", "OpenAI", "Anthropic", "Ollama", "Local"],
+                selected: 2,
+            }
+        );
+        assert_eq!(item(&secs, "IA", "Modo agente").control, SettingControl::Toggle(true));
+        let mods = secs.iter().find(|s| s.title == "Mods visuais").unwrap();
+        assert_eq!(mods.items[1].control, SettingControl::Toggle(true));
+        assert_eq!(mods.items[3].control, SettingControl::Toggle(true));
+        assert_eq!(mods.items[0].control, SettingControl::Toggle(false));
+    }
+
+    #[test]
+    fn koi_is_the_default_theme_choice_and_cycles_to_vivaldi() {
+        let theme = Theme::koi_dark();
+        let state = ChromeState::default();
+        let secs = sections(&state, &theme);
+        assert_eq!(
+            item(&secs, "Aparência", "Estilo do tema").control,
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 0 }
+        );
+        assert_eq!(
+            item(&secs, "Aparência", "Cor de destaque").control,
+            SettingControl::Swatches { colors: ACCENTS, selected: Some(0) }
+        );
+        let edit = edit_at(&state, &theme, 0).unwrap();
+        assert_eq!(edit.key, "themeStyle");
+        assert_eq!(edit.value, serde_json::json!("vivaldi"));
+    }
+
+    #[test]
+    fn settings_scroll_shifts_hit_test_and_clips_outside_rows() {
+        let (mut state, theme, rect) = fixture("ads", Theme::vivaldi_dark());
+        let secs = sections(&state, &theme);
+        let lay = layout_scrolled(rect, &secs, 0.0);
+        let first_row = lay[0].rows[0].1;
+        let (cx, cy) = (first_row.x + first_row.w / 2.0, first_row.y + first_row.h / 2.0);
+        assert_eq!(hit_test(rect, &state, &theme, cx, cy), HitTarget::PanelItem(0));
+
+        // Scroll the first row partly above the top edge: it stays hit-testable
+        // only inside the visible clipped part.
+        let scroll = first_row.y - rect.y + 4.0;
+        state.panel_scroll.offset = scroll;
+        let scrolled = layout_scrolled(rect, &secs, scroll);
+        let row = scrolled[0].rows[0].1;
+        assert!(row.y < rect.y && row.bottom() > rect.y);
+        assert_eq!(hit_test(rect, &state, &theme, cx, rect.y + 2.0), HitTarget::PanelItem(0));
+        assert_eq!(hit_test(rect, &state, &theme, cx, row.y + 2.0), HitTarget::None);
+
+        let content = content_height(&state, &theme, rect);
+        assert!(content > 0.0);
     }
 }

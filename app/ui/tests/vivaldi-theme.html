@@ -13,8 +13,35 @@ const tok = (n) => getComputedStyle(document.documentElement).getPropertyValue(n
 const inline = (n) => document.documentElement.style.getPropertyValue(n);
 T_TEST(async () => {
   const T = window.T, S = T.store;
-  assert(S.DEFAULT_SETTINGS.themeStyle === "vivaldi", "Vivaldi Dark is the default style");
+  assert(S.DEFAULT_SETTINGS.themeStyle === "koi", "Koi Ink is the default style");
+  assert(S.DEFAULT_SETTINGS.accent === "#ef7d42", "Koi accent is the default");
   T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS));
+  assert(document.documentElement.dataset.style === "koi", "apply sets data-style=koi");
+  assert(tok("--text") === "#ede8df", "koi text token: " + tok("--text"));
+  assert(tok("--bg0") === "#0e1418", "koi bars #0e1418: " + tok("--bg0"));
+  assert(tok("--bg1") === "#131b20", "koi surface #131b20: " + tok("--bg1"));
+  assert(tok("--bg3") === "#223039", "koi active #223039: " + tok("--bg3"));
+  assert(tok("--line") === "#263640", "koi hairline #263640: " + tok("--line"));
+  assert(tok("--line-strong") === "#3d5260", "koi strong line #3d5260: " + tok("--line-strong"));
+  assert(tok("--text-3") === "#a7b4ba", "koi muted #a7b4ba: " + tok("--text-3"));
+  assert(tok("--menu-bg") === "#19242b", "koi menu bg #19242b: " + tok("--menu-bg"));
+  assert(tok("--set-nav") === "#131b20", "koi settings nav #131b20: " + tok("--set-nav"));
+  assert(inline("--accent") === "#ef7d42", "koi accent #ef7d42: " + inline("--accent"));
+  assert(inline("--accent-ink") === "#1a120c", "koi accent ink #1a120c: " + inline("--accent-ink"));
+
+  // Light Koi tokens and accent.
+  T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS, { theme: "light", accent: "#b8501c" }));
+  assert(document.documentElement.dataset.theme === "light", "light theme applied");
+  assert(tok("--bg0") === "#e9e3d8", "light koi bars #e9e3d8: " + tok("--bg0"));
+  assert(tok("--bg1") === "#f5f1e8", "light koi surface #f5f1e8: " + tok("--bg1"));
+  assert(tok("--text") === "#1a2226", "light koi text #1a2226: " + tok("--text"));
+  assert(inline("--accent") === "#b8501c", "light koi accent #b8501c: " + inline("--accent"));
+  // The inline ink is picked for contrast; the light Koi token itself is #ffffff.
+  document.documentElement.style.removeProperty("--accent-ink");
+  assert(tok("--accent-ink") === "#ffffff", "light koi accent ink token #ffffff: " + tok("--accent-ink"));
+
+  // Vivaldi stays selectable, flat tones and no borders.
+  T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS, { themeStyle: "vivaldi", accent: "#4d7cfe" }));
   assert(document.documentElement.dataset.style === "vivaldi", "apply sets data-style=vivaldi");
   assert(tok("--text") === "#e6e6e6", "text token: " + tok("--text"));
   assert(tok("--bg0") === "#202020", "bars #202020: " + tok("--bg0"));
@@ -22,12 +49,16 @@ T_TEST(async () => {
   assert(tok("--text-3") === "#9a9a9a", "secondary #9a9a9a: " + tok("--text-3"));
   assert(inline("--accent") === "#4d7cfe", "accent #4d7cfe: " + inline("--accent"));
   assert(tok("--line") === "transparent", "no borders: " + tok("--line"));
+  T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS, { themeStyle: "vivaldi", accent: "#e8743b" }));
+  assert(inline("--accent") === "#4d7cfe", "old default orange follows the Vivaldi style");
+
+  // Quente (warm) stays selectable.
   T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS, { themeStyle: "warm", accent: "#e8743b" }));
   assert(document.documentElement.dataset.style === "warm", "warm style stays selectable");
-  assert(tok("--bg0") === "#120f0c", "warm bars: " + tok("--bg0"));
+  assert(tok("--bg0") === "#120f0c", "warm bars #120f0c: " + tok("--bg0"));
+  assert(tok("--line") === "#322a21", "warm hairline: " + tok("--line"));
   assert(inline("--accent") === "#e8743b", "warm keeps its accent");
-  T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS, { accent: "#e8743b" }));
-  assert(inline("--accent") === "#4d7cfe", "old default orange follows the Vivaldi style");
+  T.theme.apply(Object.assign({}, S.DEFAULT_SETTINGS, { themeStyle: "warm", accent: "#e8743b" }));
 });
 </script>
 </body></html>

@@ -4,10 +4,17 @@
 #![windows_subsystem = "windows"]
 
 mod agent;
+mod ai_automations;
+mod ai_boost;
 mod ai_chat;
 mod ai_http;
+mod ai_mcp;
+mod ai_mcp_host;
+mod ai_nl;
+mod ai_nl_host;
 mod ai_provider;
 mod ai_service;
+mod ai_skills;
 mod ai_test_host;
 mod assistant;
 mod assistant_model;
@@ -25,6 +32,7 @@ mod crx_sig;
 mod cookie_transfer;
 mod cosmetic;
 mod download_dir;
+mod default_browser;
 mod downloads;
 mod download_accel;
 mod devtools;
@@ -48,6 +56,7 @@ mod hover;
 mod tab_policy;
 mod https_only;
 mod http_get;
+mod http_wire;
 mod hibernate;
 mod instance;
 mod ipc_gate;
@@ -55,6 +64,7 @@ mod jumplist;
 mod library;
 mod list_rules;
 mod memory;
+mod metrics;
 mod migrate;
 mod native_ui;
 mod omnibox;
@@ -62,11 +72,15 @@ mod model;
 mod net_guard;
 mod net_proxy;
 mod obscura;
+mod page_actions_host;
 mod page_menu;
+mod pinned_get;
 mod permissions;
 #[cfg(test)]
 mod perf_bench;
+mod pip;
 mod popup_layer;
+mod pwa;
 mod print;
 #[cfg(test)]
 mod proptest;
@@ -87,6 +101,7 @@ mod servo_engine;
 mod servo_fallback;
 mod servo_menu;
 mod scriptlets;
+mod scroll_memory;
 mod secret_store;
 mod session;
 mod site_actions;
@@ -115,12 +130,12 @@ use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowId};
 
@@ -148,8 +163,6 @@ pub enum UserEvent {
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
-    /// Periodic check for idle tabs to hibernate.
-    Tick,
     /// Servo crashed or showed nothing; the reason is user-facing text.
     ServoFailed(servo::WebViewId, &'static str),
     Ui(UiBody),
@@ -157,8 +170,12 @@ pub enum UserEvent {
     PopupPress,
     /// A page answered a find-in-page search (JSON text from `find::parse_result`).
     FindResult(String),
-    /// Time to take a thumbnail of tab `id`.
-    CaptureDue(u32),
+    /// A page answered the Picture-in-Picture script: tab id, poll attempt, JSON text.
+    PictureInPicture(u32, u32, String),
+    /// Time to read the Picture-in-Picture answer again: tab id, attempt.
+    PictureInPicturePoll(u32, u32),
+    /// The active page answered the install-as-app script: JSON text.
+    PwaPage(String),
     /// A page thumbnail (JPEG bytes) for tab `id`.
     Thumb(u32, Vec<u8>),
     /// A page's answer to the reader-view script: tab id, the page URL asked, JSON text.
@@ -175,6 +192,8 @@ pub enum UserEvent {
     TranslateDone(u64, String),
     /// The AI connection test ended: the JSON for `onAiTest`.
     AiTestDone(String),
+    /// An MCP handshake probe ended: the JSON for `onMcpTest`.
+    McpTestDone(String),
     /// A feed refresh round finished (worker thread).
     FeedsFetched(Vec<feeds::Fetched>),
     /// The feeds a page announces: JSON text from the detection script, and the page URL asked.
@@ -187,10 +206,18 @@ pub enum UserEvent {
     Key(shortcut_keys::KeyPress),
     /// A gesture message: the sending view's id and the stroke pattern.
     Gesture(u64, String),
+    /// A two-button (rocker) gesture from the active page: sending view and fixed action.
+    Rocker(u64, gesture::Gesture),
     /// The view of tab `id` took the keyboard focus (a click inside a tile).
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
     PageMenuOpen(u64, page_menu::Placement, page_menu::Goal),
+    /// The page menu of the Chromium view `u64` asks to save the selected excerpt `String` as a note.
+    PageNote(u64, String),
+    /// A Chromium user tab view `u64` requested a popup (`window.open`, `target=_blank`).
+    NewWindowOpen(u64, String),
+    /// Test probe of the Chromium page menu built for a right-click (devtools/harness only).
+    PageMenuProbe(String),
     /// A Servo page menu is waiting for the UI to draw it.
     /// Servo wants a page menu: `seq` numbers it, `selection` is what the page has selected.
     ServoMenu { seq: u64, selection: Option<String> },
@@ -206,6 +233,8 @@ pub enum UserEvent {
     ExtPrepared(Result<ext_install::Prepared, ext_install::InstallError>),
     /// A Chromium view tried to open an `http://` page while "only HTTPS" is on: the view id and the `https://` address to open instead.
     HttpsUpgrade(u64, String),
+    /// A Servo tab was opened as `https://` instead of `http://` by the "only HTTPS" setting.
+    HttpsUpgraded,
     /// A site sent an "only HTTPS" tab back from `https://` to `http://`; the move was cancelled.
     HttpsBounced,
     /// The user picked an unpacked extension folder.
@@ -220,6 +249,12 @@ pub enum UserEvent {
     PrewarmWebView,
     /// Pre-warms the hidden Servo host on idle after first paint.
     PrewarmServo,
+    /// Builds the engine of the active tab opened lazily from the command line.
+    LoadActiveTab,
+    /// Masked API key hints read from the Credential Manager on a worker thread.
+    AiKeyHints(std::collections::BTreeMap<&'static str, String>),
+    /// Runs the next scripted measurement action (CLI driver).
+    MeasureStep,
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -233,6 +268,22 @@ fn full_rect(window: &Window) -> wry::Rect {
 
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// True when the active tab is the settings page, the only consumer of the AI key hints.
+fn wants_ai_key_hints(active_url: Option<&str>) -> bool {
+    active_url.is_some_and(|url| url.starts_with("godri://settings"))
+}
+
+/// Milliseconds from a Unix millisecond timestamp to the next whole minute.
+fn millis_to_next_minute(ms: u128) -> u64 {
+    60_000 - (ms % 60_000) as u64
+}
+
+/// Next local minute boundary (local offsets are whole minutes, so UTC-aligned).
+fn next_minute_deadline() -> Instant {
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    Instant::now() + Duration::from_millis(millis_to_next_minute(ms).max(1))
 }
 
 /// The UI layer covers the whole window; it must stay below the content views.
@@ -321,6 +372,8 @@ struct Browser {
     state_cache: state::StateCache,
     /// Last session JSON written, to skip identical writes.
     saved_session: String,
+    /// Last session fingerprint serialized, to skip serialization when unchanged.
+    saved_session_hash: Option<u64>,
     /// Background writer for `session.json`: the event loop never waits on disk.
     session_writer: Option<std::sync::mpsc::Sender<String>>,
     session_thread: Option<std::thread::JoinHandle<()>>,
@@ -333,15 +386,32 @@ struct Browser {
     /// A research task is running (one at a time).
     obscura_busy: bool,
     feeds: feeds::Hub,
+    /// False until the feed files are read on first use (keeps disk I/O off startup).
+    feeds_loaded: bool,
     /// The translation in progress: request, start time, language tag.
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
     first_paint_done: bool,
+    /// The AI key hints were requested (only when the settings page becomes active).
+    ai_hints_requested: bool,
+    /// Last app memory MB published to the UI (status-bar RAM readout).
+    last_app_mb: u64,
+    /// Next minute boundary when the native start-page clock should be updated.
+    clock_deadline: Instant,
+    /// Next periodic memory-pressure check while hidden tabs could be reclaimed.
+    memory_poll: Option<Instant>,
+    /// Scripted measurement actions and the next one to run (CLI driver).
+    measure_actions: Vec<metrics::MeasureAction>,
+    measure_next: usize,
+    measure_await_paint: bool,
+    measure_wait_until: Option<Instant>,
+    measure_paint_deadline: Option<Instant>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        self.model.tabs.save_reuse();
         self.session_writer.take();
         if let Some(handle) = self.session_thread.take() {
             let _ = handle.join();
@@ -366,9 +436,7 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 
     fn destroy_views(&mut self) -> bool {
-        let destroyed = self.browser.model.tabs.destroy_views();
-        clear_run::settle(VIEWS_SETTLE);
-        destroyed
+        self.browser.model.tabs.destroy_views()
     }
 
     fn clear_engine(&mut self) -> bool {
@@ -382,28 +450,73 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 }
 
-/// How long quitting keeps dispatching messages after the views were destroyed.
-const VIEWS_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+/// Minimum interval between memory-pressure checks while hidden tabs exist.
+const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
-/// The Godri tile, 64x64 RGBA, drawn by `scripts/make-icon.py`.
-fn app_icon() -> Option<winit::window::Icon> {
-    const RGBA: &[u8] = include_bytes!("../assets/godri-64.rgba");
-    winit::window::Icon::from_rgba(RGBA.to_vec(), 64, 64).ok()
+/// Original Godri koi vector master on a 64x64 grid: `(x, y, w, h, 0xRRGGBB)`.
+/// Rendered at the exact physical size needed by the monitor DPI so the
+/// window/taskbar icon stays sharp instead of scaling one fixed bitmap.
+const KOI_RECTS: &[(f64, f64, f64, f64, u32)] = &[
+    (4.0, 4.0, 56.0, 56.0, 0x143546),
+    (8.0, 8.0, 48.0, 6.0, 0x1d4a5e),
+    (8.0, 50.0, 48.0, 6.0, 0x1d4a5e),
+    (14.0, 30.0, 10.0, 8.0, 0x3b7f8f),
+    (20.0, 24.0, 18.0, 16.0, 0xe86a3c),
+    (26.0, 20.0, 18.0, 20.0, 0xf5b041),
+    (34.0, 22.0, 14.0, 16.0, 0xf7e3c4),
+    (44.0, 24.0, 8.0, 12.0, 0xe86a3c),
+    (48.0, 20.0, 10.0, 8.0, 0xd9533f),
+    (12.0, 20.0, 10.0, 8.0, 0xd9533f),
+    (20.0, 18.0, 8.0, 8.0, 0xf5b041),
+    (30.0, 38.0, 12.0, 8.0, 0xf5b041),
+    (38.0, 16.0, 8.0, 6.0, 0xf7e3c4),
+    (40.0, 28.0, 4.0, 4.0, 0x143546),
+    (15.0, 15.0, 4.0, 4.0, 0x8fd3e8),
+    (51.0, 40.0, 4.0, 4.0, 0x8fd3e8),
+    (46.0, 46.0, 3.0, 3.0, 0x8fd3e8),
+];
+
+fn app_icon(px: u32) -> Option<winit::window::Icon> {
+    let size = px.clamp(16, 256);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let scale = 64.0 / size as f64;
+    for y in 0..size {
+        for x in 0..size {
+            let gx = (x as f64 + 0.5) * scale;
+            let gy = (y as f64 + 0.5) * scale;
+            if (gx < 4.0 || gx > 60.0) && (gy < 4.0 || gy > 60.0) {
+                continue;
+            }
+            let mut color = [0u8; 4];
+            for &(rx, ry, rw, rh, c) in KOI_RECTS {
+                if gx >= rx && gx < rx + rw && gy >= ry && gy < ry + rh {
+                    color = [
+                        ((c >> 16) & 0xff) as u8,
+                        ((c >> 8) & 0xff) as u8,
+                        (c & 0xff) as u8,
+                        255,
+                    ];
+                }
+            }
+            let o = ((y * size + x) * 4) as usize;
+            rgba[o..o + 4].copy_from_slice(&color);
+        }
+    }
+    winit::window::Icon::from_rgba(rgba, size, size).ok()
 }
 
 impl Browser {
-    fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>) -> Self {
+    fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>, boot_settings: settings::Settings) -> Self {
         let attrs = Window::default_attributes()
             .with_title("Godri")
             .with_decorations(false)
             .with_undecorated_shadow(true)
-            .with_window_icon(app_icon())
+            .with_window_icon(app_icon(64))
             .with_inner_size(LogicalSize::new(1400.0, 880.0));
         startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
         startup_trace::mark("main window created");
         let (ui, native, ui_hwnd, shared_env) = if use_native_ui() {
-            let boot_settings = settings::load();
             match native_ui::NativeChrome::new(&window, &boot_settings) {
                 Ok(native) => {
                     startup_trace::mark("native chrome built");
@@ -418,20 +531,22 @@ impl Browser {
             let (u, hwnd, env) = build_legacy_ui(&window, &proxy);
             (Some(u), None, hwnd, Some(env))
         };
-        let restore = clear_left_over(ui.as_ref());
-        let mut model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()), restore, shared_env);
+        let restore = clear_left_over(ui.as_ref()) && !metrics::cli_driver();
+        let agent_mode = boot_settings.agent_mode();
+        let agent = if metrics::cli_driver() { None } else { agent::start(proxy.clone(), agent_mode) };
+        let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, boot_settings);
         if let Some(n) = &native {
             model.tabs.set_layout(n.content_bounds());
         }
         startup_trace::mark("model built");
-        hibernate::spawn_ticker(proxy.clone());
         if ui_hwnd.is_some() {
             let poll_proxy = proxy.clone();
             popup_layer::spawn_press_poller(move || {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::load(), translating: None, first_paint_done: false, proxy };
+        let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -439,6 +554,7 @@ impl Browser {
                 while let Ok(next) = rx.try_recv() {
                     json = next;
                 }
+                let _span = crate::startup_trace::span("session_writer::save");
                 crate::session::save_json(&json);
             }
         }));
@@ -455,6 +571,11 @@ impl Browser {
             return;
         }
         self.first_paint_done = true;
+        metrics::action_end();
+        startup_trace::mark("first paint done");
+        // Revive the active lazy CLI tab after the frame is up.
+        let _ = self.proxy.send_event(UserEvent::LoadActiveTab);
+        self.maybe_load_ai_hints();
         let bms: Vec<(String, String)> = self
             .model
             .library
@@ -462,32 +583,106 @@ impl Browser {
             .iter()
             .map(|b| (b.title.clone(), b.url.clone()))
             .collect();
-        jumplist::install_async(bms);
-        self.schedule_idle_prewarm();
+        if metrics::cli_driver() {
+            self.schedule_measure_next();
+        } else {
+            jumplist::install_async(bms);
+            self.schedule_idle_prewarm();
+        }
+    }
+
+    fn schedule_measure_next(&self) {
+        if metrics::cli_driver() {
+            let _ = self.proxy.send_event(UserEvent::MeasureStep);
+        }
+    }
+
+    fn start_measure_wait(&mut self) {
+        self.measure_await_paint = true;
+        if metrics::cli_driver() {
+            self.measure_paint_deadline = Some(Instant::now() + std::time::Duration::from_millis(1500));
+        }
+    }
+
+    fn finish_measure_paint(&mut self) {
+        self.measure_await_paint = false;
+        self.measure_paint_deadline = None;
+        metrics::action_end();
+        self.schedule_measure_next();
+    }
+
+    fn finish_measured_dispatch(&mut self, toast: Option<String>) {
+        self.push_state();
+        if metrics::enabled() && self.native.is_some() {
+            self.start_measure_wait();
+        } else {
+            metrics::action_end();
+            self.schedule_measure_next();
+        }
+        if let Some(message) = toast {
+            self.toast(&message);
+        }
+    }
+
+    /// Finishes a command that only reports a refusal message: no state changed, so skip the
+    /// full state serialization/push and render only the toast.
+    fn finish_message_only(&mut self, toast: Option<String>) {
+        if metrics::enabled() && self.native.is_some() {
+            self.start_measure_wait();
+        } else {
+            metrics::action_end();
+            self.schedule_measure_next();
+        }
+        if let Some(message) = toast {
+            self.toast(&message);
+        }
+    }
+
+    fn run_ui_action(&mut self, cmd: UiCommand, name: &'static str) {
+        metrics::action_begin(name);
+        let skip_push = matches!(cmd, UiCommand::Print);
+        let toast = self.model.dispatch(cmd, unix_now());
+        if skip_push && toast.is_some() {
+            self.finish_message_only(toast);
+        } else {
+            self.finish_measured_dispatch(toast);
+        }
+    }
+
+    fn run_measure_step(&mut self, event_loop: &ActiveEventLoop) {
+        if self.measure_next >= self.measure_actions.len() {
+            metrics::action_end();
+            let json = metrics::report_json();
+            metrics::finish();
+            println!("{json}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            event_loop.exit();
+            return;
+        }
+        let action = self.measure_actions[self.measure_next].clone();
+        self.measure_next += 1;
+        match action {
+            metrics::MeasureAction::Wait(ms) => {
+                metrics::action_begin("wait");
+                self.measure_wait_until = Some(Instant::now() + std::time::Duration::from_millis(ms));
+            }
+            metrics::MeasureAction::Reload => self.run_ui_action(UiCommand::Reload, "reload"),
+            metrics::MeasureAction::NewTab(url) => self.run_ui_action(UiCommand::NewTab { url }, "new_tab"),
+            metrics::MeasureAction::Navigate(url) => self.run_ui_action(UiCommand::Navigate { text: url }, "navigate"),
+            metrics::MeasureAction::Select(id) => self.run_ui_action(UiCommand::Select { id }, "select"),
+            metrics::MeasureAction::Close(id) => self.run_ui_action(UiCommand::Close { id }, "close"),
+        }
     }
 
     /// Queues asynchronous prewarming for any engine not already initialized by CLI or restored
-    /// tabs, matching the active engine policy without bloating StartPage-only launches.
+    /// tabs, matching the engines the open tabs will use under the active policy.
     fn schedule_idle_prewarm(&self) {
-        use crate::settings::EnginePolicy;
-        let has_live_web = self.model.tabs.counts().0 > 0;
-        match self.model.settings.engine_policy() {
-            EnginePolicy::Servo => {
-                let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-            }
-            EnginePolicy::Chromium => {
-                if self.model.tabs.needs_prewarm() {
-                    self.model.tabs.request_chromium_prewarm();
-                }
-            }
-            EnginePolicy::Auto => {
-                if has_live_web && self.model.tabs.needs_servo_prewarm() {
-                    let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-                }
-                if has_live_web && self.model.tabs.needs_prewarm() {
-                    self.model.tabs.request_chromium_prewarm();
-                }
-            }
+        let (chromium, servo) = self.model.tabs.prewarm_plan(self.model.settings.engine_policy());
+        if servo && self.model.tabs.needs_servo_prewarm() {
+            let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+        }
+        if chromium && self.model.tabs.needs_prewarm() {
+            self.model.tabs.request_chromium_prewarm();
         }
     }
 
@@ -504,7 +699,7 @@ impl Browser {
             if self.ui_bottom {
                 return;
             }
-            popup_layer::ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+            popup_layer::set_active(false);
             if !self.popup_px.is_empty() {
                 popup_layer::lower_full(hwnd);
             } else {
@@ -518,7 +713,7 @@ impl Browser {
         let size = self.window.inner_size();
         let cover_size = (size.width as i32, size.height as i32);
         let cutouts = popup_layer::to_physical(&self.model.tabs.page_cutouts(), scale);
-        popup_layer::ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+        popup_layer::set_active(true);
         if !self.ui_bottom && self.popup_px == rects && self.ui_cutouts == cutouts && self.ui_cover_size == cover_size {
             return;
         }
@@ -564,7 +759,11 @@ impl Browser {
     /// Writes the open tabs to disk when they differ from the last write. Never after the exit
     /// clear began: that would put the URLs back.
     fn save_session(&mut self) {
-        if self.exiting {
+        if self.exiting || metrics::cli_driver() {
+            return;
+        }
+        let hash = self.model.tabs.session_hash();
+        if self.saved_session_hash == Some(hash) {
             return;
         }
         let session = self.model.tabs.session();
@@ -577,13 +776,18 @@ impl Browser {
             }
             self.saved_session = json;
         }
+        self.saved_session_hash = Some(hash);
     }
 
     fn sync_native(&mut self) {
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
-            native.state.sync_tabs(&views, self.window.is_maximized(), self.native_toast.clone());
-            native.state.snap.bookmarks = self
+            let mut snap = native_ui::snapshot_from_tabs(
+                &views,
+                self.window.is_maximized(),
+                self.native_toast.clone(),
+            );
+            snap.bookmarks = self
                 .model
                 .library
                 .bookmarks
@@ -591,7 +795,7 @@ impl Browser {
                 .take(30)
                 .map(|b| (b.title.clone(), b.url.clone()))
                 .collect();
-            native.state.snap.history = self
+            snap.history = self
                 .model
                 .library
                 .history
@@ -599,7 +803,7 @@ impl Browser {
                 .take(30)
                 .map(|h| (h.title.clone(), h.url.clone()))
                 .collect();
-            native.state.snap.downloads = self
+            snap.downloads = self
                 .model
                 .downloads
                 .borrow()
@@ -608,7 +812,7 @@ impl Browser {
                 .take(30)
                 .map(|d| (d.file.clone(), format!("{:?}", d.state)))
                 .collect();
-            native.state.snap.notes = self
+            snap.notes = self
                 .model
                 .library
                 .notes
@@ -616,7 +820,7 @@ impl Browser {
                 .take(30)
                 .map(|n| (n.text.clone(), n.url.clone().unwrap_or_default()))
                 .collect();
-            native.state.snap.reading = self
+            snap.reading = self
                 .model
                 .library
                 .reading
@@ -624,43 +828,100 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
-            self.window.request_redraw();
-        }
-    }
+            snap.memory_mb = memory::app_megabytes();
+            snap.workspaces = self.model.tabs.workspaces().to_vec();
 
-    fn apply_native_setting(&mut self, idx: usize) {
-        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
-        match idx {
-            0 => {
-                let next = if obj.get("style").and_then(|v| v.as_str()) == Some("warm") { "vivaldi" } else { "warm" };
-                obj.insert("style".into(), serde_json::json!(next));
-            }
-            1 => {
-                let next = if obj.get("density").and_then(|v| v.as_str()) == Some("compact") { "default" } else { "compact" };
-                obj.insert("density".into(), serde_json::json!(next));
-            }
-            3 => {
-                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("ads") {
-                    "ads" => "trackers",
-                    "trackers" => "off",
-                    _ => "ads",
-                };
-                obj.insert("adblock".into(), serde_json::json!(next));
-            }
-            5 => {
-                let cur = obj.get("httpsOnly").and_then(|v| v.as_bool()).unwrap_or(false);
-                obj.insert("httpsOnly".into(), serde_json::json!(!cur));
-            }
-            _ => return,
-        }
-        let _ = self.model.dispatch(UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) }, unix_now());
-        if let Some(native) = &mut self.native {
-            native.theme = native_ui::theme::Theme::from_settings(&self.model.settings);
-            native.state.blocker_mode = match self.model.settings.adblock_mode() {
+            let v = self.model.settings.value();
+            let blocker_mode = match self.model.settings.adblock_mode() {
                 crate::blocker::Mode::Ads => "ads",
                 crate::blocker::Mode::Trackers => "trackers",
                 crate::blocker::Mode::Off => "off",
             };
+            let https_only = self.model.settings.https_only();
+            let clear_on_close = self.model.settings.clear_on_close().is_some();
+            let proxy_mode = match v.get("proxyMode").and_then(|x| x.as_str()) {
+                Some("none") => 1,
+                _ => 0,
+            };
+            let parallel_downloads = v
+                .get("parallelDownloads")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true);
+            let ai_provider = match v
+                .get("aiProvider")
+                .and_then(|p| p.get("kind"))
+                .and_then(|k| k.as_str())
+            {
+                Some("openai") => 1,
+                Some("anthropic") => 2,
+                Some("ollama") => 3,
+                Some("lmstudio") => 4,
+                _ => 0,
+            };
+            let agent_mode = self.model.settings.agent_mode();
+            let mods: Vec<bool> = native_ui::settings::MOD_NAMES
+                .iter()
+                .map(|name| {
+                    v.get("visualMods")
+                        .and_then(|m| m.get(*name))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                })
+                .collect();
+
+            let snap_changed = snap != native.state.snap;
+            let state_changed = native.state.blocker_mode != blocker_mode
+                || native.state.https_only != https_only
+                || native.state.clear_on_close != clear_on_close
+                || native.state.proxy_mode != proxy_mode
+                || native.state.parallel_downloads != parallel_downloads
+                || native.state.ai_provider != ai_provider
+                || native.state.agent_mode != agent_mode
+                || native.state.mods != mods;
+            if !snap_changed && !state_changed {
+                return;
+            }
+            if snap_changed {
+                native.state.apply_snapshot(snap);
+            }
+            native.state.blocker_mode = blocker_mode;
+            native.state.https_only = https_only;
+            native.state.clear_on_close = clear_on_close;
+            native.state.proxy_mode = proxy_mode;
+            native.state.parallel_downloads = parallel_downloads;
+            native.state.ai_provider = ai_provider;
+            native.state.agent_mode = agent_mode;
+            native.state.mods = mods;
+            native.refresh_panel_scroll();
+            native.invalidate_full();
+            if self.first_paint_done {
+                self.window.request_redraw();
+            }
+        }
+    }
+
+    fn apply_native_setting(&mut self, idx: usize) {
+        let Some(edit) = self
+            .native
+            .as_ref()
+            .and_then(|n| native_ui::settings::edit_at(&n.state, &n.theme, idx))
+        else {
+            return;
+        };
+        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+        obj.insert(edit.key.to_string(), edit.value);
+        let toast = self.model.dispatch(
+            UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+            unix_now(),
+        );
+        if let Some(native) = &mut self.native {
+            native.theme = native_ui::theme::from_settings(&self.model.settings);
+            native.refresh_panel_scroll();
+            native.invalidate_full();
+            self.window.request_redraw();
+        }
+        if let Some(message) = toast {
+            self.native_toast = Some(message);
         }
         self.push_state();
     }
@@ -670,6 +931,11 @@ impl Browser {
         let cmd = match act {
             A::None => return false,
             A::Redraw => {
+                if let Some(n) = &mut self.native {
+                    if !n.has_damage() {
+                        n.invalidate_full();
+                    }
+                }
                 self.window.request_redraw();
                 return false;
             }
@@ -679,6 +945,9 @@ impl Browser {
                 } else if self.model.tabs.needs_servo_prewarm() {
                     let _ = self.proxy.send_event(UserEvent::PrewarmServo);
                 }
+                if let Some(n) = &mut self.native {
+                    n.invalidate_omnibox();
+                }
                 self.window.request_redraw();
                 return false;
             }
@@ -687,9 +956,37 @@ impl Browser {
                 return false;
             }
             A::OpenPanelUrl(text) => UiCommand::Navigate { text },
+            A::CycleBlocker => {
+                let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
+                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("off") {
+                    "ads" => "trackers",
+                    "trackers" => "off",
+                    _ => "ads",
+                };
+                obj.insert("adblock".into(), serde_json::json!(next));
+                let toast = self.model.dispatch(
+                    UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
+                    unix_now(),
+                );
+                if let Some(message) = toast {
+                    self.native_toast = Some(message);
+                }
+                self.push_state();
+                return false;
+            }
+            A::PinTab(id, pinned) => UiCommand::Pin { id, pinned },
+            A::SetGroup(id, group) => UiCommand::SetGroup { id, group },
+            A::SwitchWorkspace(ws) => {
+                let views = self.model.tabs.view();
+                let Some(tab) = views.iter().find(|t| t.workspace == ws) else { return false };
+                UiCommand::Select { id: tab.id }
+            }
             A::LayoutChanged => {
-                if let Some(n) = &self.native {
-                    self.model.tabs.set_layout(n.content_bounds());
+                if let Some(n) = &mut self.native {
+                    let bounds = n.content_bounds();
+                    self.model.tabs.set_layout(bounds);
+                    n.refresh_panel_scroll();
+                    n.invalidate_full();
                 }
                 self.window.request_redraw();
                 return false;
@@ -731,8 +1028,21 @@ impl Browser {
                 UiCommand::Select { id: views[idx].id }
             }
         };
+        let name = cmd.metric_name();
+        metrics::action_begin(name);
+        let skip_push = matches!(cmd, UiCommand::Print);
         self.native_toast = self.model.dispatch(cmd, unix_now());
-        self.push_state();
+        if skip_push && self.native_toast.is_some() {
+            self.push_state_only();
+        } else {
+            self.push_state();
+        }
+        if metrics::enabled() && self.native.is_some() {
+            self.start_measure_wait();
+        } else {
+            metrics::action_end();
+            self.schedule_measure_next();
+        }
         false
     }
 
@@ -741,7 +1051,22 @@ impl Browser {
         self.push_state_only();
     }
 
+    /// Reads the masked AI key hints from the Credential Manager off the main thread, only
+    /// once the settings page (the only consumer of `keyHints`) becomes the active tab.
+    fn maybe_load_ai_hints(&mut self) {
+        if self.ai_hints_requested || !wants_ai_key_hints(self.model.tabs.active_url()) {
+            return;
+        }
+        self.ai_hints_requested = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
+            let _ = proxy.send_event(UserEvent::AiKeyHints(hints));
+        });
+    }
+
     fn push_state_only(&mut self) {
+        self.maybe_load_ai_hints();
         if self.native.is_some() {
             self.sync_native();
         }
@@ -839,8 +1164,9 @@ impl Browser {
         };
         let proxy = self.proxy.clone();
         let provider = self.model.settings.ai_provider();
+        let boost = self.model.settings.ai_boost();
         std::thread::spawn(move || {
-            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), system, user);
+            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), &ai_boost::boosted_system(system, boost.as_deref()), user);
             let json = match assistant::answer(ready.mode, &ready.question, &ready.pages, &nonce, ask) {
                 Ok(answer) => assistant::done_json(ready.req, &answer, &ready.skipped),
                 Err(error) => assistant::model_error_json(ready.req, &error),
@@ -882,6 +1208,29 @@ impl Browser {
     fn reply_obscura(&self, json: &str) {
         if let Some(ui) = &self.ui {
             let _ = ui.evaluate_script(&format!("window.godri && window.godri.onObscura && window.godri.onObscura({json})"));
+        }
+    }
+
+    /// Sends the default-browser registration status to the UI with an optional message.
+    fn reply_default_browser(&self, message: Option<&str>) {
+        let mut status = default_browser::status();
+        status.message = message.map(str::to_string);
+        let json = serde_json::to_string(&status).unwrap_or_else(|_| "{}".into());
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!(
+                "window.godri && window.godri.onDefaultBrowser && window.godri.onDefaultBrowser({json})"
+            ));
+        }
+    }
+
+    /// Writes the per-user default-browser registration for this executable.
+    fn default_browser_register(&mut self) {
+        let result = default_browser::current_exe().and_then(|exe| default_browser::register(&exe));
+        match result {
+            Ok(()) => self.reply_default_browser(Some(
+                "Godri registrado. Escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão.",
+            )),
+            Err(e) => self.reply_default_browser(Some(&format!("Não foi possível registrar o Godri: {e}"))),
         }
     }
 
@@ -946,10 +1295,46 @@ impl Browser {
         self.push_state();
     }
 
+    /// Runs a two-button (rocker) gesture on the active page. Fixed to back/forward and gated
+    /// by both the mouse-gesture and rocker settings, the active view and the same rate limiter.
+    fn page_rocker(&mut self, sender: u64, gesture: gesture::Gesture) {
+        let command = match gesture {
+            gesture::Gesture::Back => UiCommand::Back,
+            gesture::Gesture::Forward => UiCommand::Forward,
+            _ => return,
+        };
+        let (on, active) = (self.model.tabs.gestures_on() && self.model.tabs.rocker_on(), self.model.tabs.active_view_id());
+        if !self.gestures.admit(on, sender, active, gesture, Instant::now()) {
+            return;
+        }
+        let _ = self.model.dispatch(command, unix_now());
+        self.push_state();
+    }
+
     fn page_menu_open(&mut self, view_id: u64, placement: page_menu::Placement, goal: &page_menu::Goal) {
         if self.model.open_from_view(view_id, goal, placement) {
             self.push_state();
         }
+    }
+
+    /// Saves a page excerpt chosen in the Chromium page menu as a note linked to that page.
+    fn page_note(&mut self, view_id: u64, text: &str) {
+        let Some(url) = self.model.tabs.url_of_view(view_id) else { return };
+        if !self.model.library.save_note(None, "", Some(url), Some(text.to_string()), unix_now()) {
+            return;
+        }
+        crate::library::save(&self.model.library, crate::library::Dirty::Notes);
+        self.push_state();
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script("window.T && T.toast && T.toast.show('Trecho salvo em Notas')");
+        } else {
+            self.native_toast = Some("Trecho salvo em Notas".into());
+        }
+    }
+
+    fn page_menu_probe(&self, json: &str) {
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenuProbe && window.godri.onPageMenuProbe({json})"));
     }
 
     /// Hands the waiting Servo page menu to the UI, which draws it.
@@ -963,7 +1348,20 @@ impl Browser {
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onPageMenu && window.godri.onPageMenu({json})"));
     }
 
-    fn suggestions(&self, seq: u64, list: &[String]) {
+    fn suggestions(&mut self, seq: u64, list: &[String]) {
+        let mut redraw = false;
+        if let Some(native) = &mut self.native {
+            if native.state.suggest_seq == seq {
+                native.invalidate_suggestions();
+                native.state.suggestions = list.to_vec();
+                native.invalidate_suggestions();
+                native.invalidate_omnibox();
+                redraw = true;
+            }
+        }
+        if redraw {
+            self.window.request_redraw();
+        }
         let Some(ui) = &self.ui else { return };
         let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
         let script = format!("window.godri && window.godri.onSuggest && window.godri.onSuggest({seq},{json})");
@@ -1063,29 +1461,137 @@ impl Browser {
             self.ai_test();
             return;
         }
+        if matches!(cmd, UiCommand::DefaultBrowserGet) {
+            self.reply_default_browser(None);
+            return;
+        }
+        if matches!(cmd, UiCommand::DefaultBrowserRegister) {
+            self.default_browser_register();
+            return;
+        }
+        if matches!(cmd, UiCommand::DefaultBrowserOpenSettings) {
+            if default_browser::open_settings().is_err() {
+                self.toast("Não foi possível abrir as Configurações do Windows.");
+            }
+            return;
+        }
+        if let UiCommand::NlCommand { text } = cmd {
+            self.nl_command(&text);
+            return;
+        }
+        if let UiCommand::McpTest { url, index } = cmd {
+            self.mcp_test(url.as_deref(), index);
+            return;
+        }
+        if self.page_action_command(&cmd) {
+            return;
+        }
         if self.feed_command(&cmd) {
             return;
         }
-        let silent = cmd.is_silent();
-        let toast = self.model.dispatch(cmd, unix_now());
-        if silent {
+        if matches!(cmd, UiCommand::Ready) {
+            self.push_state();
+            return;
+        }
+        if cmd.is_silent() {
+            let _ = self.model.dispatch(cmd, unix_now());
             self.lower_ui();
             return;
         }
-        self.push_state();
-        if let Some(message) = toast {
-            self.toast(&message);
+        let name = cmd.metric_name();
+        self.run_ui_action(cmd, name);
+    }
+
+    /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
+    fn run_periodic(&mut self) {
+        self.feeds_tick();
+        let app_mb = memory::app_megabytes();
+        let memory_changed = app_mb != self.last_app_mb;
+        if self.model.tick() || memory_changed {
+            self.last_app_mb = app_mb;
+            self.push_state();
         }
+        let downloading = self.model.downloads.borrow().any_running();
+        self.memory_poll = self.needs_memory_poll(downloading).then(|| Instant::now() + MEMORY_POLL_INTERVAL);
+    }
+
+    fn needs_memory_poll(&self, downloading: bool) -> bool {
+        !downloading && self.model.settings.memory_ceiling_mb() > 0 && self.model.tabs.has_unloadable()
+    }
+
+    /// Schedules the next real deadline; `None` means sleep until the next input event.
+    fn next_wake(&mut self, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut merge = |at: Instant| {
+            next = Some(match next {
+                Some(cur) => cur.min(at),
+                None => at,
+            });
+        };
+        let downloading = self.model.downloads.borrow().any_running();
+        if let Some(at) = self.model.tabs.idle_deadline(now, self.model.settings.hibernate_minutes(), downloading) {
+            merge(at);
+        }
+        if let Some(at) = self.model.tabs.thumb_deadline() {
+            merge(at);
+        }
+        if let Some(at) = self.model.next_permission_deadline() {
+            merge(at);
+        }
+        if let Some(at) = self.model.next_blocker_deadline(now) {
+            merge(at);
+        }
+        let unix = unix_now();
+        if self.feeds_loaded {
+            if let Some(due) = self.feeds.next_due(unix) {
+                merge(if due <= unix { now } else { now + Duration::from_secs((due - unix) as u64) });
+            }
+        } else {
+            // Feeds load on first use (off the startup path); check them once soon after.
+            merge(now + Duration::from_secs(30));
+        }
+        if self.needs_memory_poll(downloading) {
+            let at = *self.memory_poll.get_or_insert(now + MEMORY_POLL_INTERVAL);
+            merge(at);
+        } else {
+            self.memory_poll = None;
+        }
+        if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
+            merge(self.clock_deadline);
+        }
+        next
+    }
+
+    fn update_clock(&mut self) {
+        let (hm, date) = native_ui::local_clock_strings();
+        if let Some(native) = &mut self.native {
+            native.refresh_clock(&hm, &date);
+            if native.state.open_menu.is_some() {
+                self.window.request_redraw();
+            }
+        }
+        self.clock_deadline = next_minute_deadline();
     }
 
     fn on_resize(&mut self) {
         if let Some(native) = &mut self.native {
             let size = self.window.inner_size();
-            native.resize(size.width, size.height, self.window.scale_factor());
-            let bounds = native.content_bounds();
-            self.model.tabs.set_layout(bounds);
-            native.state.sync_tabs(&self.model.tabs.view(), self.window.is_maximized(), self.native_toast.clone());
-            self.window.request_redraw();
+            let scale = self.window.scale_factor();
+            let old_scale = native.scale_factor();
+            if native.resize(size.width, size.height, scale) {
+                let bounds = native.content_bounds();
+                self.model.tabs.set_layout(bounds);
+                native.refresh_panel_scroll();
+                native.invalidate_full();
+                if (old_scale - scale).abs() > 0.01 {
+                    let px = (32.0 * scale).round().clamp(16.0, 256.0) as u32;
+                    self.window.set_window_icon(app_icon(px));
+                }
+                self.window.request_redraw();
+            }
+        }
+        if self.native.is_some() {
+            self.sync_native();
         }
         if let Some(ui) = &self.ui {
             let _ = ui.set_bounds(full_rect(&self.window));
@@ -1125,8 +1631,8 @@ fn build_model(
     agent: Option<Arc<agent::Gateway>>,
     restore: bool,
     env: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
+    settings: settings::Settings,
 ) -> Model {
-    let settings = settings::load();
     let model_proxy = proxy.clone();
     let blocker = Arc::new(blocker::Blocker::default());
     let bounds = window_bounds(window);
@@ -1134,7 +1640,8 @@ fn build_model(
     let permissions: permissions::Shared = Rc::new(RefCell::new(permissions::Hub::open()));
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
     startup_trace::mark("build_model: start");
-    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone());
+    let https_only = Rc::new(Cell::new(settings.https_only()));
+    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone());
     let downloads = Rc::new(RefCell::new(Downloads::default()));
     let factory = EngineFactory {
         window: window.clone(),
@@ -1142,8 +1649,9 @@ fn build_model(
         proxy,
         bounds: Cell::new(bounds),
         gestures: Cell::new(settings.gestures()),
+        rocker: Cell::new(settings.rocker()),
         passwords: Cell::new(settings.passwords()),
-        https_only: Rc::new(Cell::new(settings.https_only())),
+        https_only,
         downloads: downloads.clone(),
         blocker: blocker.clone(),
         sites: sites.clone(),
@@ -1156,14 +1664,16 @@ fn build_model(
     startup_trace::mark("tabs created");
     let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
     if restore && settings.restore_session() && !launch.private && !launch.new_window {
-        tabs.restore(&session::load(), &settings);
+        tabs.restore_lazy(&session::load());
     }
     startup_trace::mark("session restored");
+    // CLI URLs are created hibernated: no engine is built before the first frame. The active
+    // tab is revived after `first paint done`; the others stay hibernated until selected.
     for arg in &launch.urls {
         if launch.private {
-            tabs.open_private(arg, &settings);
+            tabs.open_private_lazy(arg, &settings);
         } else {
-            tabs.open(arg, &settings);
+            tabs.open_lazy(arg, &settings);
         }
     }
     if launch.new_tab && launch.urls.is_empty() {
@@ -1193,20 +1703,25 @@ fn build_model(
 }
 
 enum App {
-    Initial(EventLoopProxy<UserEvent>),
+    Initial { proxy: EventLoopProxy<UserEvent>, settings: settings::Settings },
     Running(Box<Browser>),
 }
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let _scope = event_scope::Scope::enter(event_loop);
-        if let Self::Initial(proxy) = self {
-            *self = Self::Running(Box::new(Browser::new(event_loop, proxy.clone())));
+        let init = match self {
+            Self::Initial { proxy, settings } => Some((proxy.clone(), settings.clone())),
+            Self::Running(_) => None,
+        };
+        if let Some((proxy, settings)) = init {
+            *self = Self::Running(Box::new(Browser::new(event_loop, proxy, settings)));
         }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let _scope = event_scope::Scope::enter(event_loop);
+        metrics::wakeup();
         let Self::Running(b) = self else { return };
         if b.exiting {
             return;
@@ -1228,11 +1743,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
-            UserEvent::Tick => {
-                b.feeds_tick();
-                b.model.tick();
-                b.push_state();
-            }
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
@@ -1247,8 +1757,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::PopupPress => b.popup_press(),
             UserEvent::FindResult(json) => b.find_result(&json),
+            UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
+            UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
+            UserEvent::PwaPage(json) => b.pwa_page(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
-            UserEvent::CaptureDue(id) => b.model.tabs.capture_thumb(id),
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
@@ -1257,6 +1769,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TranslatePage(req, id, url, json) => b.translate_page(req, id, &url, &json),
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
             UserEvent::AiTestDone(json) => b.ai_test_done(&json),
+            UserEvent::McpTestDone(json) => b.mcp_test_done(&json),
             UserEvent::FeedsFetched(results) => b.feeds_fetched(results),
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),
@@ -1267,14 +1780,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
+            UserEvent::Rocker(sender, gesture) => b.page_rocker(sender, gesture),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
+            UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),
+            UserEvent::NewWindowOpen(view_id, url) => b.page_menu_open(view_id, page_menu::Placement::Foreground, &page_menu::Goal::Address(url)),
+            UserEvent::PageMenuProbe(json) => b.page_menu_probe(&json),
             UserEvent::HttpsUpgrade(view_id, url) => {
                 if b.model.tabs.upgrade_view(view_id, &url) {
                     b.push_state();
                     b.toast("Aberto com HTTPS. Para usar HTTP, digite o endereço de novo.");
                 }
             }
+            UserEvent::HttpsUpgraded => b.toast("Aberto com HTTPS. Para usar HTTP, digite o endereço de novo."),
             UserEvent::HttpsBounced => b.toast("Este site redireciona do HTTPS para o HTTP, então não foi aberto. Para abrir mesmo assim, digite o endereço http:// de novo."),
             UserEvent::DownloadRefused => b.toast("Download cancelado: não há nome livre na pasta Downloads."),
             UserEvent::DownloadDirPicked(path) => {
@@ -1307,6 +1825,16 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PrewarmServo => {
                 b.model.tabs.prewarm_servo();
             }
+            UserEvent::LoadActiveTab => {
+                if b.model.tabs.load_active(&b.model.settings) {
+                    b.push_state();
+                }
+            }
+            UserEvent::AiKeyHints(hints) => {
+                b.model.ai_key_hints = hints;
+                b.push_state();
+            }
+            UserEvent::MeasureStep => b.run_measure_step(event_loop),
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
             UserEvent::Agent(job) => {
                 let effects = agent::execute(&mut b.model.tabs, &mut b.model.settings, job, unix_now());
@@ -1322,6 +1850,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let _scope = event_scope::Scope::enter(event_loop);
+        metrics::wakeup();
         let Self::Running(b) = self else { return };
         if b.exiting {
             return;
@@ -1344,6 +1873,9 @@ impl ApplicationHandler<UserEvent> for App {
                     native.paint();
                 }
                 b.on_first_paint();
+                if b.measure_await_paint {
+                    b.finish_measure_paint();
+                }
             }
             WindowEvent::ModifiersChanged(m) => {
                 if let Some(native) = &mut b.native {
@@ -1367,43 +1899,261 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
-                if let Some(native) = &mut b.native {
+                let mut query: Option<(u64, String)> = None;
+                let mut redraw = false;
+                let act = if let Some(native) = &mut b.native {
+                    let had_menu = native.state.open_menu.is_some();
+                    let was_focused = native.state.omnibox.focused;
+                    let before_text = native.state.omnibox.text.clone();
                     let act = native.state.on_winit_key(
                         &event.logical_key,
                         event.physical_key,
                         event.text.as_deref(),
                         native.modifiers,
                     );
-                    if b.handle_native_action(act) {
-                        b.clear_before_exit();
-                        event_loop.exit();
+                    let changed = native.state.omnibox.focused && native.state.omnibox.text != before_text;
+                    if changed {
+                        if !native.state.suggestions.is_empty() {
+                            native.invalidate_suggestions();
+                        }
+                        native.state.suggest_seq += 1;
+                        let seq = native.state.suggest_seq;
+                        let text = native.state.omnibox.text.trim().to_string();
+                        native.state.suggestions.clear();
+                        if !text.is_empty() {
+                            query = Some((seq, text));
+                        }
+                        redraw = true;
+                    }
+                    let blurred = was_focused && !native.state.omnibox.focused;
+                    let closed_menu = had_menu && native.state.open_menu.is_none();
+                    let menu_redraw = had_menu && act == native_ui::NativeAction::Redraw;
+                    if act == native_ui::NativeAction::Redraw || changed || blurred || closed_menu || menu_redraw {
+                        if blurred || closed_menu || menu_redraw || !native.state.omnibox.focused {
+                            native.invalidate_full();
+                        } else {
+                            native.invalidate_omnibox();
+                        }
+                    }
+                    act
+                } else {
+                    native_ui::NativeAction::None
+                };
+                if redraw {
+                    b.window.request_redraw();
+                }
+                if let Some((seq, text)) = query {
+                    b.model.suggest(&text, seq);
+                }
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                let mut query: Option<(u64, String)> = None;
+                let mut redraw = false;
+                let act = if let Some(native) = &mut b.native {
+                    match ime {
+                        winit::event::Ime::Commit(text) => {
+                            let before = if native.state.omnibox.focused {
+                                Some(native.state.omnibox.text.clone())
+                            } else {
+                                None
+                            };
+                            let act = native.state.on_ime_commit(&text);
+                            let changed = native.state.omnibox.focused
+                                && before.as_deref() != Some(native.state.omnibox.text.as_str());
+                            if changed {
+                                if !native.state.suggestions.is_empty() {
+                                    native.invalidate_suggestions();
+                                }
+                                native.state.suggest_seq += 1;
+                                let seq = native.state.suggest_seq;
+                                let trimmed = native.state.omnibox.text.trim().to_string();
+                                native.state.suggestions.clear();
+                                if !trimmed.is_empty() {
+                                    query = Some((seq, trimmed));
+                                }
+                                redraw = true;
+                            }
+                            if act == native_ui::NativeAction::Redraw {
+                                if native.state.omnibox.focused {
+                                    native.invalidate_omnibox();
+                                } else {
+                                    native.invalidate_full();
+                                }
+                            }
+                            act
+                        }
+                        _ => native_ui::NativeAction::None,
+                    }
+                } else {
+                    native_ui::NativeAction::None
+                };
+                if redraw {
+                    b.window.request_redraw();
+                }
+                if let Some((seq, text)) = query {
+                    b.model.suggest(&text, seq);
+                }
+                if b.handle_native_action(act) {
+                    b.clear_before_exit();
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (lines, pixels) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => (y as f64, 0.0),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => (0.0, pos.y),
+                };
+                if let Some(native) = &mut b.native {
+                    if native.on_wheel(lines, pixels) {
+                        b.window.request_redraw();
                     }
                 }
             }
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let _scope = event_scope::Scope::enter(event_loop);
+        let Self::Running(b) = self else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        };
+        if b.exiting {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        let mut ran = false;
+        loop {
+            let now = Instant::now();
+            if b.native.is_some() && now >= b.clock_deadline {
+                b.update_clock();
+            }
+            b.model.tabs.fire_thumb_due(now);
+            let mut measure_next: Option<Instant> = None;
+            if metrics::cli_driver() {
+                if let Some(due) = b.measure_wait_until {
+                    if now >= due {
+                        b.measure_wait_until = None;
+                        metrics::action_end();
+                        b.schedule_measure_next();
+                    } else {
+                        measure_next = Some(due);
+                    }
+                }
+                if let Some(due) = b.measure_paint_deadline {
+                    if now >= due {
+                        if b.measure_await_paint {
+                            b.finish_measure_paint();
+                        } else {
+                            b.measure_paint_deadline = None;
+                        }
+                    } else if measure_next.is_none_or(|n| due < n) {
+                        measure_next = Some(due);
+                    }
+                }
+            }
+            match b.next_wake(now) {
+                Some(at) if at <= now && !ran => {
+                    b.run_periodic();
+                    ran = true;
+                }
+                Some(at) => {
+                    // Safety net: a deadline that survived its tick waits briefly, never spins.
+                    let mut target = if at <= now { now + Duration::from_secs(1) } else { at };
+                    if let Some(m) = measure_next {
+                        target = target.min(m);
+                    }
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(target));
+                    break;
+                }
+                None => {
+                    if let Some(m) = measure_next {
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(m));
+                    } else {
+                        event_loop.set_control_flow(ControlFlow::Wait);
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    startup_trace::begin();
-    migrate::run_at_startup();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("agent") {
         agent::winsec::attach_parent_console();
         std::process::exit(agent::cli::run(&args[1..]));
     }
+    let measure_cli = args.iter().any(|a| a == "--measure" || a == "--measure-actions" || a.starts_with("--measure-actions="));
+    if measure_cli {
+        agent::winsec::attach_parent_console();
+    }
+    if let Err(error) = metrics::configure(&args) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
+    startup_trace::begin();
+    metrics::action_begin("startup");
+    migrate::run_at_startup();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "crypto provider already installed")?;
-    net_proxy::init(settings::load().net_proxy());
+    let boot_settings = settings::load();
+    net_proxy::init(boot_settings.net_proxy());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     startup_trace::mark("event loop built");
-    let mut app = App::Initial(event_loop.create_proxy());
-    Ok(event_loop.run_app(&mut app)?)
+    let mut app = App::Initial { proxy: event_loop.create_proxy(), settings: boot_settings };
+    let result = event_loop.run_app(&mut app);
+    metrics::finish();
+    result?;
+    Ok(())
+}
+
+/// A command that only reports a refusal message: no state changed, so no state push is needed.
+#[cfg(test)]
+fn message_only(cmd: &UiCommand, toast: Option<&str>) -> bool {
+    matches!(cmd, UiCommand::Print) && toast.is_some()
 }
 
 /// An `onObscura` error for a task that never started.
 fn obscura_error(req: u64, message: &str) -> String {
     serde_json::json!({"req": req, "status": "error", "message": message}).to_string()
+}
+
+#[cfg(test)]
+mod regressions;
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn ai_key_hints_are_read_only_for_the_settings_page() {
+        assert!(wants_ai_key_hints(Some("godri://settings")));
+        assert!(wants_ai_key_hints(Some("godri://settings#modelo-ia")));
+        assert!(!wants_ai_key_hints(Some("godri://start")));
+        assert!(!wants_ai_key_hints(Some("https://example.com")));
+        assert!(!wants_ai_key_hints(None));
+    }
+
+    #[test]
+    fn print_refusal_only_needs_the_toast() {
+        assert!(message_only(&UiCommand::Print, Some("nao suportado")));
+        assert!(!message_only(&UiCommand::Print, None));
+        assert!(!message_only(&UiCommand::Reload, Some("erro")));
+    }
+
+    #[test]
+    fn clock_deadline_aligns_to_the_next_minute() {
+        assert_eq!(millis_to_next_minute(0), 60_000);
+        assert_eq!(millis_to_next_minute(59_999), 1);
+        assert_eq!(millis_to_next_minute(60_001), 59_999);
+        assert!(next_minute_deadline() > Instant::now());
+    }
 }

@@ -100,7 +100,14 @@ pub enum UiCommand {
     SettingsSet { settings: Value },
     BookmarkAdd { url: String, title: String, folder: Option<String> },
     BookmarkRemove { id: u64 },
-    NoteSave { id: Option<u64>, text: String, url: Option<String> },
+    NoteSave {
+        id: Option<u64>,
+        text: String,
+        url: Option<String>,
+        /// Text selected on the page, when the note was made from a selection.
+        #[serde(default)]
+        quote: Option<String>,
+    },
     NoteRemove { id: u64 },
     ReadingAdd { url: String, title: String },
     ReadingRemove { id: u64 },
@@ -152,11 +159,29 @@ pub enum UiCommand {
     /// "Testar conexão": one short request to the chosen model with a 15 s limit. The result
     /// comes back with `onAiTest(json)`.
     AiTest,
+    /// Asks for the per-user default-browser registration status; the answer comes back with
+    /// `onDefaultBrowser(json)`.
+    DefaultBrowserGet,
+    /// Registers this executable as a candidate default browser (explicit user action only)
+    /// and answers with `onDefaultBrowser(json)`.
+    DefaultBrowserRegister,
+    /// Opens the Windows default-apps settings page (explicit user action only).
+    DefaultBrowserOpenSettings,
+    /// Local natural-language command (PT/EN): deterministic parser, no model. The result
+    /// comes back with `onNlCommand(json)`.
+    NlCommand { text: String },
+    /// Tests an MCP server (its `url` or the saved server at `index`) with only the JSON-RPC
+    /// initialize handshake. Silent; the answer is `onMcpTest`.
+    McpTest { url: Option<String>, index: Option<usize> },
     /// The global stealth switch for the research helper. Turning it on needs
     /// `accept_version`, the version of the notice text the user ticked the box for.
     ObscuraStealth { on: bool, accept_version: Option<u32> },
     /// Starts a read-only research task; the answer comes back with `onObscura(json)` carrying `req`.
     ObscuraRun { req: u64, task: String },
+    /// Toggles Picture-in-Picture for a video of the active Chromium tab (`onPictureInPicture`).
+    PictureInPicture,
+    /// Installs the active site as a web app shortcut in the profile (`onPwa`).
+    PwaInstall,
 }
 
 impl UiCommand {
@@ -167,7 +192,29 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+    }
+
+    /// Stable short name used in per-action metrics.
+    pub fn metric_name(&self) -> &'static str {
+        use UiCommand as C;
+        match self {
+            C::Navigate { .. } => "navigate",
+            C::NewTab { .. } => "new_tab",
+            C::NewPrivateTab { .. } => "new_private_tab",
+            C::Select { .. } => "select",
+            C::Close { .. } => "close",
+            C::Reload => "reload",
+            C::Back => "back",
+            C::Forward => "forward",
+            C::Stop => "stop",
+            C::Swap => "swap",
+            C::Zoom { .. } => "zoom",
+            C::Hibernate { .. } => "hibernate",
+            C::FreeMemory => "free_memory",
+            C::SettingsSet { .. } => "settings_set",
+            _ => "command",
+        }
     }
 }
 
@@ -178,11 +225,15 @@ impl Model {
         match cmd {
             C::Ready => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
-            C::AssistantAsk { .. } | C::ObscuraRun { .. } => {}
+            C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
-            C::AiTest => {}
+            C::AiTest | C::DefaultBrowserGet | C::DefaultBrowserRegister | C::DefaultBrowserOpenSettings => {}
+            // Handled by `Browser::nl_command` before the model sees it.
+            C::NlCommand { .. } => {}
+            // Needs the event-loop proxy and a worker thread; taken by `Browser::mcp_test`.
+            C::McpTest { .. } => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
@@ -356,7 +407,7 @@ impl Model {
         if self.tabs.reader_active() || self.tabs.start_reader() {
             return None;
         }
-        Some("O modo leitura só funciona em abas Chromium com uma página aberta. Troque o motor da aba.".into())
+        Some("O modo leitura precisa de uma aba com uma página aberta (não vale para páginas internas nem abas hibernadas).".into())
     }
 
     fn save_named_session(&mut self, name: &str, workspace: Option<&str>, now: i64) -> Option<String> {
@@ -397,6 +448,13 @@ impl Model {
                 None
             }
             Do::Copy(text) => (!crate::clipboard::set_text(&text)).then(|| "Não foi possível copiar.".to_string()),
+            Do::Note(text) => {
+                let url = self.tabs.url_of_servo(webview)?;
+                if self.library.save_note(None, "", Some(url), Some(text), crate::unix_now()) {
+                    crate::library::save(&self.library, Dirty::Notes);
+                }
+                Some("Trecho salvo em Notas".into())
+            }
             Do::Native(_) => None,
         }
     }
@@ -563,7 +621,7 @@ impl Model {
                 lib.add_bookmark(&url, &title, folder.as_deref()).then_some(Dirty::Bookmarks)
             }
             C::BookmarkRemove { id } => lib.remove_bookmark(id).then_some(Dirty::Bookmarks),
-            C::NoteSave { id, text, url } => lib.save_note(id, &text, url, now).then_some(Dirty::Notes),
+            C::NoteSave { id, text, url, quote } => lib.save_note(id, &text, url, quote, now).then_some(Dirty::Notes),
             C::NoteRemove { id } => lib.remove_note(id).then_some(Dirty::Notes),
             C::ReadingAdd { url, title } => lib.add_reading(&url, &title, now).then_some(Dirty::Reading),
             C::ReadingRemove { id } => lib.remove_reading(id).then_some(Dirty::Reading),
@@ -599,6 +657,7 @@ impl Model {
         self.sync_download_dir();
         settings::save(&self.settings);
         self.tabs.set_gestures(self.settings.gestures());
+        self.tabs.set_rocker(self.settings.rocker());
         self.tabs.set_passwords(self.settings.passwords());
         self.tabs.set_https_only(self.settings.https_only());
         self.sites.borrow_mut().set_default_zoom(self.settings.default_zoom());
@@ -745,7 +804,11 @@ mod tests {
         ));
         assert!(matches!(
             parse(r#"{"cmd":"note_save","text":"hi"}"#),
-            Some(UiCommand::NoteSave { id: None, .. })
+            Some(UiCommand::NoteSave { id: None, quote: None, .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"note_save","text":"","url":"https://a.com","quote":"trecho"}"#),
+            Some(UiCommand::NoteSave { quote: Some(ref q), .. }) if q == "trecho"
         ));
         assert!(matches!(parse(r#"{"cmd":"group_rename","from":"a","to":"b"}"#), Some(UiCommand::GroupRename { .. })));
         assert!(matches!(parse(r#"{"cmd":"agent_resume","id":4}"#), Some(UiCommand::AgentResume { id: 4 })));
@@ -813,13 +876,25 @@ mod tests {
 
     #[test]
     fn ai_commands_parse_and_need_their_fields() {
+        assert!(matches!(parse(r#"{"cmd":"nl_command","text":"nova aba"}"#), Some(UiCommand::NlCommand { ref text }) if text == "nova aba"));
+        assert!(parse(r#"{"cmd":"nl_command"}"#).is_none());
+        assert!(matches!(parse(r#"{"cmd":"mcp_test","url":"https://a.example.com/mcp"}"#), Some(UiCommand::McpTest { url: Some(_), index: None })));
+        assert!(matches!(parse(r#"{"cmd":"mcp_test","index":2}"#), Some(UiCommand::McpTest { url: None, index: Some(2) })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_set","kind":"ollama","model":"llama3"}"#), Some(UiCommand::AiProviderSet { base_url: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_set","kind":"openai","base_url":"https://a.example.com","model":"m"}"#), Some(UiCommand::AiProviderSet { base_url: Some(_), .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_clear"}"#), Some(UiCommand::AiProviderClear)));
         assert!(matches!(parse(r#"{"cmd":"ai_key_set","kind":"openai","key":"k"}"#), Some(UiCommand::AiKeySet { .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_key_clear","kind":"openai"}"#), Some(UiCommand::AiKeyClear { .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_test"}"#), Some(UiCommand::AiTest)));
+        assert!(matches!(parse(r#"{"cmd":"picture_in_picture"}"#), Some(UiCommand::PictureInPicture)));
+        assert!(matches!(parse(r#"{"cmd":"pwa_install"}"#), Some(UiCommand::PwaInstall)));
+        assert!(parse(r#"{"cmd":"picture_in_picture","extra":1}"#).is_some());
+        assert!(parse(r#"{"cmd":"pwa_install","url":"https://evil.test"}"#).is_some(), "extra fields are ignored");
         assert!(UiCommand::AiTest.is_silent());
+        assert!(matches!(parse(r#"{"cmd":"default_browser_get"}"#), Some(UiCommand::DefaultBrowserGet)));
+        assert!(matches!(parse(r#"{"cmd":"default_browser_register"}"#), Some(UiCommand::DefaultBrowserRegister)));
+        assert!(matches!(parse(r#"{"cmd":"default_browser_open_settings"}"#), Some(UiCommand::DefaultBrowserOpenSettings)));
+        assert!(UiCommand::DefaultBrowserGet.is_silent() && UiCommand::DefaultBrowserRegister.is_silent() && UiCommand::DefaultBrowserOpenSettings.is_silent());
         assert!(parse(r#"{"cmd":"ai_key_set","kind":"openai"}"#).is_none());
         assert!(parse(r#"{"cmd":"ai_provider_set","kind":"openai"}"#).is_none());
     }
