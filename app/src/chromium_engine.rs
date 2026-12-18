@@ -136,6 +136,8 @@ fn with_gestures(
         .with_ipc_handler(move |request| {
             if let Some(strokes) = crate::gesture::from_message(&nonce, request.body()) {
                 let _ = proxy.send_event(UserEvent::Gesture(view_id, strokes.to_string()));
+            } else if let Some(gesture) = crate::gesture::from_rocker_message(&nonce, request.body()) {
+                let _ = proxy.send_event(UserEvent::Rocker(view_id, gesture));
             } else if let Some(dirty) = crate::form_guard::from_message(&form_nonce, request.body()) {
                 form_dirty.set(dirty);
             } else if let Some((x, y)) = crate::scroll_memory::from_message(&scroll_nonce, request.body()) {
