@@ -98,7 +98,7 @@
   ].map((r, i) => ({ id: i + 1, url: r[0], title: r[1], time: now - i * 2400 - (i > 7 ? 86400 : 0) }));
 
   function tab(id, url, title, engine, o) {
-    return Object.assign({ id, url, title, engine, active: false, pinned: false, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1, reader: false, canBack: true, canForward: false, audible: false, muted: false, blocked: 0 }, o);
+    return Object.assign({ id, url, title, engine, active: false, pinned: false, hibernated: false, loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: "Geral", zoom: 1, reader: false, canBack: true, canForward: false, audible: false, muted: false, blocked: 0, private: false }, o);
   }
   function bm(id, url, title, folder) { return { id, url, title, folder }; }
 
@@ -153,7 +153,7 @@
   function openIn(t, text) {
     const url = resolve(text);
     t.reader = false; t.url = url; t.engine = engineFor(url); t.title = titleFor(url, text); t.hibernated = false;
-    addHistory(url, t.title);
+    if (!t.private) addHistory(url, t.title);
     if (!U.isInternal(url)) load(t);
   }
 
@@ -296,6 +296,13 @@
     layout(m) { T.content && T.content.onLayout(m); },
     navigate(m) { const t = active(); t ? openIn(t, m.text) : newTab(resolve(m.text)); },
     new_tab(m) { newTab(m.url); },
+    new_private_tab(m) {
+      const u = m.url || "godri://start";
+      const t = tab(nextId++, u, titleFor(u, u), engineFor(u), { private: true });
+      S.tabs.push(t);
+      setActive(t.id);
+      if (!U.isInternal(u)) load(t);
+    },
     select(m) { setActive(m.id); },
     close(m) { closeTab(m.id); },
     reopen_closed() { const t = closed.pop(); if (!t) return toast("Nenhuma aba fechada"); t.id = nextId++; S.tabs.push(t); setActive(t.id); },

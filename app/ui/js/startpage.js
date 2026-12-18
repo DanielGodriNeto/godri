@@ -14,13 +14,14 @@
     const search = h("input", { type: "text", placeholder: "Pesquisar na web ou digitar um endereço", "aria-label": "Pesquisar", spellcheck: false });
     search.addEventListener("keydown", (e) => { if (e.key === "Enter" && search.value.trim()) { T.actions.navigate(search.value.trim(), e.altKey); search.value = ""; } });
     slots.search = h("div", { class: "st-search" }, T.icon("search", 18), search);
+    slots.priv = h("div");
     slots.tabs = h("div");
     slots.dial = h("div", { class: "dial" });
     slots.widgets = h("div", { class: "widgets" });
     slots.foot = h("div", { class: "st-foot" });
     slots.sheet = h("div", { class: "qs-slot" });
     const gear = h("button", { class: "ibtn st-gear", title: "Ajustes rápidos da página inicial", "aria-label": "Ajustes rápidos da página inicial", onClick: toggleSheet }, T.icon("sliders", 16));
-    root = h("div", { class: "start" }, gear, slots.tabs, slots.search, slots.dial, slots.widgets, slots.foot, slots.sheet);
+    root = h("div", { class: "start" }, gear, slots.tabs, slots.priv, slots.search, slots.dial, slots.widgets, slots.foot, slots.sheet);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) update(); });
     return root;
   }
@@ -69,6 +70,9 @@
     const hideSearch = p.showSearch === false;
     if (searchHidden !== hideSearch) { searchHidden = hideSearch; slots.search.hidden = hideSearch; }
     patch("sheet", sheetOpen ? T.startSheet.stateKey() : "", () => (sheetOpen ? T.startSheet.build(toggleSheet) : null));
+    const priv = !!(S.activeTab() && S.activeTab().private);
+    root.dataset.private = priv ? "1" : "0";
+    patch("priv", priv ? "on" : "", () => (priv ? privNote() : null));
     const dk = dialKey();
     patch("tabs", dk, groupTabs);
     patch("dial", dk, dial);
@@ -267,6 +271,15 @@
       box.insertBefore(it.el, cursor);
     }
     box.__items = next;
+  }
+
+  /* Short note shown only on a private new tab: what it protects and what still touches the disk. */
+  function privNote() {
+    return h("aside", { class: "st-priv-note", role: "note", "aria-label": "Nota de privacidade" },
+      T.icon("lock", 18),
+      h("div", null,
+        h("b", null, "Aba privada"),
+        h("p", null, "Esta aba não guarda histórico, cookies, dados de sites nem sugestões de busca. Ao fechar a última aba privada, nada dela fica no disco. Downloads continuam sendo salvos no disco.")));
   }
 
   function updateWidgets() {
