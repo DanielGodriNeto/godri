@@ -83,6 +83,8 @@ pub struct ChromeSnapshot {
     pub downloads: Vec<(String, String)>,
     pub notes: Vec<(String, String)>,
     pub reading: Vec<(String, String)>,
+    pub feeds: Vec<(String, String)>,
+    pub ai: Vec<(String, String)>,
     pub clock_hm: String,
     pub clock_date: String,
 }
