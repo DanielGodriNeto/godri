@@ -29,7 +29,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -66,7 +68,10 @@ const REFUSAL_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const MAX_REFUSALS_WITHOUT_PROGRESS: u32 = 10;
 const INITIAL_SEGMENTS: u64 = 4;
 const CHUNK: usize = 64 * 1024;
-const SAVE_EVERY: u64 = 1024 * 1024;
+/// Periodic resume-state cadence: save after this many freshly downloaded bytes...
+const SAVE_EVERY: u64 = 16 * 1024 * 1024;
+/// ...or this much time, whichever comes first. Failures and exits always save.
+const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT_MS: i32 = 30_000;
 
@@ -390,6 +395,110 @@ fn load_state(path: &Path) -> Option<DlState> {
     serde_json::from_str(&text).ok()
 }
 
+fn write_state_file(path: &Path, state: &DlState) {
+    if let Ok(json) = serde_json::to_vec(state) {
+        #[cfg(test)]
+        test_gate::before_write(path);
+        let _ = crate::store::write_atomic(path, &json);
+    }
+}
+
+fn spawn_state_writer(state_file: PathBuf) -> (Sender<DlState>, JoinHandle<()>) {
+    let (tx, rx): (Sender<DlState>, Receiver<DlState>) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        for state in rx {
+            write_state_file(&state_file, &state);
+        }
+    });
+    (tx, writer)
+}
+
+fn flush_state_writer(shared: &Shared, writer: JoinHandle<()>) {
+    shared.queue_save();
+    shared.save_tx.lock().unwrap().take();
+    let _ = writer.join();
+}
+
+#[cfg(test)]
+pub(crate) mod test_gate {
+    use std::path::Path;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    struct Gate {
+        needle: Option<String>,
+        skip: usize,
+        entered: bool,
+        release: bool,
+        hits: usize,
+        active: usize,
+        max_active: usize,
+    }
+
+    static GATE: Mutex<Gate> =
+        Mutex::new(Gate { needle: None, skip: 0, entered: false, release: false, hits: 0, active: 0, max_active: 0 });
+    static CV: Condvar = Condvar::new();
+
+    pub struct GateGuard;
+
+    impl Drop for GateGuard {
+        fn drop(&mut self) {
+            let mut g = GATE.lock().unwrap();
+            g.release = true;
+            g.needle = None;
+            CV.notify_all();
+        }
+    }
+
+    pub fn install(needle: &str, skip: usize) -> GateGuard {
+        let mut g = GATE.lock().unwrap();
+        *g = Gate { needle: Some(needle.to_string()), skip, entered: false, release: false, hits: 0, active: 0, max_active: 0 };
+        CV.notify_all();
+        GateGuard
+    }
+
+    pub fn wait_entered(timeout: Duration) -> bool {
+        let g = GATE.lock().unwrap();
+        let (g, _) = CV.wait_timeout_while(g, timeout, |g| !g.entered && g.needle.is_some()).unwrap();
+        g.entered
+    }
+
+    pub fn release() {
+        let mut g = GATE.lock().unwrap();
+        g.release = true;
+        CV.notify_all();
+    }
+
+    pub fn hits() -> usize {
+        GATE.lock().unwrap().hits
+    }
+
+    pub fn max_active() -> usize {
+        GATE.lock().unwrap().max_active
+    }
+
+    pub fn before_write(path: &Path) {
+        let mut g = GATE.lock().unwrap();
+        let hit = g.needle.as_deref().is_some_and(|n| path.to_string_lossy().contains(n));
+        if !hit {
+            return;
+        }
+        g.hits += 1;
+        g.active += 1;
+        g.max_active = g.max_active.max(g.active);
+        if g.skip > 0 {
+            g.skip -= 1;
+        } else {
+            g.entered = true;
+            CV.notify_all();
+            while !g.release {
+                g = CV.wait(g).unwrap();
+            }
+        }
+        g.active -= 1;
+    }
+}
+
 fn merge_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     ranges.retain(|(a, b)| b > a);
     ranges.sort_unstable();
@@ -447,6 +556,14 @@ fn build_segments(missing: &[(u64, u64)]) -> Vec<Seg> {
     segs
 }
 
+fn bytes_save_due(last: u64, done: u64) -> bool {
+    done.saturating_sub(last) >= SAVE_EVERY
+}
+
+fn time_save_due(elapsed: Duration) -> bool {
+    elapsed >= SAVE_INTERVAL
+}
+
 struct Shared {
     orig: String,
     url: Url,
@@ -455,7 +572,6 @@ struct Shared {
     last_modified: Option<String>,
     base_done: Vec<(u64, u64)>,
     dest: PathBuf,
-    state_file: PathBuf,
     segs: Mutex<Vec<Seg>>,
     cv: Condvar,
     failed: AtomicBool,
@@ -464,6 +580,7 @@ struct Shared {
     requests: AtomicUsize,
     progress: AtomicU64,
     last_save: AtomicU64,
+    save_tx: Mutex<Option<Sender<DlState>>>,
     target: AtomicUsize,
     active: AtomicUsize,
     peak: AtomicUsize,
@@ -523,22 +640,40 @@ impl Shared {
         self.slot_cv.notify_all();
     }
 
-    fn save_state(&self, segs: &[Seg]) {
+    fn snapshot_state(&self) -> DlState {
+        let intervals: Vec<(u64, u64, u64)> = {
+            let segs = self.segs.lock().unwrap();
+            segs.iter().map(|s| (s.start, s.pos, s.end)).collect()
+        };
         let mut all = self.base_done.clone();
-        for s in segs {
-            if s.pos > s.start {
-                all.push((s.start, s.pos.min(s.end).max(s.start)));
+        for (start, pos, end) in intervals {
+            if pos > start {
+                all.push((start, pos.min(end).max(start)));
             }
         }
-        let state = DlState {
+        DlState {
             url: self.orig.clone(),
             size: self.size,
             etag: self.etag.clone(),
             last_modified: self.last_modified.clone(),
             completed: merge_ranges(all),
-        };
-        if let Ok(json) = serde_json::to_vec(&state) {
-            let _ = crate::store::write_atomic(&self.state_file, &json);
+        }
+    }
+
+    fn queue_save(&self) {
+        let state = self.snapshot_state();
+        let tx = self.save_tx.lock().unwrap().clone();
+        if let Some(tx) = tx {
+            let _ = tx.send(state);
+        }
+    }
+
+    fn maybe_save_bytes(&self, done: u64) {
+        let last = self.last_save.load(Ordering::Relaxed);
+        if bytes_save_due(last, done)
+            && self.last_save.compare_exchange(last, done, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        {
+            self.queue_save();
         }
     }
 }
@@ -612,12 +747,7 @@ fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Opt
             }
         };
         let done = shared.progress.fetch_add(take as u64, Ordering::SeqCst) + take as u64;
-        let last = shared.last_save.load(Ordering::SeqCst);
-        if done - last >= SAVE_EVERY {
-            shared.last_save.store(done, Ordering::SeqCst);
-            let segs = shared.segs.lock().unwrap();
-            shared.save_state(&segs);
-        }
+        shared.maybe_save_bytes(done);
         if finished {
             shared.cv.notify_all();
             return Ok(());
@@ -784,6 +914,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     let segs = build_segments(&missing);
     let total_missing: u64 = missing.iter().map(|(a, b)| b - a).sum();
     let initial_target = ((total_missing / MIN_BYTES_PER_CONNECTION).max(1) as usize).min(INITIAL_CONNECTIONS).max(1);
+    let (state_tx, state_writer) = spawn_state_writer(state_file.clone());
     let shared = Shared {
         orig: url_text.to_string(),
         url,
@@ -792,7 +923,6 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         last_modified: probe.last_modified,
         base_done,
         dest: dest.to_path_buf(),
-        state_file: state_file.clone(),
         segs: Mutex::new(segs),
         cv: Condvar::new(),
         failed: AtomicBool::new(false),
@@ -801,6 +931,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         requests: AtomicUsize::new(0),
         progress: AtomicU64::new(0),
         last_save: AtomicU64::new(0),
+        save_tx: Mutex::new(Some(state_tx)),
         target: AtomicUsize::new(initial_target),
         active: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
@@ -810,10 +941,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         slot_wait: Mutex::new(()),
         slot_cv: Condvar::new(),
     };
-    {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
-    }
+    shared.queue_save();
     let shared_ref = &shared;
     std::thread::scope(|scope| {
         let mut spawned = 0usize;
@@ -825,6 +953,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         }
         let mut last_bytes = 0u64;
         let mut last_at = Instant::now();
+        let mut last_save_at = Instant::now();
         loop {
             if shared.failed.load(Ordering::SeqCst) || shared.running.load(Ordering::SeqCst) == 0 {
                 break;
@@ -841,6 +970,10 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
             }
             let now = Instant::now();
             let bytes = shared.progress.load(Ordering::SeqCst);
+            if time_save_due(now.saturating_duration_since(last_save_at)) {
+                last_save_at = now;
+                shared.queue_save();
+            }
             let delta = bytes.saturating_sub(last_bytes);
             let elapsed = now.duration_since(last_at);
             last_bytes = bytes;
@@ -865,9 +998,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     let steals = shared.steals.load(Ordering::SeqCst);
     let peak_connections = shared.peak.load(Ordering::SeqCst);
     if shared.failed.load(Ordering::SeqCst) {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
-        drop(guard);
+        flush_state_writer(&shared, state_writer);
         return Err(shared.error.lock().ok().and_then(|mut e| e.take()).unwrap_or(Error::Network));
     }
     // Every byte must be covered before dropping the state file.
@@ -877,10 +1008,11 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     drop(guard);
     let complete = all_done && covered.len() == 1 && covered[0].0 == 0 && covered[0].1 >= size;
     if !complete {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
+        flush_state_writer(&shared, state_writer);
         return Err(Error::Network);
     }
+    shared.save_tx.lock().unwrap().take();
+    let _ = state_writer.join();
     let _ = std::fs::remove_file(&state_file);
     Ok(Outcome { bytes: size, resumed, parallel: true, connections, steals, peak_connections })
 }
@@ -1186,6 +1318,127 @@ mod tests {
         dir
     }
 
+    static GATE_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn resume_after_cut_at_half_matches_sha256() {
+        let data = payload(4 * 1024 * 1024, 83);
+        let cut = data.len() as u64 / 2;
+        let server = Server::start(ServerCfg {
+            data: data.clone(),
+            etag: "half".into(),
+            accept_ranges: true,
+            cut_after: cut,
+            chunk: 32 * 1024,
+            delay_ms: 2,
+            ..Default::default()
+        });
+        let dir = temp_dir("half");
+        let dest = dir.join("file.bin");
+        assert!(download(&server.url(), &dest).is_err(), "interruption at 50% must fail the first run");
+        let st = load_state(&state_path(&dest)).expect("state saved on interruption");
+        let covered: u64 = st.completed.iter().map(|(a, b)| b - a).sum();
+        let pct = covered * 100 / data.len() as u64;
+        assert!((35..=65).contains(&pct), "saved progress should be around half: {pct}%");
+        server.set_cut_after(u64::MAX);
+        server.reset_served();
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(outcome.resumed && outcome.parallel, "{outcome:?}");
+        let missing = data.len() as u64 - covered;
+        assert!(server.served() >= missing, "resume must fetch the missing bytes");
+        assert!(server.served() <= missing + 512 * 1024, "resume must not fetch everything again: {}", server.served());
+        let got = std::fs::read(&dest).unwrap();
+        assert_same(&got, &data);
+        assert_eq!(crate::sha256::hash(&got), crate::sha256::hash(&data), "resumed bytes must match the source SHA-256");
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mismatched_state_size_or_corrupt_json_restarts_from_scratch() {
+        let data = payload(2 * 1024 * 1024, 97);
+        let cut = data.len() as u64 / 2;
+        let server = Server::start(ServerCfg {
+            data: data.clone(),
+            etag: "v1".into(),
+            accept_ranges: true,
+            cut_after: cut,
+            chunk: 32 * 1024,
+            delay_ms: 2,
+            ..Default::default()
+        });
+        let dir = temp_dir("badstate");
+        let dest = dir.join("file.bin");
+        assert!(download(&server.url(), &dest).is_err());
+        let state_at = state_path(&dest);
+        let mut st = load_state(&state_at).expect("state saved on interruption");
+        st.size += 1;
+        std::fs::write(&state_at, serde_json::to_vec(&st).unwrap()).unwrap();
+        server.set_cut_after(u64::MAX);
+        server.reset_served();
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(!outcome.resumed, "mismatched size must not resume");
+        assert!(server.served() >= data.len() as u64, "size mismatch restarts the whole download");
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_at.exists());
+
+        std::fs::write(&state_at, b"not json").unwrap();
+        server.reset_served();
+        let outcome = download(&server.url(), &dest).unwrap();
+        assert!(!outcome.resumed, "corrupt state must not resume");
+        assert!(server.served() >= data.len() as u64);
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_at.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn periodic_state_saves_do_not_block_workers_and_keep_higher_cadence() {
+        let _serial = GATE_TESTS.lock().unwrap();
+        let total = 17 * 1024 * 1024;
+        let data = payload(total, 71);
+        let server = Server::start(ServerCfg {
+            data: data.clone(),
+            etag: "v1".into(),
+            accept_ranges: true,
+            cut_after: u64::MAX,
+            chunk: 64 * 1024,
+            delay_ms: 0,
+            fixed_bandwidth_bps: 16 * 1024 * 1024,
+            ..Default::default()
+        });
+        let dir = temp_dir("savegate");
+        let needle = format!("godri-dl-{}-savegate", std::process::id());
+        let gate = test_gate::install(&needle, 1);
+        let dest = dir.join("file.bin");
+        let url = server.url();
+        let dest_thread = dest.clone();
+        let handle = std::thread::spawn(move || download(&url, &dest_thread));
+        assert!(test_gate::wait_entered(Duration::from_secs(20)), "a periodic state save should be triggered");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.served() < total as u64 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let progressed = server.served() >= total as u64;
+        let served_while_stalled = server.served();
+        test_gate::release();
+        let outcome = handle.join().unwrap().expect("download succeeds");
+        let hits = test_gate::hits();
+        let max_active = test_gate::max_active();
+        drop(gate);
+        assert!(
+            progressed,
+            "state write must not hold the segment lock: server served {served_while_stalled} of {total} while a save was stalled"
+        );
+        assert!(outcome.parallel, "{outcome:?}");
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        assert!(!PathBuf::from(format!("{}.tmp", state_path(&dest).display())).exists());
+        assert!(hits <= 3, "17 MiB should save rarely (initial + at most one periodic), got {hits} writes");
+        assert_eq!(max_active, 1, "state writes must be serialized");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parallel_work_stealing_is_byte_identical() {
         let data = payload(4 * 1024 * 1024, 7);
@@ -1407,6 +1660,57 @@ mod tests {
         assert!(server.max_active.load(Ordering::SeqCst) <= 3);
         assert_same(&std::fs::read(&dest).unwrap(), &data);
         assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_cadence_waits_for_bytes_or_time() {
+        assert!(!bytes_save_due(0, 1024 * 1024), "1 MiB must no longer trigger a save");
+        assert!(!bytes_save_due(0, SAVE_EVERY - 1));
+        assert!(bytes_save_due(0, SAVE_EVERY), "16 MiB triggers a save");
+        assert!(!bytes_save_due(SAVE_EVERY, SAVE_EVERY + 1024 * 1024));
+        assert!(!time_save_due(Duration::from_secs(1)), "1 s must not trigger a save");
+        assert!(!time_save_due(SAVE_INTERVAL - Duration::from_millis(1)));
+        assert!(time_save_due(SAVE_INTERVAL), "5 s triggers a save");
+    }
+
+    #[test]
+    fn single_state_writer_serializes_concurrent_requests() {
+        let _serial = GATE_TESTS.lock().unwrap();
+        let dir = temp_dir("writer");
+        let path = state_path(&dir.join("file.bin"));
+        let needle = format!("godri-dl-{}-writer", std::process::id());
+        let gate = test_gate::install(&needle, usize::MAX);
+        let (tx, writer) = spawn_state_writer(path.clone());
+        let mut senders = Vec::new();
+        for t in 0..8u64 {
+            let tx = tx.clone();
+            senders.push(std::thread::spawn(move || {
+                for i in 0..25u64 {
+                    let state = DlState {
+                        url: format!("http://127.0.0.1/{t}/{i}"),
+                        size: 100 + i,
+                        etag: Some(format!("e{t}")),
+                        last_modified: None,
+                        completed: vec![(0, i)],
+                    };
+                    tx.send(state).unwrap();
+                }
+            }));
+        }
+        drop(tx);
+        for sender in senders {
+            sender.join().unwrap();
+        }
+        writer.join().unwrap();
+        let hits = test_gate::hits();
+        let max_active = test_gate::max_active();
+        drop(gate);
+        assert_eq!(hits, 200, "every queued snapshot must be written");
+        assert_eq!(max_active, 1, "one writer thread must serialize writes to the same .tmp");
+        let last: DlState = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(last.size, 124, "final snapshot must be intact");
+        assert!(!PathBuf::from(format!("{}.tmp", path.display())).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
