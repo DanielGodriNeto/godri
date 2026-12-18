@@ -687,6 +687,7 @@ impl ServoHost {
         self.debug_snapshot();
         drop(active);
         self.context.present();
+        crate::metrics::frame();
     }
 
     /// With GODRI_SNAPSHOT=<file.ppm>, saves the framebuffer after 20 frames.

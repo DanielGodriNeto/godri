@@ -169,6 +169,28 @@ impl UiCommand {
     pub fn is_silent(&self) -> bool {
         matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
+
+    /// Stable short name used in per-action metrics.
+    pub fn metric_name(&self) -> &'static str {
+        use UiCommand as C;
+        match self {
+            C::Navigate { .. } => "navigate",
+            C::NewTab { .. } => "new_tab",
+            C::NewPrivateTab { .. } => "new_private_tab",
+            C::Select { .. } => "select",
+            C::Close { .. } => "close",
+            C::Reload => "reload",
+            C::Back => "back",
+            C::Forward => "forward",
+            C::Stop => "stop",
+            C::Swap => "swap",
+            C::Zoom { .. } => "zoom",
+            C::Hibernate { .. } => "hibernate",
+            C::FreeMemory => "free_memory",
+            C::SettingsSet { .. } => "settings_set",
+            _ => "command",
+        }
+    }
 }
 
 impl Model {

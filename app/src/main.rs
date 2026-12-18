@@ -56,6 +56,7 @@ mod jumplist;
 mod library;
 mod list_rules;
 mod memory;
+mod metrics;
 mod migrate;
 mod native_ui;
 mod omnibox;
@@ -225,6 +226,8 @@ pub enum UserEvent {
     LoadActiveTab,
     /// Masked API key hints read from the Credential Manager on a worker thread.
     AiKeyHints(std::collections::BTreeMap<&'static str, String>),
+    /// Runs the next scripted measurement action (CLI driver).
+    MeasureStep,
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -363,6 +366,12 @@ struct Browser {
     clock_deadline: Instant,
     /// Next periodic memory-pressure check while hidden tabs could be reclaimed.
     memory_poll: Option<Instant>,
+    /// Scripted measurement actions and the next one to run (CLI driver).
+    measure_actions: Vec<metrics::MeasureAction>,
+    measure_next: usize,
+    measure_await_paint: bool,
+    measure_wait_until: Option<Instant>,
+    measure_paint_deadline: Option<Instant>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -448,9 +457,10 @@ impl Browser {
             let (u, hwnd, env) = build_legacy_ui(&window, &proxy);
             (Some(u), None, hwnd, Some(env))
         };
-        let restore = clear_left_over(ui.as_ref());
+        let restore = clear_left_over(ui.as_ref()) && !metrics::cli_driver();
         let agent_mode = boot_settings.agent_mode();
-        let mut model = build_model(&window, proxy.clone(), agent::start(proxy.clone(), agent_mode), restore, shared_env, boot_settings);
+        let agent = if metrics::cli_driver() { None } else { agent::start(proxy.clone(), agent_mode) };
+        let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, boot_settings);
         if let Some(n) = &native {
             model.tabs.set_layout(n.content_bounds());
         }
@@ -461,7 +471,8 @@ impl Browser {
                 let _ = poll_proxy.send_event(UserEvent::PopupPress);
             });
         }
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, proxy };
+        let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -493,6 +504,7 @@ impl Browser {
             return;
         }
         self.first_paint_done = true;
+        metrics::action_end();
         startup_trace::mark("first paint done");
         self.window.set_visible(true);
         self.window.focus_window();
@@ -511,8 +523,76 @@ impl Browser {
             .iter()
             .map(|b| (b.title.clone(), b.url.clone()))
             .collect();
-        jumplist::install_async(bms);
-        self.schedule_idle_prewarm();
+        if metrics::cli_driver() {
+            self.schedule_measure_next();
+        } else {
+            jumplist::install_async(bms);
+            self.schedule_idle_prewarm();
+        }
+    }
+
+    fn schedule_measure_next(&self) {
+        if metrics::cli_driver() {
+            let _ = self.proxy.send_event(UserEvent::MeasureStep);
+        }
+    }
+
+    fn start_measure_wait(&mut self) {
+        self.measure_await_paint = true;
+        if metrics::cli_driver() {
+            self.measure_paint_deadline = Some(Instant::now() + std::time::Duration::from_millis(1500));
+        }
+    }
+
+    fn finish_measure_paint(&mut self) {
+        self.measure_await_paint = false;
+        self.measure_paint_deadline = None;
+        metrics::action_end();
+        self.schedule_measure_next();
+    }
+
+    fn finish_measured_dispatch(&mut self, toast: Option<String>) {
+        self.push_state();
+        if metrics::enabled() && self.native.is_some() {
+            self.start_measure_wait();
+        } else {
+            metrics::action_end();
+            self.schedule_measure_next();
+        }
+        if let Some(message) = toast {
+            self.toast(&message);
+        }
+    }
+
+    fn run_ui_action(&mut self, cmd: UiCommand, name: &'static str) {
+        metrics::action_begin(name);
+        let toast = self.model.dispatch(cmd, unix_now());
+        self.finish_measured_dispatch(toast);
+    }
+
+    fn run_measure_step(&mut self, event_loop: &ActiveEventLoop) {
+        if self.measure_next >= self.measure_actions.len() {
+            metrics::action_end();
+            let json = metrics::report_json();
+            metrics::finish();
+            println!("{json}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            event_loop.exit();
+            return;
+        }
+        let action = self.measure_actions[self.measure_next].clone();
+        self.measure_next += 1;
+        match action {
+            metrics::MeasureAction::Wait(ms) => {
+                metrics::action_begin("wait");
+                self.measure_wait_until = Some(Instant::now() + std::time::Duration::from_millis(ms));
+            }
+            metrics::MeasureAction::Reload => self.run_ui_action(UiCommand::Reload, "reload"),
+            metrics::MeasureAction::NewTab(url) => self.run_ui_action(UiCommand::NewTab { url }, "new_tab"),
+            metrics::MeasureAction::Navigate(url) => self.run_ui_action(UiCommand::Navigate { text: url }, "navigate"),
+            metrics::MeasureAction::Select(id) => self.run_ui_action(UiCommand::Select { id }, "select"),
+            metrics::MeasureAction::Close(id) => self.run_ui_action(UiCommand::Close { id }, "close"),
+        }
     }
 
     /// Queues asynchronous prewarming for any engine not already initialized by CLI or restored
@@ -613,7 +693,7 @@ impl Browser {
     /// Writes the open tabs to disk when they differ from the last write. Never after the exit
     /// clear began: that would put the URLs back.
     fn save_session(&mut self) {
-        if self.exiting {
+        if self.exiting || metrics::cli_driver() {
             return;
         }
         let hash = self.model.tabs.session_hash();
@@ -835,8 +915,16 @@ impl Browser {
                 UiCommand::Select { id: views[idx].id }
             }
         };
+        let name = cmd.metric_name();
+        metrics::action_begin(name);
         self.native_toast = self.model.dispatch(cmd, unix_now());
         self.push_state();
+        if metrics::enabled() && self.native.is_some() {
+            self.start_measure_wait();
+        } else {
+            metrics::action_end();
+            self.schedule_measure_next();
+        }
         false
     }
 
@@ -1180,16 +1268,17 @@ impl Browser {
         if self.feed_command(&cmd) {
             return;
         }
-        let silent = cmd.is_silent();
-        let toast = self.model.dispatch(cmd, unix_now());
-        if silent {
+        if matches!(cmd, UiCommand::Ready) {
+            self.push_state();
+            return;
+        }
+        if cmd.is_silent() {
+            let _ = self.model.dispatch(cmd, unix_now());
             self.lower_ui();
             return;
         }
-        self.push_state();
-        if let Some(message) = toast {
-            self.toast(&message);
-        }
+        let name = cmd.metric_name();
+        self.run_ui_action(cmd, name);
     }
 
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
@@ -1398,6 +1487,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let _scope = event_scope::Scope::enter(event_loop);
+        metrics::wakeup();
         let Self::Running(b) = self else { return };
         if b.exiting {
             return;
@@ -1502,6 +1592,7 @@ impl ApplicationHandler<UserEvent> for App {
                 b.model.ai_key_hints = hints;
                 b.push_state();
             }
+            UserEvent::MeasureStep => b.run_measure_step(event_loop),
             UserEvent::PdfSaved(path) => b.toast(&path.map_or_else(|| "Não foi possível salvar o PDF.".to_string(), |p| print::saved_message(&p))),
             UserEvent::Agent(job) => {
                 let effects = agent::execute(&mut b.model.tabs, &mut b.model.settings, job, unix_now());
@@ -1517,6 +1608,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let _scope = event_scope::Scope::enter(event_loop);
+        metrics::wakeup();
         let Self::Running(b) = self else { return };
         if b.exiting {
             return;
@@ -1539,6 +1631,9 @@ impl ApplicationHandler<UserEvent> for App {
                     native.paint();
                 }
                 b.on_first_paint();
+                if b.measure_await_paint {
+                    b.finish_measure_paint();
+                }
             }
             WindowEvent::ModifiersChanged(m) => {
                 if let Some(native) = &mut b.native {
@@ -1617,6 +1712,29 @@ impl ApplicationHandler<UserEvent> for App {
             if b.native.is_some() && now >= b.clock_deadline {
                 b.update_clock();
             }
+            let mut measure_next: Option<Instant> = None;
+            if metrics::cli_driver() {
+                if let Some(due) = b.measure_wait_until {
+                    if now >= due {
+                        b.measure_wait_until = None;
+                        metrics::action_end();
+                        b.schedule_measure_next();
+                    } else {
+                        measure_next = Some(due);
+                    }
+                }
+                if let Some(due) = b.measure_paint_deadline {
+                    if now >= due {
+                        if b.measure_await_paint {
+                            b.finish_measure_paint();
+                        } else {
+                            b.measure_paint_deadline = None;
+                        }
+                    } else if measure_next.is_none_or(|n| due < n) {
+                        measure_next = Some(due);
+                    }
+                }
+            }
             match b.next_wake(now) {
                 Some(at) if at <= now && !ran => {
                     b.run_periodic();
@@ -1624,12 +1742,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 Some(at) => {
                     // Safety net: a deadline that survived its tick waits briefly, never spins.
-                    let target = if at <= now { now + Duration::from_secs(1) } else { at };
+                    let mut target = if at <= now { now + Duration::from_secs(1) } else { at };
+                    if let Some(m) = measure_next {
+                        target = target.min(m);
+                    }
                     event_loop.set_control_flow(ControlFlow::WaitUntil(target));
                     break;
                 }
                 None => {
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    if let Some(m) = measure_next {
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(m));
+                    } else {
+                        event_loop.set_control_flow(ControlFlow::Wait);
+                    }
                     break;
                 }
             }
@@ -1638,13 +1763,22 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    startup_trace::begin();
-    migrate::run_at_startup();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("agent") {
         agent::winsec::attach_parent_console();
         std::process::exit(agent::cli::run(&args[1..]));
     }
+    let measure_cli = args.iter().any(|a| a == "--measure" || a == "--measure-actions" || a.starts_with("--measure-actions="));
+    if measure_cli {
+        agent::winsec::attach_parent_console();
+    }
+    if let Err(error) = metrics::configure(&args) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
+    startup_trace::begin();
+    metrics::action_begin("startup");
+    migrate::run_at_startup();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "crypto provider already installed")?;
@@ -1653,7 +1787,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     startup_trace::mark("event loop built");
     let mut app = App::Initial { proxy: event_loop.create_proxy(), settings: boot_settings };
-    Ok(event_loop.run_app(&mut app)?)
+    let result = event_loop.run_app(&mut app);
+    metrics::finish();
+    result?;
+    Ok(())
 }
 
 /// An `onObscura` error for a task that never started.

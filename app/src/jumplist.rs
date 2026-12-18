@@ -40,10 +40,17 @@ where
     S: AsRef<str>,
 {
     let mut out = CliLaunch::default();
+    let mut skip_value = false;
     for raw in args {
         let a = raw.as_ref();
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
         match a {
-            "--native-ui" | "--webview-ui" => {}
+            "--native-ui" | "--webview-ui" | "--metrics" | "--measure" => {}
+            "--measure-actions" => skip_value = true,
+            _ if a.starts_with("--measure-actions=") => {}
             "--new-tab" => out.new_tab = true,
             "--new-window" => out.new_window = true,
             "--private" => out.private = true,
@@ -196,6 +203,28 @@ mod tests {
         assert_eq!(d[0].title, "Meu");
         assert_eq!(d.iter().filter(|e| e.args.contains("github.com")).count(), 1);
         assert!(d.len() <= MAX_SPEED_DIALS);
+    }
+
+    #[test]
+    fn cli_launch_ignores_measurement_flags_and_action_list() {
+        let parsed = parse_cli_launch([
+            "--measure-actions",
+            "new-tab,wait:10",
+            "--metrics",
+            "--measure-actions=select:1,close:2",
+            "https://example.com/",
+        ]);
+        assert_eq!(parsed.urls, vec!["https://example.com/".to_string()]);
+        assert!(!parsed.new_tab && !parsed.private && !parsed.new_window);
+    }
+
+    #[test]
+    fn tasks_cover_tab_window_and_private_window() {
+        let tasks = build_tasks();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].args, "--new-tab");
+        assert_eq!(tasks[1].args, "--new-window");
+        assert_eq!(tasks[2].args, "--private");
     }
 
     #[test]

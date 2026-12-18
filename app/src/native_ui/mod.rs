@@ -713,6 +713,7 @@ impl NativeChrome {
                 menus::draw(c, menu, state, theme);
             }
         });
+        crate::metrics::frame();
     }
 }
 
