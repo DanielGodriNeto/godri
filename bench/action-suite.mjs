@@ -1134,12 +1134,17 @@ add('PG-15', async () => {
 });
 add('PG-24', async () => {
   const probe = '/page/a?probe=menu24';
+  await ev(`(()=>{ try{ T.menus.close(); }catch(e){} try{ T.findbar.close(); }catch(e){} return true; })()`);
   await ensureTab(FI + '/page/a', 'QA Alpha', true);
   await sendIpc('navigate', { text: FI + probe });
-  await waitTitle('QA Alpha');
+  await waitFor(async () => {
+    const a = await active();
+    return a && a.url === FI + probe && a.title === 'QA Alpha' && !a.loading ? a : null;
+  }, 10000, 'PG-24 probe page loaded');
+  await sleep(120);
   const n0 = (await tabs()).length;
   const pc = await connectPage(probe, 8000);
-  const rect = JSON.parse(await pc.ev(`JSON.stringify((()=>{ const e=document.getElementById('to-b'); if(!e) return null; const r=e.getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2]; })())`));
+  const rect = JSON.parse(await pc.ev(`JSON.stringify((()=>{ const e=document.getElementById('to-b'); if(!e) return null; e.scrollIntoView({block:'center'}); const r=e.getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2]; })())`));
   if (!rect) throw new Error('link missing');
   await pc.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect[0], y: rect[1] });
   await pc.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect[0], y: rect[1], button: 'right', buttons: 2, clickCount: 1 });
@@ -1149,6 +1154,25 @@ add('PG-24', async () => {
   if (!clicked) throw new Error('menu item Abrir link em nova aba missing');
   const t = await waitFor(async () => { const ts = await tabs(); return ts.length === n0 + 1 ? ts[ts.length - 1] : null; }, 8000, 'link opened in new tab');
   return { tabs: n0 + 1, url: t.url };
+});
+add('PG-05', async () => {
+  const url = FI + '/heavy';
+  const t0 = Date.now();
+  await sendIpc('new_tab', { url });
+  const t = await waitFor(async () => {
+    const ts = await tabs();
+    return ts.find((x) => x.url === url && x.title === 'QA Heavy' && !x.loading && !x.hibernated) || null;
+  }, 20000, 'heavy page loaded');
+  const reqs = await (await fetch(FI + '/__requests')).json();
+  return { msUi: Date.now() - t0, engine: t.engine, requests: reqs.filter((r) => String(r).startsWith('/heavy')).length };
+});
+add('BG-16', async () => {
+  await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  await sendIpc('overlay', { open: true, popups: [[12, 12, 260, 140]] });
+  await sleep(120);
+  await sendIpc('overlay', { open: false, popups: [] });
+  await sleep(60);
+  return { overlay: true };
 });
 add('AB-14', async () => {
   const live = (await tabs()).find((t) => t.active && t.url.startsWith('http') && t.engine && t.engine !== 'internal');

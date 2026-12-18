@@ -77,6 +77,11 @@ http.createServer((req, res) => {
   else if (urlPath === '/tall') { title = 'QA Tall'; body = tall(title); }
   else if (urlPath === '/popup') { title = 'QA Popup'; body = page(title, '<script>window.open("/page/b", "_blank");</script>'); }
   else if (urlPath === '/page/ads') { title = 'QA Ads'; body = page(title, '<img id="ad-img" src="/ad.png" alt="ad"><div class="ad-banner">AD BANNER</div>'); }
+  else if (urlPath === '/heavy') {
+    title = 'QA Heavy';
+    const blocks = Array.from({ length: 1200 }, (_, i) => `<div class="h${i % 17}"><span>block ${i}</span><a href="/page/b?from=${i}">link ${i}</a></div>`).join('');
+    body = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>.h1{color:#123}.h2{color:#234}div{padding:2px}</style></head><body><h1>${title}</h1>${blocks}<script>for(let i=0;i<4000;i++){const e=document.createElement('i');e.textContent='x'+i;document.body.appendChild(e);}</script></body></html>`;
+  }
   else if (urlPath === '/perm') { title = 'QA Perm'; body = page(title, '<script>try { navigator.geolocation.getCurrentPosition(function(){}, function(){}); } catch (e) {}</script>'); }
   if (title) {
     if (!body) body = page(title);
