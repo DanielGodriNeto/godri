@@ -6,6 +6,7 @@
 mod agent;
 mod ai_chat;
 mod ai_http;
+mod ai_nl;
 mod ai_provider;
 mod ai_service;
 mod ai_skills;
@@ -1405,6 +1406,7 @@ impl Browser {
             self.ai_test();
             return;
         }
+
         if self.feed_command(&cmd) {
             return;
         }
