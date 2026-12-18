@@ -32,6 +32,9 @@
       { label: "Carregar imagens", checked: s.images, onClick: () => send("site_pref", { images: !s.images }) },
       { label: s.scriptsSupported || !s.scripts ? "Executar scripts" : "Executar scripts (só em abas Chromium)", checked: s.scripts, disabled: s.scripts && !s.scriptsSupported, onClick: () => send("site_pref", { scripts: !s.scripts }) },
       { sep: true },
+      { label: "Picture-in-Picture do vídeo", icon: "external", onClick: () => send("picture_in_picture") },
+      { label: "Instalar site como app", icon: "window", onClick: () => send("pwa_install") },
+      { sep: true },
       { label: "Redefinir tudo neste site", icon: "undo", disabled: !custom(s), onClick: () => send("site_pref", { reset: true }) },
     ], "right");
   }
