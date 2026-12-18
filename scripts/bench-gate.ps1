@@ -28,7 +28,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$stealth = Join-Path $env:USERPROFILE '.claude\scripts\stealth-run.ps1'
+$stealth = Join-Path $PSScriptRoot 'stealth-run.ps1'
 $pages = [ordered]@{ example = 'https://example.com/'; wikipedia = 'https://en.wikipedia.org/wiki/Web_browser' }
 
 # Could not measure: throw, caught at the top level, which exits 2 (Write-Error under 'Stop' would end with exit 1 = regression).

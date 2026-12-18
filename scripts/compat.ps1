@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # Compatibility matrix Servo x Chromium (P4.1). Opens each test URL once per engine,
 # with hidden windows and an isolated data folder, and grades what Servo draws against Chromium.
 #   scripts\compat.ps1 -Out C:\tmp\compat [-Only github] [-Wait 25]
@@ -134,7 +134,7 @@ if (-not (Test-Path $exeCopy) -or (Get-Item $exeCopy).Length -ne $src.Length -or
 }
 $oldAppData = $env:APPDATA
 $script:live = [System.Collections.Generic.List[int]]::new()
-$stealth = Join-Path $env:USERPROFILE '.claude\scripts\stealth-run.ps1'
+$stealth = Join-Path $PSScriptRoot 'stealth-run.ps1'
 if (-not $SelfTest -and -not (Test-Path $stealth)) { throw "stealth-run.ps1 not found at $stealth (needed to keep windows hidden)" }
 $drive = Join-Path $PSScriptRoot 'ui-drive.mjs'
 
