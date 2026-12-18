@@ -97,7 +97,9 @@ impl UiCommand {
             | C::AiKeyClear { .. }
             | C::AiTest
             | C::ObscuraStealth { .. }
-            | C::ObscuraRun { .. } => false,
+            | C::ObscuraRun { .. }
+            | C::PictureInPicture
+            | C::PwaInstall => false,
         }
     }
 }

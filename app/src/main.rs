@@ -69,6 +69,7 @@ mod pinned_get;
 mod permissions;
 #[cfg(test)]
 mod perf_bench;
+mod pip;
 mod popup_layer;
 mod print;
 #[cfg(test)]
