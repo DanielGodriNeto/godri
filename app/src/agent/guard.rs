@@ -202,6 +202,16 @@ pub fn reads_secrets(js: &str) -> bool {
     ["cookie", "localstorage", "sessionstorage", "indexeddb", "caches"].iter().any(|w| lower.contains(w))
 }
 
+/// Does the script schedule work or leave the page after the synchronous guard is
+/// restored (`setTimeout`, promises, async/await, events, navigation, dynamic import)?
+/// Only drives an extra warning in the box; the yes is still per script.
+pub fn runs_after_the_guard(js: &str) -> bool {
+    let lower = js.to_ascii_lowercase();
+    ["settimeout", "setinterval", "promise", "async", "await", "dispatchevent", "location", ".href", "import("]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
 fn cleaned_href(href: &str) -> String {
     href.chars().filter(|c| !c.is_ascii_control()).collect::<String>().trim().to_string()
 }
@@ -363,6 +373,9 @@ pub fn eval_question(host: &str, js: &str) -> String {
     }
     if reads_secrets(js) {
         text.push_str("Ele cita cookies ou dados guardados da página (sessões e senhas salvas).\n\n");
+    }
+    if runs_after_the_guard(js) {
+        text.push_str("Ele pode agir depois da guarda (timer, promessa, async/await, evento, navegação ou import).\n\n");
     }
     text.push_str("O script roda com as suas sessões abertas nesse site e pode continuar agindo depois da resposta (temporizadores, promessas). A página não pode aprovar isto; só você. Permitir?");
     text
@@ -570,6 +583,35 @@ mod tests {
             assert!(reads_secrets(js), "{js}");
         }
         assert!(!reads_secrets("document.title + 1"));
+    }
+
+    #[test]
+    fn scripts_that_can_run_after_the_guard_are_flagged() {
+        for js in [
+            "setTimeout(f, 10)",
+            "setInterval(f, 10)",
+            "Promise.resolve(1)",
+            "async function f() {}",
+            "await f()",
+            "el.dispatchEvent(e)",
+            "location = '/x'",
+            "a.href = '/x'",
+            "import('x')",
+            "SETTIMEOUT(f, 10)",
+        ] {
+            assert!(runs_after_the_guard(js), "{js}");
+        }
+        assert!(!runs_after_the_guard("document.title + 1"));
+        assert!(!runs_after_the_guard("var x = 1; fetch('/a')"));
+    }
+
+    #[test]
+    fn eval_question_warns_about_work_after_the_guard_even_when_the_code_is_cut() {
+        let js = format!("var a = 1;{}setTimeout(f, 1);{}", "x;".repeat(500), "y;".repeat(200));
+        let q = eval_question("a.example", &js);
+        assert!(q.contains("caracteres não mostrados"), "the code was cut in the box");
+        assert!(q.contains("depois da guarda"), "the warning uses the full script: {q}");
+        assert!(!eval_question("a.example", "document.title + 1").contains("depois da guarda"));
     }
 
     #[test]
