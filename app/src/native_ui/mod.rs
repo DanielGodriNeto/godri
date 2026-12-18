@@ -169,6 +169,8 @@ pub struct ChromeState {
     pub profile: crate::profiles::ProfileView,
     pub profiles: Vec<crate::profiles::ProfileView>,
     pub profile_name: godri_chrome::TextInput,
+    /// Web app window: draw only the page, no tab strip/toolbar/status bar.
+    pub app_mode: bool,
 }
 
 impl Default for ChromeState {
@@ -191,6 +193,7 @@ impl Default for ChromeState {
             profile: crate::profiles::default_view(true),
             profiles: vec![crate::profiles::default_view(true)],
             profile_name: godri_chrome::TextInput::default(),
+            app_mode: false,
         }
     }
 }
@@ -229,6 +232,9 @@ impl ChromeState {
     }
 
     pub fn sidebar_rect(&self, width: f64, height: f64, theme: &Theme) -> Rect {
+        if self.app_mode {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
         let top = theme.tabbar_h() + theme.toolbar_h();
         let bottom = (height - theme.statusbar_h()).max(top + 1.0);
         let w = (theme.rail_w() + sidebar::panel_width(self)).min(width.max(0.0));
@@ -245,6 +251,9 @@ impl ChromeState {
     }
 
     pub fn content_bounds(&self, width: f64, height: f64, theme: &Theme) -> Bounds {
+        if self.app_mode {
+            return Bounds { x: 0.0, y: 0.0, width: width.max(1.0), height: height.max(1.0) };
+        }
         let panel_w = sidebar::panel_width(self);
         let left = theme.rail_w() + panel_w;
         let top = theme.tabbar_h() + theme.toolbar_h();
@@ -258,6 +267,14 @@ impl ChromeState {
     }
 
     pub fn hit_test(&self, width: f64, height: f64, theme: &Theme, x: f64, y: f64) -> HitTarget {
+        if self.app_mode {
+            if self.snap.active_url.starts_with("godri://") {
+                let cb = self.content_bounds(width, height, theme);
+                let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+                return startpage::hit_test(cr, self, theme, x, y);
+            }
+            return HitTarget::None;
+        }
         if let Some(menu) = &self.open_menu {
             let hit = menus::hit_test(menu, x, y);
             if hit != HitTarget::None {
@@ -1102,6 +1119,16 @@ impl NativeChrome {
             &dmg,
             |c| {
                 c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
+                let cb = state.content_bounds(lw, lh, theme);
+                let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+                if state.app_mode {
+                    if state.snap.active_url.starts_with("godri://") {
+                        startpage::draw(c, cr, state, theme);
+                    } else {
+                        c.fill_rect(cr, theme.bg1);
+                    }
+                    return;
+                }
                 let tb_r = Rect::new(0.0, 0.0, lw, theme.tabbar_h());
                 tabbar::draw(c, tb_r, state, theme);
                 let nav_r = Rect::new(0.0, tb_r.bottom(), lw, theme.toolbar_h());
@@ -1110,8 +1137,6 @@ impl NativeChrome {
                 let sb_r = Rect::new(0.0, sb_top, lw, theme.statusbar_h());
                 let side_r = state.sidebar_rect(lw, lh, theme);
                 sidebar::draw(c, side_r, state, theme);
-                let cb = state.content_bounds(lw, lh, theme);
-                let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
                 if state.snap.active_url.starts_with("godri://") {
                     startpage::draw(c, cr, state, theme);
                 } else {
@@ -1141,6 +1166,20 @@ mod tests {
         assert_eq!(b.y, theme.tabbar_h() + theme.toolbar_h());
         assert_eq!(b.width, 1200.0 - theme.rail_w());
         assert_eq!(b.height, 800.0 - theme.tabbar_h() - theme.toolbar_h() - theme.statusbar_h());
+    }
+
+    #[test]
+    fn app_mode_uses_the_whole_window_and_ignores_the_bars() {
+        let mut state = ChromeState::default();
+        state.app_mode = true;
+        state.snap.active_url = "https://app.example/".into();
+        let theme = Theme::vivaldi_dark();
+        let b = state.content_bounds(1200.0, 800.0, &theme);
+        assert_eq!((b.x, b.y, b.width, b.height), (0.0, 0.0, 1200.0, 800.0));
+        assert_eq!(state.sidebar_rect(1200.0, 800.0, &theme).w, 0.0);
+        assert_eq!(state.hit_test(1200.0, 800.0, &theme, 10.0, 10.0), HitTarget::None);
+        assert_eq!(state.hit_test(1200.0, 800.0, &theme, 1100.0, 10.0), HitTarget::None);
+        assert_eq!(state.hit_test(1200.0, 800.0, &theme, 600.0, 400.0), HitTarget::None);
     }
 
     #[test]

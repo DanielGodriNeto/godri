@@ -154,6 +154,8 @@ pub struct State<'a> {
     pub profile: crate::profiles::ProfileView,
     /// All known profiles, default first, for the selector.
     pub profiles: Vec<crate::profiles::ProfileView>,
+    /// Web app window: the UI hides its bars.
+    pub app_mode: bool,
 }
 
 /// Result of diffing a `State` against the last snapshot sent to the UI.
@@ -268,6 +270,7 @@ fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
         ("site", json_of(&s.site)),
         ("profile", json_of(&s.profile)),
         ("profiles", json_of(&s.profiles)),
+        ("appMode", json_of(&s.app_mode)),
     ]
 }
 
@@ -446,6 +449,7 @@ mod tests {
             site: None,
             profile: crate::profiles::default_view(true),
             profiles: vec![crate::profiles::default_view(true)],
+            app_mode: false,
         };
 
         let mut cache = StateCache::default();

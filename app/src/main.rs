@@ -509,10 +509,11 @@ fn app_icon(px: u32) -> Option<winit::window::Icon> {
 
 impl Browser {
     fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>, boot_settings: settings::Settings) -> Self {
+        let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
         let attrs = Window::default_attributes()
             .with_title(profiles::window_title())
-            .with_decorations(false)
-            .with_undecorated_shadow(true)
+            .with_decorations(launch.app)
+            .with_undecorated_shadow(!launch.app)
             .with_window_icon(app_icon(64))
             .with_inner_size(LogicalSize::new(1400.0, 880.0));
         startup_trace::mark("resumed: creating main window");
@@ -520,7 +521,8 @@ impl Browser {
         startup_trace::mark("main window created");
         let (ui, native, ui_hwnd, shared_env) = if use_native_ui() {
             match native_ui::NativeChrome::new(&window, &boot_settings) {
-                Ok(native) => {
+                Ok(mut native) => {
+                    native.state.app_mode = launch.app;
                     startup_trace::mark("native chrome built");
                     (None, Some(native), None, None)
                 }
@@ -536,7 +538,7 @@ impl Browser {
         let restore = clear_left_over(ui.as_ref()) && !metrics::cli_driver();
         let agent_mode = boot_settings.agent_mode();
         let agent = if metrics::cli_driver() { None } else { agent::start(proxy.clone(), agent_mode) };
-        let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, boot_settings);
+        let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, boot_settings, launch);
         if let Some(n) = &native {
             model.tabs.set_layout(n.content_bounds());
         }
@@ -1787,6 +1789,7 @@ fn build_model(
     restore: bool,
     env: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
     settings: settings::Settings,
+    launch: jumplist::CliLaunch,
 ) -> Model {
     let model_proxy = proxy.clone();
     let blocker = Arc::new(blocker::Blocker::default());
@@ -1817,8 +1820,7 @@ fn build_model(
     };
     let mut tabs = Tabs::new(factory);
     startup_trace::mark("tabs created");
-    let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
-    if restore && settings.restore_session() && !launch.private && !launch.new_window {
+    if restore && settings.restore_session() && !launch.private && !launch.new_window && !launch.app {
         tabs.restore_lazy(&session::load());
     }
     startup_trace::mark("session restored");
@@ -1841,7 +1843,7 @@ fn build_model(
             tabs.open(tabs::START_PAGE, &settings);
         }
     }
-    Model::new(model::ModelParts {
+    let mut model = Model::new(model::ModelParts {
         tabs,
         library: library::load(),
         settings,
@@ -1854,7 +1856,9 @@ fn build_model(
         agent,
         blocker,
         proxy: model_proxy,
-    })
+    });
+    model.app_mode = launch.app;
+    model
 }
 
 enum App {

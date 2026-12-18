@@ -73,6 +73,8 @@ pub struct Model {
     /// Active profile of this process and the known profiles (registry snapshot).
     pub profile: crate::profiles::ProfileView,
     pub profiles: Vec<crate::profiles::ProfileView>,
+    /// Web app window: no tab strip, toolbar or status bar.
+    pub app_mode: bool,
 }
 
 impl Model {
@@ -134,7 +136,7 @@ impl Model {
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles, app_mode: false };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -276,6 +278,7 @@ impl Model {
             site: self.site_view(),
             profile: self.profile.clone(),
             profiles: self.profiles.clone(),
+            app_mode: self.app_mode,
             blocker: BlockerView { mode: self.settings.adblock_mode().name(), ready: self.blocker.ready() },
             ai: crate::ai_service::view(&self.settings, &self.ai_key_hints),
             obscura: crate::obscura::view(self.settings.obscura_path()),

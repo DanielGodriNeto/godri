@@ -68,7 +68,10 @@
     T.theme.watchSystem();
     T.themeEditor.applySaved();
     if (T.mods) T.mods.apply();
-    S.subscribe(schedule);
+    S.subscribe((s, changed) => {
+      if (s) document.documentElement.dataset.appMode = s.appMode ? "true" : "false";
+      schedule(s, changed);
+    });
     T.ipc.send("ready");
     T.ipc.send("feeds_get");
     if (T.ipc.isMock) window.godri.onState(T.mock.initial());

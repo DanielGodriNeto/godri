@@ -30,6 +30,7 @@ pub struct CliLaunch {
     pub new_tab: bool,
     pub new_window: bool,
     pub private: bool,
+    pub app: bool,
     pub urls: Vec<String>,
 }
 
@@ -54,6 +55,7 @@ where
             "--new-tab" => out.new_tab = true,
             "--new-window" => out.new_window = true,
             "--private" => out.private = true,
+            "--app" => out.app = true,
             _ if !a.starts_with("--") => out.urls.push(a.to_string()),
             _ => {}
         }
@@ -195,8 +197,11 @@ mod tests {
     #[test]
     fn parses_cli_flags_and_urls() {
         let l = parse_cli_launch(["--new-tab", "--private", "--native-ui", "https://a.test/", "--x"]);
-        assert!(l.new_tab && l.private && !l.new_window);
+        assert!(l.new_tab && l.private && !l.new_window && !l.app);
         assert_eq!(l.urls, vec!["https://a.test/".to_string()]);
+        let app = parse_cli_launch(["--app", "--new-window", "https://app.example/"]);
+        assert!(app.app && app.new_window && !app.private);
+        assert_eq!(app.urls, vec!["https://app.example/".to_string()]);
     }
 
     #[test]

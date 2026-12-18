@@ -36,3 +36,5 @@
 #tile-layer .tile-div.col{cursor:col-resize}
 #tile-layer .tile-div.row{cursor:row-resize}
 #tile-layer .tile-div:hover,#tile-layer .tile-div.drag{background:var(--accent-soft)}
+html[data-app-mode=true] #tabbar,html[data-app-mode=true] #stackbar,html[data-app-mode=true] #toolbar,html[data-app-mode=true] #agentbar,html[data-app-mode=true] #findbar,html[data-app-mode=true] #statusbar,html[data-app-mode=true] #rail,html[data-app-mode=true] #panel,html[data-app-mode=true] #vtabs{display:none}
+html[data-app-mode=true] #app{grid-template-rows:minmax(0,1fr);grid-template-areas:"main"}

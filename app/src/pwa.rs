@@ -322,11 +322,26 @@ pub fn shortcut_args(start_url: &str) -> String {
 }
 
 pub fn shortcut_args_for(start_url: &str, profile: Option<&str>) -> String {
-    let start = format!("--new-window \"{}\"", start_url.replace('"', "%22"));
+    let start = format!("--app --new-window \"{}\"", start_url.replace('"', "%22"));
     match profile {
         Some(slug) if slug != crate::profiles::DEFAULT_SLUG => format!("--profile {slug} {start}"),
         _ => start,
     }
+}
+
+/// `%ROAMING%\Microsoft\Windows\Start Menu\Programs\Godri`.
+fn start_menu_root_for(roaming: &Path) -> PathBuf {
+    roaming
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Godri")
+}
+
+fn start_menu_root() -> Option<PathBuf> {
+    let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
+    Some(start_menu_root_for(Path::new(&roaming)))
 }
 
 fn save_link(exe: &Path, args: &str, description: &str, lnk: &Path) -> bool {
@@ -378,6 +393,16 @@ pub fn install_in(data_dir: &Path, spec: &Spec, exe: &Path) -> Result<Installed,
 }
 
 pub fn install_in_for(data_dir: &Path, spec: &Spec, exe: &Path, profile: Option<&str>) -> Result<Installed, &'static str> {
+    install_in_at(data_dir, spec, exe, profile, None)
+}
+
+fn install_in_at(
+    data_dir: &Path,
+    spec: &Spec,
+    exe: &Path,
+    profile: Option<&str>,
+    start_menu_override: Option<&Path>,
+) -> Result<Installed, &'static str> {
     let parsed = Url::parse(&spec.start_url).map_err(|_| NOT_WEB)?;
     if !is_web(&parsed) {
         return Err(NOT_WEB);
@@ -410,7 +435,20 @@ pub fn install_in_for(data_dir: &Path, spec: &Spec, exe: &Path, profile: Option<
     }
     let slug_name = &rel[DIR.len() + 1..rel.len() - 4];
     let lnk = dir.join(format!("{slug_name}.lnk"));
-    if !save_link(exe, &shortcut_args_for(&spec.start_url, profile), &spec.name, &lnk) {
+    let args = shortcut_args_for(&spec.start_url, profile);
+    if !save_link(exe, &args, &spec.name, &lnk) {
+        return Err(NO_SHORTCUT);
+    }
+    let menu_root = match start_menu_override {
+        Some(root) => root.to_path_buf(),
+        None => start_menu_root().ok_or(NO_SHORTCUT)?,
+    };
+    let profile_slug = profile.filter(|p| *p != crate::profiles::DEFAULT_SLUG).unwrap_or(crate::profiles::DEFAULT_SLUG);
+    let menu_dir = menu_root.join(profile_slug);
+    std::fs::create_dir_all(&menu_dir).map_err(|_| NO_FOLDER)?;
+    let menu_lnk = menu_dir.join(format!("{slug_name}.lnk"));
+    if !save_link(exe, &args, &spec.name, &menu_lnk) {
+        let _ = std::fs::remove_file(&lnk);
         return Err(NO_SHORTCUT);
     }
     let entry = WebApp { name: spec.name.clone(), start_url: spec.start_url.clone(), shortcut: rel.clone() };
@@ -423,6 +461,7 @@ pub fn install_in_for(data_dir: &Path, spec: &Spec, exe: &Path, profile: Option<
         if old != rel && !list.iter().any(|w| w.shortcut == old) {
             if let Some(name) = old.strip_prefix("webapps/").and_then(|n| n.strip_suffix(".lnk")) {
                 let _ = std::fs::remove_file(dir.join(format!("{name}.lnk")));
+                let _ = std::fs::remove_file(menu_dir.join(format!("{name}.lnk")));
             }
         }
     }
@@ -559,14 +598,18 @@ mod tests {
         assert_eq!(slug("   ", "https://www.example.com/x"), "www-example-com");
         assert_eq!(slug("CON", "https://a.example/"), "app-con");
         assert_eq!(slug("a".repeat(100).as_str(), "https://a.example/").len(), 40);
-        assert_eq!(shortcut_args("https://app.example/app/"), "--new-window \"https://app.example/app/\"");
+        assert_eq!(shortcut_args("https://app.example/app/"), "--app --new-window \"https://app.example/app/\"");
         assert_eq!(
             shortcut_args_for("https://app.example/app/", Some("trabalho")),
-            "--profile trabalho --new-window \"https://app.example/app/\""
+            "--profile trabalho --app --new-window \"https://app.example/app/\""
         );
         assert_eq!(
             shortcut_args_for("https://app.example/app/", Some(crate::profiles::DEFAULT_SLUG)),
-            "--new-window \"https://app.example/app/\""
+            "--app --new-window \"https://app.example/app/\""
+        );
+        assert_eq!(
+            start_menu_root_for(Path::new("C:/roam")),
+            Path::new("C:/roam").join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Godri")
         );
         let err = error_json("falhou \"<x>\"");
         let v: serde_json::Value = serde_json::from_str(&err).unwrap();
@@ -581,16 +624,20 @@ mod tests {
 
     #[test]
     fn creates_a_real_shortcut_and_registry_in_a_temp_dir() {
-        let dir = std::env::temp_dir().join(format!("godri-pwa-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let stamp = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let dir = std::env::temp_dir().join(format!("godri-pwa-test-{stamp}"));
+        let menu = std::env::temp_dir().join(format!("godri-pwa-menu-{stamp}"));
         let exe = std::env::current_exe().unwrap();
         let spec = Spec { name: "Meu App de Teste".into(), start_url: "https://app.example/app/".into(), display: "standalone".into(), theme_color: Some("#112233".into()), icon: None };
-        let first = install_in(&dir, &spec, &exe).unwrap();
+        let first = install_in_at(&dir, &spec, &exe, None, Some(&menu)).unwrap();
         assert_eq!(first.name, "Meu App de Teste");
         assert_eq!(first.start_url, "https://app.example/app/");
         assert_eq!(first.shortcut, "webapps/meu-app-de-teste.lnk");
         let lnk = PathBuf::from(&first.path);
         assert!(lnk.is_file(), "shortcut written at {}", lnk.display());
         assert!(std::fs::metadata(&lnk).unwrap().len() > 0);
+        let menu_lnk = menu.join("default").join("meu-app-de-teste.lnk");
+        assert!(menu_lnk.is_file(), "Start Menu shortcut written at {}", menu_lnk.display());
 
         let reg: Vec<WebApp> = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(reg.len(), 1);
@@ -598,28 +645,74 @@ mod tests {
 
         let (desc, args) = read_link(&lnk).expect("COM reads the shortcut back");
         assert_eq!(desc, "Meu App de Teste");
-        assert_eq!(args, "--new-window \"https://app.example/app/\"");
+        assert_eq!(args, "--app --new-window \"https://app.example/app/\"");
+        let (menu_desc, menu_args) = read_link(&menu_lnk).expect("COM reads the Start Menu shortcut back");
+        assert_eq!(menu_desc, "Meu App de Teste");
+        assert_eq!(menu_args, args);
 
-        // Same start URL again updates the entry instead of duplicating it.
-        let again = install_in(&dir, &Spec { name: "Outro Nome".into(), ..spec.clone() }, &exe).unwrap();
+        // Same start URL again updates the entry instead of duplicating it; the old shortcut leaves the Start Menu.
+        let again = install_in_at(&dir, &Spec { name: "Outro Nome".into(), ..spec.clone() }, &exe, None, Some(&menu)).unwrap();
         assert_eq!(again.shortcut, "webapps/outro-nome.lnk");
+        assert!(!menu_lnk.exists(), "old Start Menu shortcut removed on rename");
+        assert!(menu.join("default").join("outro-nome.lnk").is_file());
         let reg: Vec<WebApp> = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(reg.len(), 1, "same start_url replaces the registry entry");
         assert_eq!(reg[0].name, "Outro Nome");
 
         // Another site with the same name gets its own file.
-        let second = install_in(&dir, &Spec { name: "Outro Nome".into(), start_url: "https://other.example/".into(), ..spec.clone() }, &exe).unwrap();
+        let second = install_in_at(&dir, &Spec { name: "Outro Nome".into(), start_url: "https://other.example/".into(), ..spec.clone() }, &exe, None, Some(&menu)).unwrap();
         assert_eq!(second.shortcut, "webapps/outro-nome-2.lnk");
         assert!(PathBuf::from(&second.path).is_file());
+        assert!(menu.join("default").join("outro-nome-2.lnk").is_file());
         let reg: Vec<WebApp> = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(reg.len(), 2);
 
-        // A shortcut installed from a named profile reopens that profile.
-        let named = install_in_for(&dir, &Spec { name: "Perfil App".into(), start_url: "https://p.example/".into(), ..spec.clone() }, &exe, Some("trabalho")).unwrap();
+        // A shortcut installed from a named profile reopens that profile, in the profile's Start Menu folder.
+        let named = install_in_at(&dir, &Spec { name: "Perfil App".into(), start_url: "https://p.example/".into(), ..spec.clone() }, &exe, Some("trabalho"), Some(&menu)).unwrap();
         let (_, named_args) = read_link(Path::new(&named.path)).expect("COM reads the named shortcut back");
-        assert_eq!(named_args, "--profile trabalho --new-window \"https://p.example/\"");
+        assert_eq!(named_args, "--profile trabalho --app --new-window \"https://p.example/\"");
+        let named_menu = menu.join("trabalho").join("perfil-app.lnk");
+        assert!(named_menu.is_file(), "named profile Start Menu shortcut at {}", named_menu.display());
+        let (_, named_menu_args) = read_link(&named_menu).expect("COM reads the named Start Menu shortcut back");
+        assert_eq!(named_menu_args, named_args);
 
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&menu);
+    }
+
+    #[test]
+    fn parser_refuses_invalid_urls_and_skips_oversized_or_hostile_icons() {
+        assert_eq!(resolve(&page("not a url", "T", None)), Err(NOT_WEB));
+        assert_eq!(resolve(&page("javascript:alert(1)", "T", None)), Err(NOT_WEB));
+        // Invalid manifest URL falls back to the page origin for start_url and icons.
+        let data = PageData {
+            url: "https://app.example/p".into(),
+            title: "T".into(),
+            href: "https://app.example/manifest.webmanifest".into(),
+            manifest_url: "not a url".into(),
+            manifest: r##"{"start_url":"/app/","icons":[{"src":"/ok.png"}]}"##.into(),
+            error: String::new(),
+        };
+        let spec = resolve(&data).unwrap();
+        assert_eq!(spec.start_url, "https://app.example/app/");
+        assert_eq!(spec.icon.as_deref(), Some("https://app.example/ok.png"));
+
+        let huge = "a".repeat(MAX_URL + 100);
+        let manifest = format!(
+            r##"{{"name":"X","start_url":"https://evil.example/{{}}","icons":[{{"src":"{huge}"}},{{"src":"data:image/png;base64,AAAA"}},{{"src":"javascript:alert(1)"}},{{"src":"/ok.png"}}]}}"##
+        );
+        let spec = resolve(&page("https://app.example/p", "T", Some(&manifest))).unwrap();
+        assert_eq!(spec.start_url, "https://app.example/p", "other-origin start_url is refused");
+        assert_eq!(spec.icon.as_deref(), Some("https://app.example/ok.png"), "oversized and non-web icons are skipped");
+
+        let all_bad = format!(
+            r##"{{"icons":[{{"src":"{huge}"}},{{"src":"data:image/png;base64,AAAA"}},{{"src":"//evil.example/icon.png"}}]}}"##
+        );
+        // A protocol-relative icon resolves against the manifest page origin; a non-web base does not.
+        let icon = resolve(&page("https://app.example/", "T", Some(&all_bad))).unwrap().icon;
+        assert_eq!(icon.as_deref(), Some("https://evil.example/icon.png"));
+        let non_web_icon = format!(r##"{{"icons":[{{"src":"{huge}"}},{{"src":"javascript:alert(1)"}}]}}"##);
+        assert_eq!(resolve(&page("https://app.example/", "T", Some(&non_web_icon))).unwrap().icon, None);
     }
 
     fn read_link(lnk: &Path) -> Option<(String, String)> {
