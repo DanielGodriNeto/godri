@@ -558,6 +558,7 @@
     { id: "aparencia", title: "Aparência", icon: "paint", lead: "Tema, cor de destaque e densidade da interface.", rows: [
       R({ label: "Layout", desc: "Posição das abas, estilo das pilhas, densidade e barra de status de uma vez. Não muda tema nem cores.", type: "custom", col: true, kw: "layout preset predefinição abas lateral compacto foco", render: presetsCtl }),
       R({ label: "Tema", desc: "Sistema segue o modo do Windows.", type: "seg", path: "theme", options: [["dark", "Escuro"], ["light", "Claro"], ["system", "Sistema"]] }),
+      R({ label: "Tema por descrição", desc: "Escreva o tema em poucas palavras (português ou inglês): escuro, claro, quente, vivaldi, verde, sistema… A escolha é local e determinística, sem IA.", type: "custom", col: true, kw: "tema descrição ia theme descrever claro escuro quente", render: () => T.aiTools.themeCtl() }),
       R({ label: "Estilo do tema escuro", desc: "Koi: tinta escura com acento crisântemo. Vivaldi: cinzas lisos, sem bordas. Quente: marrons e laranja.", type: "seg", path: "themeStyle", options: [["koi", "Koi"], ["vivaldi", "Vivaldi"], ["warm", "Quente"]] }),
       R({ label: "Agendar tema", desc: "Troca entre claro e escuro nos horários abaixo e ignora a escolha de tema acima.", type: "toggle", path: "themeSchedule.enabled" }),
       R({ label: "Horários do tema", desc: "Claro a partir da primeira hora, escuro a partir da segunda.", type: "custom", kw: "agendar horário claro escuro schedule", render: scheduleCtl }),
@@ -585,6 +586,7 @@
     ] },
     { id: "paginas", title: "Páginas da web", icon: "globe", lead: "Como as páginas abrem, antes de qualquer ajuste por site.", rows: [
       R({ label: "Zoom padrão das páginas", desc: "Vale para todo site sem zoom próprio. O zoom que você escolhe num site continua valendo para ele. Abas já abertas mudam na próxima navegação.", type: "slider", path: "defaultZoom", min: 50, max: 300, step: 5, kw: "zoom página tamanho letra acessibilidade", to: (v) => Math.round(v * 100), from: (v) => v / 100, fmt: (v) => v + "%" }),
+      R({ label: "Automações por site", desc: "Quando uma aba web do Chromium termina de carregar, aplica a ação escolhida se o endereço combinar com o site. *.example.com vale para o site e os subdomínios. Abas da IA e privadas ficam de fora. Até 20 regras.", type: "custom", col: true, kw: "automações automação regras site leitura silenciar reader mute", render: () => T.aiTools.automationsCtl(), paths: ["automations"] }),
     ] },
     { id: "desempenho", title: "Desempenho", icon: "bolt", lead: "Memória e abas em segundo plano. Abas com som, em download ou com formulário alterado não são descarregadas.", rows: [
       R({ label: "Hibernar abas inativas", desc: "Descarrega o motor depois deste tempo sem uso. 0 = nunca.", kw: "memória hibernação ram", type: "slider", path: "hibernateMinutes", min: 0, max: 120, step: 5, fmt: (v) => (v === 0 ? "Nunca" : v + " min") }),
@@ -638,6 +640,9 @@
     ] },
     { id: "modelo-ia", title: "Modelo de IA", icon: "bolt", lead: "Escolha o modelo que responde no assistente, na tradução e na pesquisa. Sem escolha, a IA fica desligada e nada sai do seu computador.", rows: [
       R({ label: "Provedor, modelo e chave", type: "custom", col: true, kw: "ia modelo provedor chave api openai anthropic ollama lm studio assistente", render: () => T.aiSettings.build() }),
+      R({ label: "Skills do assistente", desc: "Trechos de prompt com nome. No painel do assistente, um clique acrescenta o texto à pergunta; nada é enviado sozinho. Até 20 skills, nome com 40 caracteres e texto com 2000.", type: "custom", col: true, kw: "skills prompt atalhos assistente ia", render: () => T.aiTools.skillsCtl(), paths: ["aiSkills"] }),
+      R({ label: "Servidores MCP", desc: "Servidores Model Context Protocol para testar a conexão. O teste faz só o aperto de mão JSON-RPC (initialize e notifications/initialized), sem chamar ferramentas. Tokens e cabeçalhos não são guardados aqui. https para a internet; http só para este computador. Até 10 servidores.", type: "custom", col: true, kw: "mcp servidor model context protocol ferramentas ia", render: () => T.aiTools.mcpCtl(), paths: ["mcpServers"] }),
+      R({ label: "Instrução extra (boost)", desc: "Texto curto (até 500 caracteres) acrescentado às instruções do assistente e da tradução. Não substitui as regras sobre texto de página; vazio não muda nada.", type: "custom", col: true, kw: "boost instrução extra prompt ia assistente tradução", render: () => T.aiTools.boostCtl(), paths: ["aiBoost"] }),
     ] },
     { id: "ia", title: "IA (agentes)", icon: "shield", lead: "Deixe um agente de IA controlar abas do Godri por uma CLI local.", rows: [
       R({ label: "Modo IA", desc: "Desligado por padrão. Ligado, qualquer programa seu com o token local pode abrir e controlar abas do espaço Agentes. Essas abas usam os seus logins reais: a IA pode agir como você nos sites em que você está logado. Ligue só se confiar no agente.", type: "toggle", path: "agentMode", kw: "ia agente agent claude cli token" }),

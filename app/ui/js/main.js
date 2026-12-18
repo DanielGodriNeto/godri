@@ -42,6 +42,8 @@
       onTranslate: (res) => T.translate.onTranslate(res),
       onAiTest: (res) => T.aiSettings.onAiTest(res),
       onDefaultBrowser: (res) => T.settingsPage.setDefaultBrowser(res),
+      onNlCommand: (res) => T.aiTools.onNlCommand(res),
+      onMcpTest: (res) => T.aiTools.onMcpTest(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
       onFeedCandidates: (d) => T.feeds.onCandidates(d),
       onCapture: (url, mode) => T.capture.onCapture(url, mode),

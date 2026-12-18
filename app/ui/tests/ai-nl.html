@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:900px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Natural-language commands: the palette action opens the standard dialog, sends nl_command
+// with the typed text and shows the core reply (onNlCommand). Nothing calls a model.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+
+  const sent = [];
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sent.push(Object.assign({ cmd }, fields)); return realSend(cmd, fields); };
+
+  /* the palette lists the action */
+  T.palette.open();
+  const palInput = d.querySelector('.pal input');
+  assert(palInput, 'palette opened');
+  palInput.value = 'linguagem natural';
+  palInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait(100);
+  const rows = Array.from(d.querySelectorAll('.pal-list .pi'));
+  const hit = rows.find((r) => r.textContent.includes('Comando em linguagem natural'));
+  assert(hit, 'palette has the natural-language command action');
+  hit.click();
+  await wait(100);
+
+  /* the dialog asks for one line */
+  const dlg = d.querySelector('.dlg');
+  assert(dlg && dlg.getAttribute('aria-label') === 'Comando em linguagem natural', 'dialog opened');
+  const box = dlg.querySelector('input');
+  assert(box, 'dialog has an input');
+  box.value = '  nova aba  ';
+  Array.from(dlg.querySelectorAll('button')).find((b) => b.textContent === 'Executar').click();
+  await wait(100);
+  const last = sent[sent.length - 1];
+  assert(last && last.cmd === 'nl_command' && last.text === 'nova aba', 'nl_command sent trimmed: ' + JSON.stringify(last));
+  await wait(120);
+  assert(T.aiTools.lastNl() && T.aiTools.lastNl().status === 'ok', 'reply reaches onNlCommand');
+
+  /* cancel sends nothing */
+  sent.length = 0;
+  T.actions.run('nl-command');
+  await wait(100);
+  const dlg2 = d.querySelector('.dlg');
+  assert(dlg2, 'dialog reopens');
+  Array.from(dlg2.querySelectorAll('button')).find((b) => b.textContent === 'Cancelar').click();
+  await wait(60);
+  assert(sent.length === 0, 'cancel sends nothing');
+
+  /* the UI never sends text from onNlCommand as HTML */
+  w.godri.onNlCommand({ status: 'error', action: null, message: '<img src=x onerror="window.pwned=1">' });
+  assert(w.pwned === undefined, 'onNlCommand is plain data');
+});
+</script>
+</body></html>

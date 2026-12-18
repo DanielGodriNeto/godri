@@ -74,6 +74,26 @@ impl Settings {
         crate::ai_provider::from_settings(&self.0)
     }
 
+    /// Valid assistant skills from `aiSkills`, in order.
+    pub fn ai_skills(&self) -> Vec<crate::ai_skills::Skill> {
+        crate::ai_skills::from_settings(&self.0)
+    }
+
+    /// Valid per-site automation rules from `automations`, in order.
+    pub fn automations(&self) -> Vec<crate::ai_automations::Automation> {
+        crate::ai_automations::from_settings(&self.0)
+    }
+
+    /// Valid MCP servers from `mcpServers`, in order.
+    pub fn mcp_servers(&self) -> Vec<crate::ai_mcp::McpServer> {
+        crate::ai_mcp::from_settings(&self.0)
+    }
+
+    /// Extra instruction for the assistant and translation prompts, if set and valid.
+    pub fn ai_boost(&self) -> Option<String> {
+        crate::ai_boost::from_settings(&self.0)
+    }
+
     /// The path the user gave for `obscura.exe`, if any. `obscura::pin::resolve_binary` decides if it is acceptable.
     pub fn obscura_path(&self) -> Option<&str> {
         self.0.get("obscuraPath").and_then(Value::as_str)

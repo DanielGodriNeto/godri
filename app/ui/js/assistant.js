@@ -13,7 +13,7 @@
   let consent = null;         // {req, tabs:[{id,title}]} shown until answered
   let multi = false;
   let picked = new Set();
-  let root, ctxEl, tabsEl, threadEl, input, sendBtn, sumBtn;
+  let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn;
 
   const isWeb = (t) => /^https?:\/\//.test(t.url || "");
   const webLink = (u) => typeof u === "string" && /^https?:\/\//.test(u);
@@ -138,6 +138,26 @@
         h("button", { class: "btn sm", "data-act": "consent-no", onClick: () => answerConsent(false) }, "Cancelar")));
   }
 
+  /* Skills are prompt snippets from settings. Picking one appends its text to the question field only. */
+  function skills() {
+    const raw = T.store.settings && T.store.settings() ? T.store.settings().aiSkills : null;
+    return Array.isArray(raw) ? raw.filter((s) => s && typeof s.name === "string" && typeof s.prompt === "string" && s.name.trim() && s.prompt.trim()).slice(0, 20) : [];
+  }
+
+  function useSkill(skill) {
+    const cur = input.value.trim();
+    input.value = cur ? cur + "\n\n" + skill.prompt : skill.prompt;
+    resize();
+    input.focus();
+  }
+
+  function paintSkills() {
+    if (!skillsEl) return;
+    const list = skills();
+    skillsEl.hidden = !list.length;
+    mount(skillsEl, list.length ? [h("span", { class: "as-skills-h" }, "Skills:"), list.map((s) => h("button", { class: "btn sm as-skill", "data-act": "skill", title: s.prompt, onClick: () => useSkill(s) }, s.name))] : []);
+  }
+
   function tabsNode() {
     const web = workspaceTabs();
     if (!web.length) return h("p", { class: "as-wait" }, "Nenhuma página da web neste espaço.");
@@ -160,6 +180,7 @@
   function paint() {
     root.querySelectorAll(".as-scope button").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.act === "multi") === multi)));
     paintCtx();
+    paintSkills();
     if (multi) { tabsEl.hidden = false; mount(tabsEl, tabsNode()); } else tabsEl.hidden = true;
     const keep = threadEl.scrollTop;
     const nodes = thread.map(msgNode);
@@ -188,6 +209,7 @@
     if (root) { paint(); return root; }
     ctxEl = h("div", { class: "as-ctx" });
     tabsEl = h("div", { class: "as-tabs", hidden: true });
+    skillsEl = h("div", { class: "as-skills", hidden: true });
     threadEl = h("div", { class: "as-thread", role: "log", "aria-live": "polite", "aria-label": "Conversa com o assistente" });
     input = h("textarea", { class: "field as-input", rows: 1, placeholder: "Pergunte sobre a página…", "aria-label": "Pergunta ao assistente" });
     input.addEventListener("input", resize);
@@ -199,7 +221,7 @@
       h("div", { class: "as-scope", role: "group", "aria-label": "O que o assistente lê" },
         h("button", { "data-act": "page", onClick: () => setScope(false) }, "Esta página"),
         h("button", { "data-act": "multi", onClick: () => setScope(true) }, "Várias abas")),
-      ctxEl, tabsEl, threadEl,
+      ctxEl, tabsEl, skillsEl, threadEl,
       h("div", { class: "as-comp" }, input, h("div", { class: "row" }, sumBtn, clear, h("span", { style: { flex: 1 } }), sendBtn)));
     paint();
     return root;
