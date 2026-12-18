@@ -193,12 +193,72 @@
     mcpCurrent.finish(String((res && res.message) || 'Não consegui testar.'), ok ? 'ok' : 'err');
   }
 
+  /* Extra instruction for the assistant and translation prompts (ai_boost.rs: at most 500 chars). */
+  const BOOST_MAX = 500;
+  function boostCtl() {
+    const area = h('textarea', { class: 'field', rows: 2, maxlength: String(BOOST_MAX), 'aria-label': 'Instrução extra da IA', placeholder: 'Ex.: responda em tópicos curtos.' });
+    area.value = (S.settings() && typeof S.settings().aiBoost === 'string') ? S.settings().aiBoost : '';
+    const msg = h('p', { class: 'ai-msg boost-msg', role: 'status', 'aria-live': 'polite' });
+    const save = h('button', { class: 'btn primary boost-save', 'data-act': 'boost-save', onClick: () => {
+      const raw = area.value.replace(/\r\n?/g, '\n').trim();
+      if (Array.from(raw).length > BOOST_MAX) { msg.textContent = 'A instrução extra é longa demais (máx. 500).'; msg.dataset.state = 'err'; return; }
+      S.updateSettings((s) => { s.aiBoost = raw; });
+      msg.textContent = raw ? 'Instrução extra salva.' : 'Instrução extra apagada.';
+      msg.dataset.state = 'ok';
+      area.value = raw;
+    } }, 'Salvar instrução');
+    return h('div', { class: 'boost-ed' }, area, h('div', { class: 'ai-actions' }, save), msg);
+  }
+
+  /* Theme by description: deterministic PT/EN keywords mapped to existing theme settings. */
+  const THEME_RULES = [
+    { id: 'light', label: 'Claro', words: ['claro', 'light', 'branco', 'white', 'dia', 'day', 'luminoso', 'bright'], set: { theme: 'light', themeStyle: 'koi', accent: '#ef7d42' } },
+    { id: 'dark', label: 'Escuro', words: ['escuro', 'dark', 'noturno', 'night', 'noite', 'preto', 'black'], set: { theme: 'dark', themeStyle: 'koi', accent: '#ef7d42' } },
+    { id: 'vivaldi', label: 'Vivaldi (azul)', words: ['vivaldi', 'azul', 'blue'], set: { theme: 'dark', themeStyle: 'vivaldi', accent: '#4d7cfe' } },
+    { id: 'warm', label: 'Quente (laranja)', words: ['quente', 'warm', 'laranja', 'orange', 'aconchegante', 'cozy', 'brasa'], set: { theme: 'dark', themeStyle: 'warm', accent: '#e8743b' } },
+    { id: 'system', label: 'Sistema', words: ['sistema', 'system', 'automatico', 'auto'], set: { theme: 'system', themeStyle: 'koi', accent: '#ef7d42' } },
+    { id: 'green', label: 'Verde musgo', words: ['verde', 'green', 'musgo'], set: { theme: 'dark', themeStyle: 'koi', accent: '#8fb36a' } },
+    { id: 'teal', label: 'Maré (teal)', words: ['mare', 'teal', 'agua'], set: { theme: 'dark', themeStyle: 'koi', accent: '#4fa3a5' } },
+    { id: 'sky', label: 'Céu (azul-claro)', words: ['ceu', 'sky'], set: { theme: 'dark', themeStyle: 'koi', accent: '#6f9fd8' } },
+    { id: 'pink', label: 'Rosa', words: ['rosa', 'pink'], set: { theme: 'dark', themeStyle: 'koi', accent: '#c9788a' } },
+    { id: 'clay', label: 'Argila', words: ['argila', 'clay', 'marrom', 'brown'], set: { theme: 'dark', themeStyle: 'koi', accent: '#c27a5a' } },
+    { id: 'amber', label: 'Âmbar', words: ['ambar', 'amber', 'amarelo', 'yellow'], set: { theme: 'dark', themeStyle: 'koi', accent: '#d9a441' } },
+  ];
+  const foldWords = (text) => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  function resolveTheme(text) {
+    const words = foldWords(text);
+    let best = null;
+    THEME_RULES.forEach((rule, ri) => {
+      for (const kw of rule.words) {
+        const i = words.indexOf(kw);
+        if (i >= 0 && (!best || i < best.i || (i === best.i && ri < best.ri))) best = { i, ri, rule };
+      }
+    });
+    if (!best) return { error: 'Não entendi o tema. Tente: escuro, claro, quente, vivaldi, sistema, verde.' };
+    return { id: best.rule.id, label: best.rule.label, set: Object.assign({}, best.rule.set) };
+  }
+  function themeCtl() {
+    const input = h('input', { class: 'field', placeholder: 'ex.: escuro azul, claro, quente', 'aria-label': 'Descrição do tema', spellcheck: false });
+    const msg = h('p', { class: 'ai-msg theme-msg', role: 'status', 'aria-live': 'polite' });
+    const apply = () => {
+      const r = resolveTheme(input.value);
+      if (r.error) { msg.textContent = r.error; msg.dataset.state = 'err'; return; }
+      S.updateSettings((s) => { Object.assign(s, r.set); });
+      msg.textContent = 'Tema aplicado: ' + r.label + '.';
+      msg.dataset.state = 'ok';
+    };
+    const btn = h('button', { class: 'btn primary theme-apply', 'data-act': 'theme-apply', onClick: apply }, 'Aplicar tema');
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
+    return h('div', { class: 'theme-ai' }, input, h('div', { class: 'ai-actions' }, btn), msg);
+  }
+
   let lastNl = null;
   function onNlCommand(res) { lastNl = res && typeof res === 'object' ? res : null; }
 
   T.aiTools = {
     cleanSkill, sanitizeSkills, skillsCtl, automationsCtl, sanitizeAutomations,
     mcpCtl, sanitizeMcp, cleanMcpUrl, onMcpTest,
+    boostCtl, resolveTheme, themeCtl,
     onNlCommand, lastNl: () => lastNl,
   };
 })((window.T = window.T || {}));

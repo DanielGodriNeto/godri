@@ -111,6 +111,41 @@ T_TEST(async () => {
   assert(!q('.mcp-msg').textContent.includes('late'), 'a late reply is ignored');
   q('[data-act=mcp-del]').click();
   assert(T.store.settings().mcpServers.length === 1 && T.store.settings().mcpServers[0].name === 'Remoto', 'server removed');
+
+  /* boost: trimmed, 500 max, empty clears, settings_set sent */
+  const boost = q('[aria-label="Instrução extra da IA"]');
+  assert(boost && q('[data-act=boost-save]') && boost.maxLength === 500, 'boost control exists');
+  boost.value = '  Responda em tópicos curtos.  ';
+  q('[data-act=boost-save]').click();
+  assert(T.store.settings().aiBoost === 'Responda em tópicos curtos.' && sent.some((m) => m.cmd === 'settings_set' && m.settings.aiBoost === 'Responda em tópicos curtos.'), 'boost saved trimmed');
+  boost.value = 'x'.repeat(501);
+  q('[data-act=boost-save]').click();
+  assert(q('.boost-msg').textContent.includes('longa') && T.store.settings().aiBoost === 'Responda em tópicos curtos.', 'oversized boost refused');
+  boost.value = '   ';
+  q('[data-act=boost-save]').click();
+  assert(T.store.settings().aiBoost === '', 'empty boost clears');
+
+  /* theme by description: deterministic PT/EN keywords, refusal, no HTML */
+  assert(T.aiTools.resolveTheme('quero um tema claro').id === 'light', 'PT light');
+  assert(T.aiTools.resolveTheme('dark mode').id === 'dark', 'EN dark');
+  assert(T.aiTools.resolveTheme('modo escuro azul').id === 'dark' && T.aiTools.resolveTheme('azul escuro').id === 'vivaldi', 'first mentioned keyword wins');
+  assert(T.aiTools.resolveTheme('verdão musgo').id === 'green', 'accent keyword');
+  assert(T.aiTools.resolveTheme('xyzw').error, 'unknown description refused');
+  T.settingsPage.goto('aparencia');
+  await wait(300);
+  const tdesc = q('[aria-label="Descrição do tema"]');
+  assert(tdesc && q('[data-act=theme-apply]'), 'theme control exists');
+  tdesc.value = 'quero algo quente';
+  q('[data-act=theme-apply]').click();
+  assert(T.store.settings().themeStyle === 'warm' && T.store.settings().theme === 'dark' && T.store.settings().accent === '#e8743b', 'warm theme applied');
+  assert(q('.theme-msg').textContent.includes('Quente'), 'applied label shown');
+  tdesc.value = 'xyzw';
+  const beforeTheme = T.store.settings().theme;
+  q('[data-act=theme-apply]').click();
+  assert(q('.theme-msg').dataset.state === 'err' && T.store.settings().theme === beforeTheme, 'unknown theme changes nothing');
+  tdesc.value = 'claro';
+  q('[data-act=theme-apply]').click();
+  assert(T.store.settings().theme === 'light' && T.store.settings().themeStyle === 'koi', 'light theme applied');
 });
 </script>
 </body></html>
