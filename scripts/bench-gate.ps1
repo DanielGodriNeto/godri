@@ -1,8 +1,10 @@
 <#
   Short regression gate for the bench (about 2 minutes; scripts/bench.ps1 takes ~25 min).
   Launches godri.exe on 2 pages, 3 runs each, and measures: exe size, start to first window
+  (MainWindowHandle), first paint done (GODRI_TRACE_STARTUP=1 trace from CreateProcess)
   and private memory. Fails (exit 1) if any value is more than -TolerancePct worse than
-  bench-baseline.json (start also gets -StartSlackMs of absolute slack: it is noisy).
+  bench-baseline.json (start and first paint also get -StartSlackMs of absolute slack: they
+  are noisy).
   Re-baseline with -Update on an exe that already ran once: the first launch of a freshly
   linked exe is slower (antivirus scan) and would make the baseline too lax.
 
@@ -39,19 +41,20 @@ function ConvertTo-FlatMetrics($m) {
   $flat = [ordered]@{ exeMB = $m.exeMB }
   foreach ($p in $m.pages.Keys) {
     $flat["$p.startMs"] = $m.pages[$p].startMs
+    $flat["$p.firstPaintMs"] = $m.pages[$p].firstPaintMs
     $flat["$p.privateMB"] = $m.pages[$p].privateMB
   }
   $flat
 }
 
 # Returns the list of metrics that got more than $tol percent worse than the baseline.
-# Start times are ~250 ms and vary by tens of ms between identical runs, so startMs also gets an absolute slack.
+# Start and first-paint times vary by tens of ms between identical runs, so they also get an absolute slack.
 function Compare-Metrics($current, $base, [double]$tol, [double]$startSlack = 0) {
   $failures = @()
   foreach ($k in $base.Keys) {
     if (-not $current.Contains($k)) { $failures += "${k}: missing in the current measurement"; continue }
     $limit = $base[$k] * (1 + $tol / 100)
-    if ($k -like '*.startMs') { $limit += $startSlack }
+    if ($k -like '*.startMs' -or $k -like '*.firstPaintMs') { $limit += $startSlack }
     if ($current[$k] -gt $limit) {
       $pct = [math]::Round(100 * ($current[$k] - $base[$k]) / $base[$k], 1)
       $failures += "${k}: $($current[$k]) vs baseline $($base[$k]) (+$pct%, limit $tol%)"
@@ -66,13 +69,15 @@ function Get-Median([double[]]$v) {
 }
 
 function Invoke-SelfTest {
-  $base = [ordered]@{ exeMB = 100; 'a.startMs' = 1000; 'a.privateMB' = 300 }
-  $ok = [ordered]@{ exeMB = 109.9; 'a.startMs' = 900; 'a.privateMB' = 330 }
-  $bad = [ordered]@{ exeMB = 100; 'a.startMs' = 1200; 'a.privateMB' = 300 }
-  $gone = [ordered]@{ exeMB = 100; 'a.startMs' = 1000 }
+  $base = [ordered]@{ exeMB = 100; 'a.startMs' = 1000; 'a.firstPaintMs' = 400; 'a.privateMB' = 300 }
+  $ok = [ordered]@{ exeMB = 109.9; 'a.startMs' = 900; 'a.firstPaintMs' = 500; 'a.privateMB' = 330 }
+  $bad = [ordered]@{ exeMB = 100; 'a.startMs' = 1200; 'a.firstPaintMs' = 450; 'a.privateMB' = 300 }
+  $badPaint = [ordered]@{ exeMB = 100; 'a.startMs' = 1000; 'a.firstPaintMs' = 600; 'a.privateMB' = 300 }
+  $gone = [ordered]@{ exeMB = 100; 'a.startMs' = 1000; 'a.firstPaintMs' = 400 }
   $checks = @(
     @{ Name = 'within tolerance passes'; Got = @(Compare-Metrics $ok $base 10 75).Count; Want = 0 },
     @{ Name = 'start beyond tolerance and slack fails'; Got = @(Compare-Metrics $bad $base 10 75).Count; Want = 1 },
+    @{ Name = 'first paint beyond tolerance and slack fails'; Got = @(Compare-Metrics $badPaint $base 10 75).Count; Want = 1 },
     @{ Name = 'missing metric fails'; Got = @(Compare-Metrics $gone $base 10 75).Count; Want = 1 }
   )
   $failed = 0
@@ -106,10 +111,10 @@ function Get-PrivateMB([int]$root, [string]$marker) {
 }
 
 function Wait-FirstWindow([int]$root, [string]$marker, [datetime]$t0) {
-  while (((Get-Date) - $t0).TotalSeconds -lt 60) {
+  while (([DateTime]::UtcNow - $t0).TotalSeconds -lt 60) {
     $ids = @(Get-RunProcesses $root $marker | ForEach-Object { [int]$_.ProcessId })
     $win = Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-    if ($win) { return [math]::Round(((Get-Date) - $t0).TotalMilliseconds) }
+    if ($win) { return [math]::Round(([DateTime]::UtcNow - $t0).TotalMilliseconds) }
     Start-Sleep -Milliseconds 40
   }
   $null
@@ -124,17 +129,17 @@ function Stop-Run([int]$root, [string]$marker) {
   }
 }
 
-# One launch on one page. Returns @{ startMs; privateMB } or $null if no window opened.
+# One launch on one page. Returns @{ startMs; firstPaintMs; privateMB } or $null if no window opened.
 function Invoke-Run([string]$exe, [string]$name, [string]$url, [int]$n) {
   $dir = Join-Path $Scratch "$name-$n"
   if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
   $data = Join-Path $dir 'appdata'
   New-Item -ItemType Directory -Force (Join-Path $data 'Godri') | Out-Null
   Set-Content -Path (Join-Path $data 'Godri\settings.json') -Value '{"enginePolicy":"auto","restoreSession":false}'
-  $env = @{ APPDATA = $data; LOCALAPPDATA = $data; WEBVIEW2_USER_DATA_FOLDER = (Join-Path $dir 'wv2') }
+  $env = @{ APPDATA = $data; LOCALAPPDATA = $data; WEBVIEW2_USER_DATA_FOLDER = (Join-Path $dir 'wv2'); GODRI_TRACE_STARTUP = '1' }
   $saved = @{}
   foreach ($k in $env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $env[$k]) }
-  $t0 = Get-Date
+  $t0 = [DateTime]::UtcNow
   try { $line = & $stealth -Path $exe -Args $url -Log (Join-Path $dir 'run.log') }
   finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
   $root = [int](($line | Select-Object -Last 1) -replace '^pid=(\d+).*', '$1')
@@ -142,7 +147,23 @@ function Invoke-Run([string]$exe, [string]$name, [string]$url, [int]$n) {
     $start = Wait-FirstWindow $root $dir $t0
     if ($null -eq $start) { return $null }
     Start-Sleep -Seconds $Settle
-    @{ startMs = $start; privateMB = (Get-PrivateMB $root $dir) }
+    $firstPaint = $null
+    $log = Join-Path $dir 'run.log'
+    if (Test-Path $log) {
+      # Measure from CreateProcess (process start time), not from before `stealth-run.ps1`.
+      $createdMs = ([DateTimeOffset]$t0).ToUnixTimeMilliseconds()
+      try {
+        $proc = Get-Process -Id $root -ErrorAction Stop
+        if ($proc.StartTime) { $createdMs = ([DateTimeOffset]$proc.StartTime).ToUnixTimeMilliseconds() }
+      } catch {}
+      foreach ($traceLine in (Get-Content -Path $log -ErrorAction SilentlyContinue)) {
+        if ($traceLine -match 'wall=(\d+)\s+first paint done') {
+          $firstPaint = [math]::Round([int64]$matches[1] - $createdMs, 0)
+          break
+        }
+      }
+    }
+    @{ startMs = $start; firstPaintMs = $firstPaint; privateMB = (Get-PrivateMB $root $dir) }
   } finally {
     Stop-Run $root $dir
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -158,11 +179,13 @@ function Measure-Godri {
   foreach ($page in $pages.Keys) {
     $rows = @(1..$Runs | ForEach-Object { Invoke-Run $exe $page $pages[$page] $_ })
     if ($rows | Where-Object { $null -eq $_ }) { Stop-Measure "no window within 60 s on '$page'" }
+    if ($rows | Where-Object { $null -eq $_.firstPaintMs }) { Stop-Measure "no 'first paint done' trace on '$page' (GODRI_TRACE_STARTUP=1)" }
     $m.pages[$page] = [ordered]@{
-      startMs   = Get-Median ($rows | ForEach-Object { $_.startMs })
-      privateMB = Get-Median ($rows | ForEach-Object { $_.privateMB })
+      startMs      = Get-Median ($rows | ForEach-Object { $_.startMs })
+      firstPaintMs = Get-Median ($rows | ForEach-Object { $_.firstPaintMs })
+      privateMB    = Get-Median ($rows | ForEach-Object { $_.privateMB })
     }
-    Write-Host ("   {0,-10} start={1}ms private={2}MB (median of {3})" -f $page, $m.pages[$page].startMs, $m.pages[$page].privateMB, $Runs)
+    Write-Host ("   {0,-10} start={1}ms paint={2}ms private={3}MB (median of {4})" -f $page, $m.pages[$page].startMs, $m.pages[$page].firstPaintMs, $m.pages[$page].privateMB, $Runs)
   }
   $m
 }

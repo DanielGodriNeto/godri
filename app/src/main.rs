@@ -2027,7 +2027,11 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(native) = &mut b.native {
                     native.paint();
                 }
-                b.on_first_paint();
+                // Only the native frame is painted here; legacy `--webview-ui` marks
+                // first paint on its own `UiCommand::Ready` (see `on_model_command`).
+                if b.native.is_some() {
+                    b.on_first_paint();
+                }
                 if b.measure_await_paint {
                     b.finish_measure_paint();
                 }

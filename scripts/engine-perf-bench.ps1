@@ -1,7 +1,7 @@
 <#
   Isolated BEFORE/AFTER engine performance & memory benchmark for Godri (Servo vs Chromium).
   Measures hidden/non-focus-stealing runs against a local HTTP server:
-    - 1-tab & 3-tab cold launch: launchMs, firstHitMs, allHitsMs, privateMB, processes
+    - 1-tab & 3-tab cold launch: launchMs, firstPaintMs (GODRI_TRACE_STARTUP=1), firstHitMs, allHitsMs, privateMB, processes
     - Warm tab open via Favoritos sidebar click: warmNavMs, privateMB, processes
   Saves structured JSON to -OutJson (default bench-out/engine-perf/latest.json).
 #>
