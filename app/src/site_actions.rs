@@ -113,12 +113,10 @@ impl Model {
     /// Clears the active page's cookies and storage in its engine. Returns a toast.
     pub fn clear_site_data(&mut self) -> Option<String> {
         let Some(url) = self.tabs.active_url().map(str::to_owned) else { return Some(NO_SITE.into()) };
-        if crate::site_info::origin_of(&url).is_none() {
-            return Some(NO_SITE.into());
-        }
+        let Some(origin) = clear_target(&url) else { return Some(NO_SITE.into()) };
         let mut cleared = false;
         self.tabs.with_active(|engine| {
-            cleared = engine.clear_site_data(&url);
+            cleared = engine.clear_site_data(&origin);
         });
         if !cleared {
             return Some(SITE_DATA_FAILED.into());
@@ -128,9 +126,24 @@ impl Model {
     }
 }
 
+/// The URL passed to the engine when clearing site data: pages without an http(s)
+/// origin (internal pages, blank, files) have nothing to clear and return a refusal toast.
+fn clear_target(url: &str) -> Option<String> {
+    crate::site_info::origin_of(url).map(|_| url.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_site_data_only_accepts_web_pages() {
+        assert_eq!(clear_target("https://shop.example/a").as_deref(), Some("https://shop.example/a"));
+        assert!(clear_target("http://localhost:8080/x").is_some());
+        assert!(clear_target("godri://start").is_none());
+        assert!(clear_target("about:blank").is_none());
+        assert!(clear_target("file:///C:/secret.txt").is_none());
+    }
 
     #[test]
     fn a_site_preference_is_refused_in_a_private_tab_only() {
