@@ -448,7 +448,8 @@
     bookmark_remove(m) { S.bookmarks = S.bookmarks.filter((b) => b.id !== m.id); toast("Favorito removido"); },
     note_save(m) {
       const n = m.id && S.notes.find((x) => x.id === m.id);
-      if (n) { n.text = m.text; } else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, time: Math.floor(Date.now() / 1000) });
+      if (n) { n.text = m.text; n.url = m.url || null; if (m.quote) n.quote = m.quote; else delete n.quote; }
+      else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, quote: m.quote || null, time: Math.floor(Date.now() / 1000) });
     },
     note_remove(m) { S.notes = S.notes.filter((n) => n.id !== m.id); },
     reading_add(m) { S.reading.unshift({ id: nextId++, url: m.url, title: m.title, time: Math.floor(Date.now() / 1000) }); toast("Salvo na lista de leitura"); },
