@@ -1,4 +1,7 @@
-// Local fixture server for bench/harness.ps1. Node stdlib only, loopback only.
+// Local fixture server for bench/harness.ps1 and bench/measure-actions.ps1.
+// Node stdlib only, loopback only. Static files come from bench/fixture; action
+// routes (/page/*, /lazy/*, /dl*, /feed.xml, /tall, /popup, /favicon.ico) are
+// served in memory so the action suite needs no external network.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +12,20 @@ const root = path.resolve(dirArg);
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
 const requests = [];
+const article = `<article><h2>Reader sample</h2>
+<p>This is the first paragraph of the article used to verify reader mode.</p>
+<p>Second paragraph with the unique word PLAYTESTNEEDLE for find in page.</p>
+<p>Third paragraph with more text so reader mode has enough content to show.</p></article>`;
+const page = (title, extra = '') => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+<link rel="alternate" type="application/rss+xml" title="QA Feed" href="/feed.xml">
+<style>body{font:16px sans-serif;margin:24px;max-width:720px}article p{line-height:1.6}</style></head>
+<body><h1>${title}</h1>
+<p id="intro">${title} page for bench navigation, history and find.</p>
+<p><a id="to-b" href="/page/b">Go to Beta</a> | <a id="dl" href="/dl">Download sample file</a> | <a id="pop" href="/popup">Popup</a> | <a id="blank" href="/page/b" target="_blank">New tab</a></p>
+${extra}${article}</body></html>`;
+const tall = (title) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+<style>body{margin:0;font:16px sans-serif}section{height:900px;border-bottom:1px solid #ccc;padding:16px}</style></head>
+<body>${Array.from({ length: 30 }, (_, i) => `<section id="s${i}"><h2>Section ${i}</h2><p>${'Scroll benchmark content. '.repeat(20)}</p></section>`).join('')}</body></html>`;
 
 http.createServer((req, res) => {
   const rawUrl = req.url || '/';
@@ -30,6 +47,35 @@ http.createServer((req, res) => {
     return;
   }
   requests.push(rawUrl);
+  if (urlPath === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (urlPath === '/dl' || urlPath === '/dl2') {
+    const body = urlPath === '/dl' ? 'godri playtest download\n' : 'godri playtest download 2\n';
+    const name = urlPath === '/dl' ? 'qa-download.txt' : 'qa-download2.txt';
+    res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': `attachment; filename="${name}"`, 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : body);
+    return;
+  }
+  if (urlPath === '/feed.xml') {
+    const body = `<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>QA Feed</title><link>http://127.0.0.1:${port}/page/a</link><description>QA</description><item><title>Item One</title><link>http://127.0.0.1:${port}/page/a</link><description>One</description><guid>qa-1</guid></item></channel></rss>`;
+    res.writeHead(200, { 'content-type': 'application/rss+xml', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
+    res.end(body);
+    return;
+  }
+  let title = null;
+  let body = null;
+  if (urlPath === '/page/a') title = 'QA Alpha';
+  else if (urlPath === '/page/b') title = 'QA Beta';
+  else if (urlPath === '/page/c') title = 'QA Gamma';
+  else if (urlPath === '/page/bar') title = 'QA Bar';
+  else if (urlPath.startsWith('/lazy/')) title = 'QA Lazy ' + urlPath.slice('/lazy/'.length);
+  else if (urlPath === '/tall') { title = 'QA Tall'; body = tall(title); }
+  else if (urlPath === '/popup') { title = 'QA Popup'; body = page(title, '<script>window.open("/page/b", "_blank");</script>'); }
+  if (title) {
+    if (!body) body = page(title);
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : body);
+    return;
+  }
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
   const file = path.resolve(root, rel);
   if (!file.startsWith(root + path.sep) && file !== root) {
