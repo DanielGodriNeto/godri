@@ -393,6 +393,9 @@
     nl_command(m) {
       setTimeout(() => window.godri.onNlCommand({ status: "ok", action: "mock", message: "Comando recebido: " + String(m.text || "") }), 20);
     },
+    mcp_test() {
+      setTimeout(() => window.godri.onMcpTest({ status: "ok", message: "MCP: initialize e notifications/initialized responderam." }), 200);
+    },
     feeds_get() { pushFeeds(); },
     feed_add(m) {
       if (!/^https:\/\/[^/]+\.[^/]+/.test(m.url)) return toast("Use o endereço de um feed que comece com https://");
@@ -499,7 +502,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "nl_command", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];

@@ -108,8 +108,97 @@
       h("div", { class: "auto-form" }, match, action, add, msg));
   }
 
-  let lastNl = null;
-  function onNlCommand(res) { lastNl = res && typeof res === "object" ? res : null; }
+  /* Same rules as ai_mcp.rs: https for remote hosts, http only for loopback, no credentials,
+     query or fragment; at most 10 servers. */
+  const MCP_MAX = 10, MCP_NAME_MAX = 40;
+  const mcpLoopback = (h) => h === 'localhost' || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
+  function cleanMcpUrl(text) {
+    let u;
+    try { u = new URL(String(text || '').trim()); } catch (e) { return null; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if (u.username || u.password || u.search || u.hash) return null;
+    if (u.protocol === 'http:' && !mcpLoopback(u.hostname)) return null;
+    if (!u.hostname) return null;
+    return u.href;
+  }
+  function cleanMcpServer(name, url) {
+    const n = String(name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+    if (!n) return { error: 'Dê um nome ao servidor MCP.' };
+    if (Array.from(n).length > MCP_NAME_MAX) return { error: 'O nome do servidor MCP é longo demais (máx. 40).' };
+    const href = cleanMcpUrl(url);
+    if (!href) return { error: 'Endereço inválido: use https:// (http:// só para este computador), sem usuário, senha, ? ou #.' };
+    return { name: n, url: href };
+  }
+  function sanitizeMcp(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const s of raw) {
+      if (out.length >= MCP_MAX) break;
+      if (!s || typeof s !== 'object' || typeof s.name !== 'string' || typeof s.url !== 'string') continue;
+      const c = cleanMcpServer(s.name, s.url);
+      if (!c.error) out.push({ name: c.name, url: c.url });
+    }
+    return out;
+  }
+  const savedMcp = () => sanitizeMcp(S.settings() && S.settings().mcpServers);
+  function saveMcp(list) { S.updateSettings((s) => { s.mcpServers = sanitizeMcp(list); }); }
 
-  T.aiTools = { cleanSkill, sanitizeSkills, skillsCtl, automationsCtl, sanitizeAutomations, onNlCommand, lastNl: () => lastNl };
+  let mcpCurrent = null;
+  function mcpCtl() {
+    let testing = false, watchdog = 0;
+    const listEl = h('div', { class: 'mcp-list' });
+    const name = h('input', { class: 'field', maxlength: String(MCP_NAME_MAX), placeholder: 'Nome', 'aria-label': 'Nome do servidor MCP', spellcheck: false });
+    const url = h('input', { class: 'field', placeholder: 'https://exemplo.com/mcp', 'aria-label': 'Endereço do servidor MCP', spellcheck: false });
+    const msg = h('p', { class: 'ai-msg mcp-msg', role: 'status', 'aria-live': 'polite' });
+    const say = (text, state) => { msg.textContent = text; msg.dataset.state = state || ''; };
+    const paint = () => mount(listEl, savedMcp().map((s, i) => h('div', { class: 'mcp-item' },
+      h('b', null, s.name), h('span', { class: 'mcp-url' }, s.url),
+      h('button', { class: 'btn sm', 'data-act': 'mcp-test', disabled: testing, onClick: () => {
+        if (testing) return;
+        testing = true;
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => { finish('A resposta demorou demais. Tente de novo.', 'err'); }, 15000);
+        say('Testando o servidor MCP…', 'busy');
+        paint();
+        T.ipc.send('mcp_test', { url: s.url });
+      } }, 'Testar'),
+      h('button', { class: 'btn sm mcp-del', 'data-act': 'mcp-del', "aria-label": 'Remover ' + s.name, onClick: () => { saveMcp(savedMcp().filter((_, k) => k !== i)); paint(); } }, 'Remover'))));
+    function finish(text, state) {
+      clearTimeout(watchdog);
+      testing = false;
+      say(text, state);
+      paint();
+    }
+    const add = h('button', { class: 'btn primary mcp-add', 'data-act': 'mcp-add', onClick: () => {
+      if (savedMcp().length >= MCP_MAX) return say('Limite de ' + MCP_MAX + ' servidores MCP.', 'err');
+      const c = cleanMcpServer(name.value, url.value);
+      if (c.error) return say(c.error, 'err');
+      saveMcp(savedMcp().concat([{ name: c.name, url: c.url }]));
+      name.value = ''; url.value = '';
+      say('Servidor MCP salvo.', 'ok');
+      paint();
+    } }, 'Adicionar servidor');
+    paint();
+    const root = h('div', { class: 'mcp-ed' }, listEl,
+      h('div', { class: 'mcp-form' },
+        h('label', { class: 'ai-field' }, h('span', null, 'Nome'), name),
+        h('label', { class: 'ai-field' }, h('span', null, 'Endereço'), url),
+        h('div', { class: 'ai-actions' }, add), msg));
+    mcpCurrent = { root, finish, busy: () => testing };
+    return root;
+  }
+  function onMcpTest(res) {
+    if (!mcpCurrent || !mcpCurrent.root.isConnected || !mcpCurrent.busy()) return;
+    const ok = res && res.status === 'ok';
+    mcpCurrent.finish(String((res && res.message) || 'Não consegui testar.'), ok ? 'ok' : 'err');
+  }
+
+  let lastNl = null;
+  function onNlCommand(res) { lastNl = res && typeof res === 'object' ? res : null; }
+
+  T.aiTools = {
+    cleanSkill, sanitizeSkills, skillsCtl, automationsCtl, sanitizeAutomations,
+    mcpCtl, sanitizeMcp, cleanMcpUrl, onMcpTest,
+    onNlCommand, lastNl: () => lastNl,
+  };
 })((window.T = window.T || {}));
