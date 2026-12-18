@@ -139,7 +139,7 @@ get:function(){if(S(this))block();return d.get.call(this)},set:function(v){if(S(
 guard(P,'setRangeText',function(d){return {configurable:true,writable:true,value:function(){if(S(this))block();return d.value.apply(this,arguments)}};});});
 guard(Element.prototype,'setAttribute',function(d){return {configurable:true,writable:true,value:function(n){if(String(n).toLowerCase()==='value'&&S(this))block();return d.value.apply(this,arguments)}};});
 guard(Document.prototype,'execCommand',function(d){return {configurable:true,writable:true,value:function(){var a=document.activeElement;if(a&&S(a))block();return d.value.apply(this,arguments)}};});
-if(!A){guard(Document.prototype,'cookie',acc);['cookieStore','localStorage','sessionStorage'].forEach(function(k){guard(window,k,acc);guard(Window.prototype,k,acc);});}
+if(!A){guard(Document.prototype,'cookie',acc);['cookieStore','localStorage','sessionStorage','indexedDB','caches'].forEach(function(k){guard(window,k,acc);guard(Window.prototype,k,acc);});}
 ['submit','requestSubmit'].forEach(function(k){guard(HTMLFormElement.prototype,k,function(d){return {configurable:true,writable:true,value:deny};});});
 [window,Window.prototype].forEach(function(o){guard(o,'open',function(d){return {configurable:true,writable:true,value:deny};});});
 guard(Navigator.prototype,'sendBeacon',function(d){return {configurable:true,writable:true,value:deny};});
@@ -520,6 +520,17 @@ mod tests {
         assert!(js.contains("if(!A){guard(Document.prototype,'cookie'"), "cookie guard must depend on the user's yes");
         assert!(js.ends_with(r#"("document.cookie","a.com",false)"#));
         assert!(eval("1", "a.com", true).ends_with(r#"("1","a.com",true)"#));
+    }
+
+    #[test]
+    fn eval_blocks_indexed_db_and_caches_at_runtime_unless_the_user_allowed_it() {
+        let js = eval("window['index'+'edDB'].databases();caches.open('v1')", "a.com", false);
+        for needle in ["indexedDB", "caches", "if(!A){guard(Document.prototype,'cookie'", "refused_by_guard"] {
+            assert!(js.contains(needle), "{needle}");
+        }
+        assert!(js.contains("['cookieStore','localStorage','sessionStorage','indexedDB','caches'].forEach"), "{js}");
+        assert!(js.ends_with(r#"("window['index'+'edDB'].databases();caches.open('v1')","a.com",false)"#));
+        assert!(eval("1", "a.com", true).ends_with(r#"("1","a.com",true)"#), "secrets=true lifts the guard");
     }
 
     #[test]

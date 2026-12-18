@@ -199,7 +199,7 @@ pub fn classify_click(facts: &ClickFacts, page_host: &str) -> Verdict {
 /// that hides the word still hits the runtime guard in `script::eval`.
 pub fn reads_secrets(js: &str) -> bool {
     let lower = js.to_ascii_lowercase();
-    ["cookie", "localstorage", "sessionstorage", "indexeddb"].iter().any(|w| lower.contains(w))
+    ["cookie", "localstorage", "sessionstorage", "indexeddb", "caches"].iter().any(|w| lower.contains(w))
 }
 
 fn cleaned_href(href: &str) -> String {
@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn scripts_that_name_cookies_or_storage_need_the_human() {
-        for js in ["document.cookie", "fetch('//x?'+DOCUMENT.COOKIE)", "window.localStorage.getItem('t')", "await cookieStore.getAll()", "indexedDB.open('a')"] {
+        for js in ["document.cookie", "fetch('//x?'+DOCUMENT.COOKIE)", "window.localStorage.getItem('t')", "await cookieStore.getAll()", "indexedDB.open('a')", "window.caches.open('v1')"] {
             assert!(reads_secrets(js), "{js}");
         }
         assert!(!reads_secrets("document.title + 1"));
