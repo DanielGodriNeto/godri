@@ -266,8 +266,50 @@ impl TaskSites {
     }
 }
 
-/// Text of the box that asks the human. Only fixed words, the host and a short, cleaned label.
-pub fn question(effect: SideEffect, host: &str, label: &str) -> String {
+/// Why an `open`/`goto` needs the user's yes. All reasons of one move go into
+/// the same native box and the same audit line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// The profile holds cookies for the site (it may open with the user's session).
+    CookiesSite,
+    /// The move leaves the sites the task may use.
+    LeaveTask,
+    /// The cookies of the site could not be checked; treated as if it had them.
+    NewSite,
+}
+
+impl Reason {
+    pub fn for_cookies(has_cookies: Option<bool>) -> Option<Self> {
+        match has_cookies {
+            Some(true) => Some(Self::CookiesSite),
+            None => Some(Self::NewSite),
+            Some(false) => None,
+        }
+    }
+
+    fn phrase(self) -> &'static str {
+        match self {
+            Self::CookiesSite => "O perfil tem cookies deste site; a página pode abrir com uma sessão sua.",
+            Self::LeaveTask => "O destino fica fora dos sites da tarefa (sair do site atual).",
+            Self::NewSite => "Não deu para conferir se o perfil tem cookies deste site novo.",
+        }
+    }
+}
+
+/// Text of the single box that asks the human before `open`/`goto`. It joins
+/// the reasons into short phrases and shows the host; nothing comes from the page.
+pub fn question(reasons: &[Reason], host: &str) -> String {
+    let mut text = format!("A IA quer navegar para {host}.\n\n");
+    for reason in reasons {
+        text.push_str(reason.phrase());
+        text.push_str("\n\n");
+    }
+    text.push_str("A página não pode aprovar isto; só você. Permitir?");
+    text
+}
+
+/// Text of the box that asks before a click with a side effect.
+pub fn effect_question(effect: SideEffect, host: &str, label: &str) -> String {
     let shown: String = label.chars().map(|c| if c.is_control() || is_direction_mark(c) { ' ' } else { c }).take(60).collect();
     format!("A IA quer {} em {host}.\n\nControle: \"{}\"\n\nA página não pode aprovar isto; só você. Permitir?", effect.describe(), shown.trim())
 }
@@ -606,10 +648,22 @@ mod tests {
 
     #[test]
     fn the_question_shows_the_host_and_a_clean_short_label_only() {
-        let text = question(SideEffect::Purchase, "shop.example", "Buy\u{202e}\nnow ".repeat(30).as_str());
+        let text = effect_question(SideEffect::Purchase, "shop.example", "Buy\u{202e}\nnow ".repeat(30).as_str());
         assert!(text.contains("shop.example") && text.contains("compra"));
         assert!(!text.contains('\u{202e}') && text.lines().count() < 8, "{text}");
         assert!(text.len() < 400);
+    }
+
+    #[test]
+    fn the_navigation_question_joins_every_reason_in_one_short_box() {
+        let text = question(&[Reason::CookiesSite, Reason::LeaveTask], "evil.test");
+        assert!(text.contains("evil.test") && text.contains("cookies") && text.contains("fora dos sites da tarefa"));
+        assert_eq!(text.matches("Permitir?").count(), 1);
+        assert!(text.ends_with("Permitir?"));
+        assert!(!text.contains('\u{202e}'));
+        let single = question(&[Reason::NewSite], "new.test");
+        assert!(single.contains("site novo") && !single.contains("fora dos sites da tarefa"));
+        assert!(question(&[], "x.test").contains("x.test"), "host still shown");
     }
 
     #[test]
