@@ -208,8 +208,8 @@ impl ChromeState {
     pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
         self.snap = snap;
         if !self.omnibox.focused {
-            self.omnibox.text = Self::display_url(&self.snap.active_url).to_string();
-            self.omnibox.select_all = false;
+            let url = Self::display_url(&self.snap.active_url).to_string();
+            self.omnibox.set_text(&url);
         }
     }
 
@@ -526,7 +526,7 @@ impl ChromeState {
             if self.omnibox.focused && ctrl {
                 match physical {
                     PhysicalKey::Code(KeyCode::KeyA) => {
-                        self.omnibox.select_all = true;
+                        self.omnibox.select_all();
                         return NativeAction::Redraw;
                     }
                     PhysicalKey::Code(KeyCode::KeyC) => {
@@ -583,7 +583,8 @@ impl ChromeState {
             Key::Named(NamedKey::Enter) => {
                 let q = self.omnibox.text.trim().to_string();
                 self.omnibox.focused = false;
-                self.omnibox.select_all = false;
+                self.omnibox.anchor = self.omnibox.cursor;
+                self.omnibox.clear_preedit();
                 self.suggestions.clear();
                 if q.is_empty() { NativeAction::Redraw } else { NativeAction::Navigate(q) }
             }

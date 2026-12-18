@@ -206,8 +206,9 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             ChromeState::display_url(&state.snap.active_url)
         };
         let text_right = (l.omni.right() - 8.0).max(text_x);
-        if state.omnibox.focused && state.omnibox.select_all && !shown.is_empty() {
-            let sel_w = (shown.chars().count() as f64 * 7.4 + 4.0).min(text_right - text_x).max(0.0);
+        let selected = state.omnibox.selected_text();
+        if state.omnibox.focused && !selected.is_empty() {
+            let sel_w = (selected.chars().count() as f64 * 7.4 + 4.0).min(text_right - text_x).max(0.0);
             let sel_h = (l.omni.h - 10.0).max(0.0);
             let sel = Rect::new(text_x - 2.0, l.omni.y + (l.omni.h - sel_h) / 2.0, sel_w, sel_h);
             c.fill_rect(sel, theme.select_bg);
