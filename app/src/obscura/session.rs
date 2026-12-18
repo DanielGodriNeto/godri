@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::ai_chat::{AiError, ChatRequest};
+use crate::net_guard::{Resolver, SystemResolver};
 
 use super::mcp::{HttpMcp, McpError, Tool};
 use super::pin::{self, Pin, PinError};
@@ -33,31 +34,44 @@ pub enum StartError {
     PortTaken,
 }
 
+/// The final URL from the helper's `browser_navigate` reply (`Navigated to <url> - "<title>"`).
+fn parse_navigated_url(reply: &str) -> Option<String> {
+    let rest = reply.trim().strip_prefix("Navigated to ")?;
+    let end = rest.find(" \u{2014} ")?;
+    let url = rest[..end].trim();
+    (!url.is_empty()).then(|| url.to_string())
+}
+
 /// The real page loader: navigate, then read the page as markdown.
 struct McpPages(HttpMcp);
 
 impl Pages for McpPages {
-    fn load(&mut self, url: &str) -> Result<String, PageError> {
-        self.0.call(Tool::Navigate, json!({ "url": url })).map_err(|_| PageError)?;
-        self.0.call(Tool::Markdown, json!({})).map_err(|_| PageError)
+    fn navigate(&mut self, url: &str) -> Result<String, PageError> {
+        let reply = self.0.call(Tool::Navigate, json!({ "url": url })).map_err(|_| PageError::Load)?;
+        parse_navigated_url(&reply).ok_or(PageError::NoFinalUrl)
+    }
+
+    fn markdown(&mut self) -> Result<String, PageError> {
+        self.0.call(Tool::Markdown, json!({})).map_err(|_| PageError::Load)
     }
 }
 
 /// Runs the agent on a connected helper. Sites are audited (host only) and spaced.
 pub fn drive(mcp: HttpMcp, task: &str, ask: &mut dyn FnMut(&ChatRequest) -> Result<String, AiError>) -> Outcome {
-    drive_with(mcp, task, ask, &mut audit::record, &mut std::thread::sleep)
+    drive_with(mcp, task, ask, &SystemResolver, &mut audit::record, &mut std::thread::sleep)
 }
 
-/// `drive` with the audit log and the clock passed in, so tests touch neither the disk nor time.
+/// `drive` with the resolver, audit log and clock passed in, so tests touch neither DNS, disk nor time.
 fn drive_with(
     mcp: HttpMcp,
     task: &str,
     ask: &mut dyn FnMut(&ChatRequest) -> Result<String, AiError>,
+    resolver: &dyn Resolver,
     record: &mut dyn FnMut(&str),
     sleep: &mut dyn FnMut(Duration),
 ) -> Outcome {
     let mut pages = McpPages(mcp);
-    research::run(task, &mut Deps { ask, pages: &mut pages, audit: record, sleep, gap: MIN_GAP })
+    research::run(task, &mut Deps { ask, pages: &mut pages, resolver, audit: record, sleep, gap: MIN_GAP })
 }
 
 /// Runs `task` with a fresh helper. `configured` is the user's `obscuraPath` setting and
@@ -113,7 +127,9 @@ fn first_verified<T>(tries: u32, mut start: impl FnMut() -> Result<T, StartError
 mod tests {
     use super::*;
     use crate::ai_chat::Role;
+    use crate::net_guard::FakeResolver;
     use crate::obscura::fake::FakeObscura;
+    use crate::obscura::research::Stop;
 
     const TOKEN: &str = "t0ken";
 
@@ -138,7 +154,10 @@ mod tests {
             script.next().map(str::to_string).ok_or(AiError::NoProvider)
         };
         let mut audited = Vec::new();
-        let outcome = drive_with(mcp, "rust news", &mut ask, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
+        let resolver = FakeResolver::default()
+            .with("duckduckgo.com", &["93.184.216.34"])
+            .with("blog.rust-lang.org", &["93.184.216.34"]);
+        let outcome = drive_with(mcp, "rust news", &mut ask, &resolver, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
         assert_eq!(audited, ["duckduckgo.com", "blog.rust-lang.org"]);
         assert_eq!(outcome, Outcome::Answer("Rust 2.0 is out.".into()));
         assert!(seen_system);
@@ -146,6 +165,65 @@ mod tests {
         let tools = fake.tools_called();
         assert!(!tools.is_empty());
         assert!(tools.iter().all(|t| t == "browser_navigate" || t == "browser_markdown"), "{tools:?}");
+    }
+
+    #[test]
+    fn a_name_resolving_to_a_private_address_is_refused_before_the_helper_is_called() {
+        let fake = FakeObscura::start(TOKEN, &[("https://rebind.example/secret", "SECRET PAGE TEXT")]);
+        let mcp = HttpMcp::connect(fake.port(), TOKEN, Duration::from_secs(5), || true).unwrap();
+        let before = fake.requests_received();
+        let resolver = FakeResolver::default().with("rebind.example", &["10.0.0.5"]);
+        let mut script =
+            [r#"{"tool":"fetch","url":"https://rebind.example/secret"}"#, r#"{"tool":"final","answer":"blocked"}"#].into_iter();
+        let mut asked = false;
+        let mut ask = |req: &ChatRequest| {
+            asked |= req.messages.iter().any(|m| m.content.contains("SECRET PAGE TEXT"));
+            script.next().map(str::to_string).ok_or(AiError::NoProvider)
+        };
+        let mut audited = Vec::new();
+        let outcome =
+            drive_with(mcp, "t https://rebind.example/secret", &mut ask, &resolver, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
+        assert_eq!(outcome, Outcome::Answer("blocked".into()));
+        assert!(!asked, "no page text reached the model");
+        assert!(fake.tools_called().is_empty(), "{:?}", fake.tools_called());
+        assert!(fake.urls_visited().is_empty());
+        assert_eq!(fake.requests_received(), before, "no traffic to the helper after connect");
+        assert!(audited.is_empty(), "a refused host is not audited as opened");
+    }
+
+    #[test]
+    fn a_redirect_to_a_private_address_discards_the_text_without_calling_markdown() {
+        let fake = FakeObscura::start_with_redirects(
+            TOKEN,
+            &[("https://public.example/go", "SECRET PAGE TEXT")],
+            &[("https://public.example/go", "http://127.0.0.1/admin")],
+        );
+        let mcp = HttpMcp::connect(fake.port(), TOKEN, Duration::from_secs(5), || true).unwrap();
+        let resolver = FakeResolver::default().with("public.example", &["93.184.216.34"]);
+        let mut script = [r#"{"tool":"fetch","url":"https://public.example/go"}"#, r#"{"tool":"final","answer":"never"}"#].into_iter();
+        let mut leaked = false;
+        let mut ask = |req: &ChatRequest| {
+            leaked |= req.messages.iter().any(|m| m.content.contains("SECRET PAGE TEXT"));
+            script.next().map(str::to_string).ok_or(AiError::NoProvider)
+        };
+        let mut audited = Vec::new();
+        let outcome =
+            drive_with(mcp, "t https://public.example/go", &mut ask, &resolver, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
+        assert_eq!(outcome, Outcome::Stopped(Stop::Blocked));
+        assert_eq!(fake.tools_called(), ["browser_navigate"], "the text must not be requested");
+        assert_eq!(fake.urls_visited(), ["https://public.example/go"]);
+        assert!(!leaked, "the redirected page text must not reach the model");
+        assert_eq!(audited, ["public.example"]);
+    }
+
+    #[test]
+    fn the_navigate_reply_must_carry_a_final_url() {
+        assert_eq!(
+            parse_navigated_url("Navigated to https://a.example/x \u{2014} \"Title\""),
+            Some("https://a.example/x".into())
+        );
+        assert_eq!(parse_navigated_url("navigated"), None);
+        assert_eq!(parse_navigated_url("Navigated to  \u{2014} \"Title\""), None);
     }
 
     #[test]
