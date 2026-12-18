@@ -15,9 +15,9 @@
 //!    `WAIT_AT_START`) before the session is restored or any tab is created.
 //!
 //! Only the Godri profile is touched: the WebView2 profile of this app, and files under its own
-//! data folder. Servo tabs keep no profile on disk (default `ServoBuilder`, no config directory),
-//! so there is nothing of theirs to clear; their cookies and storage live in memory and end with
-//! the process.
+//! data folder. Default Servo tabs keep no profile on disk (`ServoBuilder` without a config
+//! directory), so there is nothing of theirs to clear; named profiles pass a per-profile
+//! `config_dir` and their Servo data lives under that profile's own folder.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

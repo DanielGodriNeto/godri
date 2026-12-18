@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::rc::Rc;
@@ -285,6 +286,14 @@ fn tune_preferences(preferences: &mut servo::Preferences) {
 /// Known limit: Servo's proxy connector tunnels every request with `CONNECT`, and for a plain
 /// `http://` address without a port it asks for port 443. A manual proxy therefore works for
 /// https pages only; http pages need Chromium.
+/// Servo's global options: named profiles keep cookies, local storage and caches
+/// under their own `servo/` folder; the default profile stays in memory (no config dir).
+fn servo_opts(config_dir: Option<PathBuf>) -> servo::Opts {
+    let mut opts = servo::Opts::default();
+    opts.config_dir = config_dir;
+    opts
+}
+
 fn servo_preferences() -> servo::Preferences {
     let mut preferences = servo::Preferences::default();
     tune_preferences(&mut preferences);
@@ -723,6 +732,7 @@ impl ServoHost {
         let _ = context.make_current();
         let wake_gate = WakeGate::default();
         let servo = ServoBuilder::default()
+            .opts(servo_opts(crate::profiles::servo_config_dir()))
             .preferences(servo_preferences())
             .event_loop_waker(Box::new(Waker::new(proxy.clone(), wake_gate.clone())))
             .build();
@@ -1475,6 +1485,13 @@ mod tests {
             warm_blank_history_action(&[site, next], 1),
             BlankHistoryAction::StopTracking
         );
+    }
+
+    #[test]
+    fn servo_options_keep_the_default_ephemeral_and_use_the_profile_dir_when_named() {
+        assert_eq!(servo_opts(None).config_dir, None);
+        let dir = std::path::PathBuf::from(r"C:\Users\x\AppData\Local\Godri\profiles\trabalho\servo");
+        assert_eq!(servo_opts(Some(dir.clone())).config_dir, Some(dir));
     }
 
     #[test]
