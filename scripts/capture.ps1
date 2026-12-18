@@ -16,7 +16,7 @@ public class Cap {
 [Cap]::SetProcessDPIAware() | Out-Null
 $exe = Join-Path $PSScriptRoot '..\target\release\godri.exe'
 Stop-Process -Name godri -Force -ErrorAction SilentlyContinue
-& "$env:USERPROFILE\.claude\scripts\stealth-run.ps1" -Path (Resolve-Path $exe) -Args ($Urls -join ' ') | Out-Null
+& (Join-Path $PSScriptRoot 'stealth-run.ps1') -Path (Resolve-Path $exe) -Args ($Urls -join ' ') | Out-Null
 Start-Sleep $Wait
 $p = Get-Process godri -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $p) { Write-Output "EXITED"; exit 1 }
