@@ -187,7 +187,7 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - Configurações > Aparência: tema claro, escuro ou do sistema.
 - Também em Aparência: estilo do tema (Koi, Vivaldi ou Quente), cor de destaque, ícone do navegador (Koi Dia, Koi Noite ou imagem própria), densidade, zoom da interface, barra de status, esconder a barra de ferramentas e botões da barra.
 - Densidade "Compacta" reduz a altura de barras e listas.
-- O "Editor de temas" em Aparência permite escolher cores e raio dos cantos, salvar temas, importar e exportar em JSON.
+- O "Editor de temas" em Aparência permite escolher cores e raio dos cantos, salvar temas, importar e exportar em JSON. O arquivo de tema é um esquema fechado: só aceita as cores em hexadecimal e o raio numérico do editor (até 24 px), com no máximo 32 KiB; chaves desconhecidas, CSS livre e URLs são recusados. O tema importado fica no editor até você conferir e salvar.
 - Mods de interface em Configurações > Mods de interface: galeria de mods prontos (Taskbar, Abas, Layout e Tema), criar mod com CSS e ajustes, importar e exportar JSON, ativar ou desativar.
 - Limite: não há loja online de temas nem compartilhamento direto pela rede; a troca é por arquivo ou texto JSON.
 

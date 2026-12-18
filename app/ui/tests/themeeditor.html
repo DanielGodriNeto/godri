@@ -46,6 +46,53 @@
   };
 
   T_TEST(async () => {
+    // Validator: closed schema, colours and numeric radius only, 32 KiB byte cap, no URLs.
+    var base = { background: '#1a1612', foreground: '#ece4d8', accent: '#e8743b', highlight: '#362e24', tabBar: '#120f0c', panel: '#221d17', radius: 8 };
+    var accepted = T.themeEditor.parseThemeText('{"name":"Meu tema","tokens":{"accent":"#ABCDEF"}}', base);
+    assert(accepted.name === 'Meu tema' && accepted.tokens.accent === '#abcdef' && accepted.tokens.background === '#1a1612', 'valid theme normalized');
+    var rejected = [
+      ['empty', ''],
+      ['truncated JSON', '{"name":"x"'],
+      ['array', '[]'],
+      ['null', 'null'],
+      ['string root', '"x"'],
+      ['unknown top-level', '{"name":"x","tokens":{},"css":"body{}"}'],
+      ['unknown token', '{"name":"x","tokens":{"evil":"#000000"}}'],
+      ['tokens null', '{"name":"x","tokens":null}'],
+      ['tokens string', '{"name":"x","tokens":"#000000"}'],
+      ['name number', '{"name":5,"tokens":{}}'],
+      ['bad colour', '{"name":"x","tokens":{"accent":"red"}}'],
+      ['css colour', '{"name":"x","tokens":{"accent":"rgb(1,2,3)"}}'],
+      ['url in colour', '{"name":"x","tokens":{"background":"url(https://evil.example/a.png)"}}'],
+      ['url in name', '{"name":"https://evil.example/tema.json","tokens":{}}'],
+      ['javascript in name', '{"name":"javascript:alert(1)","tokens":{}}'],
+      ['data url in name', '{"name":"data:text/css,body{color:red}","tokens":{}}'],
+      ['file url in name', '{"name":"file:///C:/x","tokens":{}}'],
+      ['protocol relative name', '{"name":"//evil.example/x","tokens":{}}'],
+      ['url unknown key', '{"name":"x","url":"https://evil.example","tokens":{}}'],
+      ['radius string', '{"name":"x","tokens":{"radius":"8"}}'],
+      ['radius null', '{"name":"x","tokens":{"radius":null}}'],
+      ['radius object', '{"name":"x","tokens":{"radius":{}}}'],
+      ['prototype token', '{"name":"x","tokens":{"__proto__":{"accent":"#000000"}}}']
+    ];
+    rejected.forEach(function (pair) {
+      var failed = '';
+      try { T.themeEditor.parseThemeText(pair[1], base); } catch (e) { failed = e.message; }
+      assert(failed, 'validator rejects ' + pair[0]);
+    });
+    // The limit is 32 KiB of UTF-8, not characters.
+    var exact = '{"name":"ok","tokens":{"accent":"#123456"}}';
+    var atLimit = exact + ' '.repeat(32768 - exact.length);
+    assert(T.themeEditor.parseThemeText(atLimit, base).name === 'ok', 'theme of exactly 32 KiB accepted');
+    var overLimit = '';
+    try { T.themeEditor.parseThemeText(atLimit + ' ', base); } catch (e) { overLimit = e.message; }
+    assert(/32 KiB/.test(overLimit), 'one byte over 32 KiB rejected: ' + overLimit);
+    var multibyte = '{"name":"' + 'é'.repeat(16385) + '","tokens":{}}';
+    assert(multibyte.length < 32768, 'multibyte sample is under 32 KiB in characters');
+    var overBytes = '';
+    try { T.themeEditor.parseThemeText(multibyte, base); } catch (e) { overBytes = e.message; }
+    assert(/32 KiB/.test(overBytes), 'multi-byte theme over 32 KiB bytes rejected: ' + overBytes);
+
     // Dark palette: open, edit, live preview.
     T.theme.apply(settings);
     assert(document.documentElement.dataset.theme === 'dark', 'dark theme applied');
@@ -71,6 +118,19 @@
     assert(saved[0].tokens.background === '#123456', 'saved tokens hold the edited colour');
     assert(localStorage.getItem('godri.themes.active') === 'Teste', 'active theme recorded');
 
+    // Export downloads a JSON file that round-trips through the validator.
+    var realCreate = URL.createObjectURL, realRevoke = URL.revokeObjectURL, realClick = HTMLAnchorElement.prototype.click;
+    var exported = null, downloadName = '';
+    URL.createObjectURL = function (blob) { exported = blob; return 'blob:theme-test'; };
+    URL.revokeObjectURL = function () {};
+    HTMLAnchorElement.prototype.click = function () { downloadName = this.download; };
+    try { button('Exportar JSON').click(); } finally {
+      URL.createObjectURL = realCreate; URL.revokeObjectURL = realRevoke; HTMLAnchorElement.prototype.click = realClick;
+    }
+    assert(exported && downloadName === 'Teste.json', 'export downloads Teste.json: ' + downloadName);
+    var exportedTheme = T.themeEditor.parseThemeText(await exported.text(), base);
+    assert(exportedTheme.name === 'Teste' && exportedTheme.tokens.background === '#123456', 'exported JSON is a valid theme');
+
     // Import valid JSON (colour and radius, mixed case, radius over range).
     await importText('{"name":"Imp","tokens":{"accent":"#ABCDEF","radius":99}}');
     assert(statusEl().dataset.state === 'ok', 'valid import accepted: ' + statusEl().textContent);
@@ -79,11 +139,20 @@
     assert(css('--r-md') === '24px', 'radius clamped to 24');
 
     // Import invalid JSON: each must fail with a message.
-    var bad = ['{nope', '{"tokens":{"accent":"red"}}', '{"tokens":{"evil":"#000000"}}', '{"tokens":{"panel":"#abc"}}', '{"extra":1}'];
+    var bad = ['{nope', '{"tokens":{"accent":"red"}}', '{"tokens":{"evil":"#000000"}}', '{"tokens":{"panel":"#abc"}}', '{"extra":1}', '{"name":"https://evil.example","tokens":{}}', '{"tokens":{"accent":"url(https://evil.example/a.png)"}}'];
     for (var i = 0; i < bad.length; i++) {
       await importText(bad[i]);
       assert(statusEl().dataset.state === 'error', 'invalid import rejected: ' + bad[i]);
     }
+
+    // The 32 KiB cap also applies to the import path, on bytes.
+    await importText(atLimit);
+    assert(statusEl().dataset.state === 'ok' && statusEl().textContent.indexOf('importado') >= 0, '32 KiB theme imported');
+    await importText(atLimit + ' ');
+    assert(statusEl().dataset.state === 'error' && /32 KiB/.test(statusEl().textContent), 'oversized theme rejected in UI: ' + statusEl().textContent);
+    // Restore the edited colour for the checks below.
+    await importText('{"name":"Teste","tokens":{"background":"#123456"}}');
+    assert(statusEl().dataset.state === 'ok', 'theme re-imported');
 
     // Close after save keeps the theme; then startup path applies it.
     T.themeEditor.close();
