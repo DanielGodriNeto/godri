@@ -617,6 +617,10 @@ impl<'a> Surface for Canvas<'a> {
     fn arc(&self, rect: Rect, sx: f64, sy: f64, ex: f64, ey: f64, color: Color, width: f64) {
         Canvas::arc(self, rect, sx, sy, ex, ey, color, width);
     }
+
+    fn with_clip<F: FnOnce()>(&self, r: Rect, f: F) {
+        Canvas::with_clip(self, r, f);
+    }
 }
 
 /// Runs one frame clipped to `damage` (logical rectangles). Empty damage on an

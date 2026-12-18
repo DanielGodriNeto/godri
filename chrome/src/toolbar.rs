@@ -68,6 +68,18 @@ pub fn omnibox_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
     layout(rect, state, theme).omni
 }
 
+/// Drawable text area inside the omnibox, after the optional connection badge.
+pub fn omnibox_text_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
+    let omni = omnibox_rect(rect, state, theme);
+    let text_x = if connection_badge(&state.snap.active_url).is_some() {
+        omni.x + 8.0 + BADGE_W + 2.0
+    } else {
+        omni.x + 10.0
+    };
+    let text_right = (omni.right() - 8.0).max(text_x);
+    Rect::new(text_x, omni.y, text_right - text_x, omni.h)
+}
+
 pub fn suggest_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Option<Rect> {
     layout(rect, state, theme).suggest
 }
@@ -189,7 +201,6 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         };
         c.round_rect(l.omni, OMNI_R, theme.bg2, Some(border));
 
-        let mut text_x = l.omni.x + 10.0;
         if let Some(badge) = connection_badge(&state.snap.active_url) {
             let (label, color) = match badge {
                 ConnectionBadge::Https => ("HTTPS", theme.ok),
@@ -197,34 +208,53 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             };
             let br = Rect::new(l.omni.x + 8.0, l.omni.y, BADGE_W, l.omni.h);
             c.text(Font::Small, label, br, color, Align::Left);
-            text_x = br.right() + 2.0;
         }
 
-        let shown = if state.omnibox.focused {
-            state.omnibox.text.as_str()
+        let text_rect = omnibox_text_rect(rect, state, theme);
+        if state.omnibox.focused {
+            let measure = |s: &str| c.text_width(Font::Ui, s);
+            let scroll = state.omnibox.effective_scroll_x(&measure, text_rect.w);
+            let shown = state.omnibox.display_text();
+            c.with_clip(text_rect, || {
+                if let Some((a, b)) = state.omnibox.selection() {
+                    let x1 = state.omnibox.prefix_width(a, &measure);
+                    let x2 = state.omnibox.prefix_width(b, &measure);
+                    let sel_h = (l.omni.h - 10.0).max(0.0);
+                    let sel = Rect::new(
+                        text_rect.x - scroll + x1 - 1.0,
+                        l.omni.y + (l.omni.h - sel_h) / 2.0,
+                        (x2 - x1 + 2.0).max(0.0),
+                        sel_h,
+                    );
+                    c.fill_rect(sel, theme.select_bg);
+                }
+                if shown.is_empty() {
+                    c.text(Font::Ui, "Pesquisar ou digitar endereço (Ctrl+L)", text_rect, theme.text3, Align::Left);
+                } else {
+                    let full_w = (measure(&shown) + 24.0).max(text_rect.w);
+                    let r = Rect::new(text_rect.x - scroll, text_rect.y, full_w, text_rect.h);
+                    c.text(Font::Ui, &shown, r, theme.text, Align::Left);
+                }
+                let caret_x = text_rect.x
+                    + state.omnibox.prefix_width(state.omnibox.cursor, &measure)
+                    + measure(&state.omnibox.preedit)
+                    - scroll;
+                let caret = Rect::new(caret_x, l.omni.y + 6.0, 1.5, (l.omni.h - 12.0).max(1.0));
+                c.fill_rect(caret, theme.accent);
+            });
         } else {
-            ChromeState::display_url(&state.snap.active_url)
-        };
-        let text_right = (l.omni.right() - 8.0).max(text_x);
-        let selected = state.omnibox.selected_text();
-        if state.omnibox.focused && !selected.is_empty() {
-            let sel_w = (selected.chars().count() as f64 * 7.4 + 4.0).min(text_right - text_x).max(0.0);
-            let sel_h = (l.omni.h - 10.0).max(0.0);
-            let sel = Rect::new(text_x - 2.0, l.omni.y + (l.omni.h - sel_h) / 2.0, sel_w, sel_h);
-            c.fill_rect(sel, theme.select_bg);
-        }
-        let text_rect = Rect::new(text_x, l.omni.y, text_right - text_x, l.omni.h);
-        if shown.is_empty() {
-            c.text(
-                Font::Ui,
-                "Pesquisar ou digitar endereço (Ctrl+L)",
-                text_rect,
-                theme.text3,
-                Align::Left,
-            );
-        } else {
-            let color = if state.omnibox.focused { theme.text } else { theme.text2 };
-            c.text(Font::Ui, shown, text_rect, color, Align::Left);
+            let shown = ChromeState::display_url(&state.snap.active_url);
+            if shown.is_empty() {
+                c.text(
+                    Font::Ui,
+                    "Pesquisar ou digitar endereço (Ctrl+L)",
+                    text_rect,
+                    theme.text3,
+                    Align::Left,
+                );
+            } else {
+                c.text(Font::Ui, shown, text_rect, theme.text2, Align::Left);
+            }
         }
     }
 
@@ -441,5 +471,64 @@ mod tests {
         assert_eq!(engine_color("Servo", &theme), theme.servo);
         assert_eq!(engine_color("Chromium", &theme), theme.chromium);
         assert_eq!(engine_color("Nativo", &theme), theme.text2);
+    }
+
+    #[derive(Default)]
+    struct Rec {
+        fills: std::cell::RefCell<Vec<(Rect, Color)>>,
+    }
+
+    impl Surface for Rec {
+        fn fill_rect(&self, r: Rect, color: Color) {
+            self.fills.borrow_mut().push((r, color));
+        }
+        fn round_rect(&self, _r: Rect, _radius: f64, _fill: Color, _stroke: Option<Color>) {}
+        fn text(&self, _font: Font, _text: &str, _r: Rect, _color: Color, _align: Align) {}
+        fn line(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _color: Color, _width: f64) {}
+        fn polyline(&self, _pts: &[(f64, f64)], _color: Color, _width: f64) {}
+        fn polygon(&self, _pts: &[(f64, f64)], _fill: Option<Color>, _stroke: Option<(Color, f64)>) {}
+        fn circle(&self, _cx: f64, _cy: f64, _r: f64, _fill: Option<Color>, _stroke: Option<(Color, f64)>) {}
+        fn arc(&self, _rect: Rect, _sx: f64, _sy: f64, _ex: f64, _ey: f64, _color: Color, _width: f64) {}
+        fn text_width(&self, _font: Font, text: &str) -> f64 {
+            text.chars().count() as f64 * 10.0
+        }
+    }
+
+    #[test]
+    fn focused_draw_paints_real_selection_and_caret() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        state.omnibox.focus_with("hello");
+        state.omnibox.home(false);
+        state.omnibox.move_right(true);
+        state.omnibox.move_right(true);
+        let r = rect();
+        let l = layout(r, &state, &theme);
+        let tr = omnibox_text_rect(r, &state, &theme);
+        let rec = Rec::default();
+        draw(&rec, r, &state, &theme);
+        let fills = rec.fills.borrow();
+        let sel = fills.iter().find(|(_, c)| *c == theme.select_bg).expect("selection rect");
+        assert_eq!(sel.0.x, tr.x - 1.0);
+        assert_eq!(sel.0.w, 22.0);
+        let caret = fills.iter().find(|(_, c)| *c == theme.accent).expect("caret rect");
+        assert_eq!(caret.0.x, tr.x + 20.0);
+        assert!(caret.0.h > 0.0 && caret.0.y >= l.omni.y);
+    }
+
+    #[test]
+    fn focused_draw_scrolls_long_text_to_keep_caret_visible() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        state.omnibox.focus_with(&"abcdefghij".repeat(12));
+        let r = rect();
+        let tr = omnibox_text_rect(r, &state, &theme);
+        let rec = Rec::default();
+        draw(&rec, r, &state, &theme);
+        let fills = rec.fills.borrow();
+        let caret = fills.iter().find(|(_, c)| *c == theme.accent).expect("caret rect");
+        assert!(caret.0.x >= tr.x - 0.01);
+        assert!(caret.0.x + caret.0.w <= tr.right() + 0.01);
+        assert!(state.omnibox.effective_scroll_x(&|s| s.chars().count() as f64 * 10.0, tr.w) > 0.0);
     }
 }
