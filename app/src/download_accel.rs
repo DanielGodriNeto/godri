@@ -66,7 +66,7 @@ const REFUSAL_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const MAX_REFUSALS_WITHOUT_PROGRESS: u32 = 10;
 const INITIAL_SEGMENTS: u64 = 4;
 const CHUNK: usize = 64 * 1024;
-const SAVE_EVERY: u64 = 1024 * 1024;
+const SAVE_EVERY: u64 = 16 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT_MS: i32 = 30_000;
 
@@ -464,6 +464,7 @@ struct Shared {
     requests: AtomicUsize,
     progress: AtomicU64,
     last_save: AtomicU64,
+    save_lock: Mutex<()>,
     target: AtomicUsize,
     active: AtomicUsize,
     peak: AtomicUsize,
@@ -523,13 +524,27 @@ impl Shared {
         self.slot_cv.notify_all();
     }
 
-    fn save_state(&self, segs: &[Seg]) {
+    fn snapshot_ranges(&self) -> Vec<(u64, u64)> {
+        let segs = self.segs.lock().unwrap();
         let mut all = self.base_done.clone();
-        for s in segs {
+        for s in segs.iter() {
             if s.pos > s.start {
                 all.push((s.start, s.pos.min(s.end).max(s.start)));
             }
         }
+        all
+    }
+
+    fn save_state(&self, blocking: bool) {
+        let _guard = if blocking {
+            Some(self.save_lock.lock().unwrap())
+        } else {
+            match self.save_lock.try_lock() {
+                Ok(g) => Some(g),
+                Err(_) => return,
+            }
+        };
+        let all = self.snapshot_ranges();
         let state = DlState {
             url: self.orig.clone(),
             size: self.size,
@@ -613,10 +628,13 @@ fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Opt
         };
         let done = shared.progress.fetch_add(take as u64, Ordering::SeqCst) + take as u64;
         let last = shared.last_save.load(Ordering::SeqCst);
-        if done - last >= SAVE_EVERY {
-            shared.last_save.store(done, Ordering::SeqCst);
-            let segs = shared.segs.lock().unwrap();
-            shared.save_state(&segs);
+        if done.saturating_sub(last) >= SAVE_EVERY
+            && shared
+                .last_save
+                .compare_exchange(last, done, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        {
+            shared.save_state(false);
         }
         if finished {
             shared.cv.notify_all();
@@ -801,6 +819,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         requests: AtomicUsize::new(0),
         progress: AtomicU64::new(0),
         last_save: AtomicU64::new(0),
+        save_lock: Mutex::new(()),
         target: AtomicUsize::new(initial_target),
         active: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
@@ -810,10 +829,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         slot_wait: Mutex::new(()),
         slot_cv: Condvar::new(),
     };
-    {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
-    }
+    shared.save_state(true);
     let shared_ref = &shared;
     std::thread::scope(|scope| {
         let mut spawned = 0usize;
@@ -865,9 +881,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     let steals = shared.steals.load(Ordering::SeqCst);
     let peak_connections = shared.peak.load(Ordering::SeqCst);
     if shared.failed.load(Ordering::SeqCst) {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
-        drop(guard);
+        shared.save_state(true);
         return Err(shared.error.lock().ok().and_then(|mut e| e.take()).unwrap_or(Error::Network));
     }
     // Every byte must be covered before dropping the state file.
@@ -877,8 +891,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     drop(guard);
     let complete = all_done && covered.len() == 1 && covered[0].0 == 0 && covered[0].1 >= size;
     if !complete {
-        let guard = shared.segs.lock().unwrap();
-        shared.save_state(&guard);
+        shared.save_state(true);
         return Err(Error::Network);
     }
     let _ = std::fs::remove_file(&state_file);
