@@ -32,6 +32,7 @@
       onStatePatch: (p) => S.patchState(p),
       onToast: (t) => T.toast.show(String(t)),
       onPictureInPicture: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
+      onSiteInfo: (info) => T.siteInfo.onInfo(info),
       onPwa: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
       onExtensions: (list) => T.settingsPage.setExtensions(Array.isArray(list) ? list : []),
       onFind: (r) => T.findbar.onFind(r),
