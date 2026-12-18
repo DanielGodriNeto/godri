@@ -97,6 +97,16 @@ function Read-TraceMarks([string]$logPath) {
   } catch {}
   return $marks
 }
+function Read-TraceSpans([string]$logPath) {
+  if (-not (Test-Path $logPath)) { return @() }
+  $spans = @()
+  try {
+    foreach ($line in (Get-Content -Path $logPath -ErrorAction SilentlyContinue)) {
+      if ($line -match '^\[startup\]\s+(\d+) ms\s+span (.+?) = (\d+) us$') { $spans += [pscustomobject]@{ ms = [int]$Matches[1]; label = $Matches[2].Trim(); us = [long]$Matches[3] } }
+    }
+  } catch {}
+  return $spans
+}
 
 $fixtureProc = $null
 $fixturePort = Get-FreePort
@@ -114,17 +124,26 @@ $binaries = @(
 )
 
 function Invoke-Scenario {
-  param([string]$Name, [string]$ExePath, [string]$Binary, [int]$Rep, [string]$Kind, [int]$TabCount, [string]$Policy, [int]$SampleSec, [int]$FirstPaintTimeoutSec)
+  param([string]$Name, [string]$ExePath, [string]$Binary, [int]$Rep, [string]$Kind, [int]$TabCount, [string]$Policy, [int]$SampleSec, [int]$FirstPaintTimeoutSec, [int]$SettleMs = 1200)
   $runId = "s$Rep-$Binary-$Kind"
   $prof = Join-Path $Scratch $runId
   if (Test-Path $prof) { Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue }
   $app = Join-Path $prof 'appdata'; $local = Join-Path $prof 'localappdata'; $wv2 = Join-Path $prof 'wv2'; $dl = Join-Path $prof 'downloads'
-  New-Item -ItemType Directory -Force (Join-Path $app 'Godri'), $local, $wv2, $dl | Out-Null
+  $migrate = ($Kind -eq 'migrate')
+  $webviewUi = ($Kind -eq 'webviewUi')
+  $agentIdle = ($Kind -eq 'agentIdle')
+  $hiber = ($Kind -eq 'cli100hiber')
+  New-Item -ItemType Directory -Force $local, $wv2, $dl | Out-Null
+  if ($migrate) { New-Item -ItemType Directory -Force (Join-Path $app 'Tandem') | Out-Null } else { New-Item -ItemType Directory -Force (Join-Path $app 'Godri') | Out-Null }
   $restore = ($Kind -eq 'restore10')
-  $proxyMode = if ($Kind -like 'proxy*') { 'manual' } else { 'system' }
-  $proxyServer = if ($Kind -like 'proxy*') { "127.0.0.1:$fixturePort" } else { '' }
-  $settings = [ordered]@{ enginePolicy = $Policy; restoreSession = $restore; adblock = 'off'; hibernateMinutes = 0; downloadDir = $dl; showStatusBar = $true; searchSuggest = $false; proxyMode = $proxyMode; proxyServer = $proxyServer }
-  $settings | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $app 'Godri\settings.json') -Encoding utf8
+  $proxyMode = if ($Kind -like 'proxy*') { 'manual' } elseif ($webviewUi) { 'system' } else { 'manual' }
+  $proxyServer = if ($Kind -like 'proxy*' -or -not $webviewUi) { "127.0.0.1:$fixturePort" } else { '' }
+  $settings = [ordered]@{ enginePolicy = $Policy; restoreSession = $restore; adblock = 'off'; hibernateMinutes = $(if ($hiber) { 1 } else { 0 }); memoryCeilingMb = $(if ($hiber) { 120 } else { 2048 }); downloadDir = $dl; showStatusBar = $true; searchSuggest = $false; proxyMode = $proxyMode; proxyServer = $proxyServer; agentMode = $agentIdle }
+  $settingsDir = if ($migrate) { Join-Path $app 'Tandem' } else { Join-Path $app 'Godri' }
+  $settings | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $settingsDir 'settings.json') -Encoding utf8
+  if ($migrate) {
+    [IO.File]::WriteAllText((Join-Path $app 'Tandem\bookmarks.json'), '[{"id":1,"url":"https://example.com/","title":"Legacy bookmark","folder":null,"time":1700000000}]', [Text.UTF8Encoding]::new($false))
+  }
   if ($restore) {
     $sessTabs = @(1..10 | ForEach-Object { [ordered]@{ url = "http://127.0.0.1:$fixturePort/lazy/$_"; title = "QA Lazy $_"; pinned = $false; group = $null; workspace = 'Geral' } })
     $sess = [ordered]@{ tabs = $sessTabs; active = 0; workspaces = @('Geral') }
@@ -134,7 +153,8 @@ function Invoke-Scenario {
   if ($TabCount -gt 0) { $urlArgs = (@(1..$TabCount | ForEach-Object { "http://127.0.0.1:$fixturePort/lazy/$_" }) -join ' ') }
   $overrides = @{
     APPDATA = $app; LOCALAPPDATA = $local; WEBVIEW2_USER_DATA_FOLDER = $wv2; GODRI_TRACE_STARTUP = '1'
-    GODRI_DEVTOOLS_PORT = $null; GODRI_WEBVIEW_UI = $null; GODRI_NATIVE_UI = $null; GODRI_METRICS = $null; GODRI_METRICS_OUT = $null
+    GODRI_DEVTOOLS_PORT = $null; GODRI_WEBVIEW_UI = $(if ($webviewUi) { '1' } else { $null }); GODRI_NATIVE_UI = $null; GODRI_METRICS = $null; GODRI_METRICS_OUT = $null
+    GODRI_BENCH_HTTP_BASE = "127.0.0.1:$fixturePort"; GODRI_BENCH_FEED_SECS = '2'
   }
   $savedEnv = @{}
   foreach ($k in $overrides.Keys) { $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k); if ($null -eq $overrides[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $overrides[$k] } }
@@ -207,7 +227,9 @@ function Invoke-Scenario {
       $firstCycles = $snapFp.Cycles; $firstRam = $snapFp.PrivateMB
       $run.firstFlip = $null
       # settle after first paint for measure/idle scenarios
-      $settleMs = if ($Kind -eq 'cli100') { 8000 } elseif ($Kind -eq 'cli10' -or $Kind -eq 'cli10chrom') { 1800 } else { 1200 }
+      if ($SettleMs -le 0 -or ($Kind -notlike 'idle*' -and $Kind -notlike 'prewarm*' -and $Kind -notlike 'agent*' -and $Kind -ne 'cli100hiber' -and $Kind -ne 'migrate' -and $Kind -ne 'webviewUi')) {
+        $settleMs = if ($Kind -eq 'cli100' -or $Kind -eq 'cli100hiber') { 8000 } elseif ($Kind -eq 'cli10' -or $Kind -eq 'cli10chrom') { 1800 } else { $SettleMs }
+      } else { $settleMs = $SettleMs }
       $settleSw = [Diagnostics.Stopwatch]::StartNew()
       while ($settleSw.ElapsedMilliseconds -lt $settleMs) {
         $trS = [int[]]@($tracked)
@@ -267,7 +289,19 @@ function Invoke-Scenario {
         waitSec = [math]::Round($switch.Elapsed.TotalSeconds, 2)
       }
     }
+    $allMarks = @(Read-TraceMarks $logPath)
+    if ($allMarks.Count -gt 0) { $trace = $allMarks }
+    $spans = @(Read-TraceSpans $logPath)
     $run.trace = @($trace | ForEach-Object { [ordered]@{ ms = $_.ms; label = $_.label } })
+    $run.spans = @($spans | ForEach-Object { [ordered]@{ ms = $_.ms; label = $_.label; us = $_.us; msSpan = [math]::Round($_.us / 1000, 2) } })
+    if ($migrate) {
+      $run.migration = [ordered]@{
+        legacyPresent = (Test-Path (Join-Path $app 'Tandem'))
+        newDirPresent = (Test-Path (Join-Path $app 'Godri'))
+        settingsPresent = (Test-Path (Join-Path $app 'Godri\settings.json'))
+        bookmarksPresent = (Test-Path (Join-Path $app 'Godri\bookmarks.json'))
+      }
+    }
     try {
       $reqs = Invoke-RestMethod -Uri "http://127.0.0.1:$fixturePort/__requests" -TimeoutSec 3
       $run.requests = @($reqs | ForEach-Object { $_ } | Where-Object { $_ -like '/lazy/*' } | Select-Object -Unique)
@@ -298,6 +332,12 @@ $defs = [ordered]@{
   restore10 = @{ tabs = 0; policy = 'auto'; sample = 0; fpTimeout = 45; label = 'restore session.json with 10 tabs (active loads)' }
   proxyStartup = @{ tabs = 0; policy = 'auto'; sample = 0; fpTimeout = 25; label = 'startup with manual local proxy' }
   proxy10 = @{ tabs = 10; policy = 'auto'; sample = 0; fpTimeout = 45; label = 'CLI 10 URLs with manual local proxy' }
+  migrate = @{ tabs = 0; policy = 'auto'; sample = 0; fpTimeout = 25; settle = 1200; label = 'Tandem data migration on startup' }
+  webviewUi = @{ tabs = 0; policy = 'auto'; sample = 0; fpTimeout = 35; settle = 1200; label = 'WebView2 UI startup trace' }
+  prewarmChromium = @{ tabs = 0; policy = 'chromium'; sample = 0; fpTimeout = 25; settle = 2500; label = 'idle prewarm Chromium after first paint' }
+  prewarmServo = @{ tabs = 0; policy = 'servo'; sample = 0; fpTimeout = 25; settle = 2500; label = 'idle prewarm Servo after first paint' }
+  agentIdle = @{ tabs = 1; policy = 'auto'; sample = 8; fpTimeout = 25; settle = 1200; label = 'agent mode enabled, 1 tab idle sample' }
+  cli100hiber = @{ tabs = 100; policy = 'auto'; sample = 25; fpTimeout = 75; settle = 8000; label = 'CLI 100 URLs with hibernateMinutes=1 and ceiling=120 MB, idle sample' }
 }
 $runs = @(); $t0 = Get-Date
 try {
@@ -308,7 +348,8 @@ try {
       $order = if ($rep % 2 -eq 1) { @($binaries[0], $binaries[1]) } else { @($binaries[1], $binaries[0]) }
       foreach ($bin in $order) {
         Write-Host ("scenario {0} rep {1} {2}..." -f $name, $rep, $bin.name)
-        $r = Invoke-Scenario -Name $name -ExePath $bin.path -Binary $bin.name -Rep $rep -Kind $name -TabCount $d.tabs -Policy $d.policy -SampleSec $d.sample -FirstPaintTimeoutSec $d.fpTimeout
+        $settle = if ($d.ContainsKey('settle')) { [int]$d.settle } else { 1200 }
+        $r = Invoke-Scenario -Name $name -ExePath $bin.path -Binary $bin.name -Rep $rep -Kind $name -TabCount $d.tabs -Policy $d.policy -SampleSec $d.sample -FirstPaintTimeoutSec $d.fpTimeout -SettleMs $settle
         $runs += $r
         if ($r.actions.Count -gt 0) {
           $a = $r.actions[0]
@@ -340,6 +381,14 @@ foreach ($name in $want) {
       firstPaintCycles = Med ($acts | ForEach-Object { $_.firstPaintCycles })
       firstPaintRamMB = Med ($acts | ForEach-Object { $_.firstPaintRamMB })
       sessionRestoredMs = Med ($rs | ForEach-Object { @($_.trace | Where-Object { $_.label -eq 'session restored' } | ForEach-Object { $_.ms }) | Select-Object -Last 1 })
+      uiWebviewBuiltMs = Med ($rs | ForEach-Object { @($_.trace | Where-Object { $_.label -eq 'ui webview built' } | ForEach-Object { $_.ms }) | Select-Object -Last 1 })
+      modelBuildMs = Med ($rs | ForEach-Object { $m1 = @($_.trace | Where-Object { $_.label -eq 'build_model: start' } | ForEach-Object { $_.ms }) | Select-Object -Last 1; $m2 = @($_.trace | Where-Object { $_.label -eq 'model built' } | ForEach-Object { $_.ms }) | Select-Object -Last 1; if ($null -ne $m1 -and $null -ne $m2) { $m2 - $m1 } })
+      tabsCreatedMs = Med ($rs | ForEach-Object { $m1 = @($_.trace | Where-Object { $_.label -eq 'build_model: start' } | ForEach-Object { $_.ms }) | Select-Object -Last 1; $m2 = @($_.trace | Where-Object { $_.label -eq 'tabs created' } | ForEach-Object { $_.ms }) | Select-Object -Last 1; if ($null -ne $m1 -and $null -ne $m2) { $m2 - $m1 } })
+      prewarmChromiumMs = Med ($rs | ForEach-Object { @($_.spans | Where-Object { $_.label -eq 'ChromiumEngine::prewarm' } | ForEach-Object { $_.us / 1000 }) | Select-Object -Last 1 })
+      prewarmServoMs = Med ($rs | ForEach-Object { @($_.spans | Where-Object { $_.label -eq 'ServoSlot::ensure(new)' } | ForEach-Object { $_.us / 1000 }) | Select-Object -Last 1 })
+      jumplistMs = Med ($rs | ForEach-Object { @($_.spans | Where-Object { $_.label -eq 'jumplist::install_sync' } | ForEach-Object { $_.us / 1000 }) | Select-Object -Last 1 })
+      sessionWriterMs = Med ($rs | ForEach-Object { @($_.spans | Where-Object { $_.label -eq 'session_writer::save' } | ForEach-Object { $_.us / 1000 }) | Select-Object -Last 1 })
+      migrated = @($rs | Where-Object { $_.migration -and $_.migration.newDirPresent -and -not $_.migration.legacyPresent -and $_.migration.settingsPresent }).Count
       cyclesTotal = Med ($acts | ForEach-Object { $_.cyclesTotal })
       cyclesPerSec = Med ($acts | ForEach-Object { $_.cyclesPerSec })
       cpuSecDelta = Med ($acts | ForEach-Object { $_.cpuSecDelta })
