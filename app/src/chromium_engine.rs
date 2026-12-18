@@ -547,8 +547,7 @@ impl ChromiumEngine {
         active: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
         let for_agent = role == ViewRole::Agent;
-        let first_url = if cookies.is_empty() { url } else { "about:blank" };
-        let initial_loading = !first_url.eq_ignore_ascii_case("about:blank");
+        let initial_loading = !url.eq_ignore_ascii_case("about:blank");
         let info = Rc::new(RefCell::new(PageInfo { loading: initial_loading, ..PageInfo::default() }));
         let (title_info, title_proxy, title_active) = (info.clone(), proxy.clone(), active.clone());
         let (load_info, load_proxy, load_active) = (info.clone(), proxy.clone(), active.clone());
@@ -584,7 +583,9 @@ impl ChromiumEngine {
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
         let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone(), info.clone())
             .with_navigation_handler(navigation)
-            .with_url(first_url)
+            // Load the first page only after the blocking handlers are registered below;
+            // navigating here would race the DOMContentLoaded/NavigationCompleted listeners.
+            .with_url("about:blank")
             .with_bounds(to_rect(bounds))
             .with_document_title_changed_handler(move |title| {
                 if !title_active.get() {
@@ -695,15 +696,13 @@ impl ChromiumEngine {
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
         let request_filter = with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
-        if !cookies.is_empty() {
-            for raw in cookies {
-                if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
-                    let _ = view.set_cookie(&cookie);
-                }
+        for raw in cookies {
+            if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
+                let _ = view.set_cookie(&cookie);
             }
-            if !url.eq_ignore_ascii_case("about:blank") {
-                info.borrow_mut().loading = true;
-            }
+        }
+        if !url.eq_ignore_ascii_case("about:blank") {
+            info.borrow_mut().loading = true;
             view.load_url(url)?;
         }
         Ok(Self {

@@ -37,6 +37,28 @@ const SESSION_HISTORY_LIMIT: i64 = 6;
 const ASYNC_RUNTIME_WORKERS_MAX: u64 = 4;
 const CANVAS_WORKERS_MAX: u64 = 2;
 
+/// Scripts queued to run after the current Servo event-loop spin. A JS evaluation callback
+/// runs while Servo holds its evaluator borrowed, so calling `evaluate_javascript` from inside
+/// one panics with `RefCell already borrowed` (servo.rs:1244). The second cosmetic pass is
+/// queued and flushed by `ServoHost::spin` once the spin is over.
+struct Deferred<T>(RefCell<Vec<T>>);
+
+impl<T> Default for Deferred<T> {
+    fn default() -> Self {
+        Self(RefCell::new(Vec::new()))
+    }
+}
+
+impl<T> Deferred<T> {
+    fn push(&self, item: T) {
+        self.0.borrow_mut().push(item);
+    }
+
+    fn take(&self) -> Vec<T> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+}
+
 /// Coalesces bursts of background wakeups into one pending `UserEvent::ServoWake`.
 #[derive(Clone, Default)]
 struct WakeGate(Arc<AtomicBool>);
@@ -162,6 +184,8 @@ struct Delegate {
     ready_warm_ids: RefCell<Vec<servo::WebViewId>>,
     /// Views claimed from the warm pool whose initial `about:blank` history entry should be trimmed.
     claimed_warm: RefCell<Vec<servo::WebViewId>>,
+    /// Scripts waiting for the current spin to end before being evaluated.
+    deferred: Rc<Deferred<(WebView, String)>>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -243,7 +267,12 @@ fn run_scriptlets(webview: &WebView, blocker: &Blocker) {
 /// is set, then the generic rules for the classes and ids the page uses. Main document only.
 /// A pass whose page has been left by the time the page answers is dropped. Servo has no page
 /// observer here, so elements added after the load event are caught only by a later pass.
-fn hide_elements(webview: &WebView, blocker: &Arc<Blocker>, site: bool) {
+fn hide_elements(
+    webview: &WebView,
+    blocker: &Arc<Blocker>,
+    site: bool,
+    deferred: &Rc<Deferred<(WebView, String)>>,
+) {
     if blocker.mode() != blocker::Mode::Ads {
         return;
     }
@@ -254,11 +283,12 @@ fn hide_elements(webview: &WebView, blocker: &Arc<Blocker>, site: bool) {
         }
     }
     let (view, blocker) = (webview.clone(), blocker.clone());
+    let deferred = deferred.clone();
     webview.evaluate_javascript(crate::cosmetic::COLLECT_SCRIPT, move |result| {
         let same_page = view.url().is_some_and(|u| u.as_str() == uri);
         let Some((classes, ids)) = names_of(&result).filter(|_| same_page) else { return };
         if let Some(css) = blocker.cosmetic_css(&uri, Some((&classes, &ids))) {
-            view.evaluate_javascript(crate::cosmetic::inject_script(1, &css), |_| {});
+            deferred.push((view.clone(), crate::cosmetic::inject_script(1, &css)));
         }
     });
 }
@@ -518,7 +548,7 @@ impl WebViewDelegate for Delegate {
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
             run_scriptlets(&webview, &self.blocker);
-            hide_elements(&webview, &self.blocker, true);
+            hide_elements(&webview, &self.blocker, true, &self.deferred);
         }
         if status != LoadStatus::Complete {
             return;
@@ -527,7 +557,7 @@ impl WebViewDelegate for Delegate {
             return;
         }
         // The head pass can fail while the document is still changing, so the site rules go again.
-        hide_elements(&webview, &self.blocker, true);
+        hide_elements(&webview, &self.blocker, true, &self.deferred);
         let proxy = self.proxy.clone();
         let id = webview.id();
         webview.evaluate_javascript(crate::servo_fallback::PROBE_SCRIPT, move |result| {
@@ -609,6 +639,7 @@ impl ServoHost {
                 warm_ids: RefCell::new(Vec::new()),
                 ready_warm_ids: RefCell::new(Vec::new()),
                 claimed_warm: RefCell::new(Vec::new()),
+                deferred: Rc::new(Deferred::default()),
             }),
             active: RefCell::new(None),
             warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
@@ -623,6 +654,14 @@ impl ServoHost {
     pub fn spin(&self) {
         self.wake_gate.reset();
         self.servo.spin_event_loop();
+        self.flush_deferred();
+    }
+
+    /// Runs scripts queued by evaluation callbacks after the spin released Servo's evaluator.
+    fn flush_deferred(&self) {
+        for (view, script) in self.delegate.deferred.take() {
+            view.evaluate_javascript(script, |_| {});
+        }
     }
 
     /// Pre-warms up to `MAX_WARM_VIEWS` hidden blank `WebView` so the next Servo tab
@@ -1115,6 +1154,16 @@ mod tests {
         assert_eq!(pool.drain_all(), vec!["blank-3"]);
         assert_eq!(pool.len(), 0);
         assert!(pool.needs_replenish());
+    }
+
+    #[test]
+    fn deferred_scripts_wait_for_the_flush() {
+        let q: Deferred<(u32, &str)> = Deferred::default();
+        assert!(q.take().is_empty());
+        q.push((1, "first"));
+        q.push((2, "second"));
+        assert_eq!(q.take(), vec![(1, "first"), (2, "second")]);
+        assert!(q.take().is_empty());
     }
 
     #[test]
