@@ -46,12 +46,6 @@ fn pump_until(finished: &Cell<bool>, timeout: Duration) {
     }
 }
 
-/// Keeps dispatching window messages for `duration`, so views that were just closed finish
-/// closing before anything else happens.
-pub fn settle(duration: Duration) {
-    pump_until(&Cell::new(false), duration);
-}
-
 /// Clears the engine data of `plan` and waits at most `timeout`. True only when WebView2 said it
 /// finished successfully (a plan with nothing for the engine is trivially finished).
 pub fn clear_engine_blocking(view: &wry::WebView, plan: &Plan, timeout: Duration) -> bool {

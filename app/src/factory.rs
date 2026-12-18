@@ -26,11 +26,18 @@ pub struct ServoSlot {
     proxy: EventLoopProxy<UserEvent>,
     blocker: Arc<Blocker>,
     sites: Rc<RefCell<SitePrefs>>,
+    https_only: Rc<Cell<bool>>,
 }
 
 impl ServoSlot {
-    pub fn new(window: Rc<Window>, proxy: EventLoopProxy<UserEvent>, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>) -> Self {
-        Self { host: OnceCell::new(), window, proxy, blocker, sites }
+    pub fn new(
+        window: Rc<Window>,
+        proxy: EventLoopProxy<UserEvent>,
+        blocker: Arc<Blocker>,
+        sites: Rc<RefCell<SitePrefs>>,
+        https_only: Rc<Cell<bool>>,
+    ) -> Self {
+        Self { host: OnceCell::new(), window, proxy, blocker, sites, https_only }
     }
 
     /// The host if it was already built.
@@ -61,7 +68,7 @@ impl ServoSlot {
             return Some(host.clone());
         }
         let _span = crate::startup_trace::span("ServoSlot::ensure(new)");
-        let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone()))?;
+        let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone(), self.https_only.clone()))?;
         host.window.set_visible(false);
         let _ = self.host.set(host.clone());
         Some(host)

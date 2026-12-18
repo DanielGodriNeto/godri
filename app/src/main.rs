@@ -415,9 +415,7 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 
     fn destroy_views(&mut self) -> bool {
-        let destroyed = self.browser.model.tabs.destroy_views();
-        clear_run::settle(VIEWS_SETTLE);
-        destroyed
+        self.browser.model.tabs.destroy_views()
     }
 
     fn clear_engine(&mut self) -> bool {
@@ -433,9 +431,6 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
 
 /// Minimum interval between memory-pressure checks while hidden tabs exist.
 const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(30);
-
-/// How long quitting keeps dispatching messages after the views were destroyed.
-const VIEWS_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Original Godri koi vector master on a 64x64 grid: `(x, y, w, h, 0xRRGGBB)`.
 /// Rendered at the exact physical size needed by the monitor DPI so the
@@ -1558,7 +1553,8 @@ fn build_model(
     let permissions: permissions::Shared = Rc::new(RefCell::new(permissions::Hub::open()));
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
     startup_trace::mark("build_model: start");
-    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone());
+    let https_only = Rc::new(Cell::new(settings.https_only()));
+    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone());
     let downloads = Rc::new(RefCell::new(Downloads::default()));
     let factory = EngineFactory {
         window: window.clone(),
@@ -1567,7 +1563,7 @@ fn build_model(
         bounds: Cell::new(bounds),
         gestures: Cell::new(settings.gestures()),
         passwords: Cell::new(settings.passwords()),
-        https_only: Rc::new(Cell::new(settings.https_only())),
+        https_only,
         downloads: downloads.clone(),
         blocker: blocker.clone(),
         sites: sites.clone(),
