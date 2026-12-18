@@ -7,7 +7,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const [devPortArg, ctlPortArg, fixturePortArg, dlDirArg, godriDirArg, userProfileArg, suiteArg] = process.argv.slice(2);
+const [devPortArg, ctlPortArg, fixturePortArg, dlDirArg, godriDirArg, userProfileArg, suiteArg, onlyArg] = process.argv.slice(2);
 const devPort = Number(devPortArg);
 const ctlPort = Number(ctlPortArg);
 const fixturePort = Number(fixturePortArg);
@@ -1169,6 +1169,67 @@ add('BG-04', async () => {
   return { hiddenId: beta.id, active: alpha.id, suspended: x.suspended };
 });
 
+add('PG-25', async () => {
+  if (isAuto) {
+    await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  }
+  let t = await active();
+  if (!t || t.engine === 'chromium') {
+    const n0 = (await tabs()).length;
+    await sendIpc('new_tab', { url: 'godri://start' });
+    await waitFor(async () => { const ts = await tabs(); return ts.length === n0 + 1 && ts.some((x) => x.active && x.url === 'godri://start'); }, 5000, 'print probe internal tab');
+    t = await active();
+  }
+  await clearEv('toasts');
+  await sendIpc('print');
+  const toast = await waitFor(async () => { const a = await evArr('toasts'); return a.length ? String(a[a.length - 1][0]) : null; }, 4000, 'print refusal toast');
+  return { engine: t.engine, toast: toast.slice(0, 90) };
+});
+add('BG-02', async () => {
+  const prev = (await state()).settings.hibernateMinutes ?? 0;
+  await setSettings({ hibernateMinutes: 1 });
+  await waitFor(async () => (await state()).settings.hibernateMinutes === 1, 4000, 'hibernateMinutes 1');
+  const beta = await ensureTab(FI + '/page/b', 'QA Beta', false);
+  const alpha = await ensureTab(FI + '/page/a', 'QA Alpha', true);
+  const t0 = Date.now();
+  let tab = null;
+  try {
+    tab = await waitFor(async () => { const b = (await tabs()).find((x) => x.id === beta.id); return b && b.hibernated === true ? b : null; }, 100000, 'idle auto hibernate (hibernateMinutes=1)');
+  } finally {
+    await setSettings({ hibernateMinutes: prev }).catch(() => {});
+  }
+  return { id: beta.id, active: alpha.id, hibernatedMs: Date.now() - t0, hibernated: !!(tab && tab.hibernated) };
+});
+add('TB-27', async () => {
+  if (isAuto) throw new Error('TB-27 needs Chromium audio state; auto suite serves Servo');
+  const n0 = (await tabs()).length;
+  await sendIpc('new_tab', { url: FI + '/audio' });
+  const t = await waitFor(async () => { const ts = await tabs(); return ts.length === n0 + 1 ? ts.find((x) => x.url.includes('/audio')) : null; }, 8000, 'audio tab');
+  await waitFor(async () => { const x = (await tabs()).find((y) => y.id === t.id); return x && !x.loading && x.title === 'QA Audio' ? x : null; }, 12000, 'audio page load');
+  let audioState = null;
+  try {
+    const pc = await connectPage('/audio', 4000);
+    const rect = JSON.parse(await pc.ev(`JSON.stringify((()=>{ const b=document.getElementById('play'); const r=b.getBoundingClientRect(); return [r.x+r.width/2, r.y+r.height/2]; })())`));
+    await pc.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect[0], y: rect[1] });
+    await pc.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect[0], y: rect[1], button: 'left', buttons: 1, clickCount: 1 });
+    await pc.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect[0], y: rect[1], button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(250);
+    audioState = JSON.parse(await pc.ev(`JSON.stringify((()=>{ const a=document.getElementById('a'); return { paused:a.paused, t:Math.round(a.currentTime*100)/100, ready:a.readyState, err:a.error?a.error.code:null }; })())`));
+  } catch {}
+  let audible;
+  try {
+    audible = await waitFor(async () => { const x = (await tabs()).find((y) => y.id === t.id); return x && x.audible ? x : null; }, 10000, 'tab audible');
+  } catch (e) {
+    throw new Error('tab audible timeout; page=' + JSON.stringify(audioState));
+  }
+  await clearEv('toasts');
+  await sendIpc('mute', { id: t.id, muted: true });
+  const muted = await waitFor(async () => { const x = (await tabs()).find((y) => y.id === t.id); return x && x.muted === true ? x : null; }, 6000, 'tab muted');
+  const after = (await tabs()).find((y) => y.id === t.id);
+  await sendIpc('close', { id: t.id });
+  try { await waitFor(async () => !(await tabs()).some((y) => y.id === t.id), 4000, 'close audio tab'); } catch {}
+  return { audible: audible.audible, muted: muted.muted, stillAudible: !!(after && after.audible), toasts: (await evArr('toasts')).length };
+});
 // ---------- Section 1: close app ----------
 add('ST-13', async () => {
   await sendIpc('window_close');
@@ -1202,16 +1263,34 @@ S['PG-06'] = async () => {
 };
 S['ST-13'] = A['ST-13'];
 
-const CATALOG = suite === 'servo' ? S : A;
+// Close-with-clear suite (runs alone; the action closes the app).
+const C = {};
+C['ST-14'] = async () => {
+  await setSettings({ clearOnClose: { enabled: true, cookies: false, cache: false, history: true, siteData: false, permissions: true } });
+  await waitFor(async () => { const c = (await state()).settings.clearOnClose; return c && c.enabled === true && c.history === true && c.permissions === true; }, 4000, 'clearOnClose on');
+  fs.mkdirSync(godriDir, { recursive: true });
+  fs.writeFileSync(path.join(godriDir, 'history.json'), JSON.stringify([{ url: 'http://127.0.0.1/page/a', title: 'bench', time: 1700000000, typed_count: 0 }]));
+  fs.writeFileSync(path.join(godriDir, 'permissions.json'), JSON.stringify({}));
+  await sleep(60);
+  await sendIpc('window_close');
+  return { closing: true, seeded: ['history.json', 'permissions.json'] };
+};
+
+const CATALOG = suite === 'servo' ? S : suite === 'close' ? C : A;
 let ORDER;
-const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30', 'PG-12', 'PG-15', 'PG-24', 'AB-14', 'BG-04']);
-if (suite === 'servo') {
+const AUTO_SKIP = new Set(['PG-03', 'PG-04', 'TB-20', 'TB-11', 'TB-24', 'TB-25', 'PG-10', 'PG-22', 'PG-07', 'PG-35', 'PG-31', 'PG-26', 'PG-28', 'PG-30', 'PG-12', 'PG-15', 'PG-24', 'AB-14', 'BG-04', 'TB-27']);
+if (onlyArg) {
+  ORDER = onlyArg.split(',').map((s) => s.trim()).filter((id) => CATALOG[id]);
+} else if (suite === 'servo') {
   ORDER = Object.keys(S);
+} else if (suite === 'close') {
+  ORDER = Object.keys(C);
 } else {
   ORDER = [];
   for (const id of Object.keys(A)) {
     if (id.startsWith('_')) continue;
     if (id === 'PG-04') continue;
+    if (id === 'BG-02') continue; // ~60 s idle wait; run explicitly with -Only BG-02
     if (isAuto && AUTO_SKIP.has(id)) continue;
     if (id === 'PG-07' && !isAuto) ORDER.push('_prep_tall');
     if (id === 'PG-10' && !isAuto) ORDER.push('_prep_hover');

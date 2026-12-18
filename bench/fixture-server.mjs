@@ -27,9 +27,25 @@ const tall = (title) => `<!doctype html><html><head><meta charset="utf-8"><title
 <style>body{margin:0;font:16px sans-serif}section{height:900px;border-bottom:1px solid #ccc;padding:16px}</style></head>
 <body>${Array.from({ length: 30 }, (_, i) => `<section id="s${i}"><h2>Section ${i}</h2><p>${'Scroll benchmark content. '.repeat(20)}</p></section>`).join('')}</body></html>`;
 
+// 1 s mono 8 kHz 16-bit 440 Hz tone for the audio/mute action.
+const toneWav = (() => {
+  const rate = 8000, n = rate, data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 6000), i * 2);
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+})();
+
 http.createServer((req, res) => {
   const rawUrl = req.url || '/';
-  const urlPath = rawUrl.split('?')[0];
+  let urlPath = rawUrl.split('?')[0];
+  let requestUrl = rawUrl;
+  if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+    try { const u = new URL(rawUrl); urlPath = u.pathname; requestUrl = u.pathname + u.search; } catch {}
+  }
   if (urlPath === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
@@ -46,8 +62,13 @@ http.createServer((req, res) => {
     res.end('{"ok":true}');
     return;
   }
-  requests.push(rawUrl);
+  requests.push(requestUrl);
   if (urlPath === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (urlPath === '/tone.wav') {
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': toneWav.length, 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : toneWav);
+    return;
+  }
   if (urlPath === '/ad.png') {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' });
@@ -77,6 +98,7 @@ http.createServer((req, res) => {
   else if (urlPath === '/tall') { title = 'QA Tall'; body = tall(title); }
   else if (urlPath === '/popup') { title = 'QA Popup'; body = page(title, '<script>window.open("/page/b", "_blank");</script>'); }
   else if (urlPath === '/page/ads') { title = 'QA Ads'; body = page(title, '<img id="ad-img" src="/ad.png" alt="ad"><div class="ad-banner">AD BANNER</div>'); }
+  else if (urlPath === '/audio') { title = 'QA Audio'; body = page(title, '<button id="play" onclick="var a=document.getElementById(\'a\'); if(a){a.play();}">play</button><audio id="a" loop src="/tone.wav"></audio><p id="audio-probe">audio probe</p>'); }
   else if (urlPath === '/perm') { title = 'QA Perm'; body = page(title, '<script>try { navigator.geolocation.getCurrentPosition(function(){}, function(){}); } catch (e) {}</script>'); }
   if (title) {
     if (!body) body = page(title);
