@@ -54,6 +54,29 @@ T_TEST(async () => {
   assert(q('.skill-item b').textContent === '<b>x</b>' && !q('.skill-item img') && w.pwned === undefined, 'skill text stays text');
   q('[data-act=skill-del]').click();
   assert(T.store.settings().aiSkills.length === 0 && !q('.skill-item'), 'skill removed');
+
+  /* automations: host pattern and bounded actions */
+  sent.length = 0;
+  T.settingsPage.goto('paginas');
+  await wait(300);
+  const site = q('[aria-label="Site da automação"]'), act = q('[aria-label="Ação da automação"]');
+  assert(site && act && q('[data-act=auto-add]'), 'automation form exists');
+  site.value = 'bad host';
+  q('[data-act=auto-add]').click();
+  assert(!sent.some((m) => m.cmd === 'settings_set') && q('.automations-ed .ai-msg').textContent.includes('inválido'), 'bad host refused');
+  site.value = '*.com';
+  q('[data-act=auto-add]').click();
+  assert(!sent.some((m) => m.cmd === 'settings_set'), 'wildcard of a bare suffix refused');
+  site.value = ' Example.COM. '; act.value = 'reader';
+  q('[data-act=auto-add]').click();
+  assert(T.store.settings().automations.length === 1 && T.store.settings().automations[0].match === 'example.com' && T.store.settings().automations[0].action === 'reader', 'automation saved trimmed');
+  assert(sent.some((m) => m.cmd === 'settings_set' && m.settings.automations.length === 1), 'settings_set carried the automation');
+  assert(q('.auto-item') && q('.auto-item').textContent.includes('example.com') && q('.auto-item').textContent.includes('Modo leitura'), 'automation listed');
+  site.value = '*.example.com'; act.value = 'mute';
+  q('[data-act=auto-add]').click();
+  assert(T.store.settings().automations.length === 2 && T.store.settings().automations[1].match === '*.example.com' && T.store.settings().automations[1].action === 'mute', 'wildcard mute saved');
+  q('[data-act=auto-del]').click();
+  assert(T.store.settings().automations.length === 1 && T.store.settings().automations[0].match === '*.example.com', 'automation removed');
 });
 </script>
 </body></html>

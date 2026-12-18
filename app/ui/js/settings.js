@@ -560,6 +560,7 @@
     ] },
     { id: "paginas", title: "Páginas da web", icon: "globe", lead: "Como as páginas abrem, antes de qualquer ajuste por site.", rows: [
       R({ label: "Zoom padrão das páginas", desc: "Vale para todo site sem zoom próprio. O zoom que você escolhe num site continua valendo para ele. Abas já abertas mudam na próxima navegação.", type: "slider", path: "defaultZoom", min: 50, max: 300, step: 5, kw: "zoom página tamanho letra acessibilidade", to: (v) => Math.round(v * 100), from: (v) => v / 100, fmt: (v) => v + "%" }),
+      R({ label: "Automações por site", desc: "Quando uma aba web do Chromium termina de carregar, aplica a ação escolhida se o endereço combinar com o site. *.example.com vale para o site e os subdomínios. Abas da IA e privadas ficam de fora. Até 20 regras.", type: "custom", col: true, kw: "automações automação regras site leitura silenciar reader mute", render: () => T.aiTools.automationsCtl(), paths: ["automations"] }),
     ] },
     { id: "desempenho", title: "Desempenho", icon: "bolt", lead: "Memória e abas em segundo plano. Abas com som, em download ou com formulário alterado não são descarregadas.", rows: [
       R({ label: "Hibernar abas inativas", desc: "Descarrega o motor depois deste tempo sem uso. 0 = nunca.", kw: "memória hibernação ram", type: "slider", path: "hibernateMinutes", min: 0, max: 120, step: 5, fmt: (v) => (v === 0 ? "Nunca" : v + " min") }),

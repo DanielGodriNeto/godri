@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agent;
+mod ai_automations;
 mod ai_chat;
 mod ai_http;
 mod ai_nl;

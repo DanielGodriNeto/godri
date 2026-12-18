@@ -85,7 +85,36 @@ impl Model {
             self.history_dirty = true;
         }
         let grouped = self.settings.auto_group() && self.tabs.suggest_groups();
-        refresh.changed || grouped
+        let automated = self.apply_automations(&refresh.loaded);
+        refresh.changed || grouped || automated
+    }
+
+    /// Applies the per-site automations of tabs that just finished loading (once per load).
+    /// Agent, private and non-Chromium tabs are skipped by `actions_for_load`.
+    fn apply_automations(&mut self, loaded: &[u32]) -> bool {
+        let rules = self.settings.automations();
+        if rules.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for &id in loaded {
+            let Some((url, tab)) = self.tabs.automation_load(id) else { continue };
+            for action in crate::ai_automations::actions_for_load(&rules, &url, tab) {
+                match action {
+                    crate::ai_automations::Action::Reader => {
+                        if self.tabs.start_reader_on(id) {
+                            changed = true;
+                        }
+                    }
+                    crate::ai_automations::Action::Mute => {
+                        if self.tabs.set_muted(id, true) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
     }
 
     pub fn flush_history(&mut self) {

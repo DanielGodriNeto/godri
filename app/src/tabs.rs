@@ -1239,7 +1239,14 @@ impl Tabs {
     /// it cannot (hibernated, internal or agent tabs). The article
     /// reaches the event loop later as `UserEvent::Reader`.
     pub fn start_reader(&self) -> bool {
-        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.reader.is_none()) else { return false };
+        let Some(id) = self.tabs.get(self.active).map(|t| t.id) else { return false };
+        self.start_reader_on(id)
+    }
+
+    /// Like `start_reader`, for tab `id` (an automation can open the reader of a tab that
+    /// just finished loading, active or not). Same refusals.
+    pub fn start_reader_on(&self, id: u32) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id).filter(|t| t.agent.is_none() && t.reader.is_none()) else { return false };
         let Some(engine) = tab.engine.as_ref() else { return false };
         let (proxy, id, url) = (self.factory.proxy.clone(), tab.id, tab.url.clone());
         engine.eval(
@@ -1248,6 +1255,15 @@ impl Tabs {
                 let _ = proxy.send_event(crate::UserEvent::Reader(id, url.clone(), json));
             }),
         )
+    }
+
+    /// What the automation hook needs about tab `id`: its address and load flags. `None` for
+    /// an unknown tab.
+    pub fn automation_load(&self, id: u32) -> Option<(String, crate::ai_automations::TabLoad)> {
+        let tab = self.tabs.iter().find(|t| t.id == id)?;
+        let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
+        let chromium = tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium);
+        Some((tab.url.clone(), crate::ai_automations::TabLoad { agent: tab.agent.is_some(), private: tab.private, readable: web && chromium, reader_on: tab.reader.is_some() }))
     }
 
     /// Asks the active web page which feeds it announces. The answer reaches the event loop later
