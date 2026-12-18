@@ -70,6 +70,13 @@ const SAVE_EVERY: u64 = 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT_MS: i32 = 30_000;
 
+#[cfg(test)]
+static TEST_PEAK_SPAWNED: AtomicUsize = AtomicUsize::new(0);
+
+fn bench_max_connections() -> usize {
+    std::env::var("GODRI_DL_MAX_CONNECTIONS").ok().and_then(|v| v.parse().ok()).filter(|n| *n >= 1).unwrap_or(MAX_CONNECTIONS)
+}
+
 #[derive(Debug)]
 pub enum Error {
     BadUrl,
@@ -126,7 +133,7 @@ struct AdaptiveScaler {
 impl AdaptiveScaler {
     fn new(initial: usize) -> Self {
         Self {
-            target: initial.clamp(1, MAX_CONNECTIONS),
+            target: initial.clamp(1, bench_max_connections()),
             best_rate: 0.0,
             pending_from: None,
             gain_samples: 0,
@@ -141,7 +148,7 @@ impl AdaptiveScaler {
     }
 
     fn cap(&self, remaining: u64) -> usize {
-        let by_size = ((remaining / MIN_BYTES_PER_CONNECTION).max(1) as usize).min(MAX_CONNECTIONS);
+        let by_size = ((remaining / MIN_BYTES_PER_CONNECTION).max(1) as usize).min(bench_max_connections());
         by_size.min(self.learned_limit.unwrap_or(usize::MAX)).max(1)
     }
 
@@ -820,6 +827,8 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
         while spawned < initial_target && spawned < MAX_CONNECTIONS {
             let id = spawned;
             spawned += 1;
+            #[cfg(test)]
+            TEST_PEAK_SPAWNED.fetch_max(spawned, Ordering::SeqCst);
             shared_ref.running.fetch_add(1, Ordering::SeqCst);
             scope.spawn(move || worker(id, shared_ref));
         }
@@ -856,6 +865,8 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
             while spawned < new_target && spawned < MAX_CONNECTIONS {
                 let id = spawned;
                 spawned += 1;
+                #[cfg(test)]
+                TEST_PEAK_SPAWNED.fetch_max(spawned, Ordering::SeqCst);
                 shared_ref.running.fetch_add(1, Ordering::SeqCst);
                 scope.spawn(move || worker(id, shared_ref));
             }
@@ -923,7 +934,7 @@ mod tests {
 
     struct Server {
         port: u16,
-        data: Arc<Mutex<Vec<u8>>>,
+        data: Arc<Mutex<Arc<Vec<u8>>>>,
         etag: Arc<Mutex<String>>,
         served: Arc<TestAtomic>,
         cut_after: Arc<TestAtomic>,
@@ -939,7 +950,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             listener.set_nonblocking(true).unwrap();
-            let data = Arc::new(Mutex::new(cfg.data));
+            let data = Arc::new(Mutex::new(Arc::new(cfg.data)));
             let etag = Arc::new(Mutex::new(cfg.etag));
             let served = Arc::new(TestAtomic::new(0));
             let cut_after = Arc::new(TestAtomic::new(cfg.cut_after));
@@ -1031,7 +1042,7 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn handle(
         mut stream: TcpStream,
-        data: &Arc<Mutex<Vec<u8>>>,
+        data: &Arc<Mutex<Arc<Vec<u8>>>>,
         etag: &Arc<Mutex<String>>,
         accept_ranges: bool,
         served: &Arc<TestAtomic>,
@@ -1265,7 +1276,7 @@ mod tests {
         let dest = dir.join("file.bin");
         assert!(download(&server.url(), &dest).is_err());
         assert!(load_state(&state_path(&dest)).unwrap().completed.iter().any(|(a, b)| b > a));
-        *server.data.lock().unwrap() = new.clone();
+        *server.data.lock().unwrap() = Arc::new(new.clone());
         *server.etag.lock().unwrap() = "v2".into();
         server.set_cut_after(u64::MAX);
         server.reset_served();
@@ -1374,6 +1385,58 @@ mod tests {
         );
         assert_same(&std::fs::read(&dest).unwrap(), &data);
         assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn bench_cpu_ms() -> f64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: four writable FILETIME values for the current process.
+        unsafe { let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u); }
+        let ft = |f: FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) as f64 / 10_000.0;
+        ft(k) + ft(u)
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_measure_local_server() {
+        let mb: usize = std::env::var("GODRI_BENCH_DL_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
+        let data = payload(mb * 1024 * 1024, 123);
+        let want = crate::sha256::hash(&data).unwrap();
+        let total_len = data.len() as u64;
+        let server = Server::start(ServerCfg {
+            data,
+            etag: "v1".into(),
+            accept_ranges: true,
+            cut_after: u64::MAX,
+            chunk: 32 * 1024,
+            delay_ms: 3,
+            ..Default::default()
+        });
+        let dir = temp_dir("bench");
+        let dest = dir.join("file.bin");
+        TEST_PEAK_SPAWNED.store(0, Ordering::SeqCst);
+        let cpu0 = bench_cpu_ms();
+        let t0 = Instant::now();
+        let outcome = download(&server.url(), &dest).unwrap();
+        let elapsed = t0.elapsed();
+        let cpu = bench_cpu_ms() - cpu0;
+        let got = std::fs::read(&dest).unwrap();
+        let digest = crate::sha256::hash(&got).unwrap();
+        assert_eq!(digest, want, "sha mismatch");
+        assert_eq!(outcome.bytes, total_len);
+        println!(
+            "BENCH188 baseline mb={mb} ceiling={} elapsed_ms={} peak_threads={} peak_connections={} requests={} steals={} max_active_server={} cpu_ms={:.0} sha_ok=1",
+            std::env::var("GODRI_DL_MAX_CONNECTIONS").unwrap_or_default(),
+            elapsed.as_millis(),
+            TEST_PEAK_SPAWNED.load(Ordering::SeqCst),
+            outcome.peak_connections,
+            outcome.connections,
+            outcome.steals,
+            server.max_active.load(Ordering::SeqCst),
+            cpu
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
