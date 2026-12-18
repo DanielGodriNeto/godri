@@ -181,6 +181,46 @@ pub fn navigation_verdict(
     }
 }
 
+#[derive(Default)]
+struct AgentNavPolicy {
+    task_sites: crate::agent::guard::TaskSites,
+    approved: std::collections::HashSet<String>,
+    blocked_navigation: Option<String>,
+}
+
+static AGENT_NAV_POLICY: std::sync::OnceLock<std::sync::Mutex<AgentNavPolicy>> = std::sync::OnceLock::new();
+
+fn nav_policy() -> &'static std::sync::Mutex<AgentNavPolicy> {
+    AGENT_NAV_POLICY.get_or_init(|| std::sync::Mutex::new(AgentNavPolicy::default()))
+}
+
+pub fn sync_nav_policy(task_sites: crate::agent::guard::TaskSites, approved: std::collections::HashSet<String>) {
+    if let Ok(mut p) = nav_policy().lock() {
+        p.task_sites = task_sites;
+        p.approved = approved;
+    }
+}
+
+pub fn check_agent_navigation(url: &str) -> bool {
+    let Ok(mut p) = nav_policy().lock() else {
+        return allows_navigation(url);
+    };
+    if navigation_verdict(url, &p.task_sites, &p.approved) == NavVerdict::Allow {
+        true
+    } else {
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| url.to_string());
+        p.blocked_navigation = Some(host);
+        false
+    }
+}
+
+pub fn take_blocked_navigation() -> Option<String> {
+    nav_policy().lock().ok().and_then(|mut p| p.blocked_navigation.take())
+}
+
 // ---- sensitive fields ----
 
 /// Names that mark a password or code field, however the input is typed.
