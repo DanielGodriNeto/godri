@@ -7,6 +7,7 @@ mod agent;
 mod ai_automations;
 mod ai_chat;
 mod ai_http;
+mod ai_mcp;
 mod ai_nl;
 mod ai_nl_host;
 mod ai_provider;
