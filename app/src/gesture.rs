@@ -1,8 +1,10 @@
-//! Mouse gestures in Chromium tabs: hold the right button, drag, release.
-//! A script injected into every page reduces the drag to a string of
-//! directions (`L`, `R`, `U`, `D`) and posts it with a per-view nonce; this
-//! module builds the script and turns the message into an action. Servo views
-//! cannot run injected scripts, so gestures work in Chromium tabs only.
+//! Mouse gestures: hold the right button, drag, release.
+//! In Chromium tabs a script injected into every page reduces the drag to a
+//! string of directions (`L`, `R`, `U`, `D`) and posts it with a per-view
+//! nonce. Servo has no page-to-browser message channel, so `ServoHost` tracks
+//! the same right-button drag natively from winit's mouse events using
+//! `Tracker`. This module builds the script/state machine and turns the
+//! strokes into an action.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -62,6 +64,67 @@ pub fn from_message<'a>(nonce: &str, body: &'a str) -> Option<&'a str> {
         && !strokes.is_empty()
         && strokes.chars().all(|c| "LRUD".contains(c));
     valid.then_some(strokes)
+}
+
+/// Smallest movement, in logical pixels, that counts as a direction step (matches the page script).
+const MIN_STEP: f64 = 30.0;
+
+/// Reduces a drag path (screen pixels) to up to four direction changes, like the page script does:
+/// a step is ignored while it stays under `MIN_STEP`; the dominant axis picks `L`/`R`/`U`/`D`.
+pub fn strokes_from_points(points: &[(f64, f64)]) -> String {
+    let mut out = String::new();
+    let Some(&(ax0, ay0)) = points.first() else { return out };
+    let (mut ax, mut ay) = (ax0, ay0);
+    for &(x, y) in &points[1..] {
+        let (dx, dy) = (x - ax, y - ay);
+        if dx.abs().max(dy.abs()) < MIN_STEP {
+            continue;
+        }
+        let d = if dx.abs() > dy.abs() {
+            if dx > 0.0 { 'R' } else { 'L' }
+        } else if dy > 0.0 {
+            'D'
+        } else {
+            'U'
+        };
+        if out.chars().last() != Some(d) {
+            out.push(d);
+        }
+        ax = x;
+        ay = y;
+    }
+    out
+}
+
+/// Native gesture state for one Servo host: right-button press, drag and release.
+#[derive(Default)]
+pub struct Tracker {
+    points: Option<Vec<(f64, f64)>>,
+}
+
+impl Tracker {
+    pub fn press_right(&mut self, pos: (f64, f64)) {
+        self.points = Some(vec![pos]);
+    }
+
+    pub fn motion(&mut self, pos: (f64, f64)) {
+        if let Some(points) = &mut self.points {
+            points.push(pos);
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.points = None;
+    }
+
+    /// Finishes the drag at `pos`: a valid pattern (one to four strokes), or `None` when the
+    /// right button was not down or the drag was too small / too long.
+    pub fn release_right(&mut self, pos: (f64, f64)) -> Option<String> {
+        let mut points = self.points.take()?;
+        points.push(pos);
+        let strokes = strokes_from_points(&points);
+        (strokes.len() <= MAX_STROKES && !strokes.is_empty()).then_some(strokes)
+    }
 }
 
 /// A new unguessable-enough value for one view; the page script holds it in a closure.
@@ -182,6 +245,43 @@ mod tests {
         }
         assert_eq!(Gesture::from_name("none"), None);
         assert_eq!(Gesture::from_name(""), None);
+    }
+
+    #[test]
+    fn a_drag_path_becomes_direction_strokes() {
+        assert_eq!(strokes_from_points(&[]), "");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0)]), "");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (10.0, 0.0)]), "", "under 30 px is ignored");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (50.0, 5.0)]), "R");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (-50.0, 5.0)]), "L");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (0.0, -50.0)]), "U");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (0.0, 50.0)]), "D");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (10.0, 40.0)]), "D", "vertical wins the tie");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (50.0, 0.0), (500.0, 2.0)]), "R", "same direction merges");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (0.0, 60.0), (60.0, 60.0)]), "DR");
+        assert_eq!(strokes_from_points(&[(0.0, 0.0), (-60.0, 0.0), (-60.0, -60.0), (0.0, -60.0)]), "LUR");
+    }
+
+    #[test]
+    fn the_tracker_needs_the_right_button_and_admits_one_to_four_strokes() {
+        let mut t = Tracker::default();
+        assert_eq!(t.release_right((100.0, 100.0)), None, "not pressed");
+        t.motion((50.0, 0.0));
+        t.press_right((100.0, 100.0));
+        t.motion((150.0, 100.0));
+        assert_eq!(t.release_right((160.0, 100.0)).as_deref(), Some("R"));
+        assert_eq!(t.release_right((200.0, 100.0)), None, "release twice");
+        t.press_right((0.0, 0.0));
+        assert_eq!(t.release_right((5.0, 0.0)), None, "too small");
+        t.press_right((0.0, 0.0));
+        for (x, y) in [(50.0, 0.0), (50.0, 50.0), (0.0, 50.0), (0.0, 0.0), (50.0, 0.0)] {
+            t.motion((x, y));
+        }
+        assert_eq!(t.release_right((50.0, 0.0)), None, "more than four strokes");
+        t.press_right((0.0, 0.0));
+        t.motion((50.0, 0.0));
+        t.cancel();
+        assert_eq!(t.release_right((100.0, 0.0)), None, "cancelled");
     }
 
     #[test]

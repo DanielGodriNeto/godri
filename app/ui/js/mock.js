@@ -347,7 +347,7 @@
       const t = active();
       const want = m.on == null ? !(t && t.reader) : m.on;
       if (!want) { if (t) t.reader = false; return; }
-      if (!t || t.engine !== "chromium") return toast("O modo leitura só funciona em abas Chromium com uma página aberta. Troque o motor da aba.");
+      if (!t || t.engine === "internal" || t.hibernated) return toast("O modo leitura precisa de uma aba com uma página aberta (não vale para páginas internas nem abas hibernadas).");
       t.reader = true;
       setTimeout(() => { emit(); window.godri.onReader(t.id, sampleArticle(t)); }, 40);
     },
@@ -448,7 +448,8 @@
     bookmark_remove(m) { S.bookmarks = S.bookmarks.filter((b) => b.id !== m.id); toast("Favorito removido"); },
     note_save(m) {
       const n = m.id && S.notes.find((x) => x.id === m.id);
-      if (n) { n.text = m.text; } else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, time: Math.floor(Date.now() / 1000) });
+      if (n) { n.text = m.text; n.url = m.url || null; if (m.quote) n.quote = m.quote; else delete n.quote; }
+      else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, quote: m.quote || null, time: Math.floor(Date.now() / 1000) });
     },
     note_remove(m) { S.notes = S.notes.filter((n) => n.id !== m.id); },
     reading_add(m) { S.reading.unshift({ id: nextId++, url: m.url, title: m.title, time: Math.floor(Date.now() / 1000) }); toast("Salvo na lista de leitura"); },

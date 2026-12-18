@@ -66,7 +66,8 @@ pub trait Engine {
     /// Used only to carry a login across an engine swap; never logged.
     fn cookies(&self, url: &str) -> Vec<String>;
     /// Runs `js` in the page and passes the JSON text of its value to `done`
-    /// when finished. False when this engine cannot (only Chromium can).
+    /// when finished. False when this engine cannot (Chromium runs it directly; Servo wraps the
+    /// expression in `JSON.stringify`).
     fn eval(&self, _js: &str, _done: Box<dyn Fn(String) + Send>) -> bool {
         false
     }
@@ -95,7 +96,7 @@ pub trait Engine {
     fn save_pdf(&self, _path: &std::path::Path, _options: crate::print::PdfOptions, _done: Box<dyn FnOnce(bool)>) -> bool {
         false
     }
-    /// Id that this view's gesture messages carry (Chromium tabs only).
+    /// Id that this view's gesture messages carry (user tabs of both engines).
     fn view_id(&self) -> Option<u64> {
         None
     }

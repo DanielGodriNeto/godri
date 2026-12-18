@@ -33,6 +33,8 @@ pub enum Action {
     Open(Placement, Goal),
     /// Puts the text on the clipboard.
     Copy(String),
+    /// Saves the selected text as a note linked to the page.
+    Note(String),
     /// Opens the page's DevTools.
     Inspect,
 }
@@ -96,7 +98,8 @@ pub fn customs(target: &Target) -> Vec<Custom> {
         out.push(entry("Copiar endereço do link", Action::Copy(link)));
     }
     if let Some(words) = target.selection.as_deref().and_then(search_words).filter(|_| !target.editable) {
-        out.push(Custom { label: format!("Pesquisar \"{}\"", shorten(&words)), action: Action::Open(Placement::Foreground, Goal::Search(words)) });
+        out.push(Custom { label: format!("Pesquisar \"{}\"", shorten(&words)), action: Action::Open(Placement::Foreground, Goal::Search(words.clone())) });
+        out.push(Custom { label: "Salvar seleção em nota".to_string(), action: Action::Note(words) });
     }
     out.push(Custom { label: "Inspecionar".to_string(), action: Action::Inspect });
     out
@@ -183,6 +186,7 @@ pub fn probe_json(target: &Target, customs: &[Custom], names: &[(String, bool)],
         Action::Open(Placement::Background, _) => "open-background",
         Action::Open(Placement::Stack, _) => "open-stack",
         Action::Copy(_) => "copy",
+        Action::Note(_) => "note",
         Action::Inspect => "inspect",
     };
     let customs: Vec<_> = customs.iter().map(|c| serde_json::json!({"label": c.label, "action": action(&c.action)})).collect();
@@ -249,11 +253,14 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_adds_a_search_but_not_in_a_text_field() {
+    fn a_selection_adds_a_search_and_a_note_but_not_in_a_text_field() {
         let t = Target { selection: Some("rust  browser".into()), ..Target::default() };
         let c = customs(&t);
         assert_eq!(c[0].label, "Pesquisar \"rust browser\"");
         assert_eq!(c[0].action, Action::Open(Placement::Foreground, Goal::Search("rust browser".into())));
+        assert_eq!(c[1].label, "Salvar seleção em nota");
+        assert_eq!(c[1].action, Action::Note("rust browser".into()));
+        assert_eq!(c[2].action, Action::Inspect);
         let field = Target { selection: Some("secret".into()), editable: true, ..Target::default() };
         assert_eq!(customs(&field).len(), 1);
     }

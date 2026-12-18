@@ -192,7 +192,7 @@
       listSig: () => JSON.stringify(S.get().notes),
       tools: noteComposer,
       list(q) {
-        const items = S.get().notes.filter((n) => pass(q, n.text, n.url));
+        const items = S.get().notes.filter((n) => pass(q, n.text, n.url, n.quote));
         if (!items.length) return empty("note", q ? "Nada encontrado" : "Nenhuma nota ainda", q ? "Tente outro termo." : "Escreva na caixa acima para guardar uma ideia.");
         return items.map(noteCard);
       },
@@ -312,7 +312,7 @@
       const text = ta.value.trim();
       if (!text) return ta.focus();
       const t = S.activeTab();
-      send("note_save", { text, url: attach && t && !U.isInternal(t.url) ? t.url : null });
+      send("note_save", { text, url: attach && t && !U.isInternal(t.url) ? t.url : null, quote: null });
       ta.value = "";
     };
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } });
@@ -320,22 +320,29 @@
   }
 
   function noteCard(n) {
-    const p = h("p", { title: "Clique para editar" }, n.text);
-    const card = h("div", { class: "note" }, p,
+    const p = h("p", { class: "note-text" + (n.text ? "" : " empty"), title: "Clique para editar" }, n.text || "Sem comentário");
+    const quote = n.quote ? h("blockquote", { class: "note-quote", title: n.url || "" },
+      h("span", null, n.quote),
+      n.url ? h("button", { class: "note-src ellipsis", title: n.url, onClick: () => open(n.url) }, U.host(n.url)) : null) : null;
+    const card = h("div", { class: "note", "data-note-id": String(n.id) }, quote, p,
       h("div", { class: "meta" },
         n.url ? h("button", { class: "ellipsis grow", style: { color: "var(--accent-fg)", textAlign: "left" }, title: n.url, onClick: () => open(n.url) }, U.host(n.url)) : h("span", { class: "grow" }, "Sem página"),
         h("span", { class: "num" }, U.dayLabel(n.time) + " " + U.hhmm(n.time)),
         act("trash", "Excluir nota", () => send("note_remove", { id: n.id }))));
     p.addEventListener("click", () => editNote(n, p));
-    return KEY(card, "note:" + n.id, [n.text, n.url || "", n.time].join("\u0001"));
+    return KEY(card, "note:" + n.id, [n.text, n.url || "", n.quote || "", n.time].join("\u0001"));
   }
 
   function editNote(n, p) {
-    const ta = h("textarea", { class: "field", rows: Math.max(3, n.text.split("\n").length + 1), "aria-label": "Editar nota" }, n.text);
+    const ta = h("textarea", { class: "field", rows: Math.max(3, n.text.split("\n").length + 1), "aria-label": "Editar nota", placeholder: "Comentário da nota" }, n.text);
     ta.value = n.text;
     p.replaceWith(ta);
     ta.focus();
-    const done = () => { const v = ta.value.trim(); if (v && v !== n.text) send("note_save", { id: n.id, text: v, url: n.url || null }); else { ta.replaceWith(p); update(true); } };
+    const done = () => {
+      const v = ta.value.trim();
+      if (v !== n.text && (v || n.quote)) send("note_save", { id: n.id, text: v, url: n.url || null, quote: n.quote || null });
+      else { ta.replaceWith(p); update(true); }
+    };
     ta.addEventListener("blur", done);
     ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { ta.value = n.text; ta.blur(); e.stopPropagation(); } else if (e.key === "Enter" && e.ctrlKey) ta.blur(); });
   }
@@ -484,6 +491,14 @@
     T.layout.sync();
   }
 
+  /* Opens the notes panel and brings the chosen note into view (palette). */
+  function showNote(id) {
+    if (!S.settings().panels.includes("notes")) S.updateSettings((s) => { s.panels = S.PANEL_IDS.filter((p) => p === "notes" || s.panels.includes(p)); });
+    if (S.ui.panel !== "notes") { S.setUi({ panel: "notes" }, "panel"); render(); }
+    const card = document.querySelector('#panel .note[data-note-id="' + Number(id) + '"]');
+    if (card && card.scrollIntoView) card.scrollIntoView({ block: "center" });
+  }
+
   const info = (id) => ({ title: DEFS[id].title, icon: DEFS[id].icon });
-  T.panels = { render, clearHistory, info, showWebPanel, addWebPanel, addWebPanelUrl, removeWebPanel, hibernateIdle, webInitial: wpLead };
+  T.panels = { render, clearHistory, info, showWebPanel, showNote, addWebPanel, addWebPanelUrl, removeWebPanel, hibernateIdle, webInitial: wpLead };
 })((window.T = window.T || {}));

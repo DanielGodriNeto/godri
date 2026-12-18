@@ -189,6 +189,11 @@ struct Delegate {
     /// the script was prepared for, script). The page is checked again at flush time so a
     /// navigation that happened while the script was queued drops it.
     deferred: Rc<Deferred<(WebView, String, String)>>,
+    /// Gesture sender id of each live Servo tab view (`gesture::new_view_id`).
+    gesture_ids: RefCell<HashMap<servo::WebViewId, u64>>,
+    /// True after a right-button drag was eaten as a gesture, so Servo's own context menu is
+    /// skipped once; cleared on the next right-button press.
+    gesture_ate: Cell<bool>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -481,6 +486,9 @@ impl WebViewDelegate for Delegate {
             return;
         }
         let servo::EmbedderControl::ContextMenu(menu) = control else { return };
+        if self.gesture_ate.replace(false) {
+            return;
+        }
         let seq = self.menu_seq.get() + 1;
         self.menu_seq.set(seq);
         let input = menu_input(&menu);
@@ -596,6 +604,8 @@ pub struct ServoHost {
     frames: Cell<u32>,
     /// Where the child window sits in the main window, for placing the page menu.
     bounds: Cell<Bounds>,
+    /// Right-button drag state for mouse gestures on the active Servo tab.
+    gesture: RefCell<crate::gesture::Tracker>,
 }
 
 impl ServoHost {
@@ -648,6 +658,8 @@ impl ServoHost {
                 ready_warm_ids: RefCell::new(Vec::new()),
                 claimed_warm: RefCell::new(Vec::new()),
                 deferred: Rc::new(Deferred::default()),
+                gesture_ids: RefCell::new(HashMap::new()),
+                gesture_ate: Cell::new(false),
             }),
             active: RefCell::new(None),
             warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
@@ -656,6 +668,7 @@ impl ServoHost {
             modifiers: Cell::new(Modifiers::empty()),
             frames: Cell::new(0),
             bounds: Cell::new(bounds),
+            gesture: RefCell::new(crate::gesture::Tracker::default()),
         })
     }
 
@@ -842,8 +855,34 @@ impl ServoHost {
         }
         let active = self.active.borrow();
         let Some(view) = active.as_ref() else { return };
-        if let Some(input) = self.translate(event) {
+        let input = self.translate(event);
+        self.track_gesture(event, view.id());
+        if let Some(input) = input {
             view.notify_input_event(input);
+        }
+    }
+
+    /// Feeds the right-button drag to the gesture tracker. On release, a valid pattern goes to the
+    /// core as `UserEvent::Gesture` and Servo's context menu for that click is skipped.
+    fn track_gesture(&self, event: &WindowEvent, view: servo::WebViewId) {
+        let pos = |p: &PhysicalPosition<f64>| (p.x, p.y);
+        match event {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
+                self.delegate.gesture_ate.set(false);
+                self.gesture.borrow_mut().press_right(pos(&self.cursor.get()));
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.gesture.borrow_mut().motion((position.x, position.y));
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: winit::event::MouseButton::Right, .. } => {
+                let strokes = self.gesture.borrow_mut().release_right(pos(&self.cursor.get()));
+                let Some(strokes) = strokes else { return };
+                let Some(id) = self.delegate.gesture_ids.borrow().get(&view).copied() else { return };
+                self.delegate.gesture_ate.set(true);
+                *self.delegate.menu.borrow_mut() = None;
+                let _ = self.delegate.proxy.send_event(UserEvent::Gesture(id, strokes));
+            }
+            _ => {}
         }
     }
 
@@ -972,6 +1011,14 @@ pub struct ServoEngine {
     view: WebView,
     https_only: Rc<Cell<bool>>,
     upgrader: RefCell<Upgrader>,
+    /// Sender id of this tab's gesture events (native right-button tracker).
+    view_id: u64,
+}
+
+/// Wraps an expression script so Servo hands its value back as a JSON string (`JSValue::String`)
+/// instead of an object the embedder API cannot carry.
+fn json_script(js: &str) -> String {
+    format!("(function(){{try{{return JSON.stringify(({js}));}}catch(e){{return '';}}}})()")
 }
 
 impl ServoEngine {
@@ -1007,8 +1054,10 @@ impl ServoEngine {
                 .delegate(host.delegate.clone())
                 .build()
         };
+        let view_id = crate::gesture::new_view_id();
+        host.delegate.gesture_ids.borrow_mut().insert(view.id(), view_id);
         let _ = host.delegate.proxy.send_event(UserEvent::PrewarmServo);
-        Self { host, view, https_only, upgrader: RefCell::new(upgrader) }
+        Self { host, view, https_only, upgrader: RefCell::new(upgrader), view_id }
     }
 
     /// Hides and unfocuses this view, clearing transient hover/menu state and releasing
@@ -1061,6 +1110,17 @@ impl Engine for ServoEngine {
 
     fn find(&self, text: &str, backwards: bool, clear: bool, done: Box<dyn Fn(String) + Send>) -> bool {
         self.view.evaluate_javascript(crate::find::servo_script(text, backwards, clear), move |result| {
+            if let Ok(JSValue::String(json)) = result {
+                done(json);
+            }
+        });
+        true
+    }
+
+    /// Runs `js` (an expression, such as the reader extraction) in Servo and hands back its JSON
+    /// text. This is what gives Servo the reader view, feed detection and page text reading.
+    fn eval(&self, js: &str, done: Box<dyn Fn(String) + Send>) -> bool {
+        self.view.evaluate_javascript(json_script(js), move |result| {
             if let Ok(JSValue::String(json)) = result {
                 done(json);
             }
@@ -1146,6 +1206,10 @@ impl Engine for ServoEngine {
     fn servo_id(&self) -> Option<servo::WebViewId> {
         Some(self.view.id())
     }
+
+    fn view_id(&self) -> Option<u64> {
+        Some(self.view_id)
+    }
 }
 
 #[cfg(test)]
@@ -1159,6 +1223,16 @@ mod tests {
         assert_eq!(logical_key(&WKey::Named(WNamed::F5)), Some(Key::Named(NamedKey::F5)));
         assert_eq!(logical_key(&WKey::Character("á".into())), Some(Key::Character("á".into())));
         assert_eq!(logical_key(&WKey::Named(WNamed::Space)), Some(Key::Character(" ".into())));
+    }
+
+    #[test]
+    fn eval_scripts_are_wrapped_so_servo_returns_json_text() {
+        let wrapped = json_script("(function(){return {a:1};})()");
+        assert!(wrapped.starts_with("(function(){try{return JSON.stringify(("), "{wrapped}");
+        assert!(wrapped.ends_with("));}catch(e){return '';}})()"), "{wrapped}");
+        assert!(wrapped.contains("(function(){return {a:1};})()"));
+        let article = json_script(crate::reader::SCRIPT);
+        assert!(article.contains("JSON.stringify(("));
     }
 
     #[test]
@@ -1302,6 +1376,7 @@ impl Drop for ServoHost {
 
 impl Drop for ServoEngine {
     fn drop(&mut self) {
+        self.host.delegate.gesture_ids.borrow_mut().remove(&self.view.id());
         self.host.clear_active_if(self.view.id());
         self.host.delegate.release_view(self.view.id());
     }

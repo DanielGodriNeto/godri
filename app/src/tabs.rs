@@ -469,6 +469,24 @@ impl Tabs {
         self.open_next_to(owner, goal, placement, settings)
     }
 
+    /// Page address of the user tab that owns Chromium view `view_id`, for notes from the page
+    /// menu. Private and agent tabs give `None`: nothing chosen in them may be kept.
+    pub fn url_of_view(&self, view_id: u64) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| !t.private && t.agent.is_none() && t.engine.as_ref().and_then(|e| e.view_id()) == Some(view_id))?;
+        self.kept_page_url(tab)
+    }
+
+    /// Like `url_of_view`, for the Servo view `id`.
+    pub fn url_of_servo(&self, id: servo::WebViewId) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| !t.private && t.agent.is_none() && t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id))?;
+        self.kept_page_url(tab)
+    }
+
+    fn kept_page_url(&self, tab: &Tab) -> Option<String> {
+        let url = tab.url.clone();
+        (!url.is_empty() && !crate::tab_meta::is_internal(&url)).then_some(url)
+    }
+
     fn open_next_to(&mut self, owner: impl Fn(&Tab) -> bool, goal: &Goal, placement: Placement, settings: &Settings) -> bool {
         let Some(source) = self.tabs.iter().position(owner) else { return false };
         let Some(url) = page_menu::goal_url(goal, settings.search_engine()) else { return false };
@@ -1218,7 +1236,7 @@ impl Tabs {
     }
 
     /// Starts reading the active tab's page for the reader view. False when
-    /// it cannot (Servo, hibernated, internal or agent tabs). The article
+    /// it cannot (hibernated, internal or agent tabs). The article
     /// reaches the event loop later as `UserEvent::Reader`.
     pub fn start_reader(&self) -> bool {
         let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.reader.is_none()) else { return false };
