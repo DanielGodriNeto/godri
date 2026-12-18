@@ -780,6 +780,7 @@ impl Browser {
     }
 
     fn sync_native(&mut self) {
+        self.ensure_feeds_loaded();
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
             let mut snap = native_ui::snapshot_from_tabs(
@@ -828,6 +829,7 @@ impl Browser {
                 .take(30)
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
+            snap.feeds = self.feeds.sidebar_rows();
             snap.memory_mb = memory::app_megabytes();
             snap.workspaces = self.model.tabs.workspaces().to_vec();
 
