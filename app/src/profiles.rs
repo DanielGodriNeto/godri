@@ -1172,6 +1172,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "uses the real APPDATA/LOCALAPPDATA; run with isolated environment vars"]
+    fn real_env_two_profiles_are_created_renamed_and_removed() {
+        let roaming = PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA"));
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"));
+        let a = create_next_profile_with_copy(Some("Prova A"), true).unwrap();
+        let b = create_next_profile_with_copy(Some("Prova B"), true).unwrap();
+        assert_ne!(a.slug, b.slug);
+        let a2 = rename_profile(&a.slug, "Prova A Renomeada").unwrap();
+        let b2 = rename_profile(&b.slug, "Prova B Renomeada").unwrap();
+        assert_eq!(a2.slug, a.slug);
+        assert_eq!(b2.slug, b.slug);
+        assert_eq!(initials(&a2.name), "PA");
+        assert_eq!(initials(&b2.name), "PB");
+        assert!(data_root_for(&roaming, &a.slug).is_dir());
+        assert!(local_root_for(&local, &b.slug).is_dir());
+        assert!(remove_profile(&a.slug).is_ok());
+        assert!(remove_profile(&b.slug).is_ok());
+        assert!(!data_root_for(&roaming, &a.slug).exists());
+        assert!(!local_root_for(&local, &a.slug).exists());
+        assert!(!data_root_for(&roaming, &b.slug).exists());
+        assert!(!local_root_for(&local, &b.slug).exists());
+        assert!(!load_registry_in(&roaming).iter().any(|p| p.slug == a.slug || p.slug == b.slug));
+    }
+
+    #[test]
     fn open_profile_accepts_only_registered_slugs_and_the_default() {
         let root = temp("open");
         let roam = root.join("roaming");
