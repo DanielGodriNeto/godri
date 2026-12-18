@@ -3,6 +3,11 @@
 
 use serde::Deserialize;
 
+// The local-fixture hook (`agent-test-hooks`, issue #101) must never exist in a
+// release build: a release build with the feature fails at compile time.
+#[cfg(all(feature = "agent-test-hooks", not(debug_assertions)))]
+compile_error!("agent-test-hooks is test-only and cannot be built with a release profile");
+
 /// The only workspace an agent can address.
 pub const WORKSPACE: &str = "Agentes";
 
@@ -95,7 +100,24 @@ pub fn frame_kind(src: &str) -> Option<&'static str> {
 
 /// Loopback, private, link-local and other non-public addresses.
 pub fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    if ip.is_loopback() && test_loopback_allowed() {
+        return false;
+    }
     !crate::net_guard::is_public_ip(ip)
+}
+
+/// Test-only loopback escape hatch for the local fixtures (issue #101). It only
+/// exists when the crate is compiled with `agent-test-hooks` (which a release
+/// build rejects at compile time) and only when the test driver sets
+/// `GODRI_AGENT_TEST_LOOPBACK=1` explicitly in the process environment.
+#[cfg(feature = "agent-test-hooks")]
+pub fn test_loopback_allowed() -> bool {
+    std::env::var_os("GODRI_AGENT_TEST_LOOPBACK").is_some_and(|v| v.to_str() == Some("1"))
+}
+
+#[cfg(not(feature = "agent-test-hooks"))]
+pub fn test_loopback_allowed() -> bool {
+    false
 }
 
 /// True for names that point inside the user's machine or network.
@@ -103,6 +125,9 @@ fn is_local_name(name: &str) -> bool {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     if name.parse::<std::net::IpAddr>().is_ok_and(is_blocked_ip) {
         return true;
+    }
+    if test_loopback_allowed() && (name == "localhost" || name.ends_with(".localhost")) {
+        return false;
     }
     const SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain", ".intranet"];
     name.is_empty() || !name.contains('.') || name == "localhost" || SUFFIXES.iter().any(|s| name.ends_with(s))
@@ -420,5 +445,44 @@ mod tests {
         for url in ["http://127.0.0.1./", "http://10.0.0.1./", "http://192.168.1.1./", "http://169.254.169.254./"] {
             assert!(is_blocked_url(url), "{url}");
         }
+    }
+
+    #[cfg(not(feature = "agent-test-hooks"))]
+    #[test]
+    fn release_builds_ignore_the_test_loopback_environment_variable() {
+        std::env::set_var("GODRI_AGENT_TEST_LOOPBACK", "1");
+        let ip = is_blocked_url("http://127.0.0.1:8080/");
+        let name = is_blocked_url("http://localhost:8080/");
+        let v6 = is_blocked_url("http://[::1]:8080/");
+        std::env::remove_var("GODRI_AGENT_TEST_LOOPBACK");
+        assert!(ip && name && v6, "the env var must do nothing without the test feature");
+    }
+
+    #[cfg(feature = "agent-test-hooks")]
+    #[test]
+    fn test_loopback_hook_requires_the_env_and_opens_only_loopback() {
+        std::env::remove_var("GODRI_AGENT_TEST_LOOPBACK");
+        assert!(is_blocked_url("http://127.0.0.1:8080/"));
+        assert!(is_blocked_url("http://localhost:8080/"));
+        std::env::set_var("GODRI_AGENT_TEST_LOOPBACK", "1");
+        let open = [
+            !is_blocked_url("http://127.0.0.1:8080/"),
+            !is_blocked_url("http://localhost:8080/"),
+            !is_blocked_url("http://[::1]:8080/"),
+            allows_navigation("http://127.0.0.1:8080/"),
+            allows_navigation("http://localhost:8080/"),
+            !is_blocked_ip("127.0.0.1".parse().unwrap()),
+        ];
+        let still_blocked = [
+            is_blocked_url("http://192.168.1.1/"),
+            is_blocked_url("http://10.0.0.1/"),
+            is_blocked_url("http://169.254.169.254/"),
+            is_blocked_url("http://example.local/"),
+            is_blocked_url("http://intranet/"),
+            allows_navigation("http://192.168.1.1/"),
+        ];
+        std::env::remove_var("GODRI_AGENT_TEST_LOOPBACK");
+        assert!(open.iter().all(|v| *v), "loopback must open only with the env var: {open:?}");
+        assert!(still_blocked.iter().all(|v| *v), "private and local names stay blocked: {still_blocked:?}");
     }
 }

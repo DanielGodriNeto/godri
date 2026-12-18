@@ -95,6 +95,49 @@ pub fn confirm_download(url: &str, file_name: &str) -> bool {
     winsec::confirm("Godri: download pedido pela IA", &download_question(url, file_name))
 }
 
+/// Shared by `open` and `goto`: joins every reason in one native box, logs one
+/// answer and marks the site as allowed only on Yes. A No denies the whole move
+/// and marks nothing. `from_host` is where the tab is; `None` for a new tab.
+#[allow(clippy::too_many_arguments)]
+fn navigate_gate(
+    task: &mut guard::TaskSites,
+    approved: &mut Approvals,
+    from_host: Option<&str>,
+    url: &str,
+    blocked: bool,
+    has_cookies: impl FnOnce(&str) -> Option<bool>,
+    mut ask: impl FnMut(&str, &str) -> bool,
+    mut log_answer: impl FnMut(bool),
+    halted: impl FnOnce() -> Option<&'static str>,
+) -> Result<(), &'static str> {
+    if blocked {
+        return Err("blocked_host");
+    }
+    let host = log::host_of(url);
+    let mut reasons = Vec::new();
+    if task.needs_question(from_host, url) {
+        reasons.push(guard::Reason::LeaveTask);
+    }
+    if !approved.allows(&host) {
+        if let Some(reason) = guard::Reason::for_cookies(has_cookies(url)) {
+            reasons.push(reason);
+        }
+    }
+    if !reasons.is_empty() {
+        let yes = ask("Godri: a IA quer agir", &guard::question(&reasons, &host));
+        log_answer(yes);
+        if !yes {
+            return Err("denied_by_user");
+        }
+    }
+    if let Some(code) = halted() {
+        return Err(code);
+    }
+    task.allow(url);
+    approved.allow(&host);
+    Ok(())
+}
+
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -237,33 +280,42 @@ impl Gateway {
     }
 
     /// Commands that need the user's yes first: opening a site where they have
-    /// cookies, and leaving the task's sites. Scripts ask in `eval`, with their code.
+    /// cookies (or could not be checked), and leaving the task's sites. Scripts
+    /// ask in `eval`, with their code. One box and one audit line per move.
     fn ask_if_needed(&self, cmd: &Cmd) -> Option<Response> {
         match cmd {
-            Cmd::Open { url } => self.confirm_task_site(None, url).or_else(|| self.confirm_site(url)),
+            Cmd::Open { url } => self.gate_navigation(None, None, url),
             Cmd::Goto { id, url } => {
                 let from = self.step(Op::Cmd(Cmd::Status { id: Some(*id) }));
                 let here = from.data.as_ref().and_then(|d| d.get("url")).and_then(Value::as_str).map(log::host_of);
-                self.confirm_task_site(Some((*id, here)), url).or_else(|| self.confirm_site(url))
+                self.gate_navigation(Some(*id), here.as_deref(), url)
             }
             _ => None,
         }
     }
 
-    /// A move to a site outside the task (`guard::TaskSites`) needs the user's yes.
-    /// `from` is the tab and the host it is on; `None` for a new tab.
-    fn confirm_task_site(&self, from: Option<(u32, Option<String>)>, url: &str) -> Option<Response> {
-        let here = from.as_ref().and_then(|(_, host)| host.as_deref());
-        let ask = self.task.lock().ok()?.needs_question(here, url);
-        if ask {
-            let (to, id) = (log::host_of(url), from.as_ref().map(|(id, _)| *id));
-            let label = format!("{} -> {to}", here.unwrap_or("nova aba"));
-            if !self.confirm_effect(id, guard::SideEffect::LeaveSite, &to, &label) {
-                return Some(Response::err("denied_by_user"));
-            }
-        }
-        self.task.lock().ok()?.allow(url);
-        None
+    /// Gathers every reason for `open`/`goto`, asks once and writes one `agent.log` line.
+    fn gate_navigation(&self, id: Option<u32>, from_host: Option<&str>, url: &str) -> Option<Response> {
+        let host = log::host_of(url);
+        let blocked = resolves_inside_the_network(&host);
+        let mut task = self.task.lock().ok()?;
+        let mut approved = self.approved.lock().ok()?;
+        let cookies_url = url.to_string();
+        let result = navigate_gate(
+            &mut task,
+            &mut approved,
+            from_host,
+            url,
+            blocked,
+            |_| {
+                let has = self.step(Op::HasCookies { url: cookies_url });
+                has.data.as_ref().and_then(|d| d.get("has")).and_then(Value::as_bool)
+            },
+            |caption, text| self.ask(caption, text),
+            |yes| log::append(&Entry { unix: unix_now(), cmd: guard::SideEffect::LeaveSite.log_word(yes), tab: id, host: &host }),
+            || self.halted(),
+        );
+        result.err().map(Response::err)
     }
 
     /// A site the agent has not opened yet in this run: public address only
@@ -280,9 +332,8 @@ impl Gateway {
         let has = self.step(Op::HasCookies { url: url.to_string() });
         let has_cookies = has.data.as_ref().and_then(|d| d.get("has")).and_then(Value::as_bool);
         if approvals::needs_question(has_cookies) {
-            let text = format!(
-                "A IA quer abrir {host}.\n\nO Godri tem cookies deste site (ou não conseguiu conferir), então a página pode abrir com uma sessão sua.\n\nPermitir?"
-            );
+            let reason = guard::Reason::for_cookies(has_cookies).unwrap_or(guard::Reason::NewSite);
+            let text = guard::question(&[reason], &host);
             if !self.ask("Godri: a IA quer abrir um site", &text) {
                 return Some(Response::err("denied_by_user"));
             }
@@ -421,7 +472,7 @@ impl Gateway {
     /// Asks in a native box the page cannot reach, and writes the answer (kind of action and
     /// host only) to the audit log.
     fn confirm_effect(&self, id: Option<u32>, effect: guard::SideEffect, host: &str, label: &str) -> bool {
-        let yes = self.ask("Godri: a IA quer agir", &guard::question(effect, host, label));
+        let yes = self.ask("Godri: a IA quer agir", &guard::effect_question(effect, host, label));
         log::append(&Entry { unix: unix_now(), cmd: effect.log_word(yes), tab: id, host });
         yes
     }
@@ -463,11 +514,123 @@ fn is_ready(data: Option<&Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_question, take_token};
+    use super::{download_question, navigate_gate, take_token};
+    use crate::agent::approvals::Approvals;
+    use crate::agent::guard::TaskSites;
     use std::sync::Mutex;
     use std::time::Instant;
 
     use crate::agent::proto::RateLimiter;
+
+    #[test]
+    fn goto_to_a_new_site_with_cookies_asks_once_with_both_reasons() {
+        let mut task = TaskSites::default();
+        task.allow("https://a.example/");
+        let mut approved = Approvals::default();
+        approved.allow("a.example");
+        let (mut asked, mut logged) = (Vec::new(), Vec::new());
+        let result = navigate_gate(
+            &mut task,
+            &mut approved,
+            Some("a.example"),
+            "https://b.example/x",
+            false,
+            |_| Some(true),
+            |_caption, text| {
+                asked.push(text.to_string());
+                true
+            },
+            |yes| logged.push(yes),
+            || None,
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(asked.len(), 1, "one box for both reasons: {asked:?}");
+        assert!(asked[0].contains("b.example"), "{}", asked[0]);
+        assert!(asked[0].contains("cookies"), "{}", asked[0]);
+        assert!(asked[0].contains("fora dos sites da tarefa"), "{}", asked[0]);
+        assert!(asked[0].ends_with("Permitir?"));
+        assert_eq!(logged, vec![true], "one log line");
+        assert!(!task.needs_question(Some("a.example"), "https://b.example/x"), "approved site joins the task");
+        assert!(approved.allows("b.example"));
+    }
+
+    #[test]
+    fn a_no_on_the_single_box_denies_everything_and_marks_no_site() {
+        let mut task = TaskSites::default();
+        task.allow("https://a.example/");
+        let mut approved = Approvals::default();
+        approved.allow("a.example");
+        let (mut calls, mut logged) = (0, Vec::new());
+        let result = navigate_gate(
+            &mut task,
+            &mut approved,
+            Some("a.example"),
+            "https://b.example/x",
+            false,
+            |_| Some(true),
+            |_, _| {
+                calls += 1;
+                false
+            },
+            |yes| logged.push(yes),
+            || None,
+        );
+        assert_eq!(result, Err("denied_by_user"));
+        assert_eq!(calls, 1);
+        assert_eq!(logged, vec![false]);
+        assert!(task.needs_question(Some("a.example"), "https://b.example/x"), "denied site is not in the task");
+        assert!(!approved.allows("b.example"));
+    }
+
+    #[test]
+    fn open_to_a_site_with_cookies_asks_once_and_unknown_cookies_says_new_site() {
+        let mut task = TaskSites::default();
+        let mut approved = Approvals::default();
+        let mut asked = Vec::new();
+        let result = navigate_gate(
+            &mut task,
+            &mut approved,
+            None,
+            "https://b.example/",
+            false,
+            |_| None,
+            |_, text| {
+                asked.push(text.to_string());
+                true
+            },
+            |_| {},
+            || None,
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("cookies"), "{}", asked[0]);
+        assert!(asked[0].contains("site novo"), "{}", asked[0]);
+        assert!(!asked[0].contains("fora dos sites da tarefa"), "{}", asked[0]);
+    }
+
+    #[test]
+    fn a_private_host_is_refused_before_any_question() {
+        let mut task = TaskSites::default();
+        let mut approved = Approvals::default();
+        let mut asked = 0;
+        let result = navigate_gate(
+            &mut task,
+            &mut approved,
+            None,
+            "http://192.168.0.1/",
+            true,
+            |_| Some(true),
+            |_, _| {
+                asked += 1;
+                true
+            },
+            |_| panic!("must not log without a question"),
+            || None,
+        );
+        assert_eq!(result, Err("blocked_host"));
+        assert_eq!(asked, 0);
+        assert!(!approved.allows("192.168.0.1"));
+    }
 
     #[test]
     fn click_internal_steps_count_against_the_rate_limit() {
