@@ -107,6 +107,7 @@ mod scroll_memory;
 mod secret_store;
 mod session;
 mod site_actions;
+mod site_info;
 mod site_prefs;
 mod settings;
 mod sha256;
@@ -1140,6 +1141,13 @@ impl Browser {
         let _ = ui.evaluate_script(&script);
     }
 
+    /// Sends the lock panel data for the active tab (`null` for pages without a site).
+    fn site_info(&self) {
+        let json = serde_json::to_string(&self.model.site_info()).unwrap_or_else(|_| "null".into());
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onSiteInfo && window.godri.onSiteInfo({json})"));
+    }
+
     fn thumb(&self, id: u32, jpeg: &[u8]) {
         let Some(ui) = &self.ui else { return };
         let url = serde_json::to_string(&capture::data_url("image/jpeg", jpeg)).unwrap_or_else(|_| "\"\"".into());
@@ -1636,6 +1644,10 @@ impl Browser {
         }
         if let UiCommand::McpTest { url, index } = cmd {
             self.mcp_test(url.as_deref(), index);
+            return;
+        }
+        if matches!(cmd, UiCommand::SiteInfo) {
+            self.site_info();
             return;
         }
         if self.page_action_command(&cmd) {
