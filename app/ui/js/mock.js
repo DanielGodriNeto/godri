@@ -178,14 +178,14 @@
     if (!U.isInternal(u)) { addHistory(u, t.title); load(t); }
   }
 
-  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts}. */
+  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate}. */
   const sitePrefs = {};
   const siteKey = (t) => (t && !T.util.isInternal(t.url) ? T.util.host(t.url).replace(/^www\./, "") : null);
   function siteView(t) {
     const key = siteKey(t);
     if (!key) return null;
     const p = sitePrefs[key] || {};
-    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, scriptsSupported: t.engine === "chromium" };
+    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
   }
 
   function recompute() {
@@ -474,6 +474,7 @@
       const p = (sitePrefs[key] = sitePrefs[key] || {});
       if (m.images != null) p.images = m.images;
       if (m.scripts != null) p.scripts = m.scripts;
+      if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
       load(t);
     },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
