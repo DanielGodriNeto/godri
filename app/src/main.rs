@@ -159,8 +159,6 @@ pub enum UserEvent {
     PopupPress,
     /// A page answered a find-in-page search (JSON text from `find::parse_result`).
     FindResult(String),
-    /// Time to take a thumbnail of tab `id`.
-    CaptureDue(u32),
     /// A page thumbnail (JPEG bytes) for tab `id`.
     Thumb(u32, Vec<u8>),
     /// A page's answer to the reader-view script: tab id, the page URL asked, JSON text.
@@ -1298,6 +1296,9 @@ impl Browser {
         if let Some(at) = self.model.tabs.idle_deadline(now, self.model.settings.hibernate_minutes(), downloading) {
             merge(at);
         }
+        if let Some(at) = self.model.tabs.thumb_deadline() {
+            merge(at);
+        }
         if let Some(at) = self.model.next_permission_deadline() {
             merge(at);
         }
@@ -1511,7 +1512,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PopupPress => b.popup_press(),
             UserEvent::FindResult(json) => b.find_result(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
-            UserEvent::CaptureDue(id) => b.model.tabs.capture_thumb(id),
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
@@ -1699,6 +1699,7 @@ impl ApplicationHandler<UserEvent> for App {
             if b.native.is_some() && now >= b.clock_deadline {
                 b.update_clock();
             }
+            b.model.tabs.fire_thumb_due(now);
             let mut measure_next: Option<Instant> = None;
             if metrics::cli_driver() {
                 if let Some(due) = b.measure_wait_until {
