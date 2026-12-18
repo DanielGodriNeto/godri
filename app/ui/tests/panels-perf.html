@@ -181,10 +181,31 @@ T_TEST(async () => {
   assert(Array.from(memBody.querySelectorAll('.li')).every((n, i) => n === memRows[i]), 'memory rows preserved');
   assert(d.getElementById('mem-box') === memBox, 'memory box preserved');
 
+  // Toggle close/open: closing hides the panel without discarding its DOM; reopening reuses rows and patches changes.
+  T.actions.togglePanel('history');
+  const histBody = box.querySelector('.p-body');
+  const histRows = Array.from(histBody.querySelectorAll('.li'));
+  assert(histRows.length === 50, 'history panel switched back, got ' + histRows.length);
+  const closed = countMutations(box, () => T.actions.togglePanel('history'));
+  assert(!box.classList.contains('on'), 'toggle closed hides panel');
+  assert(box.querySelector('.p-body') === histBody, 'closed panel kept its body');
+  assert(Array.from(histBody.querySelectorAll('.li')).every((n, i) => n === histRows[i]), 'closed panel kept rows');
+  assert(closed.added === 0 && closed.removed === 0, 'closing did not rebuild panel, got ' + JSON.stringify(closed));
+  const reopened = countMutations(box, () => T.actions.togglePanel('history'));
+  assert(box.classList.contains('on'), 'toggle reopened shows panel');
+  assert(Array.from(histBody.querySelectorAll('.li')).every((n, i) => n === histRows[i]), 'reopen reused rows');
+  assert(reopened.added === 0 && reopened.removed === 0, 'reopening did not rebuild panel, got ' + JSON.stringify(reopened));
+  T.actions.togglePanel('history');
+  state.history[0].title = 'History 1 edited while closed';
+  const reopenedEdit = countMutations(box, () => T.actions.togglePanel('history'));
+  assert(box.querySelectorAll('.li-t')[0].textContent === 'History 1 edited while closed', 'change while closed shown on reopen');
+  assert(reopenedEdit.added === 1 && reopenedEdit.removed === 1, 'reopen replaced only the changed row, got ' + JSON.stringify(reopenedEdit));
+
   writeMetrics({
     history: { before, after, recreated, relevantChange: changed },
     window: { edit: winEdit, keptOnEdit: winKept, keptOnActiveSwitch: winKeptActive },
     memory: { after: memAfter },
+    toggle: { closed, reopened, reopenedEdit },
   });
 });
 </script>

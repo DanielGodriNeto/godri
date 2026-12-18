@@ -501,44 +501,52 @@
   }
 
   /* Panel slide: width only. Timing and easing come from tokens.css (--dur-med open, --dur-fast close, --ease-out), read when the animation starts. */
-  let slide = null;
+  let slide = null, closing = false;
   const tokenNum = (name) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
   const tokenText = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   function slideWidth(box, opening) {
     if (slide) slide.cancel();
-    if (U.reducedMotion()) return false;
+    if (U.reducedMotion()) { closing = false; return false; }
+    closing = !opening;
     const w = box.offsetWidth;
     box.classList.add("sliding");
     box.style.setProperty("--pw", w + "px");
     const frames = opening ? [{ width: "0px" }, { width: w + "px" }] : [{ width: w + "px" }, { width: "0px" }];
     const duration = tokenNum(opening ? "--dur-med" : "--dur-fast");
     const a = box.animate(frames, { duration, easing: tokenText("--ease-out"), fill: opening ? "none" : "forwards" });
-    const end = () => { if (slide === a) slide = null; box.classList.remove("sliding"); if (!opening) { finishClose(box); a.cancel(); } };
+    const end = () => {
+      if (slide !== a) return;
+      slide = null;
+      closing = false;
+      box.classList.remove("sliding");
+      if (!opening) { finishClose(box); a.cancel(); }
+    };
     a.onfinish = end;
-    a.oncancel = () => box.classList.remove("sliding");
+    a.oncancel = () => { if (slide === a) { slide = null; closing = false; } box.classList.remove("sliding"); };
     slide = a;
     return true;
   }
 
+  /* Hide the panel but keep the mounted DOM so reopening the same panel does not rebuild it. */
   function finishClose(box) {
-    if (cur) return;
     box.classList.remove("on");
-    box.textContent = "";
   }
 
   function render() {
     T.rail.render();
     const box = document.getElementById("panel");
     const want = S.ui.panel && DEFS[S.ui.panel] && (S.ui.panel === "web" || S.settings().panels.includes(S.ui.panel)) ? S.ui.panel : null;
-    const was = box.classList.contains("on") && !(slide && !cur);
+    const was = box.classList.contains("on") && !closing;
     if (S.get().webPanel != null && want !== "web") send("webpanel_close");
     if (!want) {
-      cur = null;
-      if (was && slideWidth(box, false)) { T.layout.sync(); return; }
-      if (slide) slide.cancel();
-      if (!box.classList.contains("on") && !box.childElementCount) return;
-      finishClose(box);
+      if (closing) { /* close animation already running */ }
+      else if (box.classList.contains("on") && slideWidth(box, false)) { T.layout.sync(); return; }
+      else {
+        if (slide) slide.cancel();
+        if (!box.classList.contains("on") && !box.childElementCount) return;
+        finishClose(box);
+      }
     } else {
       if (!box.classList.contains("on")) box.classList.add("on");
       if (!cur || cur.id !== want || cur.sig !== (DEFS[want].sig ? DEFS[want].sig() : "")) mountPanel(want);
