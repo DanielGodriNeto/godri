@@ -16,6 +16,7 @@ mod ai_provider;
 mod ai_service;
 mod ai_skills;
 mod ai_test_host;
+mod archive;
 mod assistant;
 mod assistant_model;
 mod blocker;
