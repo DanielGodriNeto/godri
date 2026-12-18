@@ -8,6 +8,7 @@ mod ai_automations;
 mod ai_chat;
 mod ai_http;
 mod ai_mcp;
+mod ai_mcp_host;
 mod ai_nl;
 mod ai_nl_host;
 mod ai_provider;
@@ -180,6 +181,8 @@ pub enum UserEvent {
     TranslateDone(u64, String),
     /// The AI connection test ended: the JSON for `onAiTest`.
     AiTestDone(String),
+    /// An MCP handshake probe ended: the JSON for `onMcpTest`.
+    McpTestDone(String),
     /// A feed refresh round finished (worker thread).
     FeedsFetched(Vec<feeds::Fetched>),
     /// The feeds a page announces: JSON text from the detection script, and the page URL asked.
@@ -1413,6 +1416,10 @@ impl Browser {
             self.nl_command(&text);
             return;
         }
+        if let UiCommand::McpTest { url, index } = cmd {
+            self.mcp_test(url.as_deref(), index);
+            return;
+        }
 
         if self.feed_command(&cmd) {
             return;
@@ -1692,6 +1699,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TranslatePage(req, id, url, json) => b.translate_page(req, id, &url, &json),
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
             UserEvent::AiTestDone(json) => b.ai_test_done(&json),
+            UserEvent::McpTestDone(json) => b.mcp_test_done(&json),
             UserEvent::FeedsFetched(results) => b.feeds_fetched(results),
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),

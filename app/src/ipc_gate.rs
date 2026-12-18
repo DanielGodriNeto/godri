@@ -97,6 +97,7 @@ impl UiCommand {
             | C::AiKeyClear { .. }
             | C::AiTest
             | C::NlCommand { .. }
+            | C::McpTest { .. }
             | C::ObscuraStealth { .. }
             | C::ObscuraRun { .. } => false,
         }
@@ -168,6 +169,7 @@ mod tests {
         r#"{"cmd":"assistant_ask","req":1,"mode":"summary","ids":[1]}"#,
         r#"{"cmd":"translate","req":1,"id":1,"lang":"pt-BR"}"#,
         r#"{"cmd":"nl_command","text":"nova aba"}"#,
+        r#"{"cmd":"mcp_test","url":"https://a.example.com/mcp"}"#,
         r#"{"cmd":"history_clear"}"#,
         r#"{"cmd":"history_remove","id":1}"#,
         r#"{"cmd":"history_remove_url","url":"https://a.test"}"#,

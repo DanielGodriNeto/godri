@@ -162,6 +162,9 @@ pub enum UiCommand {
     /// Local natural-language command (PT/EN): deterministic parser, no model. The result
     /// comes back with `onNlCommand(json)`.
     NlCommand { text: String },
+    /// Tests an MCP server (its `url` or the saved server at `index`) with only the JSON-RPC
+    /// initialize handshake. Silent; the answer is `onMcpTest`.
+    McpTest { url: Option<String>, index: Option<usize> },
     /// The global stealth switch for the research helper. Turning it on needs
     /// `accept_version`, the version of the notice text the user ticked the box for.
     ObscuraStealth { on: bool, accept_version: Option<u32> },
@@ -177,7 +180,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 
     /// Stable short name used in per-action metrics.
@@ -217,6 +220,8 @@ impl Model {
             C::AiTest => {}
             // Handled by `Browser::nl_command` before the model sees it.
             C::NlCommand { .. } => {}
+            // Needs the event-loop proxy and a worker thread; taken by `Browser::mcp_test`.
+            C::McpTest { .. } => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
@@ -860,6 +865,8 @@ mod tests {
     fn ai_commands_parse_and_need_their_fields() {
         assert!(matches!(parse(r#"{"cmd":"nl_command","text":"nova aba"}"#), Some(UiCommand::NlCommand { ref text }) if text == "nova aba"));
         assert!(parse(r#"{"cmd":"nl_command"}"#).is_none());
+        assert!(matches!(parse(r#"{"cmd":"mcp_test","url":"https://a.example.com/mcp"}"#), Some(UiCommand::McpTest { url: Some(_), index: None })));
+        assert!(matches!(parse(r#"{"cmd":"mcp_test","index":2}"#), Some(UiCommand::McpTest { url: None, index: Some(2) })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_set","kind":"ollama","model":"llama3"}"#), Some(UiCommand::AiProviderSet { base_url: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_set","kind":"openai","base_url":"https://a.example.com","model":"m"}"#), Some(UiCommand::AiProviderSet { base_url: Some(_), .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_provider_clear"}"#), Some(UiCommand::AiProviderClear)));
