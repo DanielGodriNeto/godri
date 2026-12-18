@@ -57,6 +57,7 @@ mod settings;
 mod sha256;
 mod shortcut_keys;
 mod state;
+mod startup_trace;
 mod store;
 mod suggest;
 mod tab_meta;
@@ -220,7 +221,9 @@ impl Browser {
             .with_undecorated_shadow(true)
             .with_window_icon(app_icon())
             .with_inner_size(LogicalSize::new(1400.0, 880.0));
+        startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
+        startup_trace::mark("main window created");
         let ui_proxy = proxy.clone();
         let ui = extensions::enable(devtools::apply(wry::WebViewBuilder::new()))
             .with_custom_protocol(protocol::SCHEME.into(), protocol::handle)
@@ -231,8 +234,10 @@ impl Browser {
             })
             .build_as_child(&*window)
             .expect("ui webview");
+        startup_trace::mark("ui webview built");
         let ui_hwnd = zorder::first_webview(&window);
         let model = build_model(event_loop, &window, proxy.clone(), agent::start(proxy.clone(), settings::load().agent_mode()));
+        startup_trace::mark("model built");
         hibernate::spawn_ticker(proxy.clone());
         let poll_proxy = proxy.clone();
         popup_layer::spawn_press_poller(move || {
@@ -240,6 +245,7 @@ impl Browser {
         });
         let mut browser = Self { window, ui, ui_hwnd, popup_px: Vec::new(), model, saved_session: String::new(), gestures: gesture::Gate::default(), proxy };
         browser.lower_ui();
+        startup_trace::mark("browser ready");
         browser
     }
 
@@ -465,8 +471,10 @@ fn build_model(
     let blocker = Arc::new(blocker::Blocker::default());
     let bounds = window_bounds(window);
     let sites = Rc::new(RefCell::new(site_prefs::load()));
+    startup_trace::mark("build_model: start");
     let servo = ServoHost::new(event_loop, window, bounds, proxy.clone(), blocker.clone(), sites.clone());
     servo.window.set_visible(false);
+    startup_trace::mark("servo host built");
     let downloads = Rc::new(RefCell::new(Downloads::default()));
     let factory = EngineFactory {
         window: window.clone(),
@@ -480,9 +488,11 @@ fn build_model(
         sites: sites.clone(),
     };
     let mut tabs = Tabs::new(factory);
+    startup_trace::mark("tabs created");
     if settings.restore_session() {
         tabs.restore(&session::load(), &settings);
     }
+    startup_trace::mark("session restored");
     for arg in std::env::args().skip(1) {
         tabs.open(&arg, &settings);
     }
@@ -600,6 +610,7 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    startup_trace::begin();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("agent") {
         agent::winsec::attach_parent_console();
@@ -609,6 +620,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .install_default()
         .map_err(|_| "crypto provider already installed")?;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    startup_trace::mark("event loop built");
     let mut app = App::Initial(event_loop.create_proxy());
     Ok(event_loop.run_app(&mut app)?)
 }
