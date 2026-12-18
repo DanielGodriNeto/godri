@@ -21,7 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$stealth = Join-Path $env:USERPROFILE '.claude\scripts\stealth-run.ps1'
+$stealth = Join-Path $PSScriptRoot 'stealth-run.ps1'
 $pages = [ordered]@{
   'example'   = 'https://example.com/'
   'wikipedia' = 'https://en.wikipedia.org/wiki/Web_browser'
