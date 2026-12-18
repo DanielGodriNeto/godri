@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Toolbar editor (#61): navigation buttons (panel, back, forward, reload) are reorderable and hideable too.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const labels = () => [...d.querySelectorAll('#toolbar .tb-group button')].filter((b) => b.style.display !== 'none').map((b) => b.getAttribute('aria-label'));
+  const nav = T.addressbar.NAV_BUTTONS;
+  assert(nav && nav.panel && nav.back && nav.forward && nav.reload, 'nav buttons are exposed to the editor');
+  assert(T.addressbar.navOrderOf({}).join() === 'panel,back,forward,reload', 'default nav order');
+
+  S.updateSettings((s) => { s.toolbarOrder = ['reload']; });
+  T.addressbar.render();
+  const order = labels();
+  assert(order[0].startsWith('Recarregar'), 'reload moved to the front: ' + order);
+  assert(order[1].startsWith('Painel'), 'other nav buttons keep their order: ' + order);
+
+  S.updateSettings((s) => { s.toolbarHidden = ['reload']; });
+  T.addressbar.render();
+  const reload = d.querySelector('#toolbar .tb-group button[aria-label^=Recarregar]');
+  assert(reload.classList.contains('tb-off') && w.getComputedStyle(reload).display === 'none', 'reload can be hidden');
+
+  // Editor list includes both groups and the Restore defaults button.
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('aparencia');
+  await wait(300);
+  const ids = [...d.querySelectorAll('.tbed .tbed-row')].map((r) => r.dataset.id);
+  assert(ids.includes('back') && ids.includes('reload') && ids.includes('shield'), 'editor lists nav and address buttons: ' + ids);
+  const restore = [...d.querySelectorAll('.tbed button')].find((b) => b.textContent === 'Restaurar padrão');
+  assert(restore, 'editor has a Restore defaults button');
+  restore.click();
+  await wait(100);
+  assert(S.settings().toolbarOrder.length === 0 && S.settings().toolbarHidden.length === 0, 'restore clears order and hidden');
+  T.addressbar.render();
+  assert(!d.querySelector('#toolbar .tb-group button[aria-label^=Recarregar]').classList.contains('tb-off'), 'restore shows reload again');
+  assert(labels()[0].startsWith('Painel'), 'restore returns the default nav order: ' + labels());
+
+  const bogus = T.addressbar.navOrderOf({ toolbarOrder: ['input', 'back', 'bogus', 'back'] });
+  assert(bogus.join() === 'back,panel,forward,reload', 'unknown/repeated ids dropped, address field never a toolbar item: ' + bogus);
+});
+</script>
+</body></html>

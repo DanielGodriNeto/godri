@@ -10,16 +10,29 @@
   /* Buttons inside the address field that the user can hide or reorder. */
   const BUTTONS = { shield: "Bloqueador", site: "Ações do site", shot: "Captura", translate: "Traduzir", reader: "Modo leitura" };
   const DEFAULT_ORDER = Object.keys(BUTTONS);
+  /* Navigation buttons left of the address field; the editor covers them too (#61). */
+  const NAV_BUTTONS = { panel: "Painel lateral", back: "Voltar", forward: "Avançar", reload: "Recarregar" };
+  const NAV_DEFAULT_ORDER = Object.keys(NAV_BUTTONS);
+  function savedOrder(s, allowed) {
+    return Array.isArray(s.toolbarOrder) ? s.toolbarOrder.filter((id, i, a) => allowed.includes(id) && a.indexOf(id) === i) : [];
+  }
   function orderOf(s) {
-    const saved = Array.isArray(s.toolbarOrder) ? s.toolbarOrder.filter((id, i, a) => DEFAULT_ORDER.includes(id) && a.indexOf(id) === i) : [];
+    const saved = savedOrder(s, DEFAULT_ORDER);
     return saved.concat(DEFAULT_ORDER.filter((id) => !saved.includes(id)));
+  }
+  function navOrderOf(s) {
+    const saved = savedOrder(s, NAV_DEFAULT_ORDER);
+    return saved.concat(NAV_DEFAULT_ORDER.filter((id) => !saved.includes(id)));
   }
   function applyToolbar() {
     const s = S.settings(), hidden = Array.isArray(s.toolbarHidden) ? s.toolbarHidden : [];
-    const order = orderOf(s);
-    const key = order.join(",") + "|" + hidden.join(",");
+    const order = orderOf(s), navOrder = navOrderOf(s);
+    const key = navOrder.join(",") + "|" + order.join(",") + "|" + hidden.join(",");
     if (key === prev.tb) return;
     prev.tb = key;
+    const navEl = { panel: el.panel, back: el.back, forward: el.fwd, reload: el.reload };
+    navOrder.forEach((id) => { if (navEl[id]) el.tbGroup.insertBefore(navEl[id], el.home); });
+    navOrder.forEach((id) => { if (navEl[id]) navEl[id].classList.toggle("tb-off", hidden.includes(id)); });
     order.forEach((id) => el.end.insertBefore(el[id], el.star));
     order.forEach((id) => el[id].classList.toggle("tb-off", hidden.includes(id)));
   }
@@ -66,7 +79,8 @@
     el.omni = h("div", { class: "omni" }, el.sec, el.view, el.input, el.end = h("div", { class: "omni-end" }, el.zoom, el.badge, el.shield, el.site, el.shot, el.translate, el.reader, el.star), el.dd);
     el.progress = h("div", { class: "progress" }, h("i"));
     wirePeek(tb);
-    mount(tb, h("div", { class: "tb-group" }, el.panel, el.back, el.fwd, el.reload, el.home), el.omni, el.progress);
+    el.tbGroup = h("div", { class: "tb-group" }, el.panel, el.back, el.fwd, el.reload, el.home);
+    mount(tb, el.tbGroup, el.omni, el.progress);
     T.suggest.setOnChange(repaintSuggestions);
     wire();
   }
@@ -410,5 +424,5 @@
 
   const mainMenu = (anchor) => T.mainmenu.open(anchor);
 
-  T.addressbar = { BUTTONS, orderOf, peekToolbar, build, render, focus, mainMenu, onAnswer, isFocused: () => document.activeElement === el.input, closeSuggestions: closeDD, isOpen: () => el.dd.classList.contains("on") };
+  T.addressbar = { BUTTONS, NAV_BUTTONS, orderOf, navOrderOf, peekToolbar, build, render, focus, mainMenu, onAnswer, isFocused: () => document.activeElement === el.input, closeSuggestions: closeDD, isOpen: () => el.dd.classList.contains("on") };
 })((window.T = window.T || {}));
