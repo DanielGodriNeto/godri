@@ -596,27 +596,14 @@ impl Browser {
     }
 
     /// Queues asynchronous prewarming for any engine not already initialized by CLI or restored
-    /// tabs, matching the active engine policy without bloating StartPage-only launches.
+    /// tabs, matching the engines the open tabs will use under the active policy.
     fn schedule_idle_prewarm(&self) {
-        use crate::settings::EnginePolicy;
-        let has_live_web = self.model.tabs.counts().0 > 0;
-        match self.model.settings.engine_policy() {
-            EnginePolicy::Servo => {
-                let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-            }
-            EnginePolicy::Chromium => {
-                if self.model.tabs.needs_prewarm() {
-                    self.model.tabs.request_chromium_prewarm();
-                }
-            }
-            EnginePolicy::Auto => {
-                if has_live_web && self.model.tabs.needs_servo_prewarm() {
-                    let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-                }
-                if has_live_web && self.model.tabs.needs_prewarm() {
-                    self.model.tabs.request_chromium_prewarm();
-                }
-            }
+        let (chromium, servo) = self.model.tabs.prewarm_plan(self.model.settings.engine_policy());
+        if servo && self.model.tabs.needs_servo_prewarm() {
+            let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+        }
+        if chromium && self.model.tabs.needs_prewarm() {
+            self.model.tabs.request_chromium_prewarm();
         }
     }
 

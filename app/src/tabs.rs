@@ -281,6 +281,11 @@ impl Tabs {
     pub fn needs_servo_prewarm(&self) -> bool {
         !self.factory.has_servo()
     }
+
+    /// Which idle prewarms the current tabs call for under `policy`: `(chromium, servo)`.
+    pub fn prewarm_plan(&self, policy: EnginePolicy) -> (bool, bool) {
+        prewarm_plan_for(&self.tabs, &self.rules, policy)
+    }
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }
@@ -1830,6 +1835,25 @@ fn may_thumbnail(tab: &Tab) -> bool {
     may_remember_site(tab)
 }
 
+/// Explicit policies keep their engine warm even on the start page; Auto only warms
+/// engines that a user's normal web tab (live or hibernated) will actually use.
+fn prewarm_plan_for(tabs: &[Tab], rules: &Rules, policy: EnginePolicy) -> (bool, bool) {
+    match policy {
+        EnginePolicy::Chromium => (true, false),
+        EnginePolicy::Servo => (false, true),
+        EnginePolicy::Auto => {
+            let (mut chromium, mut servo) = (false, false);
+            for tab in tabs.iter().filter(|t| t.agent.is_none() && t.persists() && !is_internal(&t.url)) {
+                match engine_for(tab, pick_engine(&tab.url, rules, policy)) {
+                    EngineKind::Chromium => chromium = true,
+                    EngineKind::Servo => servo = true,
+                }
+            }
+            (chromium, servo)
+        }
+    }
+}
+
 /// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
 /// close that must not be undone, or for a private tab.
 fn closed_entry(tab: &Tab, remember: bool) -> Option<ClosedTab> {
@@ -2197,6 +2221,28 @@ mod tests {
         fn cookies(&self, _: &str) -> Vec<String> {
             Vec::new()
         }
+    }
+
+    #[test]
+    fn auto_prewarm_follows_the_engines_normal_web_tabs_use() {
+        let mut rules = Rules::default();
+        let servo = vec![crate::tabs::private::tests::blank(1, "https://servo.org/", false)];
+        let chromium = vec![crate::tabs::private::tests::blank(2, "https://www.youtube.com/watch", false)];
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Auto), (false, true));
+        assert_eq!(prewarm_plan_for(&chromium, &rules, EnginePolicy::Auto), (true, false));
+        let private = vec![crate::tabs::private::tests::blank(3, "https://youtube.com/", true)];
+        assert_eq!(prewarm_plan_for(&private, &rules, EnginePolicy::Auto), (false, false));
+        let internal = vec![crate::tabs::private::tests::blank(4, START_PAGE, false)];
+        assert_eq!(prewarm_plan_for(&internal, &rules, EnginePolicy::Auto), (false, false));
+        let mixed = vec![
+            crate::tabs::private::tests::blank(5, "https://youtu.be/x", false),
+            crate::tabs::private::tests::blank(6, "https://servo.org/", false),
+        ];
+        assert_eq!(prewarm_plan_for(&mixed, &rules, EnginePolicy::Auto), (true, true));
+        rules.remember("https://servo.org/", EngineKind::Chromium);
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Auto), (true, false));
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Chromium), (true, false));
+        assert_eq!(prewarm_plan_for(&chromium, &rules, EnginePolicy::Servo), (false, true));
     }
 
     #[test]
