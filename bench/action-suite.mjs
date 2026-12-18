@@ -593,6 +593,9 @@ add('TB-02', async () => {
   const ok = await clickSel('.logo-btn');
   if (!ok) throw new Error('logo missing');
   try { await waitFor(() => ev(`T.menus.isOpen()`), 1500, 'main menu'); } catch { await ev(`(()=>{ const b=document.querySelector('.logo-btn'); if(b && T.mainmenu) T.mainmenu.open(b); return true; })()`); await waitFor(() => ev(`T.menus.isOpen()`), 1500, 'main menu fallback'); }
+  const opened = await ev(`(()=>{ const el=Array.from(document.querySelectorAll('.menu .mi[data-sub]')).find(x=>(x.textContent||'').includes('Arquivo')); if(!el) return false; el.dispatchEvent(new PointerEvent('pointerenter',{bubbles:true})); el.click(); return true; })()`);
+  if (!opened) throw new Error('Arquivo submenu missing');
+  await waitFor(() => ev(`document.querySelectorAll('.menu').length >= 2`), 1500, 'file submenu');
   const n0 = (await tabs()).length;
   const clicked = await ev(`(()=>{ const b=Array.from(document.querySelectorAll('.menu .mi')).find(x=>(x.textContent||'').includes('Nova aba')); if(!b) return false; b.click(); return true; })()`);
   if (!clicked) throw new Error('Nova aba item missing');
