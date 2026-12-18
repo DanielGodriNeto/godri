@@ -3,9 +3,9 @@
   const S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
 
-  /* What the core says about the active tab's site: {host, zoom, images, scripts, scriptsSupported}. */
+  /* What the core says about the active tab's site: {host, zoom, images, scripts, neverHibernate, scriptsSupported}. */
   const site = () => S.get().site || null;
-  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts);
+  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts || !!s.neverHibernate);
   let lastPaintKey = null;
 
   function paint(btn, internal) {
@@ -31,6 +31,7 @@
       { sep: true },
       { label: "Carregar imagens", checked: s.images, onClick: () => send("site_pref", { images: !s.images }) },
       { label: s.scriptsSupported || !s.scripts ? "Executar scripts" : "Executar scripts (só em abas Chromium)", checked: s.scripts, disabled: s.scripts && !s.scriptsSupported, onClick: () => send("site_pref", { scripts: !s.scripts }) },
+      { label: "Nunca hibernar", checked: !!s.neverHibernate, onClick: () => send("site_pref", { never_hibernate: !s.neverHibernate }) },
       { sep: true },
       { label: "Picture-in-Picture do vídeo", icon: "external", onClick: () => send("picture_in_picture") },
       { label: "Instalar site como app", icon: "window", onClick: () => send("pwa_install") },

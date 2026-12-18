@@ -37,7 +37,7 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - Use "Hibernar aba" no menu da aba, ou "Hibernar aba atual" na paleta.
 - Hibernação automática: abas paradas hibernam sozinhas. O tempo é ajustável em Configurações > Desempenho.
 - Também em Desempenho: teto de memória e "Liberar memória agora".
-- Limite: a aba ativa não hiberna. Na hibernação automática, abas fixadas, lado a lado, privadas, da IA, com som ou com formulário alterado ficam de fora; nada hiberna durante um download.
+- Limite: a aba ativa não hiberna. Na hibernação automática, abas fixadas, lado a lado, privadas, da IA, com som, em chamada, de sites marcados como "Nunca hibernar" (no menu de ações do site) ou com formulário alterado ficam de fora; nada hiberna durante um download.
 
 ### Ctrl+Tab
 - Ctrl+Tab vai para a aba usada antes. Ctrl+Shift+Tab vai para a anterior.
