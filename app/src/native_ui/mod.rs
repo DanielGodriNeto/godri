@@ -472,6 +472,11 @@ impl ChromeState {
                 NativeAction::FocusOmnibox
             }
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
+            (false, false, false, "F4") => {
+                self.active_panel = if self.active_panel.is_some() { None } else { Some(PanelKind::Bookmarks) };
+                self.panel_scroll = ScrollState::default();
+                NativeAction::Redraw
+            }
             (false, true, false, "ArrowLeft") => NativeAction::Back,
             (false, true, false, "ArrowRight") => NativeAction::Forward,
             (true, false, false, "Tab") | (true, false, false, "PageDown") => NativeAction::CycleTab(true),
@@ -517,7 +522,7 @@ impl ChromeState {
             }
         }
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
-        if ctrl || alt || matches!(logical, Key::Named(NamedKey::F5 | NamedKey::F6)) {
+        if ctrl || alt || matches!(logical, Key::Named(NamedKey::F4 | NamedKey::F5 | NamedKey::F6)) {
             if self.omnibox.focused && ctrl {
                 match physical {
                     PhysicalKey::Code(KeyCode::KeyA) => {
@@ -637,6 +642,7 @@ fn winit_to_press(logical: &Key, physical: PhysicalKey, ctrl: bool, shift: bool,
             Key::Named(NamedKey::PageDown) => 0x22,
             Key::Named(NamedKey::ArrowLeft) => 0x25,
             Key::Named(NamedKey::ArrowRight) => 0x27,
+            Key::Named(NamedKey::F4) => 0x73,
             Key::Named(NamedKey::F5) => 0x74,
             Key::Named(NamedKey::F6) => 0x75,
             _ => return None,
@@ -936,6 +942,17 @@ mod tests {
         assert_eq!(b.y, theme.tabbar_h() + theme.toolbar_h());
         assert_eq!(b.width, 1200.0 - theme.rail_w());
         assert_eq!(b.height, 800.0 - theme.tabbar_h() - theme.toolbar_h() - theme.statusbar_h());
+    }
+
+    #[test]
+    fn f4_toggles_the_native_side_panel_and_f5_reloads() {
+        let mut state = ChromeState::default();
+        let press = |key| KeyPress { key, ctrl: false, shift: false, alt: false };
+        assert_eq!(state.on_shortcut(&press("F4")), NativeAction::Redraw);
+        assert_eq!(state.active_panel, Some(PanelKind::Bookmarks));
+        assert_eq!(state.on_shortcut(&press("F4")), NativeAction::Redraw);
+        assert_eq!(state.active_panel, None);
+        assert_eq!(state.on_shortcut(&press("F5")), NativeAction::Reload);
     }
 
     #[test]
