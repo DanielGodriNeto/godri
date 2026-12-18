@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::agent::{guard, rules};
 use crate::ai_chat::{AiError, ChatRequest, Message, Role};
+use crate::net_guard;
 
 use super::rate::DomainLimiter;
 
@@ -71,6 +72,8 @@ pub enum Outcome {
 pub struct Deps<'a> {
     pub ask: &'a mut dyn FnMut(&ChatRequest) -> Result<String, AiError>,
     pub pages: &'a mut dyn Pages,
+    /// Resolves hosts before any navigation; production uses the system resolver, tests a fake.
+    pub resolver: &'a dyn net_guard::Resolver,
     /// Records that a site is about to be opened (host only).
     pub audit: &'a mut dyn FnMut(&str),
     pub sleep: &'a mut dyn FnMut(Duration),
@@ -223,12 +226,23 @@ impl Session<'_, '_> {
         format!("{}{}", self.nonce, self.counter)
     }
 
+    fn verify_host(&self, host: &str) -> Result<(), &'static str> {
+        match net_guard::resolve_public(self.deps.resolver, host) {
+            Ok(_) => Ok(()),
+            Err(net_guard::Refusal::Unresolved(_)) => Err("the address could not be resolved"),
+            Err(net_guard::Refusal::NotPublic(_)) => Err("local and private addresses are not allowed"),
+        }
+    }
+
     fn open(&mut self, url: &Url) -> Step {
         if self.loads >= MAX_LOADS {
             return Step::Stop(Stop::Loads);
         }
-        self.loads += 1;
         let host = url.host_str().unwrap_or("-").to_string();
+        if let Err(why) = self.verify_host(&host) {
+            return Step::Refused(why.into());
+        }
+        self.loads += 1;
         let wait = self.limiter.book(&host, Instant::now());
         if !wait.is_zero() {
             (self.deps.sleep)(wait);
@@ -340,6 +354,7 @@ pub fn run(task: &str, deps: &mut Deps) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net_guard::{FakeResolver, Resolver};
     use std::collections::HashMap;
 
     struct FakePages {
@@ -368,7 +383,19 @@ mod tests {
         prompts: Vec<ChatRequest>,
     }
 
+    fn public_resolver() -> FakeResolver {
+        FakeResolver::default()
+            .with("duckduckgo.com", &["93.184.216.34"])
+            .with("blog.rust-lang.org", &["93.184.216.34"])
+            .with("a.example", &["93.184.216.34"])
+            .with("b.example", &["93.184.216.34"])
+    }
+
     fn run_script(task: &str, replies: &[&str], pages: &[(&str, &str)]) -> Run {
+        run_script_with(task, replies, pages, &public_resolver())
+    }
+
+    fn run_script_with(task: &str, replies: &[&str], pages: &[(&str, &str)], resolver: &dyn Resolver) -> Run {
         let mut script = replies.iter().map(|r| r.to_string()).collect::<Vec<_>>().into_iter();
         let mut prompts = Vec::new();
         let mut ask = |req: &ChatRequest| {
@@ -379,7 +406,7 @@ mod tests {
         let (mut audited, mut slept) = (Vec::new(), Vec::new());
         let mut audit = |h: &str| audited.push(h.to_string());
         let mut sleep = |d: Duration| slept.push(d);
-        let outcome = run(task, &mut Deps { ask: &mut ask, pages: &mut fake, audit: &mut audit, sleep: &mut sleep, gap: Duration::from_secs(3) });
+        let outcome = run(task, &mut Deps { ask: &mut ask, pages: &mut fake, resolver, audit: &mut audit, sleep: &mut sleep, gap: Duration::from_secs(3) });
         let loaded = fake.loaded;
         Run { outcome, loaded, audited, slept, prompts }
     }
@@ -446,6 +473,28 @@ mod tests {
         );
         assert_eq!(r.outcome, Outcome::Answer("done".into()));
         assert_eq!(r.loaded, ["https://a.example/start", "https://a.example/next"]);
+    }
+
+    #[test]
+    fn a_name_resolving_to_a_private_address_is_refused_before_the_page_loads() {
+        for resolver in [
+            FakeResolver::default().with("private.example", &["10.0.0.5"]),
+            FakeResolver::default().with("private.example", &["8.8.8.8", "10.0.0.5"]),
+            FakeResolver::default().with("private.example", &[]),
+            FakeResolver::default().failing("private.example"),
+        ] {
+            let r = run_script_with(
+                "t https://private.example/",
+                &[r#"{"tool":"fetch","url":"https://private.example/"}"#, r#"{"tool":"final","answer":"done"}"#],
+                &[("https://private.example/", "SECRET PAGE TEXT")],
+                &resolver,
+            );
+            assert_eq!(r.outcome, Outcome::Answer("done".into()));
+            assert!(r.loaded.is_empty(), "the helper must not be called");
+            assert!(r.audited.is_empty(), "a refused host was not opened");
+            let feedback = &r.prompts[1].messages.last().unwrap().content;
+            assert!(feedback.contains("Refused") && !feedback.contains("SECRET PAGE TEXT"), "{feedback}");
+        }
     }
 
     #[test]

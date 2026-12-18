@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::ai_chat::{AiError, ChatRequest};
+use crate::net_guard::{Resolver, SystemResolver};
 
 use super::mcp::{HttpMcp, McpError, Tool};
 use super::pin::{self, Pin, PinError};
@@ -45,19 +46,20 @@ impl Pages for McpPages {
 
 /// Runs the agent on a connected helper. Sites are audited (host only) and spaced.
 pub fn drive(mcp: HttpMcp, task: &str, ask: &mut dyn FnMut(&ChatRequest) -> Result<String, AiError>) -> Outcome {
-    drive_with(mcp, task, ask, &mut audit::record, &mut std::thread::sleep)
+    drive_with(mcp, task, ask, &SystemResolver, &mut audit::record, &mut std::thread::sleep)
 }
 
-/// `drive` with the audit log and the clock passed in, so tests touch neither the disk nor time.
+/// `drive` with the resolver, audit log and clock passed in, so tests touch neither DNS, disk nor time.
 fn drive_with(
     mcp: HttpMcp,
     task: &str,
     ask: &mut dyn FnMut(&ChatRequest) -> Result<String, AiError>,
+    resolver: &dyn Resolver,
     record: &mut dyn FnMut(&str),
     sleep: &mut dyn FnMut(Duration),
 ) -> Outcome {
     let mut pages = McpPages(mcp);
-    research::run(task, &mut Deps { ask, pages: &mut pages, audit: record, sleep, gap: MIN_GAP })
+    research::run(task, &mut Deps { ask, pages: &mut pages, resolver, audit: record, sleep, gap: MIN_GAP })
 }
 
 /// Runs `task` with a fresh helper. `configured` is the user's `obscuraPath` setting and
@@ -113,6 +115,7 @@ fn first_verified<T>(tries: u32, mut start: impl FnMut() -> Result<T, StartError
 mod tests {
     use super::*;
     use crate::ai_chat::Role;
+    use crate::net_guard::FakeResolver;
     use crate::obscura::fake::FakeObscura;
 
     const TOKEN: &str = "t0ken";
@@ -138,7 +141,10 @@ mod tests {
             script.next().map(str::to_string).ok_or(AiError::NoProvider)
         };
         let mut audited = Vec::new();
-        let outcome = drive_with(mcp, "rust news", &mut ask, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
+        let resolver = FakeResolver::default()
+            .with("duckduckgo.com", &["93.184.216.34"])
+            .with("blog.rust-lang.org", &["93.184.216.34"]);
+        let outcome = drive_with(mcp, "rust news", &mut ask, &resolver, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
         assert_eq!(audited, ["duckduckgo.com", "blog.rust-lang.org"]);
         assert_eq!(outcome, Outcome::Answer("Rust 2.0 is out.".into()));
         assert!(seen_system);
@@ -146,6 +152,30 @@ mod tests {
         let tools = fake.tools_called();
         assert!(!tools.is_empty());
         assert!(tools.iter().all(|t| t == "browser_navigate" || t == "browser_markdown"), "{tools:?}");
+    }
+
+    #[test]
+    fn a_name_resolving_to_a_private_address_is_refused_before_the_helper_is_called() {
+        let fake = FakeObscura::start(TOKEN, &[("https://rebind.example/secret", "SECRET PAGE TEXT")]);
+        let mcp = HttpMcp::connect(fake.port(), TOKEN, Duration::from_secs(5), || true).unwrap();
+        let before = fake.requests_received();
+        let resolver = FakeResolver::default().with("rebind.example", &["10.0.0.5"]);
+        let mut script =
+            [r#"{"tool":"fetch","url":"https://rebind.example/secret"}"#, r#"{"tool":"final","answer":"blocked"}"#].into_iter();
+        let mut asked = false;
+        let mut ask = |req: &ChatRequest| {
+            asked |= req.messages.iter().any(|m| m.content.contains("SECRET PAGE TEXT"));
+            script.next().map(str::to_string).ok_or(AiError::NoProvider)
+        };
+        let mut audited = Vec::new();
+        let outcome =
+            drive_with(mcp, "t https://rebind.example/secret", &mut ask, &resolver, &mut |h: &str| audited.push(h.to_string()), &mut |_| {});
+        assert_eq!(outcome, Outcome::Answer("blocked".into()));
+        assert!(!asked, "no page text reached the model");
+        assert!(fake.tools_called().is_empty(), "{:?}", fake.tools_called());
+        assert!(fake.urls_visited().is_empty());
+        assert_eq!(fake.requests_received(), before, "no traffic to the helper after connect");
+        assert!(audited.is_empty(), "a refused host is not audited as opened");
     }
 
     #[test]
