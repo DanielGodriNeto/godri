@@ -8,6 +8,10 @@
     S.ui.pendingWs = S.ui.workspace;
     send("new_tab", url ? { url } : {});
   }
+  function newPrivateTab() {
+    S.ui.pendingWs = S.ui.workspace;
+    send("new_private_tab", {});
+  }
   const selectTab = (id) => send("select", { id });
   function closeTab(id) {
     if (T.tabs.isClosing && T.tabs.isClosing(id)) return Promise.resolve(false);
@@ -175,6 +179,7 @@
 
   const A = [
     { id: "new-tab", label: "Nova aba", icon: "plus", kbd: "Ctrl+T", run: () => newTab() },
+    { id: "new-private-tab", label: "Nova aba privada", icon: "lock", kbd: "Ctrl+Shift+N", run: newPrivateTab },
     { id: "close-duplicates", label: "Fechar abas duplicadas", icon: "close", run: closeDuplicates },
     { id: "close-tab", label: "Fechar aba", icon: "close", kbd: "Ctrl+W", run: () => { const t = active(); if (t) closeTab(t.id); } },
     { id: "reopen", label: "Reabrir aba fechada", icon: "undo", kbd: "Ctrl+Shift+T", run: () => send("reopen_closed") },
@@ -182,7 +187,7 @@
     { id: "next-tab", label: "Próxima aba (ordem da barra)", icon: "chevR", kbd: "Ctrl+PageDown", run: () => cycle(1) },
     { id: "prev-tab", label: "Aba anterior (ordem da barra)", icon: "chevL", kbd: "Ctrl+PageUp", run: () => cycle(-1) },
     { id: "bookmark", label: "Adicionar/remover favorito", icon: "star", kbd: "Ctrl+D", run: toggleBookmark },
-    { id: "reload", label: "Recarregar", icon: "reload", kbd: "F5", run: () => send("reload") },
+    { id: "reload", label: "Recarregar", icon: "reload", kbd: "F5", alt: ["Ctrl+R"], run: () => send("reload") },
     { id: "back", label: "Voltar", icon: "back", kbd: "Alt+←", run: () => send("back") },
     { id: "forward", label: "Avançar", icon: "forward", kbd: "Alt+→", run: () => send("forward") },
     { id: "find", label: "Localizar na página", icon: "search", kbd: "Ctrl+F", alt: ["F3"], run: () => T.findbar.open() },
@@ -230,7 +235,7 @@
   T.actions = {
     list: () => A, bindings, keysOf, keyLabel, tip, setShortcut,
     run: (id) => { const a = A.find((x) => x.id === id); if (a) a.run(); },
-    newTab, selectTab, closeTab, openInternal, navigate, cycle, gotoIndex, toggleBookmark, togglePanel,
+    newTab, newPrivateTab, selectTab, closeTab, openInternal, navigate, cycle, gotoIndex, toggleBookmark, togglePanel,
     swapEngine, hibernate, setZoom, zoomBy, newWorkspace, switchWorkspace, newGroupFor, renameGroup, ungroup, closeOthers, toggleStatus, duplicateTab, closeRightOf, closeDuplicates, duplicates,
   };
 })((window.T = window.T || {}));

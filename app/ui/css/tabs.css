@@ -101,6 +101,7 @@
 .vt-foot{padding:.5rem;border-top:1px solid var(--line)}
 .vt-foot .btn{width:100%;justify-content:flex-start;color:var(--text-2)}
 
+.tab .priv-badge{flex:none;display:grid;place-items:center;color:var(--accent)}
 .ai-badge{flex:none;font:700 .5625rem var(--font-ui);letter-spacing:.04em;padding:.0625rem .25rem;border-radius:var(--r-xs);background:var(--agent);color:#fff}
 .tab.agent.waiting .ai-badge{outline:2px solid var(--warn);outline-offset:1px}
 .ws-btn.agent{color:var(--agent)}
