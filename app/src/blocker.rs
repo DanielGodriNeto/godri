@@ -641,6 +641,7 @@ fn is_plain_selector(selector: &str) -> bool {
 /// One `display: none` rule per selector (one bad selector then cannot cancel the others),
 /// sorted so the result does not depend on hash order. Unsafe selectors are left out.
 pub fn hiding_css(selectors: impl IntoIterator<Item = String>) -> String {
+    let mut seen = std::collections::HashSet::new();
     let mut plain: Vec<String> = selectors
         .into_iter()
         .filter_map(|mut s| {
@@ -651,22 +652,25 @@ pub fn hiding_css(selectors: impl IntoIterator<Item = String>) -> String {
             if trimmed.len() != s.len() {
                 s = trimmed.to_string();
             }
-            Some(s)
+            if seen.insert(s.clone()) {
+                Some(s)
+            } else {
+                None
+            }
         })
         .collect();
     if plain.is_empty() {
         return String::new();
     }
     plain.sort_unstable();
-    plain.dedup();
     plain.truncate(MAX_SELECTORS);
     const SUFFIX: &str = "{display:none!important}";
-    let total = plain.iter().map(|s| s.len() + SUFFIX.len() + 1).sum();
+    let total: usize = plain.iter().map(|s| s.len() + SUFFIX.len() + 1).sum();
     let mut out = String::with_capacity(total);
-    for (i, s) in plain.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
+    out.push_str(&plain[0]);
+    out.push_str(SUFFIX);
+    for s in &plain[1..] {
+        out.push('\n');
         out.push_str(s);
         out.push_str(SUFFIX);
     }
