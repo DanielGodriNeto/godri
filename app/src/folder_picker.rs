@@ -21,8 +21,10 @@ pub fn pick(done: impl FnOnce(Option<PathBuf>) + Send + 'static) -> bool {
     if OPEN.swap(true, Ordering::AcqRel) {
         return false;
     }
+    // Bench/tests: GODRI_BENCH_PICK_DIR answers the dialog with this folder.
+    let answer = std::env::var_os("GODRI_BENCH_PICK_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     std::thread::spawn(move || {
-        let chosen = ask();
+        let chosen = answer.or_else(ask);
         OPEN.store(false, Ordering::Release);
         done(chosen);
     });
@@ -86,4 +88,21 @@ unsafe fn show_dialog() -> Option<PathBuf> {
     let path = name.to_string().ok().map(PathBuf::from);
     CoTaskMemFree(Some(name.0.cast()));
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_env_answers_the_dialog_and_resets_when_done() {
+        let dir = std::env::temp_dir().join("godri-pick-test");
+        std::env::set_var("GODRI_BENCH_PICK_DIR", &dir);
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(pick(move |chosen| { let _ = tx.send(chosen); }));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(3)).expect("callback");
+        std::env::remove_var("GODRI_BENCH_PICK_DIR");
+        assert_eq!(got, Some(dir));
+        assert!(!OPEN.load(Ordering::Acquire));
+    }
 }

@@ -180,9 +180,16 @@ fn local_stamp() -> Stamp {
     Stamp { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }
 }
 
-/// `Pictures\Godri` in the user's profile.
+/// Captures folder: `GODRI_CAPTURE_DIR` when set (bench/tests), else `Pictures\Godri`.
+fn shots_dir_in(capture: Option<&std::ffi::OsStr>, userprofile: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    match capture {
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => userprofile.map(|h| PathBuf::from(h).join("Pictures").join("Godri")),
+    }
+}
+
 fn shots_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Pictures").join("Godri"))
+    shots_dir_in(std::env::var_os("GODRI_CAPTURE_DIR").as_deref(), std::env::var_os("USERPROFILE").as_deref())
 }
 
 /// Saves a PNG the UI made (a cropped capture) as a new file in the user's
@@ -310,6 +317,14 @@ mod tests {
         let taken = [dir.join("a.png"), dir.join("a (2).png")];
         assert_eq!(free_path(dir, "a", |p| taken.contains(&p.to_path_buf())), dir.join("a (3).png"));
         assert_eq!(free_path(dir, "b", |_| false), dir.join("b.png"));
+    }
+
+    #[test]
+    fn capture_dir_env_overrides_pictures() {
+        let env = std::ffi::OsStr::new(r"C:\bench\shots");
+        assert_eq!(shots_dir_in(Some(env), Some(std::ffi::OsStr::new(r"C:\Users\u"))), Some(PathBuf::from(r"C:\bench\shots")));
+        assert_eq!(shots_dir_in(None, Some(std::ffi::OsStr::new(r"C:\Users\u"))), Some(PathBuf::from(r"C:\Users\u").join("Pictures").join("Godri")));
+        assert_eq!(shots_dir_in(Some(std::ffi::OsStr::new("")), None), None);
     }
 
     #[test]

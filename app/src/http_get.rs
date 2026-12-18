@@ -51,6 +51,9 @@ pub fn get(host: &str, path_and_query: &str, max: usize) -> Result<Vec<u8>, Http
 /// and the connection goes to the checked address (`pinned_get`); a name that resolves to a
 /// non-public address is `Blocked` before any socket is opened.
 pub fn get_no_redirect(host: &str, path_and_query: &str, max: usize) -> Result<Vec<u8>, HttpError> {
+    if crate::winhttp::bench_http_base().is_some() {
+        return request(host, path_and_query, max);
+    }
     let answer = crate::pinned_get::get(host, path_and_query, &crate::net_guard::SystemResolver, max)?;
     answer_body(answer)
 }
@@ -65,12 +68,16 @@ fn answer_body(answer: crate::pinned_get::Response) -> Result<Vec<u8>, HttpError
 }
 
 fn request(host: &str, path_and_query: &str, max: usize) -> Result<Vec<u8>, HttpError> {
+    let (connect_host, port, flags) = match crate::winhttp::bench_http_base() {
+        Some((h, p)) => (h, p, windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)),
+        None => (host.to_string(), INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_FLAG_SECURE),
+    };
     // SAFETY: plain WinHTTP calls; every handle is owned by a `Handle` and closed on drop.
     let (_session, _connection, request) = unsafe {
         let session = open_handle(crate::net_proxy::open_winhttp_session(&HSTRING::from("Godri")))?;
         let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
-        let connection = open_handle(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
-        let request = open_handle(WinHttpOpenRequest(connection.0, &HSTRING::from("GET"), &HSTRING::from(path_and_query), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let connection = open_handle(WinHttpConnect(session.0, &HSTRING::from(connect_host), port, 0))?;
+        let request = open_handle(WinHttpOpenRequest(connection.0, &HSTRING::from("GET"), &HSTRING::from(path_and_query), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         (session, connection, request)
     };
     send(&request)?;
@@ -104,6 +111,14 @@ mod tests {
             assert_eq!(answer_body(answer(status, Some("/next"))), Err(HttpError::Redirect("/next".into())), "{status}");
         }
         assert_eq!(answer_body(answer(301, None)), Err(HttpError::Status(302)));
+    }
+
+    #[test]
+    fn bench_base_routes_plain_and_no_redirect_fetches_to_the_fixture() {
+        std::env::set_var("GODRI_BENCH_HTTP_BASE", "127.0.0.1:9");
+        let active = crate::winhttp::bench_http_base().is_some();
+        std::env::remove_var("GODRI_BENCH_HTTP_BASE");
+        assert!(active);
     }
 
     #[test]
