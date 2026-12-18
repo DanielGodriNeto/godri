@@ -281,7 +281,10 @@ pub fn profile_row_base() -> usize {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProfileRow {
     Open(String),
+    Rename(String),
+    Remove(String),
     CycleColor,
+    CopyDefault,
     Create,
 }
 
@@ -294,9 +297,19 @@ pub fn profile_rows(state: &ChromeState) -> Vec<ProfileRow> {
     if out.is_empty() {
         out.push(ProfileRow::Open(crate::profiles::DEFAULT_SLUG.to_string()));
     }
+    for p in &state.profiles {
+        if p.is_default {
+            continue;
+        }
+        out.push(ProfileRow::Rename(p.slug.clone()));
+        if !p.active {
+            out.push(ProfileRow::Remove(p.slug.clone()));
+        }
+    }
     if !state.profile.is_default {
         out.push(ProfileRow::CycleColor);
     }
+    out.push(ProfileRow::CopyDefault);
     out.push(ProfileRow::Create);
     out
 }
@@ -308,6 +321,17 @@ pub fn profile_action_at(state: &ChromeState, idx: usize) -> Option<ProfileRow> 
 
 pub fn is_profile_create_row(state: &ChromeState, target: &HitTarget) -> bool {
     matches!(target, HitTarget::PanelItem(idx) if profile_action_at(state, *idx) == Some(ProfileRow::Create))
+}
+
+/// True when the panel row keeps the profile name input focused (creating or
+/// renaming the profile currently being edited).
+pub fn is_profile_input_row(state: &ChromeState, target: &HitTarget) -> bool {
+    let HitTarget::PanelItem(idx) = target else { return false };
+    match profile_action_at(state, *idx) {
+        Some(ProfileRow::Create) => true,
+        Some(ProfileRow::Rename(slug)) => state.profile_editing.as_deref() == Some(slug.as_str()),
+        _ => false,
+    }
 }
 
 fn layout_profiles(rect: Rect, state: &ChromeState, theme: &Theme, scroll: f64) -> (Vec<SectionLayout>, SectionLayout) {
@@ -427,6 +451,61 @@ fn draw_profile_row(c: &Canvas<'_>, row: Rect, state: &ChromeState, kind: &Profi
             c.round_rect(avatar, 9.0, color, Some(theme.line_strong));
             c.text(c.fonts.small, &view.initials, avatar, theme.bg0, Align::Center);
         }
+        ProfileRow::Rename(slug) => {
+            let name = state
+                .profiles
+                .iter()
+                .find(|p| p.slug == *slug)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| slug.clone());
+            c.text(
+                c.fonts.small,
+                &format!("Renomear: {name}"),
+                Rect::new(row.x + 8.0, row.y, (row.w - 16.0).max(0.0), row.h),
+                theme.text2,
+                Align::Left,
+            );
+        }
+        ProfileRow::Remove(slug) => {
+            let name = state
+                .profiles
+                .iter()
+                .find(|p| p.slug == *slug)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| slug.clone());
+            let pending = state.profile_remove.as_deref() == Some(slug.as_str());
+            let label = if pending {
+                format!("Clique de novo para remover {name}")
+            } else {
+                format!("Remover: {name}")
+            };
+            c.text(
+                c.fonts.small,
+                &label,
+                Rect::new(row.x + 8.0, row.y, (row.w - 16.0).max(0.0), row.h),
+                if pending { theme.accent } else { theme.text2 },
+                Align::Left,
+            );
+        }
+        ProfileRow::CopyDefault => {
+            let box_r = Rect::new(row.x + 8.0, row.y + (row.h - 14.0) * 0.5, 14.0, 14.0);
+            c.round_rect(
+                box_r,
+                3.0,
+                if state.profile_copy { theme.accent } else { theme.bg3 },
+                Some(theme.line_strong),
+            );
+            if state.profile_copy {
+                c.text(c.fonts.small, "✓", box_r, theme.bg0, Align::Center);
+            }
+            c.text(
+                c.fonts.small,
+                "Copiar dados do perfil padrao (favoritos, historico e configuracoes)",
+                Rect::new(box_r.right() + 8.0, row.y, (row.right() - 8.0 - (box_r.right() + 8.0)).max(0.0), row.h),
+                theme.text2,
+                Align::Left,
+            );
+        }
         ProfileRow::CycleColor => {
             c.text(
                 c.fonts.ui,
@@ -444,10 +523,17 @@ fn draw_profile_row(c: &Canvas<'_>, row: Rect, state: &ChromeState, kind: &Profi
             let border = if state.profile_name.focused { theme.accent } else { theme.line_strong };
             c.round_rect(field, 5.0, theme.bg3, Some(border));
             let typed = state.profile_name.text.trim();
-            let (shown, color) = if typed.is_empty() {
-                ("Novo perfil: digite o nome e Enter", theme.text3)
-            } else {
+            let editing = state
+                .profile_editing
+                .as_ref()
+                .and_then(|slug| state.profiles.iter().find(|p| p.slug == *slug))
+                .map(|p| format!("Novo nome de {}: Enter salva, Esc cancela", p.name));
+            let (shown, color) = if !typed.is_empty() {
                 (state.profile_name.text.as_str(), theme.text)
+            } else if let Some(hint) = editing.as_deref() {
+                (hint, theme.text3)
+            } else {
+                ("Novo perfil: digite o nome e Enter", theme.text3)
             };
             c.text(
                 c.fonts.small,
@@ -704,17 +790,18 @@ mod tests {
         assert_eq!(base, 16);
         assert_eq!(
             profile_rows(&state),
-            vec![ProfileRow::Open("default".into()), ProfileRow::Create]
+            vec![ProfileRow::Open("default".into()), ProfileRow::CopyDefault, ProfileRow::Create]
         );
         let (_, pl) = layout_profiles(rect, &state, &theme, 0.0);
-        assert_eq!(pl.rows.len(), 2);
+        assert_eq!(pl.rows.len(), 3);
         assert_eq!(pl.rows[0].0, base);
         let (x, y) = (pl.rows[0].1.x + 20.0, pl.rows[0].1.y + 10.0);
         assert_eq!(hit_test(rect, &state, &theme, x, y), HitTarget::PanelItem(base));
         assert_eq!(profile_action_at(&state, base), Some(ProfileRow::Open("default".into())));
-        assert_eq!(profile_action_at(&state, base + 1), Some(ProfileRow::Create));
-        assert!(is_profile_create_row(&state, &HitTarget::PanelItem(base + 1)));
-        assert_eq!(profile_action_at(&state, base + 2), None);
+        assert_eq!(profile_action_at(&state, base + 1), Some(ProfileRow::CopyDefault));
+        assert_eq!(profile_action_at(&state, base + 2), Some(ProfileRow::Create));
+        assert!(is_profile_create_row(&state, &HitTarget::PanelItem(base + 2)));
+        assert_eq!(profile_action_at(&state, base + 3), None);
         assert!(content_height(&state, &theme, rect) > pl.card.bottom() - rect.y);
 
         state.profile = crate::profiles::default_view(false);
@@ -730,15 +817,30 @@ mod tests {
             vec![
                 ProfileRow::Open("default".into()),
                 ProfileRow::Open("trabalho".into()),
+                ProfileRow::Rename("trabalho".into()),
                 ProfileRow::CycleColor,
+                ProfileRow::CopyDefault,
                 ProfileRow::Create
             ]
         );
-        assert_eq!(profile_action_at(&state, base + 2), Some(ProfileRow::CycleColor));
+        assert_eq!(profile_action_at(&state, base + 3), Some(ProfileRow::CycleColor));
         let tall = Rect::new(rect.x, rect.y, rect.w, 900.0);
         let (_, pl) = layout_profiles(tall, &state, &theme, 0.0);
         let (x, y) = (pl.rows[3].1.x + 20.0, pl.rows[3].1.y + 10.0);
         assert_eq!(hit_test(tall, &state, &theme, x, y), HitTarget::PanelItem(base + 3));
+
+        // Another (non-active) named profile gets rename and remove rows; the active one cannot be removed.
+        let mut other = state.profiles[1].clone();
+        other.slug = "estudos".into();
+        other.name = "Estudos".into();
+        other.initials = "E".into();
+        other.active = false;
+        state.profiles.push(other);
+        assert!(profile_rows(&state).contains(&ProfileRow::Remove("estudos".into())));
+        assert!(!profile_rows(&state).contains(&ProfileRow::Remove("trabalho".into())));
+        assert_eq!(profile_action_at(&state, base + 3), Some(ProfileRow::Rename("trabalho".into())));
+        assert_eq!(profile_action_at(&state, base + 4), Some(ProfileRow::Rename("estudos".into())));
+        assert_eq!(profile_action_at(&state, base + 5), Some(ProfileRow::Remove("estudos".into())));
     }
 
     #[test]

@@ -145,6 +145,8 @@ pub enum NativeAction {
     ToggleSetting(usize),
     OpenProfile(String),
     CreateProfile(String),
+    RenameProfile(String, String),
+    RemoveProfile(String),
     CycleProfileColor,
     LayoutChanged,
     Redraw,
@@ -169,6 +171,9 @@ pub struct ChromeState {
     pub profile: crate::profiles::ProfileView,
     pub profiles: Vec<crate::profiles::ProfileView>,
     pub profile_name: godri_chrome::TextInput,
+    pub profile_copy: bool,
+    pub profile_editing: Option<String>,
+    pub profile_remove: Option<String>,
 }
 
 impl Default for ChromeState {
@@ -191,6 +196,9 @@ impl Default for ChromeState {
             profile: crate::profiles::default_view(true),
             profiles: vec![crate::profiles::default_view(true)],
             profile_name: godri_chrome::TextInput::default(),
+            profile_copy: true,
+            profile_editing: None,
+            profile_remove: None,
         }
     }
 }
@@ -352,9 +360,10 @@ impl ChromeState {
         if button != MouseButton::Left {
             return NativeAction::None;
         }
-        if self.profile_name.focused && !settings::is_profile_create_row(self, &target) {
+        if self.profile_name.focused && !settings::is_profile_input_row(self, &target) {
             let name = self.profile_name.text.clone();
             self.profile_name.blur_with(&name);
+            self.profile_editing = None;
         }
         if self.open_menu.is_some()
             && !matches!(
@@ -449,11 +458,38 @@ impl ChromeState {
             HitTarget::PanelItem(idx) => {
                 if self.active_panel == Some(PanelKind::Settings) {
                     if let Some(row) = settings::profile_action_at(self, idx) {
+                        let is_remove = matches!(&row, settings::ProfileRow::Remove(_));
+                        if !is_remove {
+                            self.profile_remove = None;
+                        }
                         return match row {
                             settings::ProfileRow::Open(slug) => NativeAction::OpenProfile(slug),
+                            settings::ProfileRow::Rename(slug) => {
+                                if let Some(view) = self.profiles.iter().find(|p| p.slug == slug).cloned() {
+                                    self.profile_editing = Some(slug);
+                                    self.profile_remove = None;
+                                    self.profile_name.focus_with(&view.name);
+                                }
+                                NativeAction::Redraw
+                            }
+                            settings::ProfileRow::Remove(slug) => {
+                                if self.profile_remove.as_deref() == Some(slug.as_str()) {
+                                    self.profile_remove = None;
+                                    NativeAction::RemoveProfile(slug)
+                                } else {
+                                    self.profile_remove = Some(slug);
+                                    NativeAction::Redraw
+                                }
+                            }
                             settings::ProfileRow::CycleColor => NativeAction::CycleProfileColor,
+                            settings::ProfileRow::CopyDefault => {
+                                self.profile_copy = !self.profile_copy;
+                                NativeAction::Redraw
+                            }
                             settings::ProfileRow::Create => {
-                                if !self.profile_name.focused {
+                                let switching = self.profile_editing.is_some();
+                                self.profile_editing = None;
+                                if switching || !self.profile_name.focused {
                                     self.profile_name.focus_with("");
                                 }
                                 NativeAction::Redraw
@@ -585,15 +621,24 @@ impl ChromeState {
                 _ => {}
             }
         }
+        if self.profile_remove.is_some() && matches!(logical, Key::Named(NamedKey::Escape)) {
+            self.profile_remove = None;
+            return NativeAction::Redraw;
+        }
         if self.profile_name.focused {
             match logical {
                 Key::Named(NamedKey::Enter) => {
                     let name = self.profile_name.text.trim().to_string();
                     self.profile_name.blur_with("");
+                    if let Some(slug) = self.profile_editing.take() {
+                        return NativeAction::RenameProfile(slug, name);
+                    }
                     return NativeAction::CreateProfile(name);
                 }
                 Key::Named(NamedKey::Escape) => {
                     self.profile_name.blur_with("");
+                    self.profile_editing = None;
+                    self.profile_remove = None;
                     return NativeAction::Redraw;
                 }
                 Key::Named(NamedKey::Backspace) => {
@@ -1251,6 +1296,39 @@ mod tests {
         assert_eq!(act, NativeAction::CreateProfile("T a".into()));
         assert!(!state.profile_name.focused);
         assert!(state.profile_name.text.is_empty());
+    }
+
+    #[test]
+    fn profile_name_input_edits_an_existing_name_and_returns_a_rename_action() {
+        let mut state = ChromeState::default();
+        let mut p = crate::profiles::default_view(false);
+        p.slug = "trabalho".into();
+        p.name = "Trabalho".into();
+        p.initials = "T".into();
+        p.is_default = false;
+        state.profiles.push(p);
+        state.profile_editing = Some("trabalho".into());
+        state.profile_name.focus_with("Trabalho");
+        state.profile_name.push_str("x");
+        let mods = ModifiersState::empty();
+        let act = state.on_winit_key(
+            &Key::Named(NamedKey::Enter),
+            PhysicalKey::Code(KeyCode::Enter),
+            None,
+            mods,
+        );
+        assert_eq!(act, NativeAction::RenameProfile("trabalho".into(), "Trabalhox".into()));
+        assert!(state.profile_editing.is_none());
+        assert!(!state.profile_name.focused);
+        state.profile_remove = Some("trabalho".into());
+        let esc = state.on_winit_key(
+            &Key::Named(NamedKey::Escape),
+            PhysicalKey::Code(KeyCode::Escape),
+            None,
+            mods,
+        );
+        assert_eq!(esc, NativeAction::Redraw);
+        assert!(state.profile_remove.is_none());
     }
 
     #[test]

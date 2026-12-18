@@ -982,10 +982,35 @@ impl Browser {
                 return false;
             }
             A::CreateProfile(name) => {
-                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name), copy_default: false }, unix_now());
+                let copy_default = self.native.as_ref().is_some_and(|n| n.state.profile_copy);
+                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name), copy_default }, unix_now());
                 self.native_toast = toast;
                 if let Some(n) = &mut self.native {
                     n.state.profile_name.blur_with("");
+                    n.state.profile_editing = None;
+                }
+                self.sync_native();
+                self.push_state_only();
+                self.window.request_redraw();
+                return false;
+            }
+            A::RenameProfile(slug, name) => {
+                let toast = self.model.dispatch(UiCommand::ProfileRename { slug, name }, unix_now());
+                self.native_toast = toast;
+                if let Some(n) = &mut self.native {
+                    n.state.profile_name.blur_with("");
+                    n.state.profile_editing = None;
+                }
+                self.sync_native();
+                self.push_state_only();
+                self.window.request_redraw();
+                return false;
+            }
+            A::RemoveProfile(slug) => {
+                let toast = self.model.dispatch(UiCommand::ProfileRemove { slug }, unix_now());
+                self.native_toast = toast;
+                if let Some(n) = &mut self.native {
+                    n.state.profile_remove = None;
                 }
                 self.sync_native();
                 self.push_state_only();
