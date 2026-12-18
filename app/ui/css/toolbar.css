@@ -9,7 +9,7 @@
 [data-style=vivaldi] .omni{background:var(--bg2)}
 .omni:hover{border-color:var(--line-strong)}
 .omni.focus{border-color:var(--accent-line);background:var(--bg2);box-shadow:0 0 0 3px var(--accent-soft)}
-.omni .sec{color:var(--ok);flex:none}
+.omni .sec{color:var(--ok);flex:none;cursor:pointer}
 .omni .sec.warn{color:var(--warn)}
 .omni .sec.int{color:var(--text-3)}
 .omni .view{flex:1;font-family:var(--font-ui);font-size:.8125rem;color:var(--text-3);cursor:text;line-height:calc(var(--omni-h) - 2px)}

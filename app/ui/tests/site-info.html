@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1000px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Site information panel: opens from the lock, shows only the current host and its actions.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + (ms || 4000);
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch (e) {} await wait(30); }
+  throw new Error('timeout: ' + label);
+}
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument;
+  await until(() => w.T && w.T.actions && w.T.store && w.T.store.get().tabs && w.T.mock && w.godri && w.godri.onState, 6000, 'app boot');
+  await wait(300);
+  const T = w.T;
+  const sent = [];
+  const origSend = T.ipc.send;
+  T.ipc.send = function (c, x) { sent.push({ cmd: c, fields: x }); return origSend.call(T.ipc, c, x); };
+  const menu = () => d.querySelector('#overlay-root .menu');
+  const row = (label) => {
+    const m = menu();
+    return m && Array.from(m.querySelectorAll('.mi')).find((n) => n.textContent.indexOf(label) >= 0);
+  };
+  const openPanel = async () => {
+    d.querySelector('.sec').click();
+    await until(() => sent.some((x) => x.cmd === 'site_info'), 2000, 'site_info sent');
+    await until(() => menu() && menu().textContent.indexOf('Conexão:') >= 0, 3000, 'panel opens');
+    return menu();
+  };
+
+  // Chromium page on github.com (HTTPS): summary and actions.
+  T.actions.selectTab(3);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 3, 3000, 'chromium tab active');
+  let panel = await openPanel();
+  const text = panel.textContent;
+  assert(text.indexOf('github.com') >= 0, 'panel shows host: ' + text);
+  assert(text.indexOf('Conexão: HTTPS (segura)') >= 0, 'panel shows HTTPS: ' + text);
+  assert(text.indexOf('Certificado: indisponível') >= 0, 'unsupported certificate is unavailable: ' + text);
+  assert(text.indexOf('Bloqueios nesta página: ' + T.store.activeTab().blocked) >= 0, 'panel shows blocked count: ' + text);
+  assert(text.indexOf('Câmera: permitido') >= 0, 'panel lists the site permission: ' + text);
+  assert(text.indexOf('Notificações: bloqueado') >= 0, 'panel lists the blocked permission: ' + text);
+  assert(text.indexOf('Microfone: bloqueado') < 0, 'panel does not show another host permission: ' + text);
+
+  // A permission row is a shortcut to revoke just that permission.
+  row('Notificações: bloqueado').click();
+  await until(() => sent.some((x) => x.cmd === 'permission_revoke' && x.fields && x.fields.kind === 'notifications'), 2000, 'permission row sends permission_revoke');
+  const revokeOne = sent.filter((x) => x.cmd === 'permission_revoke' && x.fields && x.fields.kind === 'notifications').pop();
+  assert(revokeOne.fields.origin === 'https://github.com', 'permission revoke carries the current origin: ' + JSON.stringify(revokeOne));
+  await wait(120);
+  panel = await openPanel();
+  assert(panel.textContent.indexOf('Notificações: bloqueado') < 0, 'revoked permission is gone: ' + panel.textContent);
+  assert(panel.textContent.indexOf('Câmera: permitido') >= 0, 'other permission stays');
+
+  // Reset permissions clears the origin's remembered decisions.
+  const n0 = sent.length;
+  row('Redefinir permissões').click();
+  await until(() => sent.slice(n0).some((x) => x.cmd === 'permission_revoke' && x.fields && x.fields.origin === 'https://github.com' && !x.fields.kind), 2000, 'reset sends permission_revoke for the origin');
+  await wait(120);
+  panel = await openPanel();
+  assert(panel.textContent.indexOf('Nenhuma permissão guardada') >= 0, 'no permissions left: ' + panel.textContent);
+  assert(row('Redefinir permissões').disabled, 'reset is disabled with no permissions');
+
+  // Clear site data acts on the active site.
+  const n1 = sent.length;
+  row('Limpar dados do site').click();
+  await until(() => sent.slice(n1).some((x) => x.cmd === 'site_clear_data'), 2000, 'clear sends site_clear_data');
+  await wait(80);
+
+  // Internal pages have no site information.
+  T.actions.selectTab(9);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 9, 3000, 'internal tab active');
+  d.querySelector('.sec').click();
+  await until(() => d.getElementById('toast').textContent.indexOf('não tem informações de site') >= 0, 2000, 'internal refusal toast');
+});
+</script>
+</body></html>
