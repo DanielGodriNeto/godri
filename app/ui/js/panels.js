@@ -335,7 +335,7 @@
     ta.value = n.text;
     p.replaceWith(ta);
     ta.focus();
-    const done = () => { const v = ta.value.trim(); if (v && v !== n.text) send("note_save", { id: n.id, text: v }); else { ta.replaceWith(p); update(true); } };
+    const done = () => { const v = ta.value.trim(); if (v && v !== n.text) send("note_save", { id: n.id, text: v, url: n.url || null }); else { ta.replaceWith(p); update(true); } };
     ta.addEventListener("blur", done);
     ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { ta.value = n.text; ta.blur(); e.stopPropagation(); } else if (e.key === "Enter" && e.ctrlKey) ta.blur(); });
   }
