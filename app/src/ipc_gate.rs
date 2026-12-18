@@ -102,7 +102,9 @@ impl UiCommand {
             | C::NlCommand { .. }
             | C::McpTest { .. }
             | C::ObscuraStealth { .. }
-            | C::ObscuraRun { .. } => false,
+            | C::ObscuraRun { .. }
+            | C::PictureInPicture
+            | C::PwaInstall => false,
         }
     }
 }

@@ -250,6 +250,27 @@
       else T.toast.show("Captura salva em Imagens\\Godri: Godri (mock).png");
     },
     capture_save() { T.toast.show("Captura salva em Imagens\\Godri: Godri (mock).png"); },
+    picture_in_picture() {
+      const t = active();
+      if (!t || t.engine === "internal") return toast("Páginas internas não têm vídeo para o Picture-in-Picture.");
+      if (t.hibernated) return toast("A aba está hibernada; abra a página para usar o Picture-in-Picture.");
+      if (t.agent) return toast("Picture-in-Picture não funciona em abas de agente; use uma aba Chromium normal.");
+      if (t.engine !== "chromium") return toast("Picture-in-Picture só funciona em abas Chromium abertas. Troque o motor da aba.");
+      setTimeout(() => window.godri && window.godri.onPictureInPicture({ status: "no-video", message: "Nenhum vídeo encontrado nesta página." }), 20);
+    },
+    pwa_install() {
+      const t = active();
+      const fail = (message) => setTimeout(() => window.godri && window.godri.onPwa({ status: "error", message }), 20);
+      if (!t || t.engine === "internal") return fail("Páginas internas não podem ser instaladas como app.");
+      if (t.private) return fail("Não é possível instalar sites a partir de abas privadas.");
+      if (t.agent) return fail("Não é possível instalar sites a partir de abas de agente.");
+      if (t.hibernated) return fail("A aba está hibernada; abra a página para instalar como app.");
+      if (!/^https?:\/\//.test(t.url)) return fail("Só é possível instalar sites http:// ou https:// como app.");
+      const name = (t.title || T.util.host(t.url) || "App").slice(0, 80);
+      const slug = (T.util.host(t.url) || "app").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
+      const shortcut = "webapps/" + slug + ".lnk";
+      setTimeout(() => window.godri && window.godri.onPwa({ status: "ok", name, start_url: t.url, shortcut, message: "App \"" + name + "\" instalado: " + shortcut }), 20);
+    },
     find(m) {
       const t = active();
       if (!t || m.clear) return;

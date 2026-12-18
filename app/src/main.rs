@@ -72,12 +72,15 @@ mod model;
 mod net_guard;
 mod net_proxy;
 mod obscura;
+mod page_actions_host;
 mod page_menu;
 mod pinned_get;
 mod permissions;
 #[cfg(test)]
 mod perf_bench;
+mod pip;
 mod popup_layer;
+mod pwa;
 mod print;
 #[cfg(test)]
 mod proptest;
@@ -167,6 +170,12 @@ pub enum UserEvent {
     PopupPress,
     /// A page answered a find-in-page search (JSON text from `find::parse_result`).
     FindResult(String),
+    /// A page answered the Picture-in-Picture script: tab id, poll attempt, JSON text.
+    PictureInPicture(u32, u32, String),
+    /// Time to read the Picture-in-Picture answer again: tab id, attempt.
+    PictureInPicturePoll(u32, u32),
+    /// The active page answered the install-as-app script: JSON text.
+    PwaPage(String),
     /// A page thumbnail (JPEG bytes) for tab `id`.
     Thumb(u32, Vec<u8>),
     /// A page's answer to the reader-view script: tab id, the page URL asked, JSON text.
@@ -1455,6 +1464,9 @@ impl Browser {
             self.mcp_test(url.as_deref(), index);
             return;
         }
+        if self.page_action_command(&cmd) {
+            return;
+        }
         if self.feed_command(&cmd) {
             return;
         }
@@ -1725,6 +1737,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::PopupPress => b.popup_press(),
             UserEvent::FindResult(json) => b.find_result(&json),
+            UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
+            UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
+            UserEvent::PwaPage(json) => b.pwa_page(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),

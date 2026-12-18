@@ -205,6 +205,8 @@
     { id: "find", label: "Localizar na página", icon: "search", kbd: "Ctrl+F", alt: ["F3"], run: () => T.findbar.open() },
     { id: "print", label: "Imprimir", icon: "download", kbd: "Ctrl+P", run: () => send("print") },
     { id: "save-pdf", label: "Salvar página como PDF", icon: "download", run: () => send("save_pdf") },
+    { id: "picture-in-picture", label: "Picture-in-Picture do vídeo", icon: "external", run: () => send("picture_in_picture") },
+    { id: "install-pwa", label: "Instalar site como app", icon: "window", run: () => send("pwa_install") },
     { id: "reader", label: "Modo leitura", icon: "reader", kbd: "F9", run: () => T.reader.toggle() },
     { id: "capture-page", label: "Capturar a página", icon: "camera", kbd: "Ctrl+Shift+S", run: () => T.capture.page() },
     { id: "capture-area", label: "Capturar uma área", icon: "camera", kbd: "Ctrl+Shift+A", run: () => T.capture.area() },

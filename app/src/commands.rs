@@ -178,6 +178,10 @@ pub enum UiCommand {
     ObscuraStealth { on: bool, accept_version: Option<u32> },
     /// Starts a read-only research task; the answer comes back with `onObscura(json)` carrying `req`.
     ObscuraRun { req: u64, task: String },
+    /// Toggles Picture-in-Picture for a video of the active Chromium tab (`onPictureInPicture`).
+    PictureInPicture,
+    /// Installs the active site as a web app shortcut in the profile (`onPwa`).
+    PwaInstall,
 }
 
 impl UiCommand {
@@ -221,7 +225,7 @@ impl Model {
         match cmd {
             C::Ready => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
-            C::AssistantAsk { .. } | C::ObscuraRun { .. } => {}
+            C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
@@ -881,6 +885,10 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"ai_key_set","kind":"openai","key":"k"}"#), Some(UiCommand::AiKeySet { .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_key_clear","kind":"openai"}"#), Some(UiCommand::AiKeyClear { .. })));
         assert!(matches!(parse(r#"{"cmd":"ai_test"}"#), Some(UiCommand::AiTest)));
+        assert!(matches!(parse(r#"{"cmd":"picture_in_picture"}"#), Some(UiCommand::PictureInPicture)));
+        assert!(matches!(parse(r#"{"cmd":"pwa_install"}"#), Some(UiCommand::PwaInstall)));
+        assert!(parse(r#"{"cmd":"picture_in_picture","extra":1}"#).is_some());
+        assert!(parse(r#"{"cmd":"pwa_install","url":"https://evil.test"}"#).is_some(), "extra fields are ignored");
         assert!(UiCommand::AiTest.is_silent());
         assert!(matches!(parse(r#"{"cmd":"default_browser_get"}"#), Some(UiCommand::DefaultBrowserGet)));
         assert!(matches!(parse(r#"{"cmd":"default_browser_register"}"#), Some(UiCommand::DefaultBrowserRegister)));
