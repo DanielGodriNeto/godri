@@ -187,7 +187,7 @@
     { id: "next-tab", label: "Próxima aba (ordem da barra)", icon: "chevR", kbd: "Ctrl+PageDown", run: () => cycle(1) },
     { id: "prev-tab", label: "Aba anterior (ordem da barra)", icon: "chevL", kbd: "Ctrl+PageUp", run: () => cycle(-1) },
     { id: "bookmark", label: "Adicionar/remover favorito", icon: "star", kbd: "Ctrl+D", run: toggleBookmark },
-    { id: "reload", label: "Recarregar", icon: "reload", kbd: "F5", alt: ["Ctrl+R"], run: () => send("reload") },
+    { id: "reload", label: "Recarregar", icon: "reload", kbd: "F5", alt: ["Ctrl+R", "Ctrl+Shift+R"], run: () => send("reload") },
     { id: "back", label: "Voltar", icon: "back", kbd: "Alt+←", run: () => send("back") },
     { id: "forward", label: "Avançar", icon: "forward", kbd: "Alt+→", run: () => send("forward") },
     { id: "find", label: "Localizar na página", icon: "search", kbd: "Ctrl+F", alt: ["F3"], run: () => T.findbar.open() },

@@ -184,8 +184,10 @@ struct Delegate {
     ready_warm_ids: RefCell<Vec<servo::WebViewId>>,
     /// Views claimed from the warm pool whose initial `about:blank` history entry should be trimmed.
     claimed_warm: RefCell<Vec<servo::WebViewId>>,
-    /// Scripts waiting for the current spin to end before being evaluated.
-    deferred: Rc<Deferred<(WebView, String)>>,
+    /// Scripts waiting for the current spin to end before being evaluated: (view, page address
+    /// the script was prepared for, script). The page is checked again at flush time so a
+    /// navigation that happened while the script was queued drops it.
+    deferred: Rc<Deferred<(WebView, String, String)>>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -267,11 +269,16 @@ fn run_scriptlets(webview: &WebView, blocker: &Blocker) {
 /// is set, then the generic rules for the classes and ids the page uses. Main document only.
 /// A pass whose page has been left by the time the page answers is dropped. Servo has no page
 /// observer here, so elements added after the load event are caught only by a later pass.
+/// True while the view is still on the page a queued cosmetic pass was prepared for.
+fn deferred_matches(expected: &str, current: Option<Url>) -> bool {
+    current.is_some_and(|url| url.as_str() == expected)
+}
+
 fn hide_elements(
     webview: &WebView,
     blocker: &Arc<Blocker>,
     site: bool,
-    deferred: &Rc<Deferred<(WebView, String)>>,
+    deferred: &Rc<Deferred<(WebView, String, String)>>,
 ) {
     if blocker.mode() != blocker::Mode::Ads {
         return;
@@ -282,13 +289,13 @@ fn hide_elements(
             webview.evaluate_javascript(crate::cosmetic::inject_script(0, &css), |_| {});
         }
     }
-    let (view, blocker) = (webview.clone(), blocker.clone());
+    let (view, blocker, uri_for_push) = (webview.clone(), blocker.clone(), uri.clone());
     let deferred = deferred.clone();
     webview.evaluate_javascript(crate::cosmetic::COLLECT_SCRIPT, move |result| {
-        let same_page = view.url().is_some_and(|u| u.as_str() == uri);
+        let same_page = deferred_matches(&uri, view.url());
         let Some((classes, ids)) = names_of(&result).filter(|_| same_page) else { return };
         if let Some(css) = blocker.cosmetic_css(&uri, Some((&classes, &ids))) {
-            deferred.push((view.clone(), crate::cosmetic::inject_script(1, &css)));
+            deferred.push((view.clone(), uri_for_push.clone(), crate::cosmetic::inject_script(1, &css)));
         }
     });
 }
@@ -658,9 +665,12 @@ impl ServoHost {
     }
 
     /// Runs scripts queued by evaluation callbacks after the spin released Servo's evaluator.
+    /// A pass whose view navigated away while it waited is dropped instead of touching the new page.
     fn flush_deferred(&self) {
-        for (view, script) in self.delegate.deferred.take() {
-            view.evaluate_javascript(script, |_| {});
+        for (view, uri, script) in self.delegate.deferred.take() {
+            if deferred_matches(&uri, view.url()) {
+                view.evaluate_javascript(script, |_| {});
+            }
         }
     }
 
@@ -1164,6 +1174,15 @@ mod tests {
         q.push((2, "second"));
         assert_eq!(q.take(), vec![(1, "first"), (2, "second")]);
         assert!(q.take().is_empty());
+    }
+
+    #[test]
+    fn deferred_scripts_drop_pages_left_before_the_flush() {
+        let a = Url::parse("https://example.com/a").ok();
+        let b = Url::parse("https://example.com/b").ok();
+        assert!(deferred_matches("https://example.com/a", a.clone()));
+        assert!(!deferred_matches("https://example.com/a", b));
+        assert!(!deferred_matches("https://example.com/a", None));
     }
 
     #[test]

@@ -161,6 +161,17 @@ pub fn history_flags(view: &wry::WebView) -> (bool, bool) {
     if asked.is_err() { (true, true) } else { (back.as_bool(), forward.as_bool()) }
 }
 
+/// Drops the entries before the page showing now (used after the initial `about:blank`
+/// bootstrap navigation so the real first page has no blank entry behind it).
+pub fn reset_navigation_history(view: &wry::WebView, done: impl FnOnce() + 'static) {
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+        done();
+        Ok(())
+    }));
+    // SAFETY: the handler outlives the call; WebView2 keeps its own reference until completion.
+    let _ = unsafe { view.webview().CallDevToolsProtocolMethod(w!("Page.resetNavigationHistory"), w!("{}"), &handler) };
+}
+
 /// Asks WebView2 to freeze a hidden page. It may refuse (for example during a download).
 pub fn try_suspend(view: &wry::WebView) {
     let Ok(core) = view.webview().cast::<ICoreWebView2_3>() else { return };
