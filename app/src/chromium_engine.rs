@@ -476,6 +476,8 @@ impl ChromiumEngine {
         let _ = engine.view.set_bounds(to_rect(bounds));
         crate::webview2_ext::set_password_autofill(&engine.view, ViewRole::Tab.autofill(autofill));
         active.set(true);
+        // The warm view was built inactive (filter detached); attach it before the first request.
+        engine.sync_request_filter();
         if !cookies.is_empty() {
             for raw in cookies {
                 if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {

@@ -667,14 +667,14 @@ impl ServoHost {
         }
     }
 
-    /// Releases idle warm views, optionally clears Servo's in-memory HTTP cache (only under
-    /// real memory pressure), and shrinks delegate maps. `servo 0.8.0` exposes no public JS GC
-    /// hook on `servo::Servo`.
-    pub fn trim_memory(&self, clear_cache: bool) {
-        for view in self.warm.borrow_mut().drain_all() {
-            self.delegate.unmark_warm(view.id());
-        }
-        if clear_cache {
+    /// Under real memory pressure, releases idle warm views and clears Servo's in-memory HTTP
+    /// cache; a normal trim only shrinks delegate maps so the warm view survives to serve the
+    /// next tab. `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
+    pub fn trim_memory(&self, pressure: bool) {
+        if pressure {
+            for view in self.warm.borrow_mut().drain_all() {
+                self.delegate.unmark_warm(view.id());
+            }
             self.servo.network_manager().clear_cache();
         }
         self.delegate.trim_caches();

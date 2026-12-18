@@ -40,6 +40,38 @@ const THUMB_DELAY: Duration = Duration::from_millis(1200);
 /// Fewest time between two thumbnails of one tab.
 const THUMB_GAP: Duration = Duration::from_secs(4);
 
+/// One coalesced event-loop timer for the active tab's thumbnail instead of a thread
+/// sleeping per activation or page load.
+#[derive(Default)]
+struct ThumbQueue {
+    due: Option<(u32, Instant)>,
+}
+
+impl ThumbQueue {
+    fn schedule(&mut self, id: u32, now: Instant) {
+        self.due = Some((id, now + THUMB_DELAY));
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.due.map(|(_, at)| at)
+    }
+
+    fn take_due(&mut self, now: Instant) -> Option<u32> {
+        let (id, at) = self.due?;
+        if now < at {
+            return None;
+        }
+        self.due = None;
+        Some(id)
+    }
+
+    fn cancel(&mut self, id: u32) {
+        if self.due.is_some_and(|(cur, _)| cur == id) {
+            self.due = None;
+        }
+    }
+}
+
 struct Tab {
     id: u32,
     url: String,
@@ -225,6 +257,8 @@ pub struct Tabs {
     views: ViewStates,
     /// Last background working-set trim, for the trim cooldown.
     last_trim: Option<Instant>,
+    /// Pending thumbnail capture timer for the active Chromium tab.
+    thumb_due: ThumbQueue,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -254,6 +288,7 @@ impl Tabs {
             reuse: reuse::load(),
             views: ViewStates::default(),
             last_trim: None,
+            thumb_due: ThumbQueue::default(),
         }
     }
 
@@ -280,6 +315,23 @@ impl Tabs {
 
     pub fn needs_servo_prewarm(&self) -> bool {
         !self.factory.has_servo()
+    }
+
+    /// Which idle prewarms the current tabs call for under `policy`: `(chromium, servo)`.
+    pub fn prewarm_plan(&self, policy: EnginePolicy) -> (bool, bool) {
+        prewarm_plan_for(&self.tabs, &self.rules, policy)
+    }
+
+    /// Earliest pending thumbnail capture, for the event loop deadline.
+    pub fn thumb_deadline(&self) -> Option<Instant> {
+        self.thumb_due.deadline()
+    }
+
+    /// Takes the pending thumbnail if its delay has passed.
+    pub fn fire_thumb_due(&mut self, now: Instant) {
+        if let Some(id) = self.thumb_due.take_due(now) {
+            self.capture_thumb(id);
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
@@ -501,6 +553,7 @@ impl Tabs {
     fn close_tab(&mut self, id: u32, settings: &Settings, remember: bool) {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
+        self.thumb_due.cancel(tab.id);
         self.views.tabs.remove(&tab.id);
         self.tile.remove(id);
         if let Some(entry) = closed_entry(&tab, remember) {
@@ -590,22 +643,28 @@ impl Tabs {
         }
         self.ensure_engine(index, settings);
         self.sync_views();
-        if let Some(tab) = self.tabs.get(index).filter(|t| {
+        let thumb_id = self.tabs.get(index).filter(|t| {
             t.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) && may_thumbnail(t)
-        }) {
-            if !tab.last_thumb.is_some_and(|t| now.saturating_duration_since(t) < THUMB_GAP) {
-                self.schedule_thumb(tab.id);
-            }
+        }).map(|t| t.id);
+        if let Some(id) = thumb_id {
+            self.schedule_thumb(id);
         }
     }
 
-    /// Asks the event loop for a thumbnail of `id` once its page has painted.
-    fn schedule_thumb(&self, id: u32) {
-        let proxy = self.factory.proxy.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(THUMB_DELAY);
-            let _ = proxy.send_event(crate::UserEvent::CaptureDue(id));
-        });
+    /// Coalesces a thumbnail timer for `id` into the event loop instead of spawning a
+    /// sleeping thread per activation or page load.
+    fn schedule_thumb(&mut self, id: u32) {
+        if !self.is_active(id) {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
+        if !may_thumbnail(tab) || !tab.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Chromium) {
+            return;
+        }
+        if tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP) {
+            return;
+        }
+        self.thumb_due.schedule(id, Instant::now());
     }
 
     /// Takes a thumbnail of the active tab for the hover card and the cycler.
@@ -1585,7 +1644,9 @@ impl Tabs {
             self.sync_views();
         }
         for id in out.loaded.clone() {
-            self.schedule_thumb(id);
+            if self.is_active(id) {
+                self.schedule_thumb(id);
+            }
         }
         out
     }
@@ -1828,6 +1889,25 @@ fn layout_urls(tabs: &[Tab], ids: &[u32]) -> Vec<String> {
 /// True when a thumbnail of this tab may be taken and kept: a user's tab that is not private.
 fn may_thumbnail(tab: &Tab) -> bool {
     may_remember_site(tab)
+}
+
+/// Explicit policies keep their engine warm even on the start page; Auto only warms
+/// engines that a user's normal web tab (live or hibernated) will actually use.
+fn prewarm_plan_for(tabs: &[Tab], rules: &Rules, policy: EnginePolicy) -> (bool, bool) {
+    match policy {
+        EnginePolicy::Chromium => (true, false),
+        EnginePolicy::Servo => (false, true),
+        EnginePolicy::Auto => {
+            let (mut chromium, mut servo) = (false, false);
+            for tab in tabs.iter().filter(|t| t.agent.is_none() && t.persists() && !is_internal(&t.url)) {
+                match engine_for(tab, pick_engine(&tab.url, rules, policy)) {
+                    EngineKind::Chromium => chromium = true,
+                    EngineKind::Servo => servo = true,
+                }
+            }
+            (chromium, servo)
+        }
+    }
 }
 
 /// What "reopen closed tab" keeps of a tab being closed; nothing for internal pages, for a
@@ -2197,6 +2277,47 @@ mod tests {
         fn cookies(&self, _: &str) -> Vec<String> {
             Vec::new()
         }
+    }
+
+    #[test]
+    fn thumbnail_timer_is_coalesced_and_keeps_one_deadline() {
+        let t0 = Instant::now();
+        let mut q = ThumbQueue::default();
+        assert_eq!(q.deadline(), None);
+        q.schedule(1, t0);
+        assert_eq!(q.deadline(), Some(t0 + THUMB_DELAY));
+        q.schedule(2, t0);
+        assert_eq!(q.deadline(), Some(t0 + THUMB_DELAY), "a newer capture replaces the old one");
+        assert_eq!(q.take_due(t0 + THUMB_DELAY - Duration::from_millis(1)), None);
+        assert_eq!(q.take_due(t0 + THUMB_DELAY), Some(2));
+        assert_eq!(q.take_due(t0 + THUMB_DELAY), None, "due fires once");
+        q.schedule(3, t0);
+        q.cancel(4);
+        assert_eq!(q.deadline(), Some(t0 + THUMB_DELAY));
+        q.cancel(3);
+        assert_eq!(q.deadline(), None);
+    }
+
+    #[test]
+    fn auto_prewarm_follows_the_engines_normal_web_tabs_use() {
+        let mut rules = Rules::default();
+        let servo = vec![crate::tabs::private::tests::blank(1, "https://servo.org/", false)];
+        let chromium = vec![crate::tabs::private::tests::blank(2, "https://www.youtube.com/watch", false)];
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Auto), (false, true));
+        assert_eq!(prewarm_plan_for(&chromium, &rules, EnginePolicy::Auto), (true, false));
+        let private = vec![crate::tabs::private::tests::blank(3, "https://youtube.com/", true)];
+        assert_eq!(prewarm_plan_for(&private, &rules, EnginePolicy::Auto), (false, false));
+        let internal = vec![crate::tabs::private::tests::blank(4, START_PAGE, false)];
+        assert_eq!(prewarm_plan_for(&internal, &rules, EnginePolicy::Auto), (false, false));
+        let mixed = vec![
+            crate::tabs::private::tests::blank(5, "https://youtu.be/x", false),
+            crate::tabs::private::tests::blank(6, "https://servo.org/", false),
+        ];
+        assert_eq!(prewarm_plan_for(&mixed, &rules, EnginePolicy::Auto), (true, true));
+        rules.remember("https://servo.org/", EngineKind::Chromium);
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Auto), (true, false));
+        assert_eq!(prewarm_plan_for(&servo, &rules, EnginePolicy::Chromium), (true, false));
+        assert_eq!(prewarm_plan_for(&chromium, &rules, EnginePolicy::Servo), (false, true));
     }
 
     #[test]

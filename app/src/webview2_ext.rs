@@ -5,7 +5,7 @@ use std::ffi::c_void;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2_22, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget,
-    ICoreWebView2Environment9, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2Environment9, ICoreWebView2WebResourceResponse, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2Settings2, ICoreWebView2Settings4, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
@@ -368,6 +368,18 @@ impl RequestFilter {
     }
 }
 
+/// Reuses one value per view so repeated decisions (for example every blocked request) do not
+/// repeat the COM factory call. Errors are never cached.
+fn cached<T: Clone, E>(slot: &std::cell::RefCell<Option<T>>, make: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    let existing = slot.borrow().as_ref().cloned();
+    if let Some(value) = existing {
+        return Ok(value);
+    }
+    let value = make()?;
+    *slot.borrow_mut() = Some(value.clone());
+    Ok(value)
+}
+
 /// Asks `decide(uri, context)` about every request the page makes while `is_active()` is true;
 /// the filter is attached only then, and removed again when it turns false. When `decide` says
 /// true the request is answered with an empty 403 and never reaches the network. Runs on the
@@ -381,6 +393,9 @@ pub fn on_requests(
     let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return None };
     let active: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(is_active);
     let handler_active = active.clone();
+    let blocked: std::rc::Rc<std::cell::RefCell<Option<ICoreWebView2WebResourceResponse>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let handler_blocked = blocked.clone();
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
         if !handler_active() {
             return Ok(());
@@ -396,7 +411,7 @@ pub fn on_requests(
         };
         if decide(&uri, context_of(raw)) {
             // SAFETY: the response is built from constants and handed to WebView2.
-            let response = unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) }?;
+            let response = cached(&handler_blocked, || unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) })?;
             unsafe { args.SetResponse(&response)? };
         }
         Ok(())
@@ -841,6 +856,19 @@ fn held(vk: VIRTUAL_KEY) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_value_is_reused_and_errors_are_not_cached() {
+        let slot = std::cell::RefCell::new(None);
+        let mut calls = 0;
+        assert_eq!(cached(&slot, || { calls += 1; Ok::<u32, ()>(7) }), Ok(7));
+        assert_eq!(cached(&slot, || { calls += 1; Ok::<u32, ()>(9) }), Ok(7));
+        assert_eq!(calls, 1);
+        let errors = std::cell::RefCell::new(None);
+        assert_eq!(cached(&errors, || { calls += 1; Err::<u32, ()>(()) }), Err(()));
+        assert_eq!(cached(&errors, || { calls += 1; Ok::<u32, ()>(3) }), Ok(3));
+        assert_eq!(calls, 3);
+    }
 
     #[test]
     fn only_views_out_of_sight_get_the_low_memory_target() {

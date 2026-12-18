@@ -159,8 +159,6 @@ pub enum UserEvent {
     PopupPress,
     /// A page answered a find-in-page search (JSON text from `find::parse_result`).
     FindResult(String),
-    /// Time to take a thumbnail of tab `id`.
-    CaptureDue(u32),
     /// A page thumbnail (JPEG bytes) for tab `id`.
     Thumb(u32, Vec<u8>),
     /// A page's answer to the reader-view script: tab id, the page URL asked, JSON text.
@@ -637,27 +635,14 @@ impl Browser {
     }
 
     /// Queues asynchronous prewarming for any engine not already initialized by CLI or restored
-    /// tabs, matching the active engine policy without bloating StartPage-only launches.
+    /// tabs, matching the engines the open tabs will use under the active policy.
     fn schedule_idle_prewarm(&self) {
-        use crate::settings::EnginePolicy;
-        let has_live_web = self.model.tabs.counts().0 > 0;
-        match self.model.settings.engine_policy() {
-            EnginePolicy::Servo => {
-                let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-            }
-            EnginePolicy::Chromium => {
-                if self.model.tabs.needs_prewarm() {
-                    self.model.tabs.request_chromium_prewarm();
-                }
-            }
-            EnginePolicy::Auto => {
-                if has_live_web && self.model.tabs.needs_servo_prewarm() {
-                    let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-                }
-                if has_live_web && self.model.tabs.needs_prewarm() {
-                    self.model.tabs.request_chromium_prewarm();
-                }
-            }
+        let (chromium, servo) = self.model.tabs.prewarm_plan(self.model.settings.engine_policy());
+        if servo && self.model.tabs.needs_servo_prewarm() {
+            let _ = self.proxy.send_event(UserEvent::PrewarmServo);
+        }
+        if chromium && self.model.tabs.needs_prewarm() {
+            self.model.tabs.request_chromium_prewarm();
         }
     }
 
@@ -1422,6 +1407,9 @@ impl Browser {
         if let Some(at) = self.model.tabs.idle_deadline(now, self.model.settings.hibernate_minutes(), downloading) {
             merge(at);
         }
+        if let Some(at) = self.model.tabs.thumb_deadline() {
+            merge(at);
+        }
         if let Some(at) = self.model.next_permission_deadline() {
             merge(at);
         }
@@ -1643,7 +1631,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PopupPress => b.popup_press(),
             UserEvent::FindResult(json) => b.find_result(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
-            UserEvent::CaptureDue(id) => b.model.tabs.capture_thumb(id),
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
@@ -1912,6 +1899,7 @@ impl ApplicationHandler<UserEvent> for App {
             if b.native.is_some() && now >= b.clock_deadline {
                 b.update_clock();
             }
+            b.model.tabs.fire_thumb_due(now);
             let mut measure_next: Option<Instant> = None;
             if metrics::cli_driver() {
                 if let Some(due) = b.measure_wait_until {
