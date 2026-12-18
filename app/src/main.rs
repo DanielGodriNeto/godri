@@ -1987,6 +1987,9 @@ fn obscura_error(req: u64, message: &str) -> String {
 }
 
 #[cfg(test)]
+mod regressions;
+
+#[cfg(test)]
 mod idle_tests {
     use super::*;
 

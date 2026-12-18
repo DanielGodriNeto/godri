@@ -939,6 +939,30 @@ mod tests {
     }
 
     #[test]
+    fn resize_with_same_size_and_scale_does_not_invalidate() {
+        let mut native = NativeChrome {
+            hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+            px_size: (1200, 800),
+            scale: 1.0,
+            cursor_xy: (0.0, 0.0),
+            modifiers: ModifiersState::empty(),
+            theme: Theme::vivaldi_dark(),
+            state: ChromeState::default(),
+            fonts: Fonts::create(1.0),
+            backbuffer: None,
+            cache: RefCell::new(GdiCache::default()),
+            damage: Damage::default(),
+        };
+        // Repeated Resized events with the same physical size/scale must not
+        // mark the whole frame dirty (startup repaint twice regression).
+        let _ = std::mem::take(&mut native.damage);
+        let _ = native.resize(1200, 800, 1.0);
+        assert!(!native.damage.has_damage(), "unchanged resize must not invalidate the frame");
+        let _ = native.resize(1400, 800, 1.0);
+        assert!(native.damage.has_damage(), "a real resize still invalidates");
+    }
+
+    #[test]
     fn menu_keyboard_navigation_and_escape() {
         let mut state = ChromeState::default();
         state.open_menu = Some(menus::main_menu());
