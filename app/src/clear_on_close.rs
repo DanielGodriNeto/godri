@@ -266,9 +266,40 @@ pub fn erase_files_in(dir: &Path, plan: &Plan) -> bool {
     names.into_iter().fold(true, |all, name| crate::reuse::erase_at_checked(&dir.join(name)) && all)
 }
 
-/// `erase_files_in` on the Godri data folder.
+/// Erases the Servo data folder of the active named profile when the plan clears
+/// engine browsing data. The default profile keeps Servo in memory (no folder).
+/// Only the active named profile's own `servo` folder is touched; an invalid
+/// slug or a missing folder is left alone.
+pub fn erase_servo_in(local: &Path, active: Option<&str>, plan: &Plan) -> bool {
+    let removes_engine = plan.cookies || plan.cache || plan.history || plan.site_data;
+    if !removes_engine {
+        return true;
+    }
+    let Some(slug) = active else { return true };
+    if crate::profiles::validate_slug(slug).is_err() {
+        return false;
+    }
+    let Some(dir) = crate::profiles::servo_dir_for(local, Some(slug)) else { return true };
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => false,
+        Ok(_) => std::fs::remove_dir_all(&dir).is_ok(),
+    }
+}
+
+/// `erase_servo_in` with the process environment.
+pub fn erase_servo_profile(plan: &Plan) -> bool {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let Some(local) = local else { return true };
+    erase_servo_in(&local, crate::profiles::active_slug().as_deref(), plan)
+}
+
+/// `erase_files_in` on the Godri data folder, plus the active named profile's
+/// Servo folder when engine data is being cleared.
 pub fn erase_files(plan: &Plan) -> bool {
-    store::data_dir().is_none_or(|dir| erase_files_in(&dir, plan))
+    let files_ok = store::data_dir().is_none_or(|dir| erase_files_in(&dir, plan));
+    files_ok & erase_servo_profile(plan)
 }
 
 /// JavaScript run in the UI view before the engine clear, to keep the settings the UI stores in
@@ -717,6 +748,34 @@ mod tests {
         assert!(profile.join("Unknown Origin").join("data").exists(), "unknown origin stays");
         assert!(profile.exists(), "profile folder itself is never removed");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn erase_servo_removes_only_the_active_named_profile_when_engine_data_is_cleared() {
+        let root = std::env::temp_dir().join(format!("godri-servo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let servo_a = local.join("Godri").join("profiles").join("a").join("servo");
+        let servo_b = local.join("Godri").join("profiles").join("b").join("servo");
+        let servo_default = local.join("Godri").join("servo");
+        for dir in [&servo_a, &servo_b, &servo_default] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("cookie_jar.json"), b"{}").unwrap();
+        }
+        assert!(erase_servo_in(&local, None, &Plan { cookies: true, ..Plan::default() }));
+        assert!(servo_default.join("cookie_jar.json").exists(), "default profile is never touched");
+        assert!(erase_servo_in(&local, Some("a"), &Plan { extensions: true, ..Plan::default() }));
+        assert!(servo_a.join("cookie_jar.json").exists(), "only engine-data choices remove servo");
+        assert!(erase_servo_in(&local, Some("a"), &Plan { cookies: true, ..Plan::default() }));
+        assert!(!servo_a.exists());
+        assert!(servo_b.join("cookie_jar.json").exists(), "another profile's servo stays");
+        assert!(!erase_servo_in(&local, Some("../a"), &Plan { history: true, ..Plan::default() }));
+        assert!(marker_stays_for_invalid_profile(&local));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn marker_stays_for_invalid_profile(local: &Path) -> bool {
+        local.join("Godri").join("profiles").join("b").join("servo").exists()
     }
 
     #[test]
