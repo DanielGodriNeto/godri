@@ -39,7 +39,7 @@ const toneWav = (() => {
   return Buffer.concat([h, data]);
 })();
 
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   const rawUrl = req.url || '/';
   let urlPath = rawUrl.split('?')[0];
   let requestUrl = rawUrl;
@@ -82,6 +82,20 @@ http.createServer((req, res) => {
     res.end(req.method === 'HEAD' ? undefined : body);
     return;
   }
+  if (urlPath === '/dl.exe' || urlPath === '/dl-agent.exe') {
+    const body = 'MZ-godri-bench-fixture-not-a-real-executable';
+    const name = urlPath === '/dl.exe' ? 'qa-tool.exe' : 'qa-agent-tool.exe';
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${name}"`, 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : body);
+    return;
+  }
+  if (urlPath === '/ac/' || urlPath === '/ac') {
+    const q = new URL(requestUrl, 'http://x').searchParams.get('q') || '';
+    const body = JSON.stringify([{ phrase: q + ' alpha' }, { phrase: q + ' beta' }, { phrase: q + ' bench' }]);
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
+    res.end(body);
+    return;
+  }
   if (urlPath === '/feed.xml') {
     const body = `<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>QA Feed</title><link>http://127.0.0.1:${port}/page/a</link><description>QA</description><item><title>Item One</title><link>http://127.0.0.1:${port}/page/a</link><description>One</description><guid>qa-1</guid></item></channel></rss>`;
     res.writeHead(200, { 'content-type': 'application/rss+xml', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
@@ -105,6 +119,14 @@ http.createServer((req, res) => {
     body = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>.h1{color:#123}.h2{color:#234}div{padding:2px}</style></head><body><h1>${title}</h1>${blocks}<script>for(let i=0;i<4000;i++){const e=document.createElement('i');e.textContent='x'+i;document.body.appendChild(e);}</script></body></html>`;
   }
   else if (urlPath === '/perm') { title = 'QA Perm'; body = page(title, '<script>try { navigator.geolocation.getCurrentPosition(function(){}, function(){}); } catch (e) {}</script>'); }
+  else if (urlPath === '/page/link') {
+    title = 'QA Link';
+    body = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>html,body{margin:0;height:100%}a{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font:32px sans-serif;background:#eef;color:#124}</style></head><body><a id="to-b" href="/page/b">GO</a></body></html>`;
+  }
+  else if (urlPath === '/topic/dev1') title = 'github gitlab stackoverflow rust docs crates npm python api';
+  else if (urlPath === '/topic/dev2') title = 'github rust docs crates npm python api code developer';
+  else if (urlPath === '/topic/news1') title = 'g1 uol folha estadao news bbc cnn noticia noticias jornal reuters globo';
+  else if (urlPath === '/topic/news2') title = 'g1 uol folha noticia noticias jornal reportagem politica economia';
   if (title) {
     if (!body) body = page(title);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
@@ -127,4 +149,11 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
     res.end(data);
   });
-}).listen(port, '127.0.0.1', () => console.log(`fixture listening on http://127.0.0.1:${port}`));
+});
+// Proxy CONNECT attempts (manual proxy pointing here): record and refuse. Used by the
+// stale-list refresh (BG-09) and HTTPS-only (PG-16) probes.
+server.on('connect', (req, socket) => {
+  requests.push('CONNECT ' + req.url);
+  socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+});
+server.listen(port, '127.0.0.1', () => console.log(`fixture listening on http://127.0.0.1:${port}`));

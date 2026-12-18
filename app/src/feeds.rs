@@ -320,9 +320,10 @@ impl Hub {
                 return Some(since + STALE_BUSY_SECS);
             }
         }
+        let refresh = refresh_secs();
         self.subs
             .iter()
-            .map(|s| if s.checked == 0 { now } else { s.checked + if s.failed { RETRY_SECS } else { REFRESH_SECS } })
+            .map(|s| if s.checked == 0 { now } else { s.checked + if s.failed { RETRY_SECS } else { refresh } })
             .min()
     }
 
@@ -433,8 +434,17 @@ impl Hub {
     }
 }
 
+/// Periodic refresh period; `GODRI_BENCH_FEED_SECS` shortens it for bench/tests.
+fn refresh_secs_from(value: Option<&str>) -> i64 {
+    value.and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| (1..=REFRESH_SECS).contains(v)).unwrap_or(REFRESH_SECS)
+}
+
+fn refresh_secs() -> i64 {
+    refresh_secs_from(std::env::var("GODRI_BENCH_FEED_SECS").ok().as_deref())
+}
+
 fn is_due(sub: &Sub, now: i64) -> bool {
-    let wait = if sub.failed { RETRY_SECS } else { REFRESH_SECS };
+    let wait = if sub.failed { RETRY_SECS } else { refresh_secs() };
     sub.checked == 0 || now - sub.checked >= wait
 }
 
@@ -632,6 +642,15 @@ mod tests {
         hub.forget_reading();
         assert!(hub.has_subs() && hub.items.is_empty());
         assert_eq!(hub.start_round(101, false).len(), 1, "read again at the next round");
+    }
+
+    #[test]
+    fn bench_feed_seconds_override_is_clamped_to_the_real_period() {
+        assert_eq!(refresh_secs_from(None), REFRESH_SECS);
+        assert_eq!(refresh_secs_from(Some("3")), 3);
+        assert_eq!(refresh_secs_from(Some("0")), REFRESH_SECS);
+        assert_eq!(refresh_secs_from(Some("9999999")), REFRESH_SECS);
+        assert_eq!(refresh_secs_from(Some("soon")), REFRESH_SECS);
     }
 
     #[test]

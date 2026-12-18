@@ -27,6 +27,7 @@ param(
   [int]$StartupTimeoutSec = 75,
   [string]$Scratch = '',
   [switch]$KeepScratch,
+  [switch]$IntegOnly,
   [switch]$SelfTest
 )
 
@@ -44,6 +45,9 @@ if ($SelfTest) {
   & $check 'fixture server exposes action routes' ((Select-String -Path (Join-Path $PSScriptRoot 'fixture-server.mjs') -Pattern "'/page/a'" -Quiet) -eq $true)
   & $check 'action suite has inventory ids' ((Select-String -Path (Join-Path $PSScriptRoot 'action-suite.mjs') -Pattern "add\('TB-01'" -Quiet) -eq $true)
   & $check 'action suite has servo suite' ((Select-String -Path (Join-Path $PSScriptRoot 'action-suite.mjs') -Pattern "S\['PG-04'\]" -Quiet) -eq $true)
+  & $check 'fixture server exposes lote9 routes' ((Select-String -Path (Join-Path $PSScriptRoot 'fixture-server.mjs') -Pattern "'/dl.exe'" -Quiet) -eq $true)
+  & $check 'native helper present' ((Test-Path (Join-Path $PSScriptRoot 'NativeDesktop.cs')) -and (Test-Path (Join-Path $PSScriptRoot 'native-op.ps1')))
+  & $check 'action suite has lote9 hooks' ((Select-String -Path (Join-Path $PSScriptRoot 'action-suite.mjs') -Pattern "add\('PG-36'" -Quiet) -eq $true)
   exit ([int]($script:stFail -gt 0))
 }
 
@@ -119,9 +123,11 @@ try {
 } catch { Write-Host "ERROR $($_.Exception.Message)"; exit 2 }
 
 $binaries = @(
-  [ordered]@{ name = $IntegName; path = $IntegExe; sha = (Get-Sha256 $IntegExe); size = (Get-Item $IntegExe).Length },
-  [ordered]@{ name = $MainName; path = $MainExe; sha = (Get-Sha256 $MainExe); size = (Get-Item $MainExe).Length }
+  [ordered]@{ name = $IntegName; path = $IntegExe; sha = (Get-Sha256 $IntegExe); size = (Get-Item $IntegExe).Length }
 )
+if (-not $IntegOnly) {
+  $binaries += [ordered]@{ name = $MainName; path = $MainExe; sha = (Get-Sha256 $MainExe); size = (Get-Item $MainExe).Length }
+}
 
 function Start-SuiteRun {
   param([string]$Name, [string]$ExePath, [string]$SuiteName, [int]$Rep, [int]$RunIndex, [string]$Only = '')
@@ -129,10 +135,12 @@ function Start-SuiteRun {
   $prof = Join-Path $Scratch $runId
   if (Test-Path $prof) { Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue }
   $app = Join-Path $prof 'appdata'; $local = Join-Path $prof 'localappdata'; $wv2 = Join-Path $prof 'wv2'; $dl = Join-Path $prof 'downloads'; $up = Join-Path $prof 'userprofile'
-  New-Item -ItemType Directory -Force (Join-Path $app 'Godri'), $local, $wv2, $dl, (Join-Path $up 'Pictures\Godri') | Out-Null
+  $capDir = Join-Path $prof 'captures'; $pickDir = Join-Path $prof 'picksrc'; $revealLog = Join-Path $prof 'reveal.log'
+  New-Item -ItemType Directory -Force (Join-Path $app 'Godri'), $local, $wv2, $dl, (Join-Path $up 'Pictures\Godri'), $capDir, $pickDir | Out-Null
   $policy = if ($SuiteName -eq 'servo' -or $SuiteName -eq 'auto') { 'auto' } else { 'chromium' }
   $settings = [ordered]@{
     enginePolicy = $policy; restoreSession = $false; adblock = 'off'; hibernateMinutes = 0; downloadDir = $dl; showStatusBar = $true; theme = 'dark'; density = 'comfortable'; defaultZoom = 1; searchSuggest = $false
+    proxyMode = 'manual'; proxyServer = "127.0.0.1:$fixturePort"
   }
   $settings | ConvertTo-Json -Compress | Set-Content -Path (Join-Path $app 'Godri\settings.json') -Encoding utf8
   # Local cached filter lists for the blocker actions (ads mode needs ads/privacy/ubo/quick;
@@ -151,6 +159,8 @@ function Start-SuiteRun {
     APPDATA = $app; LOCALAPPDATA = $local; WEBVIEW2_USER_DATA_FOLDER = $wv2
     GODRI_DEVTOOLS_PORT = "$devPort"; GODRI_WEBVIEW_UI = '1'
     GODRI_TRACE_STARTUP = $null; GODRI_METRICS = $null; GODRI_METRICS_OUT = $null; GODRI_NATIVE_UI = $null
+    GODRI_CAPTURE_DIR = $capDir; GODRI_BENCH_PICK_DIR = $pickDir; GODRI_BENCH_REVEAL_LOG = $revealLog
+    GODRI_BENCH_HTTP_BASE = "127.0.0.1:$fixturePort"; GODRI_BENCH_FEED_SECS = '2'
   }
   $savedEnv = @{}
   foreach ($k in $overrides.Keys) { $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k); if ($null -eq $overrides[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $overrides[$k] } }
@@ -166,7 +176,8 @@ function Start-SuiteRun {
     }
     try { (Get-Process -Id $root -ErrorAction Stop).PriorityClass = 'BelowNormal' } catch {}
     $nodeLog = Join-Path $Out "$runId-node.log"; $nodeErr = Join-Path $Out "$runId-node.err.log"
-    $nodeProc = Start-Process -FilePath $nodeCmd -ArgumentList @((Join-Path $PSScriptRoot 'action-suite.mjs'), "$devPort", "$ctlPort", "$fixturePort", $dl, (Join-Path $app 'Godri'), $up, $SuiteName, $Only) -WindowStyle Hidden -PassThru -RedirectStandardOutput $nodeLog -RedirectStandardError $nodeErr
+    $deskName = if ($hp -and $hp.DesktopName) { $hp.DesktopName } else { '' }
+    $nodeProc = Start-Process -FilePath $nodeCmd -ArgumentList @((Join-Path $PSScriptRoot 'action-suite.mjs'), "$devPort", "$ctlPort", "$fixturePort", $dl, (Join-Path $app 'Godri'), $up, $SuiteName, $Only, $ExePath, $deskName, "$root", $capDir, $pickDir, $revealLog, $app) -WindowStyle Hidden -PassThru -RedirectStandardOutput $nodeLog -RedirectStandardError $nodeErr
     try { $nodeProc.PriorityClass = 'BelowNormal' } catch {}
     $health = $null
     $hDeadline = (Get-Date).AddSeconds($StartupTimeoutSec)
@@ -199,6 +210,7 @@ function Start-SuiteRun {
         $before = [BenchNative]::SnapshotTracked($root, $trArr, $selfArr)
         if ($before.Count -gt 0) { foreach ($procId in $before.Ids) { [void]$tracked.Add([int]$procId) } }
         $beforeCycles = $before.Cycles; $beforeCpu = $before.CpuSec; $beforeRam = $before.PrivateMB; $beforeRead = $before.ReadMB; $beforeWrite = $before.WriteMB
+        $beforeWs = $before.WorkingSetMB; $beforeFaults = $before.PageFaults
         $gpuSumMax = $null; $gpuEngMax = $null; $gpuSamples = 0
         if ($sampler -and -not $isPrep) { [void]$sampler.Collect() }
         try {
@@ -212,7 +224,8 @@ function Start-SuiteRun {
         $done = $false; $result = $null
         $peakRam = $beforeRam; $peakCpu = $beforeCpu; $peakRead = $beforeRead; $peakWrite = $beforeWrite; $peakProcs = $before.Count
         $lastGpu = -1000
-        $effectiveTimeout = if ($id -eq 'BG-02') { [Math]::Max($ActionTimeoutSec, 125) } else { $ActionTimeoutSec }
+        $extraTimeouts = @{ 'BG-02' = 125; 'BG-03' = 55; 'BG-08' = 25; 'BG-10' = 35; 'TB-14' = 45; 'PG-36' = 40; 'AI-11' = 40; 'PG-32' = 40; 'PG-23' = 25; 'PG-24' = 25; 'WI-01' = 20; 'WI-05' = 20; 'WI-03' = 20; 'PG-21' = 25; 'BG-14' = 45; 'PG-34' = 25; 'PG-16' = 20; 'PG-08' = 25 }
+        $effectiveTimeout = if ($extraTimeouts.ContainsKey($id)) { [Math]::Max($ActionTimeoutSec, $extraTimeouts[$id]) } else { $ActionTimeoutSec }
         while ($sw.Elapsed.TotalSeconds -lt $effectiveTimeout) {
           if ($sw.ElapsedMilliseconds - $lastGpu -ge 85 -and $sampler -and -not $isPrep) {
             [void]$sampler.Collect()
@@ -285,6 +298,7 @@ function Start-SuiteRun {
             cycles = [int64]$cyclesDelta; cyclesPerMs = if ($elapsed -gt 0) { [math]::Round($cyclesDelta / $elapsed, 1) } else { $null }
             cpuSecDelta = [math]::Round([double]$after.CpuSec - [double]$beforeCpu, 4)
             ramPeakMB = [math]::Round($peakRam, 2); ramBeforeMB = [math]::Round($beforeRam, 2); ramAfterMB = [math]::Round($after.PrivateMB, 2); ramDeltaMB = [math]::Round($after.PrivateMB - $beforeRam, 2)
+            workingSetBeforeMB = [math]::Round($beforeWs, 2); workingSetAfterMB = [math]::Round($after.WorkingSetMB, 2); pageFaultsDelta = [int64]($after.PageFaults - $beforeFaults)
             gpuSumPct = if ($null -ne $gpuSumMax) { [math]::Round($gpuSumMax, 2) } else { $null }
             gpuMaxEnginePct = if ($null -ne $gpuEngMax) { [math]::Round($gpuEngMax, 2) } else { $null }
             gpuSamples = $gpuSamples
@@ -322,6 +336,7 @@ try {
   for ($rep = 1; $rep -le $Repeat; $rep++) {
     foreach ($suiteName in $suites) {
       $order = if ($rep % 2 -eq 1) { @($binaries[0], $binaries[1]) } else { @($binaries[1], $binaries[0]) }
+      $order = @($order | Where-Object { $null -ne $_ })
       $idx = 0
       foreach ($bin in $order) {
         $idx++

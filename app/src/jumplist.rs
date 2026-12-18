@@ -182,7 +182,10 @@ pub fn install_async(bookmarks: Vec<(String, String)>) {
     let exe_str = exe.to_string_lossy().into_owned();
     let speed_dials = build_speed_dials(&bookmarks);
     let tasks = build_tasks();
-    std::thread::spawn(move || install_sync(&exe_str, &speed_dials, &tasks));
+    std::thread::spawn(move || {
+        let _span = crate::startup_trace::span("jumplist::install_sync");
+        install_sync(&exe_str, &speed_dials, &tasks);
+    });
 }
 
 #[cfg(test)]

@@ -554,6 +554,7 @@ impl Browser {
                 while let Ok(next) = rx.try_recv() {
                     json = next;
                 }
+                let _span = crate::startup_trace::span("session_writer::save");
                 crate::session::save_json(&json);
             }
         }));

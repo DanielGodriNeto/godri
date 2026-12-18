@@ -92,10 +92,18 @@ pub fn reveal_arg(file: &str) -> Option<String> {
     (!file.contains('"') && Path::new(file).is_absolute()).then(|| format!("/select,\"{file}\""))
 }
 
-/// Shows `file` in Explorer.
+/// Shows `file` in Explorer. With `GODRI_BENCH_REVEAL_LOG` set (bench/tests), records the
+/// exact Explorer argument in that file instead of opening a window.
 pub fn reveal(file: &str) {
     use std::os::windows::process::CommandExt;
     if let Some(arg) = reveal_arg(file) {
+        if let Some(log) = std::env::var_os("GODRI_BENCH_REVEAL_LOG").filter(|v| !v.is_empty()) {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                use std::io::Write;
+                let _ = writeln!(f, "{arg}");
+            }
+            return;
+        }
         let _ = std::process::Command::new("explorer").raw_arg(arg).spawn();
     }
 }
@@ -294,6 +302,18 @@ mod tests {
             let file = format!(r"C:\Dl\{name}");
             assert_eq!(reveal_arg(&file), Some(format!("/select,\"{file}\"")));
         }
+    }
+
+    #[test]
+    fn reveal_log_env_records_explorer_argument_without_spawning() {
+        let log = std::env::temp_dir().join(format!("godri-reveal-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        std::env::set_var("GODRI_BENCH_REVEAL_LOG", &log);
+        reveal(r"C:\Dl\a b.zip");
+        std::env::remove_var("GODRI_BENCH_REVEAL_LOG");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(text.trim(), r#"/select,"C:\Dl\a b.zip""#);
     }
 
     #[test]
