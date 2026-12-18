@@ -1922,6 +1922,7 @@ impl ApplicationHandler<UserEvent> for App {
                         event.text.as_deref(),
                         native.modifiers,
                     );
+                    native.refresh_omnibox_scroll();
                     let changed = native.state.omnibox.focused && native.state.omnibox.text != before_text;
                     if changed {
                         if !native.state.suggestions.is_empty() {
@@ -1979,6 +1980,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 None
                             };
                             let act = native.state.on_ime_commit(&text);
+                            native.refresh_omnibox_scroll();
                             let changed = native.state.omnibox.focused
                                 && before.as_deref() != Some(native.state.omnibox.text.as_str());
                             if changed {
@@ -2005,6 +2007,7 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         winit::event::Ime::Preedit(text, _) => {
                             let act = native.state.on_ime_preedit(&text);
+                            native.refresh_omnibox_scroll();
                             if act == native_ui::NativeAction::Redraw {
                                 redraw = true;
                             }

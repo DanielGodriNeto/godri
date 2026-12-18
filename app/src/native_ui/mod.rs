@@ -919,6 +919,7 @@ impl NativeChrome {
         } else {
             self.state.on_mouse_button(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1, button, state)
         };
+        self.refresh_omnibox_scroll();
         if state == ElementState::Pressed {
             self.damage.mark_full();
             self.refresh_panel_scroll();
@@ -952,6 +953,27 @@ impl NativeChrome {
         } else {
             false
         }
+    }
+
+    /// Updates the model's horizontal scroll offset using real font metrics so
+    /// the caret stays visible without pinning to the right edge while moving.
+    pub fn refresh_omnibox_scroll(&mut self) {
+        if !self.state.omnibox.focused {
+            return;
+        }
+        let (w, _) = self.logical_size();
+        let nav_r = Rect::new(0.0, self.theme.tabbar_h(), w, self.theme.toolbar_h());
+        let rect = toolbar::omnibox_text_rect(nav_r, &self.state, &self.theme);
+        let dc = unsafe { windows::Win32::Graphics::Gdi::GetDC(Some(self.hwnd)) };
+        if dc.is_invalid() {
+            return;
+        }
+        {
+            let c = canvas::Canvas { dc, fonts: &self.fonts, scale: self.scale, cache: &self.cache };
+            let measure = |s: &str| c.text_width(c.fonts.ui, s);
+            self.state.omnibox.ensure_cursor_visible(&measure, rect.w);
+        }
+        unsafe { let _ = windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.hwnd), dc); }
     }
 
     pub fn invalidate_omnibox(&mut self) {
