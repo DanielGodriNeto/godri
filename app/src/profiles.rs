@@ -253,9 +253,14 @@ impl Drop for RegistryLock {
     }
 }
 
+/// True when the wait granted ownership, either normally or after a writer
+/// process died holding the mutex (WaitForSingleObject reports WAIT_ABANDONED).
+fn lock_acquired(wait: windows::Win32::Foundation::WAIT_EVENT) -> bool {
+    wait == windows::Win32::Foundation::WAIT_OBJECT_0 || wait == windows::Win32::Foundation::WAIT_ABANDONED
+}
+
 fn lock_registry() -> Result<RegistryLock, &'static str> {
     use windows::core::HSTRING;
-    use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
     let name = HSTRING::from("Local\\Godri.ProfilesRegistry");
     // SAFETY: plain named mutex; the handle is closed in `RegistryLock::drop`.
@@ -263,7 +268,7 @@ fn lock_registry() -> Result<RegistryLock, &'static str> {
         .map_err(|_| "Nao foi possivel acessar o registro de perfis.")?;
     // SAFETY: `handle` is a valid mutex handle until CloseHandle in Drop.
     let wait = unsafe { WaitForSingleObject(handle, 3000) };
-    if wait != WAIT_OBJECT_0 {
+    if !lock_acquired(wait) {
         unsafe {
             let _ = windows::Win32::Foundation::CloseHandle(handle);
         }
@@ -448,14 +453,15 @@ pub fn cycle_active_color_in(roaming: &Path, active: &str) -> Result<Profile, &'
 
 // ---- caminhos por perfil ----
 
-/// Dados proprios do perfil (`%APPDATA%\Godri\profiles\<slug>`).
+/// Dados proprios do perfil (`%APPDATA%\Godri\profiles\<slug>`). Named profiles
+/// never use the legacy Tandem fallback: their data is always under `Godri`.
 pub fn data_root_for(roaming: &Path, slug: &str) -> PathBuf {
-    store::resolve_dir(roaming).join("profiles").join(slug)
+    roaming.join(store::DIR).join("profiles").join(slug)
 }
 
 /// Raiz local do perfil (`%LOCALAPPDATA%\Godri\profiles\<slug>`).
 pub fn local_root_for(local: &Path, slug: &str) -> PathBuf {
-    store::resolve_dir(local).join("profiles").join(slug)
+    local.join(store::DIR).join("profiles").join(slug)
 }
 
 /// Pasta do perfil WebView2 do perfil nomeado.
@@ -479,6 +485,13 @@ pub fn servo_dir_for(local: &Path, slug: Option<&str>) -> Option<PathBuf> {
 
 // ---- ativacao no processo ----
 
+fn validate_profile_arg(value: &str) -> Result<(), String> {
+    if value == DEFAULT_SLUG {
+        return Ok(());
+    }
+    validate_slug(value).map_err(|e| format!("Perfil invalido: {e}"))
+}
+
 pub fn parse_startup_args(args: &[String]) -> Result<StartupArgs, String> {
     let mut out = StartupArgs::default();
     let mut i = 0;
@@ -489,10 +502,10 @@ pub fn parse_startup_args(args: &[String]) -> Result<StartupArgs, String> {
             let Some(value) = args.get(i) else {
                 return Err("--profile precisa de um slug.".into());
             };
-            validate_slug(value).map_err(|e| format!("Perfil invalido: {e}"))?;
+            validate_profile_arg(value)?;
             out.profile = Some(value.clone());
         } else if let Some(value) = arg.strip_prefix("--profile=") {
-            validate_slug(value).map_err(|e| format!("Perfil invalido: {e}"))?;
+            validate_profile_arg(value)?;
             out.profile = Some(value.to_string());
         } else if arg == "--profiles" || arg == "--list-profiles" {
             out.list_profiles = true;
@@ -738,6 +751,13 @@ mod tests {
 
         assert!(parse_startup_args(&["--profile".into()]).is_err());
         assert!(parse_startup_args(&["--profile".into(), "bad/slug".into()]).is_err());
+
+        let explicit_default = parse_startup_args(&["--profile".into(), "default".into(), "https://a.test/".into()]).unwrap();
+        assert_eq!(explicit_default.profile.as_deref(), Some("default"));
+        assert_eq!(explicit_default.rest, vec!["https://a.test/"]);
+        let inline_default = parse_startup_args(&["--profile=default".into()]).unwrap();
+        assert_eq!(inline_default.profile.as_deref(), Some("default"));
+        assert_eq!(inline_default.rest.len(), 0);
     }
 
     #[test]
@@ -754,6 +774,26 @@ mod tests {
         assert_eq!(extensions_dir_for(local, None), local.join("Godri").join("extensions"));
         assert_eq!(servo_dir_for(local, Some("a")), Some(local_root_for(local, "a").join("servo")));
         assert_eq!(servo_dir_for(local, None), None);
+    }
+
+    #[test]
+    fn named_roots_stay_under_godri_even_when_only_a_legacy_tandem_folder_exists() {
+        let root = temp("legacy");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        std::fs::create_dir_all(roam.join("Tandem")).unwrap();
+        std::fs::create_dir_all(local.join("Tandem")).unwrap();
+        assert_eq!(data_root_for(&roam, "a"), roam.join("Godri").join("profiles").join("a"));
+        assert_eq!(local_root_for(&local, "a"), local.join("Godri").join("profiles").join("a"));
+        assert_eq!(extensions_dir_for(&local, Some("a")), local.join("Godri").join("profiles").join("a").join("extensions"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn registry_lock_accepts_an_abandoned_mutex_from_a_crashed_writer() {
+        use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        assert!(lock_acquired(WAIT_OBJECT_0));
+        assert!(lock_acquired(WAIT_ABANDONED));
+        assert!(!lock_acquired(WAIT_TIMEOUT));
     }
 
     #[test]
