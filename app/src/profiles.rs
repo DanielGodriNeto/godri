@@ -1,0 +1,719 @@
+//! Perfis (opcao A): raizes de dados separadas por slug, registro local em
+//! `%APPDATA%\Godri\profiles.json` e avatar deterministico (iniciais + cor).
+//! O perfil padrao continua usando `%APPDATA%\Godri` sem migracao.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use serde::{Deserialize, Serialize};
+
+use crate::store;
+
+pub const DEFAULT_SLUG: &str = "default";
+pub const DEFAULT_NAME: &str = "Padrão";
+pub const DEFAULT_COLOR: &str = "#6f9fd8";
+pub const PROFILE_COLORS: &[&str] = &[
+    "#ef7d42", "#4fa3a5", "#6f9fd8", "#8fb36a", "#d9a441", "#c9788a", "#c27a5a", "#4d7cfe",
+];
+const NAME_MAX: usize = 40;
+const SLUG_MAX: usize = 32;
+const RESERVED_SLUGS: &[&str] = &[
+    "default", "agent", "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+static ACTIVE: RwLock<Option<String>> = RwLock::new(None);
+
+/// Metadados de um perfil nomeado, como ficam em `profiles.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub slug: String,
+    pub name: String,
+    pub color: String,
+    pub created: i64,
+}
+
+/// O que a UI/estado ve de um perfil (ativo ou da lista).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    pub slug: String,
+    pub name: String,
+    pub initials: String,
+    pub color: String,
+    pub is_default: bool,
+    pub active: bool,
+}
+
+impl Default for ProfileView {
+    fn default() -> Self {
+        default_view(true)
+    }
+}
+
+pub fn default_view(active: bool) -> ProfileView {
+    ProfileView {
+        slug: DEFAULT_SLUG.to_string(),
+        name: DEFAULT_NAME.to_string(),
+        initials: initials(DEFAULT_NAME),
+        color: DEFAULT_COLOR.to_string(),
+        is_default: true,
+        active,
+    }
+}
+
+fn view_of(profile: &Profile, active: bool) -> ProfileView {
+    ProfileView {
+        slug: profile.slug.clone(),
+        name: profile.name.clone(),
+        initials: initials(&profile.name),
+        color: profile.color.clone(),
+        is_default: false,
+        active,
+    }
+}
+
+pub fn validate_slug(slug: &str) -> Result<(), &'static str> {
+    if slug.is_empty() || slug.len() > SLUG_MAX {
+        return Err("Use de 1 a 32 caracteres no slug do perfil.");
+    }
+    let bytes = slug.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+        return Err("O slug deve comecar e terminar por letra ou digito.");
+    }
+    if !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-') {
+        return Err("Use apenas minusculas, digitos e hifen no slug.");
+    }
+    if RESERVED_SLUGS.iter().any(|r| r.eq_ignore_ascii_case(slug)) {
+        return Err("Esse nome de perfil e reservado.");
+    }
+    Ok(())
+}
+
+pub fn valid_color(color: &str) -> bool {
+    color.len() == 7
+        && color.starts_with('#')
+        && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn validate_name(name: &str) -> Result<String, &'static str> {
+    let clean = name.trim();
+    if clean.is_empty() || clean.chars().count() > NAME_MAX {
+        return Err("Use um nome de 1 a 40 caracteres.");
+    }
+    if clean.chars().any(|c| c.is_control()) {
+        return Err("O nome do perfil tem caracteres invalidos.");
+    }
+    Ok(clean.to_string())
+}
+
+/// Iniciais do avatar: primeira letra de ate duas palavras (ou o primeiro
+/// caractere util), em maiusculas. Deterministico a partir do nome.
+pub fn initials(name: &str) -> String {
+    let mut out = String::new();
+    for word in name.split_whitespace() {
+        if let Some(c) = word.chars().find(|c| c.is_alphanumeric()) {
+            if out.chars().count() < 2 {
+                out.extend(c.to_uppercase());
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(c) = name.trim().chars().find(|c| c.is_alphanumeric()) {
+            out.extend(c.to_uppercase());
+        }
+    }
+    if out.is_empty() {
+        out.push('?');
+    }
+    out
+}
+
+pub fn palette_color(index: usize) -> &'static str {
+    PROFILE_COLORS[index % PROFILE_COLORS.len()]
+}
+
+/// Slug seguro derivado do nome de exibicao (usado pela criacao na UI/CLI).
+pub fn slug_from_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for c in name.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            if dash && !slug.is_empty() && slug.len() < SLUG_MAX {
+                slug.push('-');
+            }
+            dash = false;
+            if slug.len() < SLUG_MAX {
+                slug.push(c);
+            }
+        } else if c.is_whitespace() || c == '-' || c == '_' || c == '.' {
+            dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug.push_str("perfil");
+    }
+    if validate_slug(&slug).is_err() {
+        if RESERVED_SLUGS.iter().any(|r| r.eq_ignore_ascii_case(&slug)) {
+            let cut = SLUG_MAX.saturating_sub(7);
+            slug.truncate(cut.min(slug.len()));
+            slug.push_str("-perfil");
+            while slug.len() > SLUG_MAX {
+                slug.pop();
+            }
+        } else {
+            slug = format!("p{}", slug.chars().take(SLUG_MAX - 1).collect::<String>());
+        }
+    }
+    slug
+}
+
+fn display_name_for_slug(slug: &str) -> String {
+    let words: Vec<String> = slug
+        .split('-')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    let joined = words.join(" ");
+    if joined.is_empty() || joined.chars().count() > NAME_MAX {
+        slug.chars().take(NAME_MAX).collect()
+    } else {
+        joined
+    }
+}
+
+// ---- registro local ----
+
+pub fn registry_path_in(roaming: &Path) -> PathBuf {
+    store::resolve_dir(roaming).join("profiles.json")
+}
+
+/// Le o registro; arquivo ausente ou corrompido vira lista vazia (o corrompido
+/// vai para `.corrupt`, como os demais arquivos).
+pub fn load_registry_in(roaming: &Path) -> Vec<Profile> {
+    let file = registry_path_in(roaming);
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Vec::new();
+    };
+    let Ok(mut list) = serde_json::from_str::<Vec<Profile>>(&text) else {
+        store::set_aside(&file);
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    list.retain_mut(|p| {
+        if validate_slug(&p.slug).is_err() || !seen.insert(p.slug.clone()) {
+            return false;
+        }
+        if let Ok(clean) = validate_name(&p.name) {
+            p.name = clean;
+        } else {
+            p.name = display_name_for_slug(&p.slug);
+        }
+        if !valid_color(&p.color) {
+            p.color = DEFAULT_COLOR.to_string();
+        }
+        true
+    });
+    list
+}
+
+pub fn save_registry_in(roaming: &Path, list: &[Profile]) -> io::Result<()> {
+    let file = registry_path_in(roaming);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = serde_json::to_vec(list).map_err(io::Error::other)?;
+    store::write_atomic(&file, &bytes)
+}
+
+fn unique_slug_in(list: &[Profile], base: &str) -> String {
+    if validate_slug(base).is_ok() && !list.iter().any(|p| p.slug == base) {
+        return base.to_string();
+    }
+    for n in 2..1000 {
+        let suffix = format!("-{n}");
+        let cut = SLUG_MAX.saturating_sub(suffix.len()).min(base.len());
+        let mut candidate = base.chars().take(cut).collect::<String>();
+        while candidate.ends_with('-') {
+            candidate.pop();
+        }
+        candidate.push_str(&suffix);
+        if validate_slug(&candidate).is_ok() && !list.iter().any(|p| p.slug == candidate) {
+            return candidate;
+        }
+    }
+    format!("perfil-{}", list.len() + 1)
+}
+
+/// Cria um perfil nomeado: valida, cria as pastas (dados + local) e so entao
+/// grava o registro. Falha no registro remove as pastas recem-criadas.
+pub fn create_profile_in(
+    roaming: &Path,
+    local: &Path,
+    slug: &str,
+    name: &str,
+    color: &str,
+    now: i64,
+) -> Result<Profile, &'static str> {
+    validate_slug(slug)?;
+    let name = validate_name(name)?;
+    if !valid_color(color) {
+        return Err("Cor de perfil invalida.");
+    }
+    let mut list = load_registry_in(roaming);
+    if list.iter().any(|p| p.slug == slug) {
+        return Err("Ja existe um perfil com esse slug.");
+    }
+    let data = data_root_for(roaming, slug);
+    let local_root = local_root_for(local, slug);
+    let data_existed = data.exists();
+    let local_existed = local_root.exists();
+    let cleanup = || {
+        if !data_existed {
+            let _ = std::fs::remove_dir_all(&data);
+        }
+        if !local_existed {
+            let _ = std::fs::remove_dir_all(&local_root);
+        }
+    };
+    if std::fs::create_dir_all(&data).is_err() {
+        cleanup();
+        return Err("Nao foi possivel criar a pasta do perfil.");
+    }
+    if std::fs::create_dir_all(webview_dir_for(local, slug)).is_err()
+        || std::fs::create_dir_all(local_root.join("extensions")).is_err()
+    {
+        cleanup();
+        return Err("Nao foi possivel criar a pasta local do perfil.");
+    }
+    let profile = Profile { slug: slug.to_string(), name, color: color.to_string(), created: now };
+    list.push(profile.clone());
+    if save_registry_in(roaming, &list).is_err() {
+        cleanup();
+        return Err("Nao foi possivel registrar o perfil.");
+    }
+    Ok(profile)
+}
+
+/// Cria o proximo perfil (nome digitado ou "Perfil N"), com slug unico e a
+/// proxima cor da paleta.
+pub fn create_next_profile_in(
+    roaming: &Path,
+    local: &Path,
+    requested_name: Option<&str>,
+    now: i64,
+) -> Result<Profile, &'static str> {
+    let list = load_registry_in(roaming);
+    let name = match requested_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => validate_name(name)?,
+        None => {
+            let mut n = list.len() + 1;
+            loop {
+                let candidate = format!("Perfil {n}");
+                if !list.iter().any(|p| p.name.eq_ignore_ascii_case(&candidate)) {
+                    break candidate;
+                }
+                n += 1;
+            }
+        }
+    };
+    let base = slug_from_name(&name);
+    let slug = unique_slug_in(&list, &base);
+    let color = palette_color(list.len());
+    create_profile_in(roaming, local, &slug, &name, color, now)
+}
+
+/// Registra o perfil na primeira vez que um slug e usado na linha de comando.
+pub fn ensure_registered_in(
+    roaming: &Path,
+    local: &Path,
+    slug: &str,
+    now: i64,
+) -> Result<Profile, &'static str> {
+    validate_slug(slug)?;
+    let list = load_registry_in(roaming);
+    if let Some(profile) = list.iter().find(|p| p.slug == slug) {
+        let _ = std::fs::create_dir_all(data_root_for(roaming, slug));
+        let _ = std::fs::create_dir_all(local_root_for(local, slug));
+        return Ok(profile.clone());
+    }
+    let name = display_name_for_slug(slug);
+    let color = palette_color(list.len());
+    create_profile_in(roaming, local, slug, &name, color, now)
+}
+
+pub fn update_color_in(roaming: &Path, slug: &str, color: &str) -> Result<Profile, &'static str> {
+    if !valid_color(color) {
+        return Err("Cor de perfil invalida.");
+    }
+    let mut list = load_registry_in(roaming);
+    let profile = list
+        .iter_mut()
+        .find(|p| p.slug == slug)
+        .ok_or("Perfil nao encontrado.")?;
+    profile.color = color.to_string();
+    let out = profile.clone();
+    save_registry_in(roaming, &list).map_err(|_| "Nao foi possivel salvar o perfil.")?;
+    Ok(out)
+}
+
+fn next_color(current: &str) -> &'static str {
+    let index = PROFILE_COLORS
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case(current))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    palette_color(index)
+}
+
+/// Cicla a cor do perfil ativo (so perfis nomeados).
+pub fn cycle_active_color_in(roaming: &Path, active: &str) -> Result<Profile, &'static str> {
+    if active == DEFAULT_SLUG || validate_slug(active).is_err() {
+        return Err("O perfil padrao nao tem cor propria.");
+    }
+    let list = load_registry_in(roaming);
+    let current = list
+        .iter()
+        .find(|p| p.slug == active)
+        .ok_or("Perfil nao encontrado.")?;
+    let next = next_color(&current.color);
+    update_color_in(roaming, active, next)
+}
+
+// ---- caminhos por perfil ----
+
+/// Dados proprios do perfil (`%APPDATA%\Godri\profiles\<slug>`).
+pub fn data_root_for(roaming: &Path, slug: &str) -> PathBuf {
+    store::resolve_dir(roaming).join("profiles").join(slug)
+}
+
+/// Raiz local do perfil (`%LOCALAPPDATA%\Godri\profiles\<slug>`).
+pub fn local_root_for(local: &Path, slug: &str) -> PathBuf {
+    store::resolve_dir(local).join("profiles").join(slug)
+}
+
+/// Pasta do perfil WebView2 do perfil nomeado.
+pub fn webview_dir_for(local: &Path, slug: &str) -> PathBuf {
+    local_root_for(local, slug).join("webview2")
+}
+
+/// Origem das extensoes descompactadas: compartilhada no padrao (como hoje),
+/// por perfil nos nomeados.
+pub fn extensions_dir_for(local: &Path, slug: Option<&str>) -> PathBuf {
+    match slug {
+        Some(slug) => local_root_for(local, slug).join("extensions"),
+        None => store::resolve_dir(local).join("extensions"),
+    }
+}
+
+/// `config_dir` do Servo para perfis nomeados; o padrao segue sem (memoria).
+pub fn servo_dir_for(local: &Path, slug: Option<&str>) -> Option<PathBuf> {
+    slug.map(|slug| local_root_for(local, slug).join("servo"))
+}
+
+// ---- ativacao no processo ----
+
+pub fn parse_startup_args(args: &[String]) -> Result<StartupArgs, String> {
+    let mut out = StartupArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--profile" {
+            i += 1;
+            let Some(value) = args.get(i) else {
+                return Err("--profile precisa de um slug.".into());
+            };
+            validate_slug(value).map_err(|e| format!("Perfil invalido: {e}"))?;
+            out.profile = Some(value.clone());
+        } else if let Some(value) = arg.strip_prefix("--profile=") {
+            validate_slug(value).map_err(|e| format!("Perfil invalido: {e}"))?;
+            out.profile = Some(value.to_string());
+        } else if arg == "--profiles" || arg == "--list-profiles" {
+            out.list_profiles = true;
+        } else {
+            out.rest.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StartupArgs {
+    pub profile: Option<String>,
+    pub list_profiles: bool,
+    pub rest: Vec<String>,
+}
+
+fn set_active(slug: Option<&str>) {
+    if let Ok(mut guard) = ACTIVE.write() {
+        *guard = slug.map(str::to_string);
+    }
+}
+
+pub fn active_slug() -> Option<String> {
+    ACTIVE.read().ok().and_then(|g| g.clone())
+}
+
+fn roaming_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+fn local_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Resolve o perfil na primeira linha do `main`: valida o slug, cria/registra o
+/// perfil nomeado, fixa `WEBVIEW2_USER_DATA_FOLDER` e a raiz de dados do store.
+/// Sem slug (ou `default`), o perfil padrao segue intocado.
+pub fn activate(slug: Option<&str>) -> Result<ProfileView, String> {
+    let slug = match slug {
+        Some(slug) if slug != DEFAULT_SLUG => Some(slug),
+        _ => None,
+    };
+    let Some(slug) = slug else {
+        set_active(None);
+        store::set_root(None);
+        return Ok(default_view(true));
+    };
+    validate_slug(slug).map_err(str::to_string)?;
+    let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
+    let local = local_dir().ok_or("LOCALAPPDATA nao definido.")?;
+    let profile = ensure_registered_in(&roaming, &local, slug, unix_now()).map_err(str::to_string)?;
+    std::fs::create_dir_all(data_root_for(&roaming, slug))
+        .map_err(|_| "Nao foi possivel criar a pasta do perfil.".to_string())?;
+    let webview = webview_dir_for(&local, slug);
+    std::fs::create_dir_all(&webview)
+        .map_err(|_| "Nao foi possivel criar a pasta local do perfil.".to_string())?;
+    let _ = std::fs::create_dir_all(local_root_for(&local, slug).join("extensions"));
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview);
+    store::set_root(Some(data_root_for(&roaming, slug)));
+    set_active(Some(slug));
+    Ok(view_of(&profile, true))
+}
+
+pub fn views_in(roaming: &Path, active: Option<&str>) -> Vec<ProfileView> {
+    let mut out = vec![default_view(active.is_none())];
+    for profile in load_registry_in(roaming) {
+        let is_active = active == Some(profile.slug.as_str());
+        out.push(view_of(&profile, is_active));
+    }
+    if let Some(slug) = active {
+        if !out.iter().any(|view| view.slug == slug) {
+            let synthetic = Profile {
+                slug: slug.to_string(),
+                name: display_name_for_slug(slug),
+                color: DEFAULT_COLOR.to_string(),
+                created: 0,
+            };
+            out.push(view_of(&synthetic, true));
+        }
+    }
+    out
+}
+
+pub fn current_profile() -> ProfileView {
+    let active = active_slug();
+    let Some(slug) = active.clone() else {
+        return default_view(true);
+    };
+    let registry = roaming_dir().map(|r| load_registry_in(&r)).unwrap_or_default();
+    match registry.into_iter().find(|p| p.slug == slug) {
+        Some(profile) => view_of(&profile, true),
+        None => view_of(
+            &Profile {
+                slug: slug.clone(),
+                name: display_name_for_slug(&slug),
+                color: DEFAULT_COLOR.to_string(),
+                created: 0,
+            },
+            true,
+        ),
+    }
+}
+
+pub fn all_profiles() -> Vec<ProfileView> {
+    match roaming_dir() {
+        Some(roaming) => views_in(&roaming, active_slug().as_deref()),
+        None => vec![default_view(active_slug().is_none())],
+    }
+}
+
+pub fn list_lines() -> Vec<String> {
+    all_profiles()
+        .into_iter()
+        .map(|p| format!("{}\t{}\t{}", p.slug, p.name, p.color))
+        .collect()
+}
+
+pub fn extensions_dir() -> Option<PathBuf> {
+    let local = local_dir()?;
+    Some(extensions_dir_for(&local, active_slug().as_deref()))
+}
+
+pub fn servo_config_dir() -> Option<PathBuf> {
+    let local = local_dir()?;
+    servo_dir_for(&local, active_slug().as_deref())
+}
+
+pub fn cycle_active_color() -> Result<ProfileView, &'static str> {
+    let active = active_slug().ok_or("O perfil padrao nao tem cor propria.")?;
+    let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
+    let profile = cycle_active_color_in(&roaming, &active)?;
+    Ok(view_of(&profile, true))
+}
+
+/// Abre outro perfil em uma janela/processo novo; a janela atual continua.
+pub fn open_profile_process(slug: &str) -> Result<(), String> {
+    if slug != DEFAULT_SLUG {
+        validate_slug(slug).map_err(str::to_string)?;
+    }
+    let exe = std::env::current_exe().map_err(|_| "Nao encontrei o executavel do Godri.".to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    if slug != DEFAULT_SLUG {
+        cmd.arg("--profile").arg(slug);
+    }
+    cmd.spawn().map(|_| ()).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-prof-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn slug_accepts_safe_names_and_rejects_escapes_reserved_and_bad_chars() {
+        for good in ["a", "trabalho", "work-1", "a-b-c", "0perfil", &"a".repeat(32)] {
+            assert!(validate_slug(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "A", "Meu", "a b", "-a", "a-", "a_b", "a/b", "a\\b", "a:b", "..", "a.b",
+            "perfilá", "default", "DEFAULT", "agent", "con", "PRN", "com1", "lpt9",
+            &"a".repeat(33),
+        ] {
+            assert!(validate_slug(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn avatar_initials_are_deterministic_and_colors_cycle() {
+        assert_eq!(initials("Trabalho"), "T");
+        assert_eq!(initials("Perfil 2"), "P2");
+        assert_eq!(initials("  meu  perfil "), "MP");
+        assert_eq!(initials(""), "?");
+        assert_eq!(palette_color(0), PROFILE_COLORS[0]);
+        assert_eq!(palette_color(PROFILE_COLORS.len()), PROFILE_COLORS[0]);
+        assert_eq!(slug_from_name("Meu Perfil 2"), "meu-perfil-2");
+        assert_eq!(slug_from_name("***"), "perfil");
+        assert!(validate_slug(&slug_from_name("con")).is_ok());
+    }
+
+    #[test]
+    fn startup_args_consume_profile_flag_and_list_flag_without_touching_urls() {
+        let args = ["--profile", "trabalho", "https://a.test/", "--new-tab"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        let parsed = parse_startup_args(&args).unwrap();
+        assert_eq!(parsed.profile.as_deref(), Some("trabalho"));
+        assert!(!parsed.list_profiles);
+        assert_eq!(parsed.rest, vec!["https://a.test/", "--new-tab"]);
+
+        let eq = parse_startup_args(&["--profile=work-1".into(), "--profiles".into()]).unwrap();
+        assert_eq!(eq.profile.as_deref(), Some("work-1"));
+        assert!(eq.list_profiles);
+        assert!(eq.rest.is_empty());
+
+        assert!(parse_startup_args(&["--profile".into()]).is_err());
+        assert!(parse_startup_args(&["--profile".into(), "bad/slug".into()]).is_err());
+    }
+
+    #[test]
+    fn roots_for_a_profile_are_separate_from_default_and_from_each_other() {
+        let roaming = Path::new("C:\\Users\\x\\AppData\\Roaming");
+        let local = Path::new("C:\\Users\\x\\AppData\\Local");
+        let a = data_root_for(roaming, "a");
+        let b = data_root_for(roaming, "b");
+        assert_ne!(a, b);
+        assert!(a.ends_with(Path::new("Godri").join("profiles").join("a")));
+        assert!(webview_dir_for(local, "a").ends_with(Path::new("profiles").join("a").join("webview2")));
+        assert_ne!(webview_dir_for(local, "a"), webview_dir_for(local, "b"));
+        assert_eq!(extensions_dir_for(local, Some("a")), local_root_for(local, "a").join("extensions"));
+        assert_eq!(extensions_dir_for(local, None), local.join("Godri").join("extensions"));
+        assert_eq!(servo_dir_for(local, Some("a")), Some(local_root_for(local, "a").join("servo")));
+        assert_eq!(servo_dir_for(local, None), None);
+    }
+
+    #[test]
+    fn registry_round_trips_filters_invalid_and_sets_corrupt_aside() {
+        let roam = temp("reg");
+        assert!(load_registry_in(&roam).is_empty());
+        let p = create_profile_in(&roam, &roam.join("local"), "trabalho", "Trabalho", "#ef7d42", 10).unwrap();
+        assert_eq!(p.slug, "trabalho");
+        let list = load_registry_in(&roam);
+        assert_eq!(list, vec![p.clone()]);
+        assert!(registry_path_in(&roam).exists());
+        assert!(create_profile_in(&roam, &roam.join("local"), "trabalho", "Outro", "#4fa3a5", 11).is_err());
+
+        std::fs::write(registry_path_in(&roam), b"{not json").unwrap();
+        assert!(load_registry_in(&roam).is_empty());
+        assert!(registry_path_in(&roam).with_extension("json.corrupt").exists());
+
+        let views = views_in(&roam, Some("trabalho"));
+        assert_eq!(views[0].slug, DEFAULT_SLUG);
+        assert!(views[0].is_default && !views[0].active);
+        assert_eq!(views[1].name, "Trabalho");
+        assert_eq!(views[1].initials, "T");
+        assert!(views[1].active);
+        let _ = std::fs::remove_dir_all(&roam);
+    }
+
+    #[test]
+    fn creating_profiles_uses_next_color_unique_slug_and_rolls_back_nothing_on_duplicate() {
+        let root = temp("create");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        let p1 = create_next_profile_in(&roam, &local, Some("Trabalho"), 1).unwrap();
+        assert_eq!((p1.slug.as_str(), p1.color.as_str()), ("trabalho", PROFILE_COLORS[0]));
+        assert!(data_root_for(&roam, "trabalho").is_dir());
+        assert!(webview_dir_for(&local, "trabalho").is_dir());
+        let p2 = create_next_profile_in(&roam, &local, Some("Trabalho"), 2).unwrap();
+        assert_eq!(p2.slug, "trabalho-2");
+        assert_eq!(p2.color, PROFILE_COLORS[1]);
+        let p3 = create_next_profile_in(&roam, &local, None, 3).unwrap();
+        assert_eq!(p3.name, "Perfil 3");
+        assert_eq!(p3.slug, "perfil-3");
+        assert!(ensure_registered_in(&roam, &local, "trabalho", 4).is_ok());
+        assert_eq!(load_registry_in(&roam).len(), 3, "ensure does not duplicate");
+        assert!(update_color_in(&roam, "trabalho", "#4d7cfe").is_ok());
+        assert_eq!(load_registry_in(&roam)[0].color, "#4d7cfe");
+        assert!(cycle_active_color_in(&roam, "trabalho").is_ok());
+        assert_ne!(load_registry_in(&roam)[0].color, "#4d7cfe");
+        assert!(cycle_active_color_in(&roam, DEFAULT_SLUG).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

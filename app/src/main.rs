@@ -82,6 +82,7 @@ mod pip;
 mod popup_layer;
 mod pwa;
 mod print;
+mod profiles;
 #[cfg(test)]
 mod proptest;
 #[cfg(test)]
