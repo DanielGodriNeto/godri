@@ -504,6 +504,42 @@ mod tests {
         for &icon in Icon::ALL {
             assert!(!icon.path().is_empty(), "missing path for {}", icon.name());
             assert!(ICON_PATHS.iter().any(|(name, _)| *name == icon.name()));
+            assert!(icon.path().is_ascii(), "non-ASCII path (font glyph?) for {}", icon.name());
+        }
+    }
+
+    struct Probe {
+        polylines: std::cell::Cell<u32>,
+        texts: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Surface for Probe {
+        fn fill_rect(&self, _r: Rect, _color: Color) {}
+        fn round_rect(&self, _r: Rect, _radius: f64, _fill: Color, _stroke: Option<Color>) {}
+        fn text(&self, _font: Font, text: &str, _r: Rect, _color: Color, _align: Align) {
+            self.texts.borrow_mut().push(text.to_string());
+        }
+        fn line(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _color: Color, _width: f64) {}
+        fn polyline(&self, pts: &[(f64, f64)], _color: Color, _width: f64) {
+            if pts.len() >= 2 {
+                self.polylines.set(self.polylines.get() + 1);
+            }
+        }
+        fn polygon(&self, _pts: &[(f64, f64)], _fill: Option<Color>, _stroke: Option<(Color, f64)>) {}
+        fn circle(&self, _cx: f64, _cy: f64, _r: f64, _fill: Option<Color>, _stroke: Option<(Color, f64)>) {}
+        fn arc(&self, _rect: Rect, _sx: f64, _sy: f64, _ex: f64, _ey: f64, _color: Color, _width: f64) {}
+    }
+
+    #[test]
+    fn every_icon_draws_vector_geometry_without_text() {
+        for &icon in Icon::ALL {
+            let probe = Probe {
+                polylines: std::cell::Cell::new(0),
+                texts: std::cell::RefCell::new(Vec::new()),
+            };
+            draw(&probe, icon, Rect::new(0.0, 0.0, 16.0, 16.0), 0xffffff);
+            assert!(probe.polylines.get() > 0, "{} drew no vector geometry", icon.name());
+            assert!(probe.texts.borrow().is_empty(), "{} used font text as icon", icon.name());
         }
     }
 

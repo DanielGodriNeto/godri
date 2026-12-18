@@ -370,9 +370,10 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             c.round_rect(dot, 3.0, theme.accent, None);
             left += 14.0;
         } else if tab.audible {
-            let snd = Rect::new(left, slot.rect.y, 12.0, slot.rect.h);
+            let snd = Rect::new(left, slot.rect.y + (slot.rect.h - 12.0) * 0.5, 12.0, 12.0);
             let color = if tab.muted { theme.text3 } else { theme.accent };
-            c.text(Font::Small, "♪", snd, color, Align::Left);
+            let icon = if tab.muted { Icon::Muted } else { Icon::Sound };
+            icons::draw(c, icon, snd, color);
             left += 14.0;
         } else if tab.url.starts_with("godri://start") {
             let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
@@ -401,7 +402,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         if matches!(&state.hovered, HitTarget::GroupNote(_)) {
             c.round_rect(*r, 6.0, theme.bg3, None);
         }
-        c.text(Font::Small, "▤", *r, theme.text2, Align::Center);
+        icons::draw(c, Icon::GroupNote, *r, theme.text2);
         let dot = Rect::new(r.right() - 10.0, r.y + 4.0, 5.0, 5.0);
         c.round_rect(dot, 2.5, theme.accent, None);
     }
@@ -530,6 +531,51 @@ mod tests {
 
     fn bar() -> (Rect, Theme) {
         (Rect::new(0.0, 0.0, 1200.0, 42.0), Theme::vivaldi_dark())
+    }
+
+    struct Probe {
+        polylines: std::cell::Cell<u32>,
+        texts: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Surface for Probe {
+        fn fill_rect(&self, _r: Rect, _color: Color) {}
+        fn round_rect(&self, _r: Rect, _radius: f64, _fill: Color, _stroke: Option<Color>) {}
+        fn text(&self, _font: Font, text: &str, _r: Rect, _color: Color, _align: Align) {
+            self.texts.borrow_mut().push(text.to_string());
+        }
+        fn line(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _color: Color, _width: f64) {}
+        fn polyline(&self, pts: &[(f64, f64)], _color: Color, _width: f64) {
+            if pts.len() >= 2 {
+                self.polylines.set(self.polylines.get() + 1);
+            }
+        }
+        fn polygon(&self, _pts: &[(f64, f64)], _fill: Option<Color>, _stroke: Option<(Color, f64)>) {}
+        fn circle(&self, _cx: f64, _cy: f64, _radius: f64, _fill: Option<Color>, _stroke: Option<(Color, f64)>) {}
+        fn arc(&self, _rect: Rect, _sx: f64, _sy: f64, _ex: f64, _ey: f64, _color: Color, _width: f64) {}
+    }
+
+    #[test]
+    fn sound_and_group_note_render_as_vector_icons() {
+        let (r, theme) = bar();
+        let mut playing = tab(1, "Som");
+        playing.active = true;
+        playing.audible = true;
+        let mut muted = tab(2, "Mudo");
+        muted.audible = true;
+        muted.muted = true;
+        let mut suggested = tab(3, "Rust nota");
+        suggested.group = Some("Rust".into());
+        suggested.group_suggested = true;
+        let state = state_with(vec![playing, muted, suggested]);
+        let probe = Probe {
+            polylines: std::cell::Cell::new(0),
+            texts: std::cell::RefCell::new(Vec::new()),
+        };
+        draw(&probe, r, &state, &theme);
+        assert!(probe.polylines.get() >= 2, "expected vector icons for sound/group note");
+        let texts = probe.texts.borrow();
+        assert!(!texts.iter().any(|t| t.contains('♪') || t.contains('▤')), "font glyph used as icon: {texts:?}");
     }
 
     #[test]
