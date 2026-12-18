@@ -459,7 +459,7 @@
     },
     assistant_ask(m) {
       const reply = (r) => setTimeout(() => window.godri.onAssistant(Object.assign({ req: m.req }, r)), 400);
-      const tabs = m.ids.map((id) => S.tabs.find((t) => t.id === id)).filter(Boolean);
+      const tabs = m.ids.map((id) => S.tabs.find((t) => t.id === id)).filter((t) => t && !t.private && !t.protected);
       const held = tabs.filter((t) => t.agent && !(m.confirm || []).includes(t.id));
       if (held.length) return reply({ status: "consent", tabs: held.map((t) => ({ id: t.id, title: t.title })) });
       const first = tabs[0];
