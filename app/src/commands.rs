@@ -385,7 +385,7 @@ impl Model {
         if self.tabs.reader_active() || self.tabs.start_reader() {
             return None;
         }
-        Some("O modo leitura só funciona em abas Chromium com uma página aberta. Troque o motor da aba.".into())
+        Some("O modo leitura precisa de uma aba com uma página aberta (não vale para páginas internas nem abas hibernadas).".into())
     }
 
     fn save_named_session(&mut self, name: &str, workspace: Option<&str>, now: i64) -> Option<String> {

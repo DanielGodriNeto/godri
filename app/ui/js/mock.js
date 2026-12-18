@@ -347,7 +347,7 @@
       const t = active();
       const want = m.on == null ? !(t && t.reader) : m.on;
       if (!want) { if (t) t.reader = false; return; }
-      if (!t || t.engine !== "chromium") return toast("O modo leitura só funciona em abas Chromium com uma página aberta. Troque o motor da aba.");
+      if (!t || t.engine === "internal" || t.hibernated) return toast("O modo leitura precisa de uma aba com uma página aberta (não vale para páginas internas nem abas hibernadas).");
       t.reader = true;
       setTimeout(() => { emit(); window.godri.onReader(t.id, sampleArticle(t)); }, 40);
     },

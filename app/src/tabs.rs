@@ -1236,7 +1236,7 @@ impl Tabs {
     }
 
     /// Starts reading the active tab's page for the reader view. False when
-    /// it cannot (Servo, hibernated, internal or agent tabs). The article
+    /// it cannot (hibernated, internal or agent tabs). The article
     /// reaches the event loop later as `UserEvent::Reader`.
     pub fn start_reader(&self) -> bool {
         let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.reader.is_none()) else { return false };
