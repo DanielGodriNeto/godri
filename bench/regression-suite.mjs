@@ -141,9 +141,13 @@ async function fixtureRequests() {
 }
 
 const results = [];
+function saveResults() {
+  try { fs.writeFileSync(outJson, JSON.stringify({ suite, includePending, results }, null, 2)); } catch {}
+}
 async function test(id, fn, pendingReason = null) {
   if (pendingReason && !includePending) {
     results.push({ id, status: 'skip', reason: pendingReason });
+    saveResults();
     return;
   }
   const t0 = Date.now();
@@ -158,6 +162,7 @@ async function test(id, fn, pendingReason = null) {
   } catch (e) {
     results.push({ id, status: 'fail', ms: Date.now() - t0, error: String(e && e.message || e).slice(0, 700) });
   }
+  saveResults();
 }
 
 async function runChromium() {
@@ -294,6 +299,56 @@ async function runAuto() {
     return { url: t.url, title: t.title, engine: t.engine };
   });
 
+  await test('B5-find-servo-findbar', async () => {
+    await setSettings({ enginePolicy: 'servo' });
+    await waitFor(async () => (await state()).settings.enginePolicy === 'servo', 4000, 'servo policy');
+    const url = FI + '/page/a?q=findservo';
+    try {
+      await sendIpc('new_tab', { url });
+      const t = await waitFor(async () => {
+        const a = await active();
+        return a && a.url === url && a.title === 'QA Alpha' && !a.loading && !a.hibernated ? a : null;
+      }, 12000, 'servo page for find');
+      if (t.engine !== 'servo') throw new Error('expected servo engine, got ' + t.engine);
+      await clearEv('find');
+      await ev(`(()=>{ T.findbar.open(); return true; })()`);
+      await sleep(50);
+      const ok = await ev(`(()=>{ const i=document.querySelector('.fb-input'); if(!i) return false; i.value='PLAYTESTNEEDLE'; i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); return true; })()`);
+      if (!ok) throw new Error('findbar input missing');
+      const hit = await waitFor(async () => { const a = await evArr('find'); return a.find((r) => r[0] && typeof r[0].n === 'number' && r[0].n > 0) || null; }, 5000, 'servo find result from UI');
+      await ev(`(()=>{ T.findbar.close(); return true; })()`);
+      return { n: hit[0].n };
+    } finally {
+      await setSettings({ enginePolicy: 'auto' }).catch(() => null);
+    }
+  }, 'fix in batch 6 (ses_godri_mgr_integ6): findbar.js allows Servo');
+
+  await test('PG-12-servo-adblock-ads-panic', async () => {
+    await setSettings({ enginePolicy: 'servo' });
+    await waitFor(async () => (await state()).settings.enginePolicy === 'servo', 4000, 'servo policy');
+    const b = await evJson(`JSON.stringify(T.store.get().blocker || {})`);
+    if (!b || b.mode !== 'ads' || !b.ready) {
+      await setSettings({ adblock: 'ads' });
+      await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().blocker || {})`); return x && x.mode === 'ads' && x.ready; }, 12000, 'blocker ads ready');
+    }
+    try {
+      const url = FI + '/page/ads?probe=servo-ads';
+      await sendIpc('new_tab', { url });
+      const t = await waitFor(async () => {
+        const a = await active();
+        return a && a.url === url && a.title === 'QA Ads' && !a.loading && !a.hibernated ? a : null;
+      }, 10000, 'servo ads page');
+      if (t.engine !== 'servo') throw new Error('expected servo engine, got ' + t.engine);
+      await sleep(1200);
+      if (!(await ev(`!!window.T`))) throw new Error('UI died');
+      return { alive: true };
+    } finally {
+      await setSettings({ adblock: 'off', enginePolicy: 'auto' }).catch(() => null);
+    }
+  }, 'fix in batch 6 (ses_godri_mgr_integ6): servo_engine.rs:1244 RefCell panic with adblock=ads');
+
+  // Last: the attachment fallback teaches Chromium for this host, so run it after
+  // the Servo-only checks above.
   await test('B4-servo-download-fallback', async () => {
     await sendIpc('navigate', { text: FI + '/dl' });
     const st = await waitFor(async () => {
@@ -307,40 +362,6 @@ async function runAuto() {
     if (!body.includes('godri playtest download')) throw new Error('unexpected download content: ' + JSON.stringify(body));
     return { state: st.state, bytes: body.length };
   });
-
-  await test('B5-find-servo-findbar', async () => {
-    await sendIpc('navigate', { text: FI + '/page/a?q=findservo' });
-    const t = await waitFor(async () => {
-      const a = await active();
-      return a && a.url === FI + '/page/a?q=findservo' && a.title === 'QA Alpha' && !a.loading && !a.hibernated ? a : null;
-    }, 12000, 'servo page for find');
-    if (t.engine !== 'servo') throw new Error('expected servo engine, got ' + t.engine);
-    await clearEv('find');
-    await ev(`(()=>{ T.findbar.open(); return true; })()`);
-    await sleep(50);
-    const ok = await ev(`(()=>{ const i=document.querySelector('.fb-input'); if(!i) return false; i.value='PLAYTESTNEEDLE'; i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); return true; })()`);
-    if (!ok) throw new Error('findbar input missing');
-    const hit = await waitFor(async () => { const a = await evArr('find'); return a.find((r) => r[0] && typeof r[0].n === 'number' && r[0].n > 0) || null; }, 5000, 'servo find result from UI');
-    await ev(`(()=>{ T.findbar.close(); return true; })()`);
-    return { n: hit[0].n };
-  }, 'fix in batch 6 (ses_godri_mgr_integ6): findbar.js allows Servo');
-
-  await test('PG-12-servo-adblock-ads-panic', async () => {
-    const b = await evJson(`JSON.stringify(T.store.get().blocker || {})`);
-    if (!b || b.mode !== 'ads' || !b.ready) {
-      await setSettings({ adblock: 'ads' });
-      await waitFor(async () => { const x = await evJson(`JSON.stringify(T.store.get().blocker || {})`); return x && x.mode === 'ads' && x.ready; }, 12000, 'blocker ads ready');
-    }
-    try {
-      await sendIpc('navigate', { text: FI + '/page/ads?probe=servo-ads' });
-      await waitFor(async () => { const a = await active(); return a && a.url.includes('/page/ads') && !a.loading ? a : null; }, 10000, 'servo ads page');
-      await sleep(1200);
-      if (!(await ev(`!!window.T`))) throw new Error('UI died');
-      return { alive: true };
-    } finally {
-      await setSettings({ adblock: 'off' }).catch(() => null);
-    }
-  }, 'fix in batch 6 (ses_godri_mgr_integ6): servo_engine.rs:1244 RefCell panic with adblock=ads');
 }
 
 async function runLazy() {
@@ -393,7 +414,7 @@ async function main() {
     results.push({ id: 'suite-' + suite, status: 'fail', error: String(e && e.message || e).slice(0, 700) });
   } finally {
     try { if (cdp) cdp.close(); } catch {}
-    try { fs.writeFileSync(outJson, JSON.stringify({ suite, includePending, results }, null, 2)); } catch {}
+    saveResults();
   }
   process.exit(results.some((r) => r.status === 'fail') ? 1 : 0);
 }

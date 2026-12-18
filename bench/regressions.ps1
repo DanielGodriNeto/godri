@@ -167,15 +167,18 @@ function Invoke-NodeSuite([string]$name, [object]$profile, [string]$argsLine, [s
   try {
     $nodeProc = Start-Process -FilePath $nodeCmd -ArgumentList @((Join-Path $PSScriptRoot 'regression-suite.mjs'), "$devPort", "$fixturePort", $profile.Dl, $suiteName, $resultsFile, $(if ($IncludePending) { 'true' } else { 'false' })) -WindowStyle Hidden -PassThru -RedirectStandardOutput $nodeLog -RedirectStandardError $nodeErr
     try { $nodeProc.PriorityClass = 'BelowNormal' } catch {}
-    $nodeExit = $nodeProc.WaitForExit(90000)
+    $nodeExit = $nodeProc.WaitForExit(180000)
     if (-not $nodeExit) { try { Stop-Process -Id $nodeProc.Id -Force -ErrorAction SilentlyContinue } catch {} }
     if (Test-Path $resultsFile) {
       $parsed = Get-Content $resultsFile -Raw | ConvertFrom-Json
       foreach ($r in $parsed.results) {
         Add-Results @([ordered]@{ id = "$name/$($r.id)"; status = $r.status; ms = $r.ms; detail = $r.detail; error = $r.error; reason = $r.reason })
       }
+      if (-not $nodeExit) { Add-Results @([ordered]@{ id = "$name/suite"; status = 'fail'; error = 'node driver timed out after 180s' }) }
     } else {
-      $errText = if (Test-Path $nodeErr) { Get-Content $nodeErr -Raw -ErrorAction SilentlyContinue } else { '' }
+      $errText = ''
+      if (Test-Path $nodeErr) { $errText = [string](Get-Content $nodeErr -Raw -ErrorAction SilentlyContinue) }
+      if (-not $errText) { $errText = 'no node stderr' }
       Add-Results @([ordered]@{ id = "$name/suite"; status = 'fail'; error = "no results file; node exit=$nodeExit; $($errText.Substring(0, [Math]::Min(400, $errText.Length)))" })
     }
     if ($CheckHistoryClose) {
