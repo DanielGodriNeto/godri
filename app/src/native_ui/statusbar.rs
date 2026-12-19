@@ -42,7 +42,13 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     let tabs = Rect::new(x - TABS_W, cy, TABS_W, ch);
     x = tabs.x - CLUSTER_GAP;
     let mem = Rect::new(x - MEM_W, cy, MEM_W, ch);
-    let profile = Rect::new(mem.x - CLUSTER_GAP - PROFILE_W, cy, PROFILE_W, ch);
+    // Keep the profile pill inside the bar even when the window is too narrow
+    // for the full right cluster; it collapses to zero width before leaving.
+    let left = (rect.x + PAD).min(rect.right());
+    let anchor = (mem.x - CLUSTER_GAP).min(rect.right());
+    let profile_x = (anchor - PROFILE_W).max(left);
+    let profile_w = (anchor - profile_x).clamp(0.0, PROFILE_W);
+    let profile = Rect::new(profile_x, cy, profile_w, ch);
 
     let info_w = (profile.x - CLUSTER_GAP - (rect.x + PAD)).max(0.0);
     let info = Rect::new(rect.x + PAD, cy, info_w, ch);
@@ -81,33 +87,35 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     }
 
     // Active profile pill: avatar (initials + color) and name.
-    c.round_rect(
-        l.profile,
-        (l.profile.h * 0.5).max(1.0),
-        theme.bg2,
-        Some(theme.line),
-    );
-    let avatar = Rect::new(
-        l.profile.x + 4.0,
-        l.profile.y + (l.profile.h - 16.0) * 0.5,
-        16.0,
-        16.0,
-    );
-    let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
-    c.round_rect(avatar, 8.0, color, None);
-    c.text(small, &state.profile.initials, avatar, theme.bg0, Align::Center);
-    c.text(
-        small,
-        &state.profile.name,
-        Rect::new(
-            avatar.right() + 4.0,
-            l.profile.y,
-            (l.profile.right() - 4.0 - (avatar.right() + 4.0)).max(0.0),
-            l.profile.h,
-        ),
-        theme.text2,
-        Align::Left,
-    );
+    if l.profile.w > 0.0 {
+        c.round_rect(
+            l.profile,
+            (l.profile.h * 0.5).max(1.0),
+            theme.bg2,
+            Some(theme.line),
+        );
+        let avatar = Rect::new(
+            l.profile.x + 4.0,
+            l.profile.y + (l.profile.h - 16.0) * 0.5,
+            16.0,
+            16.0,
+        );
+        let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
+        c.round_rect(avatar, 8.0, color, None);
+        c.text(small, &state.profile.initials, avatar, theme.bg0, Align::Center);
+        c.text(
+            small,
+            &state.profile.name,
+            Rect::new(
+                avatar.right() + 4.0,
+                l.profile.y,
+                (l.profile.right() - 4.0 - (avatar.right() + 4.0)).max(0.0),
+                l.profile.h,
+            ),
+            theme.text2,
+            Align::Left,
+        );
+    }
 
     // Right cluster: memory, tab count.
     let mem_label = format!("{} MB", state.snap.memory_mb);
@@ -239,6 +247,18 @@ mod tests {
         assert_eq!(l.profile.w, PROFILE_W);
         assert!(l.profile.right() <= l.mem.x);
         assert!(l.info.w > 200.0);
+    }
+
+    #[test]
+    fn profile_pill_stays_inside_very_narrow_statusbars() {
+        let state = ChromeState::default();
+        for width in [320.0, 240.0, 160.0, 100.0, 40.0] {
+            let rect = Rect::new(0.0, 0.0, width, 32.0);
+            let l = layout(rect, &state);
+            assert!(l.profile.x >= rect.x, "width {width}");
+            assert!(l.profile.right() <= rect.right(), "width {width}");
+            assert!(l.profile.w <= PROFILE_W, "width {width}");
+        }
     }
 
     #[test]

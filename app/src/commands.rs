@@ -183,9 +183,18 @@ pub enum UiCommand {
     /// Installs the active site as a web app shortcut in the profile (`onPwa`).
     PwaInstall,
     /// Creates a named profile in the local registry (name optional; auto "Perfil N").
-    ProfileCreate { name: Option<String> },
+    /// `copy_default` copies only bookmarks, history and settings from the default profile.
+    ProfileCreate {
+        name: Option<String>,
+        #[serde(default)]
+        copy_default: bool,
+    },
     /// Opens another profile in a new process/window; the current window stays open.
     ProfileOpen { slug: String },
+    /// Renames a named profile (display name and avatar initials; slug stays stable).
+    ProfileRename { slug: String, name: String },
+    /// Removes a named profile and its folders (never the default or the active profile).
+    ProfileRemove { slug: String },
     /// Cycles the color of the currently active named profile.
     ProfileColorCycle,
 }
@@ -307,8 +316,10 @@ impl Model {
             C::AiProviderClear => return self.ai_provider_clear(),
             C::AiKeySet { kind, key } => return self.ai_key_set(&kind, &key),
             C::AiKeyClear { kind } => return self.ai_key_clear(&kind),
-            C::ProfileCreate { name } => return self.create_profile(name.as_deref()),
+            C::ProfileCreate { name, copy_default } => return self.create_profile(name.as_deref(), copy_default),
             C::ProfileOpen { slug } => return self.open_profile(&slug),
+            C::ProfileRename { slug, name } => return self.rename_profile(&slug, &name),
+            C::ProfileRemove { slug } => return self.remove_profile(&slug),
             C::ProfileColorCycle => return self.cycle_profile_color(),
             C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
@@ -405,8 +416,8 @@ impl Model {
         self.profiles = crate::profiles::all_profiles();
     }
 
-    fn create_profile(&mut self, name: Option<&str>) -> Option<String> {
-        match crate::profiles::create_next_profile(name) {
+    fn create_profile(&mut self, name: Option<&str>, copy_default: bool) -> Option<String> {
+        match crate::profiles::create_next_profile_with_copy(name, copy_default) {
             Ok(profile) => {
                 self.refresh_profiles();
                 Some(format!("Perfil \"{}\" criado. Clique nele para abrir em uma nova janela.", profile.name))
@@ -419,7 +430,30 @@ impl Model {
         if crate::profiles::is_active_profile(crate::profiles::active_slug().as_deref(), slug) {
             return Some("Este perfil ja esta aberto.".into());
         }
-        crate::profiles::open_profile_process(slug).err()
+        match crate::profiles::open_profile_process(slug) {
+            Ok(()) => Some("Perfil aberto em uma nova janela.".into()),
+            Err(error) => Some(error),
+        }
+    }
+
+    fn rename_profile(&mut self, slug: &str, name: &str) -> Option<String> {
+        match crate::profiles::rename_profile(slug, name) {
+            Ok(profile) => {
+                self.refresh_profiles();
+                Some(format!("Perfil renomeado para \"{}\".", profile.name))
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    fn remove_profile(&mut self, slug: &str) -> Option<String> {
+        match crate::profiles::remove_profile(slug) {
+            Ok(profile) => {
+                self.refresh_profiles();
+                Some(format!("Perfil \"{}\" removido.", profile.name))
+            }
+            Err(error) => Some(error.to_string()),
+        }
     }
 
     fn cycle_profile_color(&mut self) -> Option<String> {
@@ -899,6 +933,11 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"tile_resize","cols":[0.4,0.6],"row":0.5}"#), Some(UiCommand::TileResize { cols, .. }) if cols.len() == 2));
         assert!(parse(r#"{"cmd":"tile_resize","cols":[0.4,0.6],"row":0.5}"#).unwrap().is_silent());
         assert!(parse(r#"{"cmd":"tile_resize","cols":[0.4,0.6]}"#).is_none());
+        assert!(matches!(parse(r#"{"cmd":"profile_create","name":"X","copy_default":true}"#), Some(UiCommand::ProfileCreate { name: Some(_), copy_default: true })));
+        assert!(matches!(parse(r#"{"cmd":"profile_rename","slug":"x","name":"Y"}"#), Some(UiCommand::ProfileRename { .. })));
+        assert!(matches!(parse(r#"{"cmd":"profile_remove","slug":"x"}"#), Some(UiCommand::ProfileRemove { .. })));
+        assert!(parse(r#"{"cmd":"profile_rename","slug":"x"}"#).is_none());
+        assert!(parse(r#"{"cmd":"profile_remove"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"webpanel_add","url":"https://a.com"}"#), Some(UiCommand::WebpanelAdd { title: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"webpanel_open","id":2}"#), Some(UiCommand::WebpanelOpen { id: 2 })));
         assert!(matches!(parse(r#"{"cmd":"webpanel_close"}"#), Some(UiCommand::WebpanelClose)));

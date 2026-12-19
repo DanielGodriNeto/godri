@@ -108,6 +108,8 @@ impl UiCommand {
             | C::PwaInstall
             | C::ProfileCreate { .. }
             | C::ProfileOpen { .. }
+            | C::ProfileRename { .. }
+            | C::ProfileRemove { .. }
             | C::ProfileColorCycle => false,
         }
     }

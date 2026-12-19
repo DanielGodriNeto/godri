@@ -53,7 +53,8 @@
   }
 
   function emptyState() {
-    return { tabs: [], closedCount: 0, workspaces: [], groups: [], bookmarks: [], history: [], notes: [], reading: [], downloads: [], sessions: [], memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 }, agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [], blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null, tileLayouts: [], settings: U.clone(DEFAULT_SETTINGS) };
+    const profile = { slug: "default", name: "Padrão", initials: "P", color: "#6f9fd8", isDefault: true, active: true };
+    return { tabs: [], closedCount: 0, workspaces: [], groups: [], bookmarks: [], history: [], notes: [], reading: [], downloads: [], sessions: [], memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 }, agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [], blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null, tileLayouts: [], profile, profiles: [U.clone(profile)], settings: U.clone(DEFAULT_SETTINGS) };
   }
 
   const allWorkspaces = () => Array.from(new Set(state.workspaces.concat(ui.localWs)));

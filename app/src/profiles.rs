@@ -18,6 +18,12 @@ pub const PROFILE_COLORS: &[&str] = &[
 ];
 const NAME_MAX: usize = 40;
 const SLUG_MAX: usize = 32;
+/// How long a registry operation waits for another Godri process. The mutex is
+/// held only for small file operations, but a slow antivirus or disk can delay it.
+const LOCK_TIMEOUT_MS: u32 = 15_000;
+/// The only files copied from the default profile when the user asks for it:
+/// bookmarks, history and settings. Never passwords, cookies, keys or sessions.
+pub const COPY_FILES: &[&str] = &["bookmarks.json", "history.json", "settings.json"];
 const RESERVED_SLUGS: &[&str] = &[
     "default", "agent", "con", "prn", "aux", "nul",
     "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
@@ -267,7 +273,7 @@ fn lock_registry() -> Result<RegistryLock, &'static str> {
     let handle = unsafe { CreateMutexW(None, false, &name) }
         .map_err(|_| "Nao foi possivel acessar o registro de perfis.")?;
     // SAFETY: `handle` is a valid mutex handle until CloseHandle in Drop.
-    let wait = unsafe { WaitForSingleObject(handle, 3000) };
+    let wait = unsafe { WaitForSingleObject(handle, LOCK_TIMEOUT_MS) };
     if !lock_acquired(wait) {
         unsafe {
             let _ = windows::Win32::Foundation::CloseHandle(handle);
@@ -307,7 +313,24 @@ pub fn create_profile_in(
     now: i64,
 ) -> Result<Profile, &'static str> {
     let _lock = lock_registry()?;
-    create_profile_locked(roaming, local, slug, name, color, now)
+    create_profile_locked(roaming, local, slug, name, color, now, false)
+}
+
+/// Copies the allowlisted default-profile files into a new profile folder.
+/// Only `COPY_FILES` are read; everything else (cookies, passwords, keys,
+/// sessions, extensions, WebView2, Servo) stays behind.
+fn copy_default_data(roaming: &Path, dest: &Path) -> io::Result<()> {
+    let source = store::resolve_dir(roaming);
+    for name in COPY_FILES {
+        let file = source.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let bytes = std::fs::read(&file)?;
+        store::write_atomic(&dest.join(name), &bytes)?;
+    }
+    Ok(())
 }
 
 fn create_profile_locked(
@@ -317,6 +340,7 @@ fn create_profile_locked(
     name: &str,
     color: &str,
     now: i64,
+    copy_default: bool,
 ) -> Result<Profile, &'static str> {
     validate_slug(slug)?;
     let name = validate_name(name)?;
@@ -349,6 +373,10 @@ fn create_profile_locked(
         cleanup();
         return Err("Nao foi possivel criar a pasta local do perfil.");
     }
+    if copy_default && copy_default_data(roaming, &data).is_err() {
+        cleanup();
+        return Err("Nao foi possivel copiar os dados do perfil padrao.");
+    }
     let profile = Profile { slug: slug.to_string(), name, color: color.to_string(), created: now };
     list.push(profile.clone());
     if save_registry_in(roaming, &list).is_err() {
@@ -364,6 +392,18 @@ pub fn create_next_profile_in(
     roaming: &Path,
     local: &Path,
     requested_name: Option<&str>,
+    now: i64,
+) -> Result<Profile, &'static str> {
+    create_next_profile_with_copy_in(roaming, local, requested_name, false, now)
+}
+
+/// Creates the next profile, optionally copying bookmarks, history and settings
+/// from the default profile (never cookies, passwords or keys).
+pub fn create_next_profile_with_copy_in(
+    roaming: &Path,
+    local: &Path,
+    requested_name: Option<&str>,
+    copy_default: bool,
     now: i64,
 ) -> Result<Profile, &'static str> {
     let _lock = lock_registry()?;
@@ -384,7 +424,7 @@ pub fn create_next_profile_in(
     let base = slug_from_name(&name);
     let slug = unique_slug_in(&list, &base);
     let color = palette_color(list.len());
-    create_profile_locked(roaming, local, &slug, &name, color, now)
+    create_profile_locked(roaming, local, &slug, &name, color, now, copy_default)
 }
 
 /// Registra o perfil na primeira vez que um slug e usado na linha de comando.
@@ -404,7 +444,101 @@ pub fn ensure_registered_in(
     }
     let name = display_name_for_slug(slug);
     let color = palette_color(list.len());
-    create_profile_locked(roaming, local, slug, &name, color, now)
+    create_profile_locked(roaming, local, slug, &name, color, now, false)
+}
+
+/// Renames a named profile: the display name and avatar initials change, while
+/// the slug, folders, color and creation time stay exactly the same.
+pub fn rename_profile_in(roaming: &Path, slug: &str, new_name: &str) -> Result<Profile, &'static str> {
+    if slug == DEFAULT_SLUG {
+        return Err("O perfil padrao nao pode ser renomeado.");
+    }
+    validate_slug(slug)?;
+    let name = validate_name(new_name)?;
+    let _lock = lock_registry()?;
+    let mut list = load_registry_in(roaming);
+    let profile = list
+        .iter_mut()
+        .find(|p| p.slug == slug)
+        .ok_or("Perfil nao encontrado.")?;
+    profile.name = name;
+    let out = profile.clone();
+    save_registry_in(roaming, &list).map_err(|_| "Nao foi possivel salvar o perfil.")?;
+    Ok(out)
+}
+
+/// Moves a profile folder aside while the registry commit happens, so a failed
+/// registry write restores both folders untouched.
+fn stage_dir(path: &Path, stage: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => Err(io::Error::other("not a profile folder")),
+        Ok(_) => {
+            if std::fs::symlink_metadata(stage).is_ok() {
+                std::fs::remove_dir_all(stage)?;
+            }
+            std::fs::rename(path, stage)?;
+            Ok(true)
+        }
+    }
+}
+
+fn unstage_dir(path: &Path, stage: &Path, moved: bool) {
+    if moved {
+        let _ = std::fs::rename(stage, path);
+    }
+}
+
+/// Removes a named profile: never the default, never the active one. The
+/// folders are moved aside first, the registry entry is removed atomically and
+/// only then are the staged folders deleted; any failure before the commit
+/// restores the folders and keeps the registry intact.
+pub fn remove_profile_in(
+    roaming: &Path,
+    local: &Path,
+    slug: &str,
+    active: Option<&str>,
+) -> Result<Profile, &'static str> {
+    if slug == DEFAULT_SLUG {
+        return Err("O perfil padrao nao pode ser removido.");
+    }
+    validate_slug(slug)?;
+    if active == Some(slug) {
+        return Err("Feche este perfil antes de remover.");
+    }
+    let _lock = lock_registry()?;
+    let list = load_registry_in(roaming);
+    let pos = list.iter().position(|p| p.slug == slug).ok_or("Perfil nao encontrado.")?;
+    let removed = list[pos].clone();
+    let next: Vec<Profile> = list.into_iter().filter(|p| p.slug != slug).collect();
+    let data = data_root_for(roaming, slug);
+    let local_root = local_root_for(local, slug);
+    let data_stage = data.with_file_name(format!(".removing-{slug}-data"));
+    let local_stage = local_root.with_file_name(format!(".removing-{slug}-local"));
+    let data_moved = stage_dir(&data, &data_stage).map_err(|_| "Nao foi possivel remover as pastas do perfil.")?;
+    let local_moved = match stage_dir(&local_root, &local_stage) {
+        Ok(moved) => moved,
+        Err(_) => {
+            unstage_dir(&data, &data_stage, data_moved);
+            return Err("Nao foi possivel remover as pastas do perfil.");
+        }
+    };
+    if save_registry_in(roaming, &next).is_err() {
+        unstage_dir(&data, &data_stage, data_moved);
+        unstage_dir(&local_root, &local_stage, local_moved);
+        return Err("Nao foi possivel remover o perfil.");
+    }
+    let mut deleted = true;
+    for (stage, moved) in [(&data_stage, data_moved), (&local_stage, local_moved)] {
+        if moved && std::fs::remove_dir_all(stage).is_err() {
+            deleted = false;
+        }
+    }
+    if !deleted {
+        return Err("Perfil removido do registro, mas nao foi possivel apagar todas as pastas.");
+    }
+    Ok(removed)
 }
 
 pub fn update_color_in(roaming: &Path, slug: &str, color: &str) -> Result<Profile, &'static str> {
@@ -656,9 +790,27 @@ pub fn servo_config_dir() -> Option<PathBuf> {
 
 /// Cria o proximo perfil usando as pastas de ambiente do processo.
 pub fn create_next_profile(requested_name: Option<&str>) -> Result<Profile, &'static str> {
+    create_next_profile_with_copy(requested_name, false)
+}
+
+pub fn create_next_profile_with_copy(
+    requested_name: Option<&str>,
+    copy_default: bool,
+) -> Result<Profile, &'static str> {
     let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
     let local = local_dir().ok_or("LOCALAPPDATA nao definido.")?;
-    create_next_profile_in(&roaming, &local, requested_name, unix_now())
+    create_next_profile_with_copy_in(&roaming, &local, requested_name, copy_default, unix_now())
+}
+
+pub fn rename_profile(slug: &str, new_name: &str) -> Result<Profile, &'static str> {
+    let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
+    rename_profile_in(&roaming, slug, new_name)
+}
+
+pub fn remove_profile(slug: &str) -> Result<Profile, &'static str> {
+    let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
+    let local = local_dir().ok_or("LOCALAPPDATA nao definido.")?;
+    remove_profile_in(&roaming, &local, slug, active_slug().as_deref())
 }
 
 pub fn cycle_active_color() -> Result<ProfileView, &'static str> {
@@ -673,11 +825,23 @@ pub fn is_active_profile(active: Option<&str>, slug: &str) -> bool {
     active.unwrap_or(DEFAULT_SLUG) == slug
 }
 
+/// True only for the default slug or a named profile already in the registry.
+pub fn validate_open_profile_in(roaming: &Path, slug: &str) -> Result<(), String> {
+    if slug == DEFAULT_SLUG {
+        return Ok(());
+    }
+    validate_slug(slug).map_err(str::to_string)?;
+    if load_registry_in(roaming).iter().any(|p| p.slug == slug) {
+        Ok(())
+    } else {
+        Err("Perfil nao encontrado.".to_string())
+    }
+}
+
 /// Abre outro perfil em uma janela/processo novo; a janela atual continua.
 pub fn open_profile_process(slug: &str) -> Result<(), String> {
-    if slug != DEFAULT_SLUG {
-        validate_slug(slug).map_err(str::to_string)?;
-    }
+    let roaming = roaming_dir().ok_or("APPDATA nao definido.")?;
+    validate_open_profile_in(&roaming, slug)?;
     let exe = std::env::current_exe().map_err(|_| "Nao encontrei o executavel do Godri.".to_string())?;
     let mut cmd = profile_command(&exe, slug);
     cmd.spawn().map(|_| ()).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
@@ -927,6 +1091,120 @@ mod tests {
         assert!(cycle_active_color_in(&roam, "trabalho").is_ok());
         assert_ne!(load_registry_in(&roam)[0].color, "#4d7cfe");
         assert!(cycle_active_color_in(&roam, DEFAULT_SLUG).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_changes_display_name_and_initials_but_keeps_the_slug_and_folders() {
+        let root = temp("rename");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        let p = create_profile_in(&roam, &local, "trabalho", "Trabalho", "#ef7d42", 1).unwrap();
+        let renamed = rename_profile_in(&roam, "trabalho", "  Meu Perfil  ").unwrap();
+        assert_eq!(renamed.slug, "trabalho");
+        assert_eq!(renamed.name, "Meu Perfil");
+        assert_eq!(renamed.color, p.color);
+        assert_eq!(renamed.created, p.created);
+        assert_eq!(load_registry_in(&roam), vec![renamed]);
+        let views = views_in(&roam, Some("trabalho"));
+        assert_eq!(views[1].name, "Meu Perfil");
+        assert_eq!(views[1].initials, "MP");
+        assert!(data_root_for(&roam, "trabalho").is_dir());
+        assert!(local_root_for(&local, "trabalho").is_dir());
+        assert!(rename_profile_in(&roam, DEFAULT_SLUG, "Outro").is_err());
+        assert!(rename_profile_in(&roam, "trabalho", "   ").is_err());
+        assert!(rename_profile_in(&roam, "nao-existe", "X").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_deletes_both_folders_and_entry_never_default_or_active() {
+        let root = temp("remove");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        create_profile_in(&roam, &local, "a", "A", "#ef7d42", 1).unwrap();
+        create_profile_in(&roam, &local, "b", "B", "#4fa3a5", 2).unwrap();
+        std::fs::write(data_root_for(&roam, "a").join("bookmarks.json"), b"[]").unwrap();
+        std::fs::write(local_root_for(&local, "a").join("webview2").join("x"), b"x").unwrap();
+
+        assert!(remove_profile_in(&roam, &local, DEFAULT_SLUG, Some("b")).is_err());
+        assert!(remove_profile_in(&roam, &local, "a", Some("a")).is_err());
+        assert!(data_root_for(&roam, "a").is_dir());
+        assert!(remove_profile_in(&roam, &local, "a", Some("b")).is_ok());
+        assert!(!data_root_for(&roam, "a").exists());
+        assert!(!local_root_for(&local, "a").exists());
+        assert_eq!(load_registry_in(&roam).iter().map(|p| p.slug.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        assert!(data_root_for(&roam, "b").is_dir());
+        assert!(local_root_for(&local, "b").is_dir());
+        assert!(remove_profile_in(&roam, &local, "a", Some("b")).is_err());
+        assert!(remove_profile_in(&roam, &local, "nao-existe", Some("b")).is_err());
+        assert_eq!(load_registry_in(&roam).len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_with_copy_copies_only_bookmarks_history_and_settings_from_default() {
+        let root = temp("copy");
+        let (roam, local) = (root.join("roaming"), root.join("local"));
+        let default_dir = store::resolve_dir(&roam);
+        std::fs::create_dir_all(&default_dir).unwrap();
+        for name in COPY_FILES {
+            std::fs::write(default_dir.join(name), format!("{{\"file\":\"{name}\"}}")).unwrap();
+        }
+        for forbidden in ["passwords.json", "cookies.json", "cookie_jar.json", "api-keys.json", "session.json", "ai-keys.json"] {
+            std::fs::write(default_dir.join(forbidden), b"secret").unwrap();
+        }
+        std::fs::create_dir_all(default_dir.join("webview2").join("Default")).unwrap();
+        std::fs::write(default_dir.join("webview2").join("Default").join("Cookies"), b"cookie").unwrap();
+
+        let copied = create_next_profile_with_copy_in(&roam, &local, Some("Copia"), true, 1).unwrap();
+        let dest = data_root_for(&roam, &copied.slug);
+        for name in COPY_FILES {
+            assert_eq!(std::fs::read(dest.join(name)).unwrap(), std::fs::read(default_dir.join(name)).unwrap(), "{name}");
+        }
+        for forbidden in ["passwords.json", "cookies.json", "cookie_jar.json", "api-keys.json", "session.json", "ai-keys.json", "webview2"] {
+            assert!(!dest.join(forbidden).exists(), "{forbidden} must never be copied");
+        }
+        assert!(!webview_dir_for(&local, &copied.slug).join("Default").join("Cookies").exists());
+        assert!(default_dir.join("bookmarks.json").is_file(), "default profile stays untouched");
+
+        let plain = create_next_profile_with_copy_in(&roam, &local, Some("Sem Copia"), false, 2).unwrap();
+        assert!(!data_root_for(&roam, &plain.slug).join("bookmarks.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "uses the real APPDATA/LOCALAPPDATA; run with isolated environment vars"]
+    fn real_env_two_profiles_are_created_renamed_and_removed() {
+        let roaming = PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA"));
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"));
+        let a = create_next_profile_with_copy(Some("Prova A"), true).unwrap();
+        let b = create_next_profile_with_copy(Some("Prova B"), true).unwrap();
+        assert_ne!(a.slug, b.slug);
+        let a2 = rename_profile(&a.slug, "Prova A Renomeada").unwrap();
+        let b2 = rename_profile(&b.slug, "Prova B Renomeada").unwrap();
+        assert_eq!(a2.slug, a.slug);
+        assert_eq!(b2.slug, b.slug);
+        assert_eq!(initials(&a2.name), "PA");
+        assert_eq!(initials(&b2.name), "PB");
+        assert!(data_root_for(&roaming, &a.slug).is_dir());
+        assert!(local_root_for(&local, &b.slug).is_dir());
+        assert!(remove_profile(&a.slug).is_ok());
+        assert!(remove_profile(&b.slug).is_ok());
+        assert!(!data_root_for(&roaming, &a.slug).exists());
+        assert!(!local_root_for(&local, &a.slug).exists());
+        assert!(!data_root_for(&roaming, &b.slug).exists());
+        assert!(!local_root_for(&local, &b.slug).exists());
+        assert!(!load_registry_in(&roaming).iter().any(|p| p.slug == a.slug || p.slug == b.slug));
+    }
+
+    #[test]
+    fn open_profile_accepts_only_registered_slugs_and_the_default() {
+        let root = temp("open");
+        let roam = root.join("roaming");
+        create_profile_in(&roam, &root.join("local"), "trabalho", "Trabalho", "#ef7d42", 1).unwrap();
+        assert!(validate_open_profile_in(&roam, DEFAULT_SLUG).is_ok());
+        assert!(validate_open_profile_in(&roam, "trabalho").is_ok());
+        assert!(validate_open_profile_in(&roam, "fantasma").is_err());
+        assert!(validate_open_profile_in(&roam, "CON").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
