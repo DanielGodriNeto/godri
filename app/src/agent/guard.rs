@@ -266,6 +266,27 @@ impl TaskSites {
     }
 }
 
+/// Decides whether an outgoing network request from an agent tab may proceed.
+/// `GET`/`HEAD`/`OPTIONS` to the same registrable site as the page or to an approved
+/// task site are allowed; mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`) or
+/// requests to another registrable site ask the user.
+pub fn egress_verdict(method: &str, req_site: &str, page_site: &str, task_sites: &TaskSites) -> Verdict {
+    let req_reg = registrable(req_site);
+    if req_reg.is_empty() {
+        return Verdict::Refuse("invalid_site");
+    }
+    let page_reg = registrable(page_site);
+    let same_or_task = (!page_reg.is_empty() && req_reg == page_reg) || task_sites.0.contains(&req_reg);
+    let is_safe_method = matches!(method.trim().to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS");
+    if !same_or_task {
+        return Verdict::Ask(SideEffect::LeaveSite);
+    }
+    if !is_safe_method {
+        return Verdict::Ask(SideEffect::SubmitForm);
+    }
+    Verdict::Allow
+}
+
 /// Text of the box that asks the human. Only fixed words, the host and a short, cleaned label.
 pub fn question(effect: SideEffect, host: &str, label: &str) -> String {
     let shown: String = label.chars().map(|c| if c.is_control() || is_direction_mark(c) { ' ' } else { c }).take(60).collect();
@@ -694,5 +715,20 @@ mod tests {
         assert_eq!(eval_gate("a.example", "document.cookie", |_| true), Ok(true));
         assert_eq!(eval_gate("a.example", "document['coo'+'kie']", |_| true), Ok(false), "hidden words stay guarded at run time");
         assert_eq!(eval_gate("a.example", "document.cookie", |_| false), Err("denied_by_user"));
+    }
+
+    #[test]
+    fn egress_verdict_allows_same_site_and_task_site_get_and_asks_for_mutations_or_cross_site() {
+        let mut tasks = TaskSites::default();
+        tasks.allow("https://api.partner.example/v1");
+
+        assert_eq!(egress_verdict("GET", "sub.shop.example", "shop.example", &tasks), Verdict::Allow);
+        assert_eq!(egress_verdict("HEAD", "api.partner.example", "shop.example", &tasks), Verdict::Allow);
+        assert_eq!(egress_verdict("POST", "shop.example", "shop.example", &tasks), Verdict::Ask(SideEffect::SubmitForm));
+        assert_eq!(egress_verdict("PUT", "api.partner.example", "shop.example", &tasks), Verdict::Ask(SideEffect::SubmitForm));
+        assert_eq!(egress_verdict("DELETE", "shop.example", "shop.example", &tasks), Verdict::Ask(SideEffect::SubmitForm));
+        assert_eq!(egress_verdict("GET", "evil.example", "shop.example", &tasks), Verdict::Ask(SideEffect::LeaveSite));
+        assert_eq!(egress_verdict("POST", "evil.example", "shop.example", &tasks), Verdict::Ask(SideEffect::LeaveSite));
+        assert_eq!(egress_verdict("GET", "", "shop.example", &tasks), Verdict::Refuse("invalid_site"));
     }
 }
