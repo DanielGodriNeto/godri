@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # Compatibility matrix Servo x Chromium (P4.1). Opens each test URL once per engine,
 # with hidden windows and an isolated data folder, and grades what Servo draws against Chromium.
 #   scripts\compat.ps1 -Out C:\tmp\compat [-Only github] [-Wait 25]

@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn eval_cannot_read_cookies_or_storage_unless_the_user_allowed_it_and_never_submit_or_open() {
         let js = eval("document.cookie", "a.com", false);
-        for needle in ["'cookie'", "cookieStore", "localStorage", "sessionStorage", "'submit'", "'requestSubmit'", "'open'", "sendBeacon", "HTMLElement.prototype,'click'", "XMLHttpRequest", "'fetch'", "refused_by_guard"] {
+        for needle in ["'cookie'", "cookieStore", "localStorage", "sessionStorage", "indexedDB", "caches", "'submit'", "'requestSubmit'", "'open'", "sendBeacon", "HTMLElement.prototype,'click'", "XMLHttpRequest", "'fetch'", "refused_by_guard"] {
             assert!(js.contains(needle), "{needle}");
         }
         assert!(js.contains("if(!A){guard(Document.prototype,'cookie'"), "cookie guard must depend on the user's yes");

@@ -531,6 +531,7 @@
 
   /* Hide the panel but keep the mounted DOM so reopening the same panel does not rebuild it. */
   function finishClose(box) {
+    if (S.ui.panel) return;
     box.classList.remove("on");
   }
 

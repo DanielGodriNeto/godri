@@ -54,6 +54,7 @@ mod find;
 mod folder_picker;
 mod form_guard;
 mod gesture;
+mod coopen;
 mod grouping;
 mod hover;
 mod notes;
