@@ -201,6 +201,45 @@ fn descendants(root: u32, procs: &[(u32, u32)]) -> Vec<u32> {
     found
 }
 
+/// Abstracts memory reading so ceiling checks can be tested deterministically.
+pub trait MemoryReporter {
+    fn current_mb(&self) -> u64;
+}
+
+/// Warning emitted once per Servo tab when memory exceeds the configured ceiling.
+/// Never switches engines automatically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CeilingWarning {
+    pub tab_id: u32,
+    pub current_mb: u64,
+    pub ceiling_mb: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct CeilingMonitor {
+    ceiling_mb: u64,
+    warned: std::collections::HashSet<u32>,
+}
+
+impl CeilingMonitor {
+    pub fn new(ceiling_mb: u64) -> Self {
+        Self { ceiling_mb, warned: std::collections::HashSet::new() }
+    }
+
+    pub fn check(&mut self, tab_id: u32, is_servo: bool, reporter: &dyn MemoryReporter) -> Option<CeilingWarning> {
+        if !is_servo {
+            return None;
+        }
+        let current_mb = reporter.current_mb();
+        if current_mb <= self.ceiling_mb {
+            return None;
+        }
+        self.warned
+            .insert(tab_id)
+            .then_some(CeilingWarning { tab_id, current_mb, ceiling_mb: self.ceiling_mb })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +248,25 @@ mod tests {
     fn converts_bytes_to_megabytes() {
         assert_eq!(to_megabytes(0), 0);
         assert_eq!(to_megabytes(480 * 1024 * 1024 + 5), 480);
+    }
+
+    struct FakeReporter(u64);
+    impl MemoryReporter for FakeReporter {
+        fn current_mb(&self) -> u64 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn ceiling_warning_fires_once_per_servo_tab_above_ceiling() {
+        let mut mon = CeilingMonitor::new(1024);
+        assert_eq!(mon.check(1, true, &FakeReporter(900)), None);
+        assert_eq!(mon.check(1, false, &FakeReporter(1500)), None);
+        assert_eq!(
+            mon.check(1, true, &FakeReporter(1500)),
+            Some(CeilingWarning { tab_id: 1, current_mb: 1500, ceiling_mb: 1024 })
+        );
+        assert_eq!(mon.check(1, true, &FakeReporter(1600)), None);
     }
 
     #[test]
