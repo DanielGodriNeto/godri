@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     ExtCreatePen, FillRect, GetDC, GetStockObject, GetTextExtentPoint32W, IntersectClipRect,
     LineTo, MoveToEx, Polygon, Polyline, ReleaseDC, RestoreDC, RoundRect, SaveDC, SelectObject,
     SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, BS_SOLID, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    ANTIALIASED_QUALITY, BLENDFUNCTION, BS_SOLID, CLEARTYPE_QUALITY, FONT_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN,
     LOGBRUSH, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PS_ENDCAP_ROUND, PS_GEOMETRIC,
@@ -88,7 +88,7 @@ impl Fonts {
             bold: make_font((15.0 * scale).round() as i32, 600, w!("Segoe UI")),
             small: make_font((13.0 * scale).round() as i32, 400, w!("Segoe UI")),
             hero: make_font((34.0 * scale).round() as i32, 700, w!("Bahnschrift")),
-            mono: make_font((13.0 * scale).round() as i32, 400, w!("Consolas")),
+            mono: make_font_q((13.0 * scale).round() as i32, 400, w!("Consolas"), ANTIALIASED_QUALITY),
         }
     }
 
@@ -105,6 +105,10 @@ impl Fonts {
 }
 
 fn make_font(px_height: i32, weight: i32, face: windows::core::PCWSTR) -> HFONT {
+    make_font_q(px_height, weight, face, CLEARTYPE_QUALITY)
+}
+
+fn make_font_q(px_height: i32, weight: i32, face: windows::core::PCWSTR, quality: FONT_QUALITY) -> HFONT {
     // SAFETY: constant font name and valid Win32 flags.
     unsafe {
         CreateFontW(
@@ -119,7 +123,7 @@ fn make_font(px_height: i32, weight: i32, face: windows::core::PCWSTR) -> HFONT 
             DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
+            quality,
             FF_SWISS.0 as u32,
             face,
         )

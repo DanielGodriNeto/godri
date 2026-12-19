@@ -1117,6 +1117,12 @@ impl NativeChrome {
         }
         let theme = &self.theme;
         let state = &self.state;
+        // Animation frames only damage the page area: skip repainting the chrome around it.
+        let cb0 = state.content_bounds(lw, lh, theme);
+        let content_only = !dmg.full
+            && !dmg.rects.is_empty()
+            && state.open_menu.is_none()
+            && dmg.rects.iter().all(|r| r.x >= cb0.x && r.y >= cb0.y && r.right() <= cb0.x + cb0.width && r.bottom() <= cb0.y + cb0.height);
         begin_frame(
             self.hwnd,
             px_w,
@@ -1127,23 +1133,27 @@ impl NativeChrome {
             &self.cache,
             &dmg,
             |c| {
-                c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
                 let tb_r = Rect::new(0.0, 0.0, lw, theme.tabbar_h());
-                tabbar::draw(c, tb_r, state, theme);
                 let nav_r = Rect::new(0.0, tb_r.bottom(), lw, theme.toolbar_h());
-                toolbar::draw(c, nav_r, state, theme);
                 let sb_top = (lh - theme.statusbar_h()).max(nav_r.bottom());
                 let sb_r = Rect::new(0.0, sb_top, lw, theme.statusbar_h());
-                let side_r = state.sidebar_rect(lw, lh, theme);
-                sidebar::draw(c, side_r, state, theme);
                 let cb = state.content_bounds(lw, lh, theme);
                 let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+                if !content_only {
+                    c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
+                    tabbar::draw(c, tb_r, state, theme);
+                    toolbar::draw(c, nav_r, state, theme);
+                    let side_r = state.sidebar_rect(lw, lh, theme);
+                    sidebar::draw(c, side_r, state, theme);
+                }
                 if state.snap.active_url.starts_with("godri://") {
                     startpage::draw(c, cr, state, theme);
                 } else {
                     c.fill_rect(cr, theme.bg1);
                 }
-                statusbar::draw(c, sb_r, state, theme);
+                if !content_only {
+                    statusbar::draw(c, sb_r, state, theme);
+                }
                 toolbar::draw_suggestions(c, nav_r, state, theme);
                 if let Some(menu) = &state.open_menu {
                     menus::draw(c, menu, state, theme);

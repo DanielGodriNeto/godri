@@ -185,7 +185,7 @@ fn draw_card(c: &Canvas<'_>, r: Rect, page: Rect, state: &ChromeState, theme: &T
     c.round_rect(r, 10.0, theme.bg2, Some(theme.line));
     let inner = Rect::new(r.x + 3.0, r.y + 3.0, (r.w - 6.0).max(0.0), (r.h - 6.0).max(0.0));
     c.with_clip(inner, || {
-        draw_koi(c, page, state, mix(theme.bg2, theme.text, KOI_UNDER_CARD), mix(theme.bg2, theme.servo, KOI_UNDER_CARD));
+        draw_koi(c, page, inner, state, mix(theme.bg2, theme.text, KOI_UNDER_CARD), mix(theme.bg2, theme.servo, KOI_UNDER_CARD));
     });
 }
 
@@ -317,7 +317,7 @@ pub fn koi_grid(rect: Rect) -> (usize, usize) {
 }
 
 /// Paints the koi as one monospace string per row and color (body, then coral spots).
-fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, body_color: Color, spot_color: Color) {
+fn draw_koi(c: &Canvas<'_>, rect: Rect, view: Rect, state: &ChromeState, body_color: Color, spot_color: Color) {
     let (cols, rows) = state.koi.size();
     if cols == 0 || rows == 0 {
         return;
@@ -329,15 +329,21 @@ fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, body_color: Color, 
         grid[cell.row as usize][cell.col as usize] = cell.ch;
     }
     let cw = c.text_width(c.fonts.mono, "M").max(1.0);
+    // Only the rows and columns inside `view` are drawn (cards ask for their own area).
+    let r0 = (((view.y - rect.y) / KOI_CELL_H).floor().max(0.0)) as usize;
+    let r1 = ((((view.bottom() - rect.y) / KOI_CELL_H).ceil().max(0.0)) as usize).min(rows);
+    let c0 = (((view.x - rect.x) / cw).floor().max(0.0)) as usize;
+    let c1 = ((((view.right() - rect.x) / cw).ceil().max(0.0)) as usize).min(cols);
+    if r0 >= r1 || c0 >= c1 {
+        return;
+    }
     for (grid, color) in [(&body, body_color), (&spots, spot_color)] {
-        for (row, line) in grid.iter().enumerate() {
+        for row in r0..r1 {
+            let line = &grid[row][c0..c1];
             if line.iter().all(|&b| b == b' ') {
                 continue;
             }
-            let r = Rect::new(rect.x, rect.y + row as f64 * KOI_CELL_H, cols as f64 * cw + cw, KOI_CELL_H);
-            if r.y >= rect.bottom() {
-                break;
-            }
+            let r = Rect::new(rect.x + c0 as f64 * cw, rect.y + row as f64 * KOI_CELL_H, (c1 - c0) as f64 * cw + cw, KOI_CELL_H);
             c.text(c.fonts.mono, std::str::from_utf8(line).unwrap_or(""), r, color, Align::Left);
         }
     }
@@ -345,7 +351,7 @@ fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, body_color: Color, 
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.fill_rect(rect, theme.bg1);
-    c.with_clip(rect, || draw_koi(c, rect, state, theme.text, theme.servo));
+    c.with_clip(rect, || draw_koi(c, rect, rect, state, theme.text, theme.servo));
     let l = layout(rect, state);
 
     // 1. Tabs strip.
