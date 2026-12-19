@@ -53,6 +53,7 @@ mod form_guard;
 mod gesture;
 mod grouping;
 mod hover;
+mod workspace_rules;
 mod tab_policy;
 mod https_only;
 mod http_get;
