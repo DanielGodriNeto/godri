@@ -168,8 +168,8 @@ pub enum StatePush {
 #[derive(Default)]
 pub struct StateCache {
     initialized: bool,
-    tabs: Vec<(u32, String)>,
-    sections: Vec<(&'static str, String)>,
+    tabs: Vec<(u32, u128, String)>,
+    sections: Vec<(&'static str, u128, String)>,
 }
 
 impl StateCache {
@@ -183,18 +183,27 @@ impl StateCache {
     /// Serializes `state` and returns `Full` on first push, `Patch` with only changed keys on
     /// subsequent pushes, or `None` when nothing changed.
     pub fn diff(&mut self, state: &State<'_>) -> Option<StatePush> {
-        let next_tabs: Vec<(u32, String)> = state
+        let next_tabs: Vec<(u32, u128, String)> = state
             .tabs
             .iter()
-            .map(|t| (t.id, serde_json::to_string(t).unwrap_or_else(|_| "{}".into())))
+            .enumerate()
+            .map(|(i, t)| {
+                let h = hash_serialize(t);
+                if self.initialized {
+                    if let Some((_, ph, ps)) = self.tabs.get(i).filter(|(id, ph, _)| *id == t.id && *ph == h) {
+                        return (t.id, *ph, ps.clone());
+                    }
+                }
+                (t.id, h, serde_json::to_string(t).unwrap_or_else(|_| "{}".into()))
+            })
             .collect();
-        let next_sections = serialize_sections(state);
+        let next_sections = serialize_sections_cached(state, self.initialized.then_some(&self.sections));
 
         if !self.initialized {
             self.initialized = true;
             self.tabs = next_tabs;
             self.sections = next_sections;
-            return Some(StatePush::Full(assemble_full(&self.tabs, &self.sections)));
+            return Some(StatePush::Full(assemble_full_hashed(&self.tabs, &self.sections)));
         }
 
         let mut out = String::from("{");
@@ -207,21 +216,21 @@ impl StateCache {
                 .tabs
                 .iter()
                 .zip(&next_tabs)
-                .filter_map(|(a, b)| (a.1 != b.1).then_some(b.1.as_str()))
+                .filter_map(|(a, b)| (a.1 != b.1 || a.2 != b.2).then_some(b.2.as_str()))
                 .collect();
             if !changed.is_empty() {
                 if changed.len() * 2 <= next_tabs.len() && changed.len() <= 8 {
                     push_raw_array(&mut out, &mut first, "tabUpdates", changed.into_iter());
                 } else {
-                    push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, s)| s.as_str()));
+                    push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, _, s)| s.as_str()));
                 }
             }
         } else {
-            push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, s)| s.as_str()));
+            push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, _, s)| s.as_str()));
         }
 
-        for ((key, next_val), (_, prev_val)) in next_sections.iter().zip(&self.sections) {
-            if next_val != prev_val {
+        for ((key, next_h, next_val), (_, prev_h, prev_val)) in next_sections.iter().zip(&self.sections) {
+            if next_h != prev_h || next_val != prev_val {
                 push_raw_field(&mut out, &mut first, key, next_val);
             }
         }
@@ -237,38 +246,224 @@ impl StateCache {
     }
 }
 
+fn assemble_full_hashed(tabs: &[(u32, u128, String)], sections: &[(&'static str, u128, String)]) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    push_raw_array(&mut out, &mut first, "tabs", tabs.iter().map(|(_, _, s)| s.as_str()));
+    for (key, _, val) in sections {
+        push_raw_field(&mut out, &mut first, key, val);
+    }
+    out.push('}');
+    out
+}
+
 fn json_of<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
 
-fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
+fn cached_section<T: Serialize>(
+    key: &'static str,
+    value: &T,
+    prev: Option<&Vec<(&'static str, u128, String)>>,
+    idx: usize,
+) -> (&'static str, u128, String) {
+    let h = hash_serialize(value);
+    if let Some(p) = prev.and_then(|list| list.get(idx)).filter(|(k, ph, _)| *k == key && *ph == h) {
+        return (key, h, p.2.clone());
+    }
+    (key, h, json_of(value))
+}
+
+fn serialize_sections_cached(
+    s: &State<'_>,
+    prev: Option<&Vec<(&'static str, u128, String)>>,
+) -> Vec<(&'static str, u128, String)> {
     vec![
-        ("permissionPrompt", json_of(&s.permission_prompt)),
-        ("permissions", json_of(&s.permissions)),
-        ("closedCount", json_of(&s.closed_count)),
-        ("workspaces", json_of(&s.workspaces)),
-        ("groups", json_of(&s.groups)),
-        ("bookmarks", json_of(&s.bookmarks)),
-        ("history", json_of(&s.history)),
-        ("notes", json_of(&s.notes)),
-        ("reading", json_of(&s.reading)),
-        ("downloads", json_of(&s.downloads)),
-        ("sessions", json_of(&s.sessions)),
-        ("memory", json_of(&s.memory)),
-        ("settings", json_of(&s.settings)),
-        ("agent", json_of(&s.agent)),
-        ("ai", json_of(&s.ai)),
-        ("obscura", json_of(&s.obscura)),
-        ("blocker", json_of(&s.blocker)),
-        ("webPanels", json_of(&s.web_panels)),
-        ("webPanel", json_of(&s.web_panel)),
-        ("panelUnread", json_of(&s.panel_unread)),
-        ("tile", json_of(&s.tile)),
-        ("tileLayouts", json_of(&s.tile_layouts)),
-        ("site", json_of(&s.site)),
-        ("profile", json_of(&s.profile)),
-        ("profiles", json_of(&s.profiles)),
+        cached_section("permissionPrompt", &s.permission_prompt, prev, 0),
+        cached_section("permissions", &s.permissions, prev, 1),
+        cached_section("closedCount", &s.closed_count, prev, 2),
+        cached_section("workspaces", &s.workspaces, prev, 3),
+        cached_section("groups", &s.groups, prev, 4),
+        cached_section("bookmarks", &s.bookmarks, prev, 5),
+        cached_section("history", &s.history, prev, 6),
+        cached_section("notes", &s.notes, prev, 7),
+        cached_section("reading", &s.reading, prev, 8),
+        cached_section("downloads", &s.downloads, prev, 9),
+        cached_section("sessions", &s.sessions, prev, 10),
+        cached_section("memory", &s.memory, prev, 11),
+        cached_section("settings", &s.settings, prev, 12),
+        cached_section("agent", &s.agent, prev, 13),
+        cached_section("ai", &s.ai, prev, 14),
+        cached_section("obscura", &s.obscura, prev, 15),
+        cached_section("blocker", &s.blocker, prev, 16),
+        cached_section("webPanels", &s.web_panels, prev, 17),
+        cached_section("webPanel", &s.web_panel, prev, 18),
+        cached_section("panelUnread", &s.panel_unread, prev, 19),
+        cached_section("tile", &s.tile, prev, 20),
+        cached_section("tileLayouts", &s.tile_layouts, prev, 21),
+        cached_section("site", &s.site, prev, 22),
+        cached_section("profile", &s.profile, prev, 23),
+        cached_section("profiles", &s.profiles, prev, 24),
     ]
+}
+
+fn hash_serialize<T: Serialize>(value: &T) -> u128 {
+    let mut hasher = Fnv1a128(0x6c62272e07bb0142_62b821756295c58d);
+    let _ = value.serialize(&mut hasher);
+    hasher.0
+}
+
+struct Fnv1a128(u128);
+
+impl Fnv1a128 {
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u128;
+            self.0 = self.0.wrapping_mul(0x0000000001000000_000000000000013b);
+        }
+        self.0 ^= 0xff;
+        self.0 = self.0.wrapping_mul(0x0000000001000000_000000000000013b);
+    }
+}
+
+#[derive(Debug)]
+struct HashErr;
+impl std::fmt::Display for HashErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("hash")
+    }
+}
+impl std::error::Error for HashErr {}
+impl serde::ser::Error for HashErr {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        HashErr
+    }
+}
+
+impl<'a> serde::Serializer for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, v: bool) -> Result<(), HashErr> { self.write_bytes(&[v as u8]); Ok(()) }
+    fn serialize_i8(self, v: i8) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_i16(self, v: i16) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_i32(self, v: i32) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_i64(self, v: i64) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_u8(self, v: u8) -> Result<(), HashErr> { self.write_bytes(&[v]); Ok(()) }
+    fn serialize_u16(self, v: u16) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_u32(self, v: u32) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_u64(self, v: u64) -> Result<(), HashErr> { self.write_bytes(&v.to_le_bytes()); Ok(()) }
+    fn serialize_f32(self, v: f32) -> Result<(), HashErr> { self.write_bytes(&v.to_bits().to_le_bytes()); Ok(()) }
+    fn serialize_f64(self, v: f64) -> Result<(), HashErr> { self.write_bytes(&v.to_bits().to_le_bytes()); Ok(()) }
+    fn serialize_char(self, v: char) -> Result<(), HashErr> { self.write_bytes(&(v as u32).to_le_bytes()); Ok(()) }
+    fn serialize_str(self, v: &str) -> Result<(), HashErr> { self.write_bytes(v.as_bytes()); Ok(()) }
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), HashErr> { self.write_bytes(v); Ok(()) }
+    fn serialize_none(self) -> Result<(), HashErr> { self.write_bytes(&[0]); Ok(()) }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), HashErr> {
+        self.write_bytes(&[1]);
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), HashErr> { self.write_bytes(&[2]); Ok(()) }
+    fn serialize_unit_struct(self, name: &'static str) -> Result<(), HashErr> { self.write_bytes(name.as_bytes()); Ok(()) }
+    fn serialize_unit_variant(self, _name: &'static str, idx: u32, _var: &'static str) -> Result<(), HashErr> {
+        self.write_bytes(&idx.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _name: &'static str, value: &T) -> Result<(), HashErr> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(self, _name: &'static str, idx: u32, _var: &'static str, value: &T) -> Result<(), HashErr> {
+        self.write_bytes(&idx.to_le_bytes());
+        value.serialize(self)
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, HashErr> {
+        if let Some(n) = len { self.write_bytes(&n.to_le_bytes()); }
+        Ok(self)
+    }
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, HashErr> {
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+    fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<Self::SerializeTupleStruct, HashErr> {
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+    fn serialize_tuple_variant(self, _name: &'static str, idx: u32, _var: &'static str, len: usize) -> Result<Self::SerializeTupleVariant, HashErr> {
+        self.write_bytes(&idx.to_le_bytes());
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, HashErr> {
+        if let Some(n) = len { self.write_bytes(&n.to_le_bytes()); }
+        Ok(self)
+    }
+    fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Self::SerializeStruct, HashErr> {
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+    fn serialize_struct_variant(self, _name: &'static str, idx: u32, _var: &'static str, len: usize) -> Result<Self::SerializeStructVariant, HashErr> {
+        self.write_bytes(&idx.to_le_bytes());
+        self.write_bytes(&len.to_le_bytes());
+        Ok(self)
+    }
+}
+
+impl<'a> serde::ser::SerializeSeq for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), HashErr> { value.serialize(&mut **self) }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
+}
+impl<'a> serde::ser::SerializeTuple for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), HashErr> { value.serialize(&mut **self) }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
+}
+impl<'a> serde::ser::SerializeTupleStruct for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), HashErr> { value.serialize(&mut **self) }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
+}
+impl<'a> serde::ser::SerializeTupleVariant for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), HashErr> { value.serialize(&mut **self) }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
+}
+impl<'a> serde::ser::SerializeMap for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), HashErr> { key.serialize(&mut **self) }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), HashErr> { value.serialize(&mut **self) }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
+}
+impl<'a> serde::ser::SerializeStruct for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, key: &'static str, value: &T) -> Result<(), HashErr> {
+        self.write_bytes(key.as_bytes());
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
+}
+impl<'a> serde::ser::SerializeStructVariant for &'a mut Fnv1a128 {
+    type Ok = ();
+    type Error = HashErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, key: &'static str, value: &T) -> Result<(), HashErr> {
+        self.write_bytes(key.as_bytes());
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), HashErr> { Ok(()) }
 }
 
 fn push_raw_field(out: &mut String, first: &mut bool, key: &str, raw: &str) {
