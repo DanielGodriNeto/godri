@@ -247,8 +247,11 @@ pub fn discard(prepared: &Prepared) {
 }
 
 /// Deletes the files we unpacked for extension `id`; extensions loaded from the user's own
-/// folders are never touched.
+/// folders are never touched. The remembered folder (if any) is forgotten too.
 pub fn delete_files(id: &str) {
+    if crate::crx::is_extension_id(id) {
+        crate::extensions::forget_folder(id);
+    }
     if let (true, Some(root)) = (crate::crx::is_extension_id(id), root()) {
         let _ = std::fs::remove_dir_all(root.join(id));
     }

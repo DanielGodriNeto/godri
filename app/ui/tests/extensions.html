@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Extensions: one icon per installed extension on the toolbar; a click anchors the popup at it.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const extId = 'ddkjiahejlhfcafbddmgiahcphecmpfh';
+
+  const group = () => d.querySelector('#toolbar .ext-group');
+  assert(group(), 'extension group lives on the toolbar');
+  const button = () => group().querySelector('button[aria-label="uBlock Origin Lite"]');
+  assert(button(), 'installed extension shows its icon on the bar');
+  const img = button().querySelector('img');
+  assert(img && /^data:image\/png;base64,/.test(img.getAttribute('src') || ''), 'icon comes from the manifest as a data URI: ' + (img && img.getAttribute('src')));
+  assert(img.getAttribute('alt') === '', 'decorative icon keeps an empty alt');
+  assert(button().getAttribute('title') === 'uBlock Origin Lite', 'tooltip names the extension');
+
+  button().click();
+  await wait(60);
+  const sent = T.mock.lastExtPopup && T.mock.lastExtPopup();
+  assert(sent && sent.id === extId, 'click asks the core to open the extension popup: ' + JSON.stringify(sent));
+  const r = button().getBoundingClientRect();
+  assert(Math.abs(sent.x - r.left) <= 1 && Math.abs(sent.y - r.top) <= 1, 'popup anchored at the icon: ' + JSON.stringify(sent));
+  assert(Math.abs(sent.width - r.width) <= 1 && Math.abs(sent.height - r.height) <= 1 && sent.width > 0, 'anchor carries the icon rect: ' + JSON.stringify(sent));
+
+  // A fresh list replaces the icons: every installed extension gets one (letter fallback without an icon).
+  w.godri.onExtensions([
+    { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'Sem Icone', enabled: true },
+    { id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', name: 'Desligada', enabled: false, popup: 'chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/p.html' },
+  ]);
+  await wait(60);
+  assert(!button(), 'old icons are removed with the old list');
+  const two = group().querySelectorAll('button');
+  assert(two.length === 2, 'one icon per installed extension: ' + two.length);
+  assert(two[0].getAttribute('aria-label') === 'Sem Icone' && two[0].textContent.trim() === 'S', 'letter fallback without an icon: ' + two[0].textContent);
+  assert(two[1].disabled === true && two[1].getAttribute('aria-label') === 'Desligada', 'disabled extension stays visible but off');
+
+  // Disabled icon never opens a popup.
+  const before = T.mock.lastExtPopup();
+  two[1].click();
+  await wait(30);
+  assert(T.mock.lastExtPopup() === before, 'disabled extension cannot open the popup');
+
+  // Empty list hides the group.
+  w.godri.onExtensions([]);
+  await wait(40);
+  assert(group().children.length === 0, 'no extensions, no icons');
+});
+</script>
+</body></html>

@@ -63,11 +63,13 @@ pub fn list(view: &wry::WebView, done: impl FnOnce(Vec<Installed>) + 'static) ->
     all(view, move |found| done(found.iter().filter_map(describe).filter(|e| !BUILT_IN.contains(&e.id.as_str())).collect()))
 }
 
-/// Installs the unpacked extension in `folder`. `done` gets whether it worked.
-pub fn add(view: &wry::WebView, folder: &std::path::Path, done: impl FnOnce(bool) + 'static) -> bool {
+/// Installs the unpacked extension in `folder`. `done` gets the installed extension (its id and
+/// name) or `None` when it worked; it runs after WebView2 accepted it.
+pub fn add(view: &wry::WebView, folder: &std::path::Path, done: impl FnOnce(Option<Installed>) + 'static) -> bool {
     let Some(profile) = profile(view) else { return false };
     let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, extension| {
-        done(result.is_ok() && extension.is_some());
+        let installed = result.is_ok().then(|| extension.as_ref().and_then(describe)).flatten();
+        done(installed);
         Ok(())
     }));
     let path = HSTRING::from(folder.as_os_str());

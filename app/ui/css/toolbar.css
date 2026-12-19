@@ -57,5 +57,11 @@
 .shield .count{position:absolute;right:-.125rem;top:-.125rem;min-width:.875rem;height:.875rem;padding:0 .1875rem;border-radius:.4375rem;background:var(--accent);color:var(--bg0);font:700 .5625rem/.875rem var(--font-mono);text-align:center}
 .shield .count:empty{display:none}
 .tb-off{display:none !important}
+.ext-group{display:flex;align-items:center;gap:.125rem;flex:none;margin-right:.25rem}
+.ext-group:empty{display:none}
+.ext-btn{width:2rem;height:2rem;display:grid;place-items:center;border-radius:var(--r-sm)}
+.ext-btn img{width:1rem;height:1rem;display:block;object-fit:contain}
+.ext-letter{width:1rem;height:1rem;border-radius:.25rem;display:grid;place-items:center;color:var(--bg0);font:700 .625rem/1 var(--font-mono)}
+.ext-btn.off{opacity:.45}
 #app.autohide #toolbar:not(.peek){height:.375rem;padding:0;overflow:hidden;border-bottom-color:var(--accent-line)}
 #app.autohide #toolbar:not(.peek)>*{visibility:hidden}
