@@ -84,7 +84,7 @@
           { title: "Mercado Livre", url: "https://www.mercadolivre.com.br", group: "Compras" }, { title: "Amazon", url: "https://www.amazon.com.br", group: "Compras" },
           { title: "Booking", url: "https://www.booking.com", group: "Viagens" },
         ],
-        showClock: true, showWeather: true, showStats: true, city: "Salvador", background: "default",
+        showClock: true, showWeather: true, showStats: true, city: "Salvador", background: "koi",
       },
     },
   };
