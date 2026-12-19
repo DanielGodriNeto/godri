@@ -10,22 +10,67 @@ use std::sync::OnceLock;
 
 use crate::settings::is_host_name;
 
-/// A manual HTTP proxy.
+fn is_bracketed_ipv6(host: &str) -> bool {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyScheme {
+    Http,
+    Https,
+    Socks5,
+    Socks5h,
+}
+
+impl ProxyScheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Socks5 => "socks5",
+            Self::Socks5h => "socks5h",
+        }
+    }
+}
+
+/// A manual proxy: scheme, host (or bracketed IPv6) and port.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proxy {
+    scheme: ProxyScheme,
     host: String,
     port: u16,
 }
 
 impl Proxy {
-    /// `host:port` or `http://host:port`; `None` for anything else.
+    /// `[http://|https://|socks5://|socks5h://]host:port` or `[ipv6]:port`; `None` for anything else.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        let rest = text.strip_prefix("http://").unwrap_or(text);
+        let (scheme, rest) = if let Some(r) = text.strip_prefix("http://") {
+            (ProxyScheme::Http, r)
+        } else if let Some(r) = text.strip_prefix("https://") {
+            (ProxyScheme::Https, r)
+        } else if let Some(r) = text.strip_prefix("socks5://") {
+            (ProxyScheme::Socks5, r)
+        } else if let Some(r) = text.strip_prefix("socks5h://") {
+            (ProxyScheme::Socks5h, r)
+        } else {
+            (ProxyScheme::Http, text)
+        };
         let (host, port) = rest.rsplit_once(':')?;
         let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
         let plain_digits = port.to_string().len() == rest.len() - host.len() - 1;
-        (is_host_name(host) && plain_digits).then(|| Self { host: host.to_ascii_lowercase(), port })
+        let valid_host = is_host_name(host) || is_bracketed_ipv6(host);
+        (valid_host && plain_digits).then(|| Self {
+            scheme,
+            host: host.to_ascii_lowercase(),
+            port,
+        })
+    }
+
+    pub fn scheme(&self) -> ProxyScheme {
+        self.scheme
     }
 
     pub fn host(&self) -> &str {
@@ -38,7 +83,7 @@ impl Proxy {
 
     /// The address as Chromium and Servo take it.
     pub fn uri(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+        format!("{}://{}:{}", self.scheme.as_str(), self.host, self.port)
     }
 
     /// The `host:port` form WinHTTP takes.
@@ -135,10 +180,14 @@ mod tests {
 
     #[test]
     fn plain_host_and_port_parse_with_or_without_the_scheme() {
-        let want = Proxy { host: "proxy.corp.example".into(), port: 3128 };
+        let want = Proxy { scheme: ProxyScheme::Http, host: "proxy.corp.example".into(), port: 3128 };
         assert_eq!(Proxy::parse("proxy.corp.example:3128"), Some(want.clone()));
         assert_eq!(Proxy::parse(" http://Proxy.Corp.Example:3128 "), Some(want));
         assert_eq!(Proxy::parse("10.0.0.5:8080").map(|p| p.uri()), Some("http://10.0.0.5:8080".into()));
+        assert_eq!(Proxy::parse("socks5://proxy.example:1080").map(|p| p.uri()), Some("socks5://proxy.example:1080".into()));
+        assert_eq!(Proxy::parse("socks5h://proxy.example:1080").map(|p| p.uri()), Some("socks5h://proxy.example:1080".into()));
+        assert_eq!(Proxy::parse("[::1]:1080").map(|p| p.uri()), Some("http://[::1]:1080".into()));
+        assert_eq!(Proxy::parse("socks5://[::1]:1080").map(|p| p.uri()), Some("socks5://[::1]:1080".into()));
     }
 
     #[test]
@@ -147,8 +196,8 @@ mod tests {
             "user:pw@proxy.example:80",
             "http://user@proxy.example:80",
             "proxy.example:80/path",
-            "socks5://proxy.example:1080",
-            "https://proxy.example:443",
+            "ftp://proxy.example:8080",
+            "socks4://proxy.example:1080",
             "proxy.example",
             "proxy.example:0",
             "proxy.example:65536",
@@ -167,8 +216,6 @@ mod tests {
             "http://http://proxy.example:80",
             "pr\u{043e}xy.example:80",
             "proxy.ex\u{00e4}mple:80",
-            "[::1]:8080",
-            "http://[::1]:8080",
             "::1:8080",
             "--proxy-pac-url=x:80",
             "",

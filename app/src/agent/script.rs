@@ -39,8 +39,9 @@ label=(L(e)+' '+(c===e?'':L(c))).replace(/\s+/g,' ').trim().slice(0,200),
 U=function(v){try{return v?new URL(v,document.baseURI).href:'';}catch(x){return 'invalid:'+String(v).slice(0,40);}},
 href=a?U(a.getAttribute('href')||a.getAttribute('xlink:href')):'',
 fa=U(c.getAttribute('formaction')||(f?f.getAttribute('action')||'':'')),
-sub=!!f&&((tag==='button'&&(t===''||t==='submit'))||(tag==='input'&&(t==='submit'||t==='image')));
-return {found:true,label:label,href:href,submit:sub,formAction:fa,fp:JSON.stringify([tag,t,label,href,fa,sub])};}"#
+sub=!!f&&((tag==='button'&&(t===''||t==='submit'))||(tag==='input'&&(t==='submit'||t==='image'))),
+act=c.hasAttribute('onclick')||String(c.getAttribute('role')||'').toLowerCase()==='button';
+return {found:true,label:label,href:href,submit:sub,formAction:fa,action:act,fp:JSON.stringify([tag,t,label,href,fa,sub,act])};}"#
 }
 
 /// JS function `(element) => actionability`, shared by `click_find` and
