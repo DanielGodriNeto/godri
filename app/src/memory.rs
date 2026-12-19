@@ -377,7 +377,7 @@ mod tests {
         assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 0, 0));
         assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 1400, 2048));
         assert!(should_sample(t0 + Duration::from_secs(5), Some(t0), false, 1435, 2048));
-        assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 800, 1000), "exactly 70% does not trigger");
+        assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 700, 1000), "exactly 70% does not trigger");
         assert!(should_sample(t0 + Duration::from_secs(5), Some(t0), false, 701, 1000));
         assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 9000, 0), "no ceiling never samples hidden tabs");
     }
