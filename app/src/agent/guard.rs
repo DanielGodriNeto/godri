@@ -118,6 +118,8 @@ pub struct ClickFacts {
     pub form_action: String,
     /// Fingerprint of the facts above; `click` runs only if the page still matches it.
     pub fp: String,
+    /// True for controls with `onclick` or `role=button` that may trigger custom actions.
+    pub action: bool,
 }
 
 /// An action the user must approve before the agent does it.
@@ -128,6 +130,7 @@ pub enum SideEffect {
     SubmitForm,
     LeaveSite,
     RunScript,
+    Destructive,
 }
 
 /// What the guard decides for one click.
@@ -152,6 +155,8 @@ impl SideEffect {
             (Self::LeaveSite, false) => "deny_leave_site",
             (Self::RunScript, true) => "allow_run_script",
             (Self::RunScript, false) => "deny_run_script",
+            (Self::Destructive, true) => "allow_destructive",
+            (Self::Destructive, false) => "deny_destructive",
         }
     }
 
@@ -162,6 +167,7 @@ impl SideEffect {
             Self::SubmitForm => "enviar um formulário",
             Self::LeaveSite => "sair para outro site",
             Self::RunScript => "executar um script",
+            Self::Destructive => "executar uma ação destrutiva ou de conta",
         }
     }
 }
@@ -171,6 +177,11 @@ const PURCHASE_WORDS: &[&str] = &[
 ];
 const SEND_WORDS: &[&str] = &[
     "send", "post", "publish", "reply", "tweet", "enviar", "envie", "publicar", "responder", "postar", "mensagem", "message", "comment", "comentar",
+];
+const DESTRUCTIVE_WORDS: &[&str] = &[
+    "delete", "remove", "destroy", "erase", "revoke", "unsubscribe", "transfer", "confirm",
+    "excluir", "apagar", "remover", "deletar", "destruir", "revogar", "cancelar", "transferir", "confirmar",
+    "eliminar", "borrar",
 ];
 
 /// Decides a click from what the page reports. `page_host` is where the tab really is.
@@ -185,6 +196,9 @@ pub fn classify_click(facts: &ClickFacts, page_host: &str) -> Verdict {
     }
     if has(PURCHASE_WORDS) {
         return Verdict::Ask(SideEffect::Purchase);
+    }
+    if has(DESTRUCTIVE_WORDS) {
+        return Verdict::Ask(SideEffect::Destructive);
     }
     if facts.submit {
         return Verdict::Ask(SideEffect::SubmitForm);
@@ -730,5 +744,15 @@ mod tests {
         assert_eq!(egress_verdict("GET", "evil.example", "shop.example", &tasks), Verdict::Ask(SideEffect::LeaveSite));
         assert_eq!(egress_verdict("POST", "evil.example", "shop.example", &tasks), Verdict::Ask(SideEffect::LeaveSite));
         assert_eq!(egress_verdict("GET", "", "shop.example", &tasks), Verdict::Refuse("invalid_site"));
+    }
+
+    #[test]
+    fn destructive_verbs_ask_for_confirmation_and_neutral_role_button_allows() {
+        for label in ["Excluir conta", "Delete", "Transferir", "Cancelar assinatura"] {
+            let facts = ClickFacts { found: true, label: label.into(), ..Default::default() };
+            assert_eq!(classify_click(&facts, "shop.example"), Verdict::Ask(SideEffect::Destructive), "{label}");
+        }
+        let neutral = ClickFacts { found: true, label: "Ver mais".into(), action: false, ..Default::default() };
+        assert_eq!(classify_click(&neutral, "shop.example"), Verdict::Allow);
     }
 }
