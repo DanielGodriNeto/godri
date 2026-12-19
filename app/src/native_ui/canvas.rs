@@ -78,6 +78,7 @@ pub struct Fonts {
     pub bold: HFONT,
     pub small: HFONT,
     pub hero: HFONT,
+    pub mono: HFONT,
 }
 
 impl Fonts {
@@ -87,12 +88,13 @@ impl Fonts {
             bold: make_font((15.0 * scale).round() as i32, 600, w!("Segoe UI")),
             small: make_font((13.0 * scale).round() as i32, 400, w!("Segoe UI")),
             hero: make_font((34.0 * scale).round() as i32, 700, w!("Bahnschrift")),
+            mono: make_font((13.0 * scale).round() as i32, 400, w!("Consolas")),
         }
     }
 
     pub fn destroy(&mut self) {
         unsafe {
-            for f in [&mut self.ui, &mut self.bold, &mut self.small, &mut self.hero] {
+            for f in [&mut self.ui, &mut self.bold, &mut self.small, &mut self.hero, &mut self.mono] {
                 if !f.is_invalid() {
                     let _ = DeleteObject(HGDIOBJ(f.0));
                     *f = HFONT::default();

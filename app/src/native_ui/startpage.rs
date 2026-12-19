@@ -288,8 +288,45 @@ pub fn draw_clock_card(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &
     }
 }
 
+/// Logical size of one koi glyph cell (Consolas 13 px).
+pub const KOI_CELL_W: f64 = 7.15;
+pub const KOI_CELL_H: f64 = 15.0;
+
+/// Grid (cols, rows) the lake needs to cover `rect`.
+pub fn koi_grid(rect: Rect) -> (usize, usize) {
+    ((rect.w / KOI_CELL_W).floor().max(0.0) as usize, (rect.h / KOI_CELL_H).floor().max(0.0) as usize)
+}
+
+/// Paints the koi as one monospace string per row and color (body, then coral spots).
+fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    let (cols, rows) = state.koi.size();
+    if cols == 0 || rows == 0 {
+        return;
+    }
+    let mut body = vec![vec![b' '; cols]; rows];
+    let mut spots = body.clone();
+    for cell in state.koi.cells() {
+        let grid = if cell.spot { &mut spots } else { &mut body };
+        grid[cell.row as usize][cell.col as usize] = cell.ch;
+    }
+    let cw = c.text_width(c.fonts.mono, "M").max(1.0);
+    for (grid, color) in [(&body, theme.text), (&spots, theme.servo)] {
+        for (row, line) in grid.iter().enumerate() {
+            if line.iter().all(|&b| b == b' ') {
+                continue;
+            }
+            let r = Rect::new(rect.x, rect.y + row as f64 * KOI_CELL_H, cols as f64 * cw + cw, KOI_CELL_H);
+            if r.y >= rect.bottom() {
+                break;
+            }
+            c.text(c.fonts.mono, std::str::from_utf8(line).unwrap_or(""), r, color, Align::Left);
+        }
+    }
+}
+
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.fill_rect(rect, theme.bg1);
+    c.with_clip(rect, || draw_koi(c, rect, state, theme));
     let l = layout(rect, state);
 
     // 1. Tabs strip.

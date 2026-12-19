@@ -400,6 +400,8 @@ struct Browser {
     last_app_mb: u64,
     /// Next minute boundary when the native start-page clock should be updated.
     clock_deadline: Instant,
+    /// Next frame of the native start-page koi animation (~30 fps while visible).
+    koi_deadline: Instant,
     /// Next periodic memory-pressure check while hidden tabs could be reclaimed.
     memory_poll: Option<Instant>,
     /// Scripted measurement actions and the next one to run (CLI driver).
@@ -548,7 +550,8 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
+            koi_deadline: Instant::now(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -1713,8 +1716,30 @@ impl Browser {
         }
         if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
             merge(self.clock_deadline);
+            if self.koi_visible() {
+                merge(self.koi_deadline);
+            }
         }
         next
+    }
+
+    /// Koi only animates while the window is shown (not minimized or hidden).
+    fn koi_visible(&self) -> bool {
+        self.window.is_visible().unwrap_or(true) && !self.window.is_minimized().unwrap_or(false)
+    }
+
+    fn update_koi(&mut self) {
+        let now = Instant::now();
+        let dt = 1.0 / 30.0;
+        self.koi_deadline = now + Duration::from_millis(33);
+        if !self.koi_visible() {
+            return;
+        }
+        if let Some(native) = &mut self.native {
+            if native.state.open_menu.is_none() && native.tick_koi(dt) {
+                self.window.request_redraw();
+            }
+        }
     }
 
     fn update_clock(&mut self) {
@@ -2220,6 +2245,9 @@ impl ApplicationHandler<UserEvent> for App {
             let now = Instant::now();
             if b.native.is_some() && now >= b.clock_deadline {
                 b.update_clock();
+            }
+            if b.native.is_some() && now >= b.koi_deadline {
+                b.update_koi();
             }
             b.model.tabs.fire_thumb_due(now);
             let mut measure_next: Option<Instant> = None;

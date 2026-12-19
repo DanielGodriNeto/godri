@@ -2,6 +2,7 @@
 //! Keeps default WebView2 UI untouched until visual & feature parity is complete.
 
 pub mod canvas;
+pub mod koi;
 pub mod menus;
 pub mod settings;
 pub mod sidebar;
@@ -169,6 +170,7 @@ pub struct ChromeState {
     pub profile: crate::profiles::ProfileView,
     pub profiles: Vec<crate::profiles::ProfileView>,
     pub profile_name: godri_chrome::TextInput,
+    pub koi: koi::Koi,
 }
 
 impl Default for ChromeState {
@@ -191,6 +193,7 @@ impl Default for ChromeState {
             profile: crate::profiles::default_view(true),
             profiles: vec![crate::profiles::default_view(true)],
             profile_name: godri_chrome::TextInput::default(),
+            koi: koi::Koi::default(),
         }
     }
 }
@@ -1074,6 +1077,29 @@ impl NativeChrome {
         canvas::redraw_region(self.hwnd, px, self.scale, fonts, backbuffer, cache, region, |c| {
             startpage::refresh_clock_text(c, cr, state, theme);
         })
+    }
+
+    /// True while the koi lake is on screen and animating.
+    pub fn koi_active(&self) -> bool {
+        self.state.snap.active_url.starts_with("godri://")
+    }
+
+    /// Advances the koi lake and marks the content area damaged. False if nothing to repaint.
+    pub fn tick_koi(&mut self, dt: f64) -> bool {
+        if !self.koi_active() {
+            return false;
+        }
+        let (lw, lh) = self.logical_size();
+        let cb = self.state.content_bounds(lw, lh, &self.theme);
+        let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+        let (cols, rows) = startpage::koi_grid(cr);
+        if cols == 0 || rows == 0 {
+            return false;
+        }
+        self.state.koi.resize(cols, rows);
+        self.state.koi.step(dt);
+        self.damage.add(cr);
+        true
     }
 
     pub fn paint(&mut self) {
