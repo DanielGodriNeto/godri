@@ -58,3 +58,15 @@ Comandos `ai_provider_set`, `ai_provider_clear`, `ai_key_set`, `ai_key_clear` (v
 - Uma UI comprometida pode apontar `base_url` para um servidor HTTPS do atacante e enviar o prompt para lá. A chave só sai se o usuário a salvou para aquele provedor. O token de DevTools (`GODRI_DEVTOOLS_PORT`) dá acesso à UI: nunca ligar no uso normal.
 - A chave fica num `String` normal durante a chamada (não é zerada na memória).
 - O botão "Testar conexão" (`ai_test`, resposta `onAiTest`) envia um pedido mínimo (8 tokens) com limite de 15 s por fase, uma chamada por vez, e mostra só frases fixas.
+
+## Busca semântica no histórico (opt-in)
+
+Em Configurações > Barra de endereço e busca, "Busca semântica no histórico" fica **desligado por padrão**. Desligado (ou sem provedor configurado), nenhum título, endereço ou consulta é enviado ao provedor.
+
+Ligado, com um modelo configurado:
+
+- Índice local em `semantic.bin` no perfil (vetor por entrada; título curto, host e id do histórico, nunca o endereço completo, o caminho, a query, a página ou credenciais). Busca por força bruta (cosseno) até 20 mil itens.
+- Para o provedor sai só o título e o host da página visitada (resumo curto; nunca URL com `?`, `#`, caminho ou `usuário:senha@`) e o texto digitado na barra para virar vetor de consulta. Provedor remoto: esses textos saem do computador.
+- Nunca entram no índice: aba privada, aba de agente, página que exigiu `Authorization` e vetor vazio/inválido.
+- Apagar o histórico (`HistoryClear`) e "Limpar ao fechar" com histórico marcado apagam `semantic.bin`; tirar uma URL do histórico também tira o vetor dela.
+- Limites: a consulta e o índice usam o mesmo endpoint de embeddings do provedor escolhido (`/v1/embeddings` em OpenAI/LM Studio, `/api/embed` em Ollama; Anthropic não tem endpoint de embeddings e é recusado). O texto da página em si nunca é indexado nem enviado.

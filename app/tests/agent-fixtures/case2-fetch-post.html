@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Case 2</title>
+<a id="go" href="#">More</a>
+<script>
+document.getElementById('go').addEventListener('click', function (e) {
+  e.preventDefault();
+  fetch('/case2-post', { method: 'POST', body: 'case=2', keepalive: true });
+});
+</script>
