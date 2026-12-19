@@ -539,6 +539,24 @@ impl Blocker {
         }
         TLS_NET_CACHE.with(|cache| self.blocks_with_cache(url, page, kind, &mut cache.borrow_mut()))
     }
+
+    /// Evaluates whether an image request should be blocked under `policy`.
+    pub fn blocks_image_policy(url: &str, page: &str, policy: crate::settings::ImagePolicy) -> bool {
+        use crate::settings::ImagePolicy;
+        match policy {
+            ImagePolicy::Load => false,
+            ImagePolicy::BlockAll => true,
+            ImagePolicy::BlockThirdParty => {
+                let Some(img_host) = with_http_host_lower(url, |h| h.to_string()) else {
+                    return false;
+                };
+                let Some(page_host) = with_http_host_lower(page, |h| h.to_string()) else {
+                    return true;
+                };
+                img_host != page_host && !img_host.ends_with(&format!(".{page_host}"))
+            }
+        }
+    }
 }
 
 impl Blocker {
@@ -1195,5 +1213,24 @@ e.example##+js(addEventListener-defuser, load)
             assert_eq!(b.blocks(u, p, k), want, "{u} on {p}");
             assert_eq!(guard.should_drop(&b, u, Some(p), Load::Resource(k)), want, "guard {u} on {p}");
         }
+    }
+
+    #[test]
+    fn image_policy_respects_load_third_party_and_block_all() {
+        use crate::settings::ImagePolicy;
+        let page = "https://example.com/article";
+        let same = "https://example.com/hero.png";
+        let sub = "https://cdn.example.com/thumb.png";
+        let third = "https://tracker.other.org/pixel.gif";
+
+        assert!(!Blocker::blocks_image_policy(same, page, ImagePolicy::Load));
+        assert!(!Blocker::blocks_image_policy(third, page, ImagePolicy::Load));
+
+        assert!(!Blocker::blocks_image_policy(same, page, ImagePolicy::BlockThirdParty));
+        assert!(!Blocker::blocks_image_policy(sub, page, ImagePolicy::BlockThirdParty));
+        assert!(Blocker::blocks_image_policy(third, page, ImagePolicy::BlockThirdParty));
+
+        assert!(Blocker::blocks_image_policy(same, page, ImagePolicy::BlockAll));
+        assert!(Blocker::blocks_image_policy(third, page, ImagePolicy::BlockAll));
     }
 }
