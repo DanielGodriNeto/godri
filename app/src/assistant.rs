@@ -512,14 +512,14 @@ mod tests {
 
     #[test]
     fn prompt_total_is_capped_at_twenty_four_kib_in_tab_order() {
-        let passages: Vec<String> = (0..6).map(|_| "z".repeat(1_200)).collect();
+        let passages: Vec<String> = (0..6).map(|_| "q".repeat(1_200)).collect();
         let pages: Vec<Page> = (0..5)
             .map(|i| Page { tab: i as u32 + 1, url: format!("https://s{i}.example/"), title: format!("T{i}"), passages: passages.clone() })
             .collect();
         let p = build_prompt(Mode::Summary, "", &pages, "n");
-        assert_eq!(p.user.chars().filter(|c| *c == 'z').count(), MAX_TOTAL_BYTES);
+        assert_eq!(p.user.chars().filter(|c| *c == 'q').count(), MAX_TOTAL_BYTES);
         assert_eq!(p.slots.iter().map(|s| s.page).max(), Some(3), "only the first four tabs fit in 24 KiB");
-        assert!(p.slots.windows(2).all(|w| w[0].page <= w[1].page && w[0].passage <= w[1].passage), "stable order");
+        assert!(p.slots.windows(2).all(|w| (w[0].page, w[0].passage) <= (w[1].page, w[1].passage)), "stable order");
     }
 
     #[test]
