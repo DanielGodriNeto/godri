@@ -340,13 +340,36 @@ fn draw_koi(c: &Canvas<'_>, rect: Rect, view: Rect, state: &ChromeState, body_co
     for (grid, color) in [(&body, body_color), (&spots, spot_color)] {
         for row in r0..r1 {
             let line = &grid[row][c0..c1];
-            if line.iter().all(|&b| b == b' ') {
-                continue;
+            let y = rect.y + row as f64 * KOI_CELL_H;
+            // Draw only the runs of glyphs (merging gaps of up to 2 blanks): short strings are much cheaper.
+            for (start, end) in glyph_runs(line) {
+                let r = Rect::new(rect.x + (c0 + start) as f64 * cw, y, (end - start) as f64 * cw + cw, KOI_CELL_H);
+                c.text(c.fonts.mono, std::str::from_utf8(&line[start..end]).unwrap_or(""), r, color, Align::Left);
             }
-            let r = Rect::new(rect.x + c0 as f64 * cw, rect.y + row as f64 * KOI_CELL_H, (c1 - c0) as f64 * cw + cw, KOI_CELL_H);
-            c.text(c.fonts.mono, std::str::from_utf8(line).unwrap_or(""), r, color, Align::Left);
         }
     }
+}
+
+/// Half-open (start, end) ranges of non-blank glyphs in `line`; gaps of up to 2 blanks stay inside a run.
+fn glyph_runs(line: &[u8]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < line.len() {
+        if line[i] == b' ' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i + 1;
+        let mut gap = 0;
+        while end < line.len() && gap <= 2 {
+            gap = if line[end] == b' ' { gap + 1 } else { 0 };
+            end += 1;
+        }
+        runs.push((start, end - gap));
+        i = end;
+    }
+    runs
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
@@ -542,6 +565,13 @@ mod tests {
             assert!(l.weather_button.x >= wc.x && l.weather_button.right() <= wc.right());
             assert!(l.weather_input.bottom() <= wc.bottom() && l.weather_button.bottom() <= wc.bottom());
         }
+    }
+
+    #[test]
+    fn glyph_runs_split_on_wide_gaps_and_trim_blanks() {
+        assert!(glyph_runs(b"     ").is_empty());
+        assert_eq!(glyph_runs(b"  ab  c    d "), vec![(2, 7), (11, 12)]);
+        assert_eq!(glyph_runs(b"abc"), vec![(0, 3)]);
     }
 
     #[test]
