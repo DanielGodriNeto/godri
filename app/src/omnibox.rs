@@ -36,9 +36,38 @@ struct Known<'a> {
 }
 
 pub fn query(lib: &Library, text: &str, now: i64) -> Answer {
+    query_with_semantic(lib, text, now, None)
+}
+
+/// Minimum cosine similarity for a semantic row to show up in the address bar.
+const MIN_SEMANTIC_SCORE: f32 = 0.20;
+
+/// Text matches plus, when `query_vector` is present (semantic search on and query embedded),
+/// history rows whose indexed vector is close enough. The text-only path is unchanged.
+pub fn query_with_semantic(lib: &Library, text: &str, now: i64, query_vector: Option<&[f32]>) -> Answer {
     let text = text.trim_start();
     let known = known_addresses(lib, now);
-    Answer { inline: inline_completion(&known, text), items: matching_items(known, text) }
+    let inline = inline_completion(&known, text);
+    let mut items = matching_items(known, text);
+    if let Some(vector) = query_vector.filter(|_| !text.trim().is_empty()) {
+        for (id, score) in lib.semantic.search(vector, MAX_ITEMS) {
+            if score < MIN_SEMANTIC_SCORE || items.len() >= MAX_ITEMS {
+                break;
+            }
+            let Some(entry) = lib.history.iter().find(|h| h.id == id) else { continue };
+            if items.iter().any(|i| i.url == entry.url) {
+                continue;
+            }
+            let title = if entry.title.is_empty() { entry.url.as_str() } else { entry.title.as_str() };
+            items.push(Item {
+                url: entry.url.clone(),
+                title: title.to_string(),
+                bookmark: lib.bookmarks.iter().any(|b| b.url == entry.url),
+                history_id: Some(entry.id),
+            });
+        }
+    }
+    Answer { inline, items }
 }
 
 fn known_addresses(lib: &Library, now: i64) -> Vec<Known<'_>> {
@@ -175,6 +204,33 @@ mod tests {
 
     fn urls(a: &Answer) -> Vec<&str> {
         a.items.iter().map(|i| i.url.as_str()).collect()
+    }
+
+    #[test]
+    fn semantic_vector_finds_a_history_row_that_text_does_not_match() {
+        let mut lib = lib_with(&[("https://cpu.example/cache", "Aquele artigo sobre cache de CPU", NOW)]);
+        let id = lib.history[0].id;
+        lib.semantic.insert(id, "Aquele artigo sobre cache de CPU", "cpu.example", vec![1.0, 0.0]);
+        assert!(query(&lib, "processador", NOW).items.is_empty(), "text only finds nothing");
+        let a = query_with_semantic(&lib, "processador", NOW, Some(&[0.9, 0.1]));
+        assert_eq!(urls(&a), ["https://cpu.example/cache"]);
+        assert_eq!(a.items[0].history_id, Some(id));
+        let unrelated = query_with_semantic(&lib, "processador", NOW, Some(&[0.0, 1.0]));
+        assert!(unrelated.items.is_empty(), "unrelated vector below the threshold is dropped");
+    }
+
+    #[test]
+    fn semantic_rows_are_limited_and_do_not_duplicate_text_matches() {
+        let mut lib = Library::default();
+        for i in 0..20 {
+            lib.record_visit(&format!("https://s{i}.example/"), &format!("Cache {i}"), NOW - i);
+            let id = lib.history[0].id;
+            lib.semantic.insert(id, &format!("Cache {i}"), &format!("s{i}.example"), vec![1.0, 0.0]);
+        }
+        let a = query_with_semantic(&lib, "cache", NOW, Some(&[1.0, 0.0]));
+        assert_eq!(a.items.len(), MAX_ITEMS);
+        let urls: Vec<&str> = a.items.iter().map(|i| i.url.as_str()).collect();
+        assert_eq!(urls.len(), urls.iter().collect::<std::collections::HashSet<_>>().len(), "no duplicate rows");
     }
 
     #[test]

@@ -263,6 +263,97 @@ pub fn complete(config: &ProviderConfig, req: &ChatRequest) -> Result<String, Ai
     complete_with(config, &CredentialManager, &WinHttp, req)
 }
 
+/// Builds the embeddings request for `config`. Pure: no network, no key lookup.
+/// Anthropic has no embeddings endpoint, so it is refused before any network.
+pub fn build_embed_request(config: &ProviderConfig, key: Option<&Secret>, texts: &[String]) -> Result<WireRequest, AiError> {
+    if config.kind == Kind::Anthropic {
+        return Err(AiError::BadResponse);
+    }
+    let key = key_for(config, key)?;
+    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let body = json!({ "model": config.model, "input": texts });
+    let path = if config.kind == Kind::Ollama {
+        let base = &config.endpoint.base_path;
+        if base.ends_with("/v1") { format!("{base}/embeddings") } else { format!("{base}/api/embed") }
+    } else {
+        if let Some(key) = key {
+            headers.push(("Authorization".into(), format!("Bearer {}", key.expose())));
+        }
+        api_path(&config.endpoint.base_path, "embeddings")
+    };
+    let body = serde_json::to_vec(&body).map_err(|_| AiError::BadResponse)?;
+    Ok(WireRequest { path, headers, body })
+}
+
+fn embedding_floats(value: &Value) -> Option<Vec<f32>> {
+    let list = value.as_array()?;
+    if list.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let number = item.as_f64()?;
+        if !number.is_finite() {
+            return None;
+        }
+        out.push(number as f32);
+    }
+    Some(out)
+}
+
+/// Parses the provider's embeddings answer into one vector per input text.
+pub fn parse_embedding_response(kind: Kind, response: &Response) -> Result<Vec<Vec<f32>>, AiError> {
+    if !(200..300).contains(&response.status) {
+        return Err(AiError::Status(response.status));
+    }
+    let value: Value = serde_json::from_slice(&response.body).map_err(|_| AiError::BadResponse)?;
+    let vectors: Vec<Vec<f32>> = match kind {
+        Kind::Anthropic => return Err(AiError::BadResponse),
+        Kind::Ollama => value
+            .get("embeddings")
+            .and_then(Value::as_array)
+            .ok_or(AiError::BadResponse)?
+            .iter()
+            .map(|v| embedding_floats(v).ok_or(AiError::BadResponse))
+            .collect::<Result<_, _>>()?,
+        Kind::OpenAi | Kind::LmStudio => value
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or(AiError::BadResponse)?
+            .iter()
+            .map(|item| item.get("embedding").and_then(embedding_floats).ok_or(AiError::BadResponse))
+            .collect::<Result<_, _>>()?,
+    };
+    if vectors.is_empty() {
+        return Err(AiError::BadResponse);
+    }
+    Ok(vectors)
+}
+
+/// `embed` with its two edges injected (key store and transport), for tests.
+pub fn embed_with(config: &ProviderConfig, store: &dyn SecretStore, transport: &dyn Transport, texts: &[String]) -> Result<Vec<Vec<f32>>, AiError> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = if config.kind.needs_key() { store.get(config.kind.id()) } else { None };
+    let wire = build_embed_request(config, key.as_ref(), texts)?;
+    let response = transport.post(config, &wire).map_err(|e| match e {
+        HttpError::NotLoopback => AiError::NotLocal,
+        HttpError::TooBig => AiError::TooBig,
+        HttpError::Network => AiError::Network,
+    })?;
+    let vectors = parse_embedding_response(config.kind, &response)?;
+    if vectors.len() != texts.len() {
+        return Err(AiError::BadResponse);
+    }
+    Ok(vectors)
+}
+
+/// Embeds `texts` with the user's chosen provider. Blocking: call it from a worker thread.
+pub fn embed(config: &ProviderConfig, texts: &[String]) -> Result<Vec<Vec<f32>>, AiError> {
+    embed_with(config, &CredentialManager, &WinHttp, texts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +596,66 @@ mod tests {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let result = complete_with(&local("ollama", port), &MemoryStore::default(), &WinHttp, &ask("hi"));
         assert_eq!(result, Err(AiError::Network));
+    }
+
+    struct EmbedFake {
+        status: u32,
+        body: &'static str,
+        seen: std::cell::RefCell<Vec<WireRequest>>,
+    }
+
+    impl Transport for EmbedFake {
+        fn post(&self, _: &ProviderConfig, wire: &WireRequest) -> Result<Response, HttpError> {
+            self.seen.borrow_mut().push(WireRequest { path: wire.path.clone(), headers: wire.headers.clone(), body: wire.body.clone() });
+            Ok(Response { status: self.status, body: self.body.as_bytes().to_vec() })
+        }
+    }
+
+    #[test]
+    fn openai_embeddings_request_uses_v1_embeddings_and_bearer_key() {
+        let config = validate("openai", "https://api.example.com", "text-embedding-3-small").unwrap();
+        let wire = build_embed_request(&config, Some(&Secret::new(KEY).unwrap()), &["cache de CPU".into()]).unwrap();
+        assert_eq!(wire.path, "/v1/embeddings");
+        assert!(wire.headers.contains(&("Authorization".into(), format!("Bearer {KEY}"))));
+        let body: Value = serde_json::from_slice(&wire.body).unwrap();
+        assert_eq!(body["model"], "text-embedding-3-small");
+        assert_eq!(body["input"], json!(["cache de CPU"]));
+        assert!(!String::from_utf8_lossy(&wire.body).contains(KEY));
+        let parsed = parse_embedding_response(Kind::OpenAi, &Response { status: 200, body: br#"{"data":[{"embedding":[0.5,-0.25]}]}"#.to_vec() }).unwrap();
+        assert_eq!(parsed, vec![vec![0.5, -0.25]]);
+    }
+
+    #[test]
+    fn ollama_uses_native_api_embed_and_parses_embeddings() {
+        let config = validate("ollama", "", "nomic-embed-text").unwrap();
+        let wire = build_embed_request(&config, None, &["t".into()]).unwrap();
+        assert_eq!(wire.path, "/api/embed");
+        assert!(wire.body.len() < 512 && String::from_utf8_lossy(&wire.body).contains("nomic-embed-text"));
+        let parsed = parse_embedding_response(Kind::Ollama, &Response { status: 200, body: br#"{"embeddings":[[1,0.5]]}"#.to_vec() }).unwrap();
+        assert_eq!(parsed, vec![vec![1.0, 0.5]]);
+    }
+
+    #[test]
+    fn embeddings_refuse_missing_key_bad_status_and_bad_shape() {
+        let config = validate("openai", "https://api.example.com", "m").unwrap();
+        assert_eq!(build_embed_request(&config, None, &["x".into()]), Err(AiError::MissingKey));
+        assert_eq!(parse_embedding_response(Kind::OpenAi, &Response { status: 401, body: vec![] }), Err(AiError::Status(401)));
+        assert_eq!(parse_embedding_response(Kind::OpenAi, &Response { status: 200, body: b"{}".to_vec() }), Err(AiError::BadResponse));
+        assert_eq!(parse_embedding_response(Kind::OpenAi, &Response { status: 200, body: br#"{"data":[{"embedding":[]}]}"#.to_vec() }), Err(AiError::BadResponse));
+        let anthropic = validate("anthropic", "", "claude").unwrap();
+        assert_eq!(build_embed_request(&anthropic, Some(&Secret::new(KEY).unwrap()), &["x".into()]), Err(AiError::BadResponse));
+    }
+
+    #[test]
+    fn embed_with_sends_one_request_and_empty_input_sends_nothing() {
+        let config = validate("openai", "https://api.example.com", "m").unwrap();
+        let store = MemoryStore::default();
+        store.set("openai", &Secret::new(KEY).unwrap()).unwrap();
+        let fake = EmbedFake { status: 200, body: r#"{"data":[{"embedding":[0.1,0.2]}]}"#, seen: Default::default() };
+        assert_eq!(embed_with(&config, &store, &fake, &[]), Ok(vec![]));
+        assert!(fake.seen.borrow().is_empty(), "no input means no request");
+        let got = embed_with(&config, &store, &fake, &["cache".into()]).unwrap();
+        assert_eq!(got, vec![vec![0.1, 0.2]]);
+        assert_eq!(fake.seen.borrow().len(), 1);
     }
 }

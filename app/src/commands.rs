@@ -653,9 +653,12 @@ impl Model {
     }
 
     fn library_command(&mut self, cmd: UiCommand, now: i64) {
+        use crate::history_log::Op;
         use UiCommand as C;
         let persists = self.tabs.active_persists();
         let lib = &mut self.library;
+        let mut history_op = None;
+        let mut history_clear = false;
         let dirty = match cmd {
             C::SettingsSet { settings } => return self.set_settings(settings),
             C::BookmarkAdd { url, title, folder } => {
@@ -669,25 +672,43 @@ impl Model {
             C::HistoryClear => {
                 self.tabs.clear_reuse();
                 crate::obscura::audit::erase();
-                lib.clear_history().then_some(Dirty::History)
+                crate::embed_index::erase();
+                history_clear = lib.clear_history();
+                None
             }
             C::HistoryRemove { id } => {
                 if let Some(url) = lib.history_url(id) {
                     self.tabs.forget_reuse(url);
                 }
-                lib.remove_history(id).then_some(Dirty::History)
+                let changed = lib.remove_history(id);
+                if changed {
+                    crate::embed_index::save(&lib.semantic);
+                    history_op = Some(Op::Remove { id });
+                }
+                None
             }
             C::HistoryRemoveUrl { url } => {
                 self.tabs.forget_reuse(&url);
-                lib.remove_history_url(&url).then_some(Dirty::History)
+                let changed = lib.remove_history_url(&url);
+                if changed {
+                    crate::embed_index::save(&lib.semantic);
+                    history_op = Some(Op::RemoveUrl { url: url.clone() });
+                }
+                None
             }
-            C::OmniboxTyped { url } => typed_dirty(persists, lib, &url),
+            C::OmniboxTyped { url } => {
+                history_op = typed_dirty(persists, lib, &url);
+                None
+            }
             _ => None,
         };
+        if history_clear {
+            self.clear_history_log();
+        }
+        if let Some(op) = history_op {
+            self.log_history(op);
+        }
         if let Some(dirty) = dirty {
-            if dirty == Dirty::History {
-                self.history_dirty = false;
-            }
             library::save(&self.library, dirty);
         }
     }
@@ -718,8 +739,12 @@ impl Model {
 
 /// Counts an address picked from the address bar, unless the active tab is private or an
 /// agent's: what was typed there must not reach the history file.
-fn typed_dirty(active_persists: bool, lib: &mut library::Library, url: &str) -> Option<Dirty> {
-    (active_persists && lib.bump_typed(url)).then_some(Dirty::History)
+fn typed_dirty(active_persists: bool, lib: &mut library::Library, url: &str) -> Option<crate::history_log::Op> {
+    if !active_persists || !lib.bump_typed(url) {
+        return None;
+    }
+    let typed_count = lib.history.iter().find(|h| h.url == url).map_or(0, |h| h.typed_count);
+    Some(crate::history_log::Op::Typed { url: url.into(), typed_count })
 }
 
 /// The toast after a capture was saved (or not); shows the file name only.
