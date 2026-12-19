@@ -1,7 +1,7 @@
 (function (T) {
   "use strict";
   const { h, mount } = T.dom, S = T.store, U = T.util;
-  const BGS = [["default", "Liso"], ["brasa", "Brasa"], ["mar", "Mar"], ["duo", "Duo"], ["grade", "Grade"]];
+  const BGS = [["default", "Liso"], ["brasa", "Brasa"], ["mar", "Mar"], ["duo", "Duo"], ["grade", "Grade"], ["koi", "Koi"]];
   const slots = {};
   let root = null, sheetOpen = false, clockTimer = 0;
   const wx = { city: "", status: "idle", data: null, place: "", at: 0 };
@@ -417,6 +417,7 @@
     if (key === bgKey) return;
     bgKey = key;
     root.dataset.bg = bg;
+    if (bg === "koi") T.koi.mount(root); else T.koi.unmount();
     root.classList.toggle("has-img", Boolean(url));
     if (url) root.style.setProperty("--start-img", 'url("' + url + '")');
     else root.style.removeProperty("--start-img");

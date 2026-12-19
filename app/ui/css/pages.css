@@ -4,6 +4,10 @@
 .start[data-bg=mar]{background:radial-gradient(60rem 28rem at 100% 0%,color-mix(in srgb,var(--chromium) 14%,transparent),transparent 70%),var(--bg1)}
 .start[data-bg=grade]{background-color:var(--bg1);background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:2rem 2rem;background-position:-1px -1px}
 .start[data-bg=duo]{background:linear-gradient(115deg,color-mix(in srgb,var(--servo) 9%,transparent),transparent 40%,transparent 60%,color-mix(in srgb,var(--chromium) 9%,transparent)),var(--bg1)}
+.start[data-bg=koi]{background:#0b1d2a;color:#e9f1f6}
+.start>.koi-bg{position:absolute;inset:0;z-index:0;pointer-events:none}
+.start[data-bg=koi]>*:not(.koi-bg):not(.st-gear){position:relative;z-index:1}
+.bg-sw[data-bg=koi]{background:linear-gradient(115deg,#0b1d2a 55%,#e8412c)}
 .start.has-img{background-color:var(--bg1);background-image:linear-gradient(color-mix(in srgb,var(--bg1) 55%,transparent),color-mix(in srgb,var(--bg1) 55%,transparent)),var(--start-img);background-size:cover;background-position:center}
 .st-gear{position:absolute;top:1rem;right:1rem;color:var(--text-2)}
 .st-gear:hover{background:var(--bg3);color:var(--text)}
