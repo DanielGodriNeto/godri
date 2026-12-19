@@ -186,7 +186,7 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
             return true;
         }
         if role == ViewRole::Agent {
-            return crate::agent::rules::allows_navigation(&next);
+            return crate::agent::rules::check_agent_navigation(&next);
         }
         if !role.is_user_tab() || !https_only.get() {
             return true;

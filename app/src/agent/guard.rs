@@ -277,7 +277,7 @@ pub fn same_site(url: &str, page_host: &str) -> bool {
     registrable(&host) == registrable(page_host)
 }
 
-fn registrable(host: &str) -> String {
+pub(super) fn registrable(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() || host.contains(':') || host.parse::<std::net::IpAddr>().is_ok() {
         return host;

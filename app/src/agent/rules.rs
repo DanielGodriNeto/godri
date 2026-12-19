@@ -167,6 +167,85 @@ pub fn allows_navigation(url: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavVerdict {
+    Allow,
+    Block,
+}
+
+/// Decides whether a main-frame navigation in an agent tab may proceed without
+/// asking the user first: private/unsafe URLs are always blocked, `about:blank`
+/// and `chrome-error:` pass, and public `http(s)` URLs pass only when their
+/// registrable site is in `task_sites` or `approved`.
+pub fn navigation_verdict(
+    url: &str,
+    task_sites: &crate::agent::guard::TaskSites,
+    approved: &std::collections::HashSet<String>,
+) -> NavVerdict {
+    if !allows_navigation(url) {
+        return NavVerdict::Block;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return NavVerdict::Block;
+    };
+    match parsed.scheme() {
+        "about" | "chrome-error" => NavVerdict::Allow,
+        "http" | "https" => {
+            if !task_sites.needs_question(None, url) {
+                return NavVerdict::Allow;
+            }
+            if let Some(host) = parsed.host_str() {
+                let site = crate::agent::guard::registrable(host);
+                if approved.contains(&site) {
+                    return NavVerdict::Allow;
+                }
+            }
+            NavVerdict::Block
+        }
+        _ => NavVerdict::Block,
+    }
+}
+
+#[derive(Default)]
+struct AgentNavPolicy {
+    task_sites: crate::agent::guard::TaskSites,
+    approved: std::collections::HashSet<String>,
+    blocked_navigation: Option<String>,
+}
+
+static AGENT_NAV_POLICY: std::sync::OnceLock<std::sync::Mutex<AgentNavPolicy>> = std::sync::OnceLock::new();
+
+fn nav_policy() -> &'static std::sync::Mutex<AgentNavPolicy> {
+    AGENT_NAV_POLICY.get_or_init(|| std::sync::Mutex::new(AgentNavPolicy::default()))
+}
+
+pub fn sync_nav_policy(task_sites: crate::agent::guard::TaskSites, approved: std::collections::HashSet<String>) {
+    if let Ok(mut p) = nav_policy().lock() {
+        p.task_sites = task_sites;
+        p.approved = approved;
+    }
+}
+
+pub fn check_agent_navigation(url: &str) -> bool {
+    let Ok(mut p) = nav_policy().lock() else {
+        return allows_navigation(url);
+    };
+    if navigation_verdict(url, &p.task_sites, &p.approved) == NavVerdict::Allow {
+        true
+    } else {
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| url.to_string());
+        p.blocked_navigation = Some(host);
+        false
+    }
+}
+
+pub fn take_blocked_navigation() -> Option<String> {
+    nav_policy().lock().ok().and_then(|mut p| p.blocked_navigation.take())
+}
+
 // ---- sensitive fields ----
 
 /// Names that mark a password or code field, however the input is typed.
@@ -484,5 +563,19 @@ mod tests {
         std::env::remove_var("GODRI_AGENT_TEST_LOOPBACK");
         assert!(open.iter().all(|v| *v), "loopback must open only with the env var: {open:?}");
         assert!(still_blocked.iter().all(|v| *v), "private and local names stay blocked: {still_blocked:?}");
+    }
+
+    #[test]
+    fn navigation_verdict_enforces_task_and_approved_sites() {
+        let mut task = crate::agent::guard::TaskSites::default();
+        task.allow("https://app.example.com/start");
+        let mut approved = std::collections::HashSet::new();
+        approved.insert("example.org".to_string());
+
+        assert_eq!(navigation_verdict("https://sub.example.com/next", &task, &approved), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("https://docs.example.org/guide", &task, &approved), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("about:blank", &task, &approved), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("https://other.net/leak", &task, &approved), NavVerdict::Block);
+        assert_eq!(navigation_verdict("http://127.0.0.1:8080/", &task, &approved), NavVerdict::Block);
     }
 }
