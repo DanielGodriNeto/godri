@@ -834,6 +834,31 @@ impl ServoHost {
         }
     }
 
+    /// Asks Servo for a memory report; the result arrives later through `UserEvent`.
+    /// `servo 0.8.0` takes `servo_base::generic_channel::GenericCallback` in
+    /// `Servo::create_memory_report` without re-exporting that type. The public
+    /// `profile_traits::generic_callback::GenericCallback` wraps it; in single-process mode
+    /// (Godri's default opts) its serde form is the same pointer hand-off Servo's own
+    /// GenericSender uses, so the round-trip converts it without a new dependency.
+    pub fn request_memory_report(&self, proxy: EventLoopProxy<UserEvent>) -> bool {
+        let Ok(wrapper) = servo::profile_traits::generic_callback::GenericCallback::new(move |result| {
+            if let Ok(report) = result {
+                let _ = proxy.send_event(UserEvent::ServoMemoryReport(Box::new(report)));
+            }
+        }) else {
+            return false;
+        };
+        let Ok(encoded) = serde_json::to_string(&wrapper) else { return false };
+        drop(wrapper);
+        match serde_json::from_str(&encoded) {
+            Ok(callback) => {
+                self.servo.create_memory_report(callback);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Under real memory pressure, releases idle warm views and clears Servo's in-memory HTTP
     /// cache; a normal trim only shrinks delegate maps so the warm view survives to serve the
     /// next tab. `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
