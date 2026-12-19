@@ -7,20 +7,20 @@
   const SEG = 18, FONT = 14, FRAME_MS = 1000 / 30, STEP = 1.7;
   const RAMP = " .:-=+*#%@";
   const RADII = [1.6, 2.4, 2.9, 3.0, 2.8, 2.5, 2.1, 1.7, 1.4, 1.15, .95, .8, .65, .55, .45, .4, .3, .25];
-  let canvas = null, ctx = null, mask = null, mctx = null, fish = [], raf = 0, last = 0, cw = 8, ch = FONT, cols = 0, rows = 0, host = null, ro = null, colors = ["#e8e4dc", "#e8412c"];
+  let food = [], canvas = null, ctx = null, mask = null, mctx = null, fish = [], raf = 0, last = 0, cw = 8, ch = FONT, cols = 0, rows = 0, host = null, ro = null, colors = ["#e8e4dc", "#e8412c"];
 
   const rnd = (a, b) => a + Math.random() * (b - a);
   const css = (n, d) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || d;
 
   function makeFish() {
-    const x = rnd(0, cols), y = rnd(0, rows), a = rnd(0, Math.PI * 2), s = rnd(.75, 1.15);
+    const x = rnd(0, cols), y = rnd(0, rows * ch / cw), a = rnd(0, Math.PI * 2), s = rnd(.75, 1.15);
     return { s, a, turn: rnd(0, 6.28), rate: rnd(.25, .55), v: rnd(3, 5.5), spots: rnd(0, 6.28),
-      pts: Array.from({ length: SEG }, (_, i) => ({ x: x - Math.cos(a) * i * STEP * s, y: y - Math.sin(a) * i * STEP * s / (ch / cw) })) };
+      pts: Array.from({ length: SEG }, (_, i) => ({ x: x - Math.cos(a) * i * STEP * s, y: y - Math.sin(a) * i * STEP * s })) };
   }
 
   function resize() {
     if (!canvas || !host) return;
-    const r = host.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    const hr = host.getBoundingClientRect(), dpr = devicePixelRatio || 1, r = { width: hr.width, height: Math.min(hr.height, innerHeight) };   // lago só na área visível
     canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
     canvas.style.width = r.width + "px"; canvas.style.height = r.height + "px";
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -38,8 +38,14 @@
     for (const f of fish) {
       const p = f.pts, h = p[0];
       f.turn += dt * f.rate;
-      f.a += Math.sin(f.turn) * dt * .9;
-      h.x += Math.cos(f.a) * f.v * dt; h.y += Math.sin(f.a) * f.v * dt;
+      const g = food.find((q) => q.fish === f);
+      if (g) {                                         // vai até o grão e come
+        const da = Math.atan2(g.y - h.y, g.x - h.x) - f.a;
+        f.a += Math.atan2(Math.sin(da), Math.cos(da)) * Math.min(1, dt * 4);
+        if (Math.hypot(g.x - h.x, g.y - h.y) < 3) { food.splice(food.indexOf(g), 1); g.done(); }
+      } else f.a += Math.sin(f.turn) * dt * .9;
+      const sp = g ? f.v * 3 : f.v;
+      h.x += Math.cos(f.a) * sp * dt; h.y += Math.sin(f.a) * sp * dt;
       if (h.x < -6 || h.x > cols + 6 || h.y < -6 || h.y > H + 6) f.a = Math.atan2(H / 2 - h.y, cols / 2 - h.x) + rnd(-.4, .4);
       for (let i = 1; i < SEG; i++) {
         const dx = p[i - 1].x - p[i].x, dy = p[i - 1].y - p[i].y, d = Math.hypot(dx, dy) || 1, e = (d - STEP * f.s) / d;
@@ -70,6 +76,32 @@
     }
   }
 
+  /* Joga um grão sobre `el`; uma carpa nada até ele e come. A promessa resolve na mordida (ou em 8 s, se a página não estiver
+     visível ou o lago não estiver ligado): quem chama troca o texto e mostra o resultado. */
+  const KATA = "アイウエオカキクケコサシスセソタチツテトナニヌネノ";
+  function eat(el) {
+    return new Promise((resolve) => {
+      const finish = () => { scramble(el).then(resolve); };
+      if (!canvas || !fish.length || !el.isConnected) return finish();
+      const r = el.getBoundingClientRect(), c = canvas.getBoundingClientRect();
+      const g = { x: (r.left + r.width / 2 - c.left) / cw, y: (r.top + r.height / 2 - c.top) / cw, fish: null, done: finish };
+      g.x = Math.max(2, Math.min(cols - 2, g.x)); g.y = Math.max(2, Math.min(rows * ch / cw - 2, g.y));   // fora da área visível: o grão cai na borda do lago
+      g.fish = fish.reduce((b, f) => (Math.hypot(f.pts[0].x - g.x, f.pts[0].y - g.y) < Math.hypot(b.pts[0].x - g.x, b.pts[0].y - g.y) ? f : b));
+      food.push(g);
+      setTimeout(() => { const i = food.indexOf(g); if (i >= 0) { food.splice(i, 1); finish(); } }, 14000);
+    });
+  }
+  /* O texto vira katakana por meio segundo e fica "・", como no mockup. */
+  function scramble(el) {
+    return new Promise((done) => {
+      const o = el.textContent; let n = 0;
+      const iv = setInterval(() => {
+        el.textContent = [...o].map((ch) => (/\s/.test(ch) ? ch : KATA[(Math.random() * KATA.length) | 0])).join("");
+        if (++n > 8) { clearInterval(iv); el.textContent = [...o].map((ch) => (/\s/.test(ch) ? ch : "・")).join(""); done(); }
+      }, 60);
+    });
+  }
+
   function loop(now) {
     raf = requestAnimationFrame(loop);
     if (document.hidden || !host || !host.isConnected || now - last < FRAME_MS) return;
@@ -95,8 +127,8 @@
     cancelAnimationFrame(raf); raf = 0;
     if (ro) ro.disconnect(); ro = null;
     if (canvas) canvas.remove();
-    canvas = ctx = mask = mctx = host = null; fish = [];
+    canvas = ctx = mask = mctx = host = null; fish = []; food = [];
   }
 
-  T.koi = { mount, unmount };
+  T.koi = { mount, unmount, eat };
 })((window.T = window.T || {}));
