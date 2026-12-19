@@ -50,6 +50,24 @@ pub enum EnginePolicy {
     Chromium,
 }
 
+/// Default image loading policy (global or per-site).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImagePolicy {
+    Load,
+    BlockThirdParty,
+    BlockAll,
+}
+
+impl ImagePolicy {
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "third-party" | "block-third-party" => Self::BlockThirdParty,
+            "none" | "block-all" => Self::BlockAll,
+            _ => Self::Load,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings(Value);
 
@@ -87,6 +105,26 @@ impl Settings {
     /// Valid MCP servers from `mcpServers`, in order.
     pub fn mcp_servers(&self) -> Vec<crate::ai_mcp::McpServer> {
         crate::ai_mcp::from_settings(&self.0)
+    }
+
+    /// Global image loading policy (defaults to `Load`).
+    pub fn image_policy(&self) -> ImagePolicy {
+        self.0
+            .get("imagePolicy")
+            .and_then(Value::as_str)
+            .map(ImagePolicy::parse)
+            .unwrap_or(ImagePolicy::Load)
+    }
+
+    /// Image loading policy for a specific host, falling back to `image_policy()`.
+    pub fn image_policy_for(&self, host: &str) -> ImagePolicy {
+        self.0
+            .get("siteImagePolicies")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(&host.to_ascii_lowercase()))
+            .and_then(Value::as_str)
+            .map(ImagePolicy::parse)
+            .unwrap_or_else(|| self.image_policy())
     }
 
     /// Extra instruction for the assistant and translation prompts, if set and valid.

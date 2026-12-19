@@ -697,8 +697,9 @@ impl ChromiumEngine {
             if !hover_active.get() {
                 return;
             }
-            hover_info.borrow_mut().hover = crate::hover::clean(&text);
-            let _ = hover_proxy.send_event(UserEvent::StateChanged);
+            let cleaned = crate::hover::clean(&text);
+            hover_info.borrow_mut().hover = cleaned.clone();
+            let _ = hover_proxy.send_event(UserEvent::Hover(cleaned.unwrap_or_default()));
         });
         let asker = match role {
             ViewRole::Tab => crate::permissions::Asker::Tab,

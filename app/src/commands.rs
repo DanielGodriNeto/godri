@@ -319,7 +319,11 @@ impl Model {
             C::AgentStop => return self.stop_agent(),
             C::AiProviderSet { kind, base_url, model } => return self.ai_provider_set(&kind, base_url.as_deref().unwrap_or(""), &model),
             C::AiProviderClear => return self.ai_provider_clear(),
-            C::AiKeySet { kind, key } => return self.ai_key_set(&kind, &key),
+            C::AiKeySet { kind, mut key } => {
+                let r = self.ai_key_set(&kind, &key);
+                crate::secret_store::zero_string(&mut key);
+                return r;
+            }
             C::AiKeyClear { kind } => return self.ai_key_clear(&kind),
             C::ProfileCreate { name, copy_default } => return self.create_profile(name.as_deref(), copy_default),
             C::ProfileOpen { slug } => return self.open_profile(&slug),

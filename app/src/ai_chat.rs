@@ -136,6 +136,15 @@ pub struct WireRequest {
     pub body: Vec<u8>,
 }
 
+impl Drop for WireRequest {
+    fn drop(&mut self) {
+        for (k, v) in &mut self.headers {
+            crate::secret_store::zero_string(k);
+            crate::secret_store::zero_string(v);
+        }
+    }
+}
+
 /// How a request reaches the provider. The real one is WinHTTP; tests use a local server.
 pub trait Transport {
     fn post(&self, config: &ProviderConfig, wire: &WireRequest) -> Result<Response, HttpError>;

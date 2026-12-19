@@ -56,6 +56,8 @@ mod form_guard;
 mod gesture;
 mod grouping;
 mod hover;
+mod notes;
+mod workspace_rules;
 mod tab_policy;
 mod https_only;
 mod http_get;
@@ -176,6 +178,8 @@ pub enum UserEvent {
     Ui(UiBody),
     /// A mouse button went down while popups are open over the page.
     PopupPress,
+    /// Link under pointer changed: lightweight callback without full state snapshot.
+    Hover(String),
     /// A page answered a find-in-page search (JSON text from `find::parse_result`).
     FindResult(String),
     /// A page answered the Picture-in-Picture script: tab id, poll attempt, JSON text.
@@ -1307,6 +1311,14 @@ impl Browser {
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAssistant && window.godri.onAssistant({json})"));
     }
 
+    fn push_hover(&self, url: &str) {
+        let Some(ui) = self.ui.as_ref() else {
+            return;
+        };
+        let json = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into());
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onHover && window.godri.onHover({json})"));
+    }
+
     /// A question from the assistant panel: checks it, asks for consent where needed, then
     /// asks each tab for its text. Private tabs never enter; agent tabs need consent.
     fn assistant_ask(&mut self, req: u64, mode: assistant::Mode, ids: &[u32], question: Option<&str>, confirmed: &[u32]) {
@@ -2115,13 +2127,18 @@ impl ApplicationHandler<UserEvent> for App {
                     b.toast(&message);
                 }
             }
-            UserEvent::Ui(UiBody(body, from_ui)) => {
-                if ipc_gate::admit(&body, from_ui) && b.on_ui(&body) {
+            UserEvent::Ui(UiBody(mut body, from_ui)) => {
+                let exit = ipc_gate::admit(&body, from_ui) && b.on_ui(&body);
+                if body.contains("ai_key_set") {
+                    crate::secret_store::zero_string(&mut body);
+                }
+                if exit {
                     b.clear_before_exit();
                     event_loop.exit();
                 }
             }
             UserEvent::PopupPress => b.popup_press(),
+            UserEvent::Hover(url) => b.push_hover(&url),
             UserEvent::FindResult(json) => b.find_result(&json),
             UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
             UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),

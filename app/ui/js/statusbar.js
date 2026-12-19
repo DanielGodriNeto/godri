@@ -110,6 +110,20 @@
     if (memText !== prev.memText) { el.mem.textContent = memText; prev.memText = memText; }
   }
 
+  window.godri = window.godri || {};
+  window.godri.onHover = function (url) {
+    const t = S.activeTab();
+    const clean = typeof url === "string" ? url : "";
+    if (t) t.hoverUrl = clean;
+    const internal = !t || t.engine === "internal";
+    const tech = !!S.settings().showTechDetails;
+    const infoKey = [clean, tech ? 1 : 0, internal ? 1 : 0, t ? t.engine : ""].join("|");
+    if (infoKey !== prev.info) {
+      prev.info = infoKey;
+      mount(el.info, hoverSpan({ hoverUrl: clean }), tech ? engineLabel(t, internal) : null);
+    }
+  };
+
   function engineLabel(t, internal) {
     const eng = internal ? "Interno" : t.engine === "servo" ? "Servo" : "Chromium";
     return h("span", { style: { display: "inline-flex", alignItems: "center", gap: ".375rem" } }, h("span", { class: "dot " + (internal ? "" : t.engine) }), h("span", { style: { color: "var(--text-2)" } }, eng));

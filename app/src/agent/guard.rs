@@ -353,6 +353,25 @@ pub fn question(reasons: &[Reason], host: &str) -> String {
     text
 }
 
+/// Returns `true` when a form field must never be auto-filled by the assistant
+/// (passwords, payment cards, OTPs, or government IDs).
+pub fn is_sensitive_field(input_type: &str, autocomplete: &str, name: &str) -> bool {
+    let ty = input_type.trim().to_ascii_lowercase();
+    if matches!(ty.as_str(), "password" | "hidden") {
+        return true;
+    }
+    let ac = autocomplete.trim().to_ascii_lowercase();
+    if ac.starts_with("cc-")
+        || matches!(ac.as_str(), "current-password" | "new-password" | "one-time-code")
+    {
+        return true;
+    }
+    let nm = name.trim().to_ascii_lowercase();
+    ["password", "senha", "card", "cartao", "cvv", "cvc", "cpf", "ssn"]
+        .iter()
+        .any(|kw| nm.contains(kw))
+}
+
 /// Text of the box that asks before a click with a side effect.
 pub fn effect_question(effect: SideEffect, host: &str, label: &str) -> String {
     let shown: String = label.chars().map(|c| if c.is_control() || is_direction_mark(c) { ' ' } else { c }).take(60).collect();
@@ -636,6 +655,16 @@ mod tests {
     #[test]
     fn any_form_submit_needs_the_human_even_with_a_harmless_label() {
         assert_eq!(classify_click(&facts("OK", "", true), "a.example"), Verdict::Ask(SideEffect::SubmitForm));
+    }
+
+    #[test]
+    fn sensitive_fields_are_never_autofilled() {
+        assert!(is_sensitive_field("password", "", "user"));
+        assert!(is_sensitive_field("text", "cc-number", "num"));
+        assert!(is_sensitive_field("text", "", "cpf"));
+        assert!(is_sensitive_field("text", "", "cvv"));
+        assert!(!is_sensitive_field("email", "email", "contact"));
+        assert!(!is_sensitive_field("text", "name", "full_name"));
     }
 
     #[test]
