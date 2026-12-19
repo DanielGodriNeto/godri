@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1100px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Insecure (HTTP) pages show the warning text "Não seguro" in the address bar; HTTPS keeps the lock only.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const tab = (url) => ({ id: 1, url, title: 't', engine: 'chromium', active: true, pinned: false, hibernated: false, loading: false, group: null, workspace: 'Geral', zoom: 1, reader: false, canBack: true, canForward: false, audible: false, muted: false, blocked: 0, private: false });
+
+  const sec = () => d.querySelector('#toolbar .omni .sec');
+  const base = T.store.get();
+  w.godri.onState(Object.assign({}, base, { tabs: [tab('http://example.com/')] }));
+  T.addressbar.render();
+  await wait(100);
+  assert(sec().classList.contains('warn'), 'HTTP gets the warning icon: ' + sec().className);
+  assert(sec().textContent.includes('Não seguro'), 'HTTP shows the text: ' + sec().textContent);
+  assert(/n.o segura/i.test(sec().title), 'HTTP title explains: ' + sec().title);
+
+  w.godri.onState(Object.assign({}, base, { tabs: [tab('https://example.com/')] }));
+  T.addressbar.render();
+  await wait(100);
+  assert(!sec().classList.contains('warn'), 'HTTPS is not flagged: ' + sec().className);
+  assert(!sec().textContent.includes('Não seguro'), 'HTTPS hides the warning text: ' + sec().textContent);
+  assert(/segura \(HTTPS\)/i.test(sec().title), 'HTTPS title explains: ' + sec().title);
+
+  w.godri.onState(Object.assign({}, base, { tabs: [tab('godri://start')] }));
+  T.addressbar.render();
+  await wait(100);
+  assert(sec().classList.contains('int'), 'internal pages are neutral: ' + sec().className + ' / ' + T.store.activeTab().url);
+  assert(!sec().textContent.includes('Não seguro'), 'internal pages hide the warning text');
+});
+</script>
+</body></html>

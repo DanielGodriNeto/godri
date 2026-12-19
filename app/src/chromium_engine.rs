@@ -146,6 +146,30 @@ fn with_gestures(
         })
 }
 
+/// What a new-window request from a view becomes.
+#[derive(Debug, PartialEq, Eq)]
+enum PopupAction {
+    /// A user tab asked for a page: open it in a Godri tab instead of a browser window.
+    Open(String),
+    /// An agent tab tried to open a window: cancel it and report the destination in its status.
+    BlockAgent(String),
+    /// No window and no report (inactive view, panel or a non-web address).
+    Deny,
+}
+
+fn popup_action(role: ViewRole, active: bool, url: &str) -> PopupAction {
+    if role == ViewRole::Agent {
+        return match crate::page_menu::web_url(url) {
+            Some(target) => PopupAction::BlockAgent(target),
+            None => PopupAction::Deny,
+        };
+    }
+    match popup_target(role, active, url) {
+        Some(target) => PopupAction::Open(target),
+        None => PopupAction::Deny,
+    }
+}
+
 /// Address a popup request (`window.open`, `target=_blank`) opens in a Godri tab.
 /// Only user tabs, while the view is still active, may open http(s) pages; agent tabs and
 /// panels stay in control of their own views.
@@ -597,8 +621,14 @@ impl ChromiumEngine {
         let popup_proxy = proxy.clone();
         let popup_active = active.clone();
         let builder = builder.with_new_window_req_handler(move |url, _features| {
-            if let Some(target) = popup_target(role, popup_active.get(), &url) {
-                let _ = popup_proxy.send_event(UserEvent::NewWindowOpen(view_id, target));
+            match popup_action(role, popup_active.get(), &url) {
+                PopupAction::Open(target) => {
+                    let _ = popup_proxy.send_event(UserEvent::NewWindowOpen(view_id, target));
+                }
+                PopupAction::BlockAgent(target) => {
+                    let _ = popup_proxy.send_event(UserEvent::AgentPopupBlocked(view_id, target));
+                }
+                PopupAction::Deny => {}
             }
             wry::NewWindowResponse::Deny
         });
@@ -1066,6 +1096,15 @@ mod tests {
         assert_eq!(popup_target(ViewRole::Agent, true, "https://example.com"), None);
         assert_eq!(popup_target(ViewRole::Panel, true, "https://example.com"), None);
         assert_eq!(popup_target(ViewRole::Tab, false, "https://example.com"), None);
+    }
+
+    #[test]
+    fn agent_popups_are_cancelled_and_reported_in_status() {
+        assert_eq!(popup_action(ViewRole::Agent, true, "https://evil.example/x"), PopupAction::BlockAgent("https://evil.example/x".into()));
+        assert_eq!(popup_action(ViewRole::Agent, false, "http://127.0.0.1:9/a"), PopupAction::BlockAgent("http://127.0.0.1:9/a".into()));
+        assert_eq!(popup_action(ViewRole::Agent, true, "javascript:alert(1)"), PopupAction::Deny);
+        assert_eq!(popup_action(ViewRole::Tab, true, "https://example.com/a"), PopupAction::Open("https://example.com/a".into()));
+        assert_eq!(popup_action(ViewRole::Panel, true, "https://example.com/a"), PopupAction::Deny);
     }
 
     #[test]

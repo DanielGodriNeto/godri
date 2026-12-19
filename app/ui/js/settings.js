@@ -177,18 +177,23 @@
     return h("div", { class: "list-ed" }, h("div", { class: "ed" }, copy), box, h("div", { class: "ed" }, apply));
   }
 
-  /* Toolbar editor: show/hide and reorder the buttons inside the address field. */
+  /* Toolbar editor: show/hide and reorder the buttons left of and inside the address field. */
   function toolbarCtl() {
     const wrap = h("div", { class: "tbed", style: { display: "flex", flexDirection: "column", gap: ".25rem" } });
     const paint = () => {
-      const names = T.addressbar.BUTTONS;
+      const names = Object.assign({}, T.addressbar.NAV_BUTTONS, T.addressbar.BUTTONS);
+      const navOrder = T.addressbar.navOrderOf(S.settings());
       const order = T.addressbar.orderOf(S.settings());
       const hidden = S.settings().toolbarHidden || [];
-      wrap.replaceChildren(...order.map((id, i) => h("div", { class: "tbed-row", "data-id": id, style: { display: "flex", gap: ".5rem", alignItems: "center" } },
+      const row = (id, i, list) => h("div", { class: "tbed-row", "data-id": id, style: { display: "flex", gap: ".5rem", alignItems: "center" } },
         h("label", { style: { display: "inline-flex", gap: ".5rem", alignItems: "center", minWidth: "12rem" } },
           h("input", { type: "checkbox", checked: !hidden.includes(id), "aria-label": names[id], onChange: (e) => { toolbarSet(id, e.target.checked); paint(); } }), names[id]),
         h("button", { class: "btn", "aria-label": "Subir " + names[id], disabled: i === 0, onClick: () => { toolbarMove(id, -1); paint(); } }, "↑"),
-        h("button", { class: "btn", "aria-label": "Descer " + names[id], disabled: i === order.length - 1, onClick: () => { toolbarMove(id, 1); paint(); } }, "↓"))));
+        h("button", { class: "btn", "aria-label": "Descer " + names[id], disabled: i === list.length - 1, onClick: () => { toolbarMove(id, 1); paint(); } }, "↓"));
+      wrap.replaceChildren(
+        ...navOrder.map((id, i) => row(id, i, navOrder)),
+        ...order.map((id, i) => row(id, i, order)),
+        h("div", { class: "ed" }, h("button", { class: "btn", onClick: () => { toolbarReset(); paint(); } }, "Restaurar padrão")));
     };
     paint();
     return wrap;
@@ -202,12 +207,19 @@
   }
   function toolbarMove(id, dir) {
     S.updateSettings((s) => {
-      const order = T.addressbar.orderOf(s);
+      const navIds = Object.keys(T.addressbar.NAV_BUTTONS);
+      const isNav = navIds.includes(id);
+      const order = isNav ? T.addressbar.navOrderOf(s) : T.addressbar.orderOf(s);
       const i = order.indexOf(id), j = i + dir;
       if (i < 0 || j < 0 || j >= order.length) return;
       [order[i], order[j]] = [order[j], order[i]];
-      s.toolbarOrder = order;
+      const raw = Array.isArray(s.toolbarOrder) ? s.toolbarOrder : [];
+      const other = raw.filter((x) => (isNav ? !navIds.includes(x) : navIds.includes(x)));
+      s.toolbarOrder = other.concat(order);
     });
+  }
+  function toolbarReset() {
+    S.updateSettings((s) => { s.toolbarOrder = []; s.toolbarHidden = []; });
   }
 
   function scheduleCtl() {

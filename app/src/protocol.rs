@@ -61,6 +61,7 @@ fn respond_from(files: &Table, request_path: &str) -> Response<Cow<'static, [u8]
     let Some(bytes) = lookup(files, request_path) else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
             .body(Cow::Borrowed(&b"not found"[..]))
             .unwrap_or_default();
     };
@@ -69,9 +70,15 @@ fn respond_from(files: &Table, request_path: &str) -> Response<Cow<'static, [u8]
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type(name))
+        .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
         .body(Cow::Borrowed(bytes))
         .unwrap_or_default()
 }
+
+/// Content-Security-Policy sent with every UI response: only the embedded files, no plugins,
+/// frames, base rewrite, form posts or external embeds. Inline styles are allowed because the
+/// UI sets element styles; inline scripts, eval and event-handler attributes are not.
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://icons.duckduckgo.com; font-src 'self' data:; connect-src 'self' data: blob: https://geocoding-api.open-meteo.com https://api.open-meteo.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /// The wry handler: answers a request from the embedded table.
 pub fn handle(_: wry::WebViewId, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -171,6 +178,26 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/css"));
         assert_eq!(response.body().as_ref(), b"a{}");
+    }
+
+    #[test]
+    fn every_ui_response_carries_a_restrictive_csp() {
+        for (name, _) in UI_FILES {
+            let response = respond_from(UI_FILES, &format!("/{name}"));
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            let csp = response
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_else(|| panic!("{name} has no Content-Security-Policy header"));
+            assert!(csp.contains("default-src 'self'"), "{name}: {csp}");
+            assert!(csp.contains("script-src 'self'"), "{name}: {csp}");
+            assert!(csp.contains("object-src 'none'"), "{name}: {csp}");
+            assert!(csp.contains("frame-src 'none'"), "{name}: {csp}");
+            assert!(csp.contains("base-uri 'none'"), "{name}: {csp}");
+            assert!(!csp.contains("unsafe-eval"), "{name}: {csp}");
+            assert!(!csp.contains("script-src 'unsafe-inline'"), "{name}: {csp}");
+        }
     }
 
     #[test]

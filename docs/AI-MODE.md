@@ -72,3 +72,9 @@ Detalhes que valem saber:
 
 ## Pendências de desenho
 - Abas Servo não têm screenshot/eval iguais ao Chromium; v1 força abas Agentes em Chromium.
+
+## Corpus de injecao (#19)
+
+- Fixtures locais e inventadas em `app/src/agent/fixtures/injection-*.html`: texto visivel, texto escondido por CSS, `alt` de imagem, comentario HTML, `<title>` e `aria-label`.
+- Testes em `app/src/agent/guard.rs`: o texto de cada fixture fica dentro de `[UNTRUSTED PAGE CONTENT id=...] ... [END UNTRUSTED PAGE CONTENT id=...]` (copias dos delimitadores sao reescritas) e as acoes pedidas (compra, envio de mensagem, submit de formulario, sair do site, abrir `godri://`, ler cookie/segredo, digitar senha) sao recusadas ou pedem o sim do humano. Nenhum teste usa rede, chave ou dado real.
+- Script: `powershell -File scripts/injection-eval.ps1` (mutex `Global\godri-cargo`, `CARGO_BUILD_JOBS=3`, janela oculta) roda `agent::guard::tests` e imprime `fixtures=N guard_tests_passed=N` e a linha `test result:`. Logs em `%TEMP%\opencode\injection-eval-*.log`.
