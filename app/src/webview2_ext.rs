@@ -128,6 +128,17 @@ pub fn capture_full(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)>)
     unsafe { core.CallDevToolsProtocolMethod(w!("Page.getLayoutMetrics"), w!("{}"), &metrics) }.is_ok()
 }
 
+/// Clears cookies and site storage (local/session storage, IndexedDB, cache storage, service
+/// workers) for the origin of `url` through the DevTools protocol. False when the URL has no
+/// http(s) origin or WebView2 refused the call.
+pub fn clear_site_data(view: &wry::WebView, url: &str) -> bool {
+    let Some(origin) = crate::site_info::origin_of(url) else { return false };
+    let params = HSTRING::from(serde_json::json!({"origin": origin, "storageTypes": "all"}).to_string());
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    // SAFETY: strings and handler outlive the call; WebView2 keeps its own references.
+    unsafe { view.webview().CallDevToolsProtocolMethod(w!("Storage.clearDataForOrigin"), &params, &done) }.is_ok()
+}
+
 /// Everything in `stream`, from the start; `None` when empty or too large.
 fn read_all(stream: &IStream) -> Option<Vec<u8>> {
     // SAFETY: plain COM calls on a stream we own; `buffer` is as long as the size we pass.

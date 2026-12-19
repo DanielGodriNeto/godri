@@ -110,7 +110,6 @@ fn serve(connection: File, handler: &Handler) {
         }
     }
     let _ = writer.flush();
-    let _ = connection.sync_all(); // lets the client read the last reply
     drop(done); // wakes the watchdog so it ends with the connection
 }
 
@@ -260,5 +259,38 @@ mod tests {
     #[test]
     fn a_last_line_without_terminator_is_still_read() {
         assert_eq!(read_line_capped(&mut Cursor::new(b"tail".to_vec()), 100).unwrap(), Line::Text("tail".into()));
+    }
+
+    #[test]
+    fn serves_each_complete_reply_line_without_sync_all() {
+        let name = format!(r"\\.\pipe\godri-test-reply-{}", std::process::id());
+        let listener = winsec::create_pipe_instance(&name, true).unwrap();
+        let handler: Handler = Arc::new(|line, _conn| format!("reply:{line}"));
+        let server = std::thread::spawn(move || {
+            winsec::wait_for_client(&listener).unwrap();
+            serve(listener, &handler);
+        });
+        let started = Instant::now();
+        let client = loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+                Ok(file) => break file,
+                Err(e) if e.raw_os_error() == Some(231) && started.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("connect failed: {e}"),
+            }
+        };
+        let mut writer = &client;
+        writer.write_all(b"one\ntwo\n").unwrap();
+        let mut reader = BufReader::new(&client);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let mut second = String::new();
+        reader.read_line(&mut second).unwrap();
+        assert_eq!(first, "reply:one\n");
+        assert_eq!(second, "reply:two\n", "the last reply line must arrive complete before close");
+        drop(reader);
+        drop(client);
+        server.join().unwrap();
     }
 }

@@ -35,6 +35,11 @@
     agent: { enabled: true, active: true },
     obscura: { stealth: false, needsNotice: true, noticeVersion: 1, noticeText: "Aviso de exemplo (modo de teste).", binary: "ready" },
     blocker: { mode: "ads", ready: true },
+    permissions: [
+      { origin: "https://github.com", kind: "camera", decision: "allow" },
+      { origin: "https://github.com", kind: "notifications", decision: "block" },
+      { origin: "https://example.com", kind: "microphone", decision: "block" },
+    ],
     ai: { configured: false, ready: false, kind: null, baseUrl: null, model: null, needsKey: false, keyHints: {} },
     webPanels: [{ id: 1, title: "Chat", url: "https://chat.example.com/", zoom: 1, mobile: false }],
     webPanel: null,
@@ -149,6 +154,21 @@
     S.history = S.history.slice(0, 300);
   }
 
+  function historyStatsOf(entries) {
+    const days = new Map(), sites = new Map();
+    for (const h of entries || []) {
+      const d = Math.floor((h.time || 0) / 86400);
+      days.set(d, (days.get(d) || 0) + 1);
+      const site = U.host(h.url || "");
+      if (site) sites.set(site, (sites.get(site) || 0) + 1);
+    }
+    return {
+      total: (entries || []).length,
+      days: Array.from(days, ([day, count]) => ({ day, count })).sort((a, b) => b.day - a.day),
+      sites: Array.from(sites, ([site, count]) => ({ site, count })).sort((a, b) => b.count - a.count || a.site.localeCompare(b.site)),
+    };
+  }
+
   function load(t) {
     t.loading = true;
     emit();
@@ -195,6 +215,7 @@
 
   function recompute() {
     S.site = siteView(active());
+    S.historyStats = historyStatsOf(S.history);
     const live = S.tabs.filter((t) => !t.hibernated && t.engine !== "internal").length;
     const hib = S.tabs.filter((t) => t.hibernated).length;
     S.memory = { appMB: 160 + live * 62 + hib * 4, liveTabs: live, hibernatedTabs: hib };
@@ -517,7 +538,7 @@
     },
     assistant_ask(m) {
       const reply = (r) => setTimeout(() => window.godri.onAssistant(Object.assign({ req: m.req }, r)), 400);
-      const tabs = m.ids.map((id) => S.tabs.find((t) => t.id === id)).filter(Boolean);
+      const tabs = m.ids.map((id) => S.tabs.find((t) => t.id === id)).filter((t) => t && !t.private && !t.protected);
       const held = tabs.filter((t) => t.agent && !(m.confirm || []).includes(t.id));
       if (held.length) return reply({ status: "consent", tabs: held.map((t) => ({ id: t.id, title: t.title })) });
       const first = tabs[0];
@@ -546,6 +567,20 @@
       if (m.scripts != null) p.scripts = m.scripts;
       if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
       load(t);
+    },
+    site_info() {
+      const t = active();
+      let u = null;
+      try { u = t && new URL(t.url); } catch (e) { u = null; }
+      if (!t || U.isInternal(t.url) || !u || !/^https?:$/.test(u.protocol)) return setTimeout(() => window.godri && window.godri.onSiteInfo(null), 0);
+      const origin = u.origin;
+      const permissions = (S.permissions || []).filter((e) => e.origin === origin);
+      const info = { host: u.hostname, origin, https: u.protocol === "https:", certificateIssuer: null, permissions, blocked: t.blocked || 0, engine: t.engine, clearDataSupported: true };
+      setTimeout(() => window.godri && window.godri.onSiteInfo(info), 0);
+    },
+    site_clear_data() { toast("Dados do site removidos."); },
+    permission_revoke(m) {
+      S.permissions = (S.permissions || []).filter((e) => e.origin !== m.origin || (m.kind != null && e.kind !== m.kind));
     },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
     settings_set(m) { S.settings = m.settings; },
@@ -601,7 +636,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies", "site_info"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];

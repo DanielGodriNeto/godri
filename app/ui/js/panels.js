@@ -3,6 +3,7 @@
   const { h, mount } = T.dom, S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
   let cur = null; // {id, body, q, def, listSig}
+  let historyMode = "list"; // "list" or "stats"
 
   /* ---------- incremental list reconciliation ---------- */
   function KEY(el, key, sig) {
@@ -166,9 +167,11 @@
     },
     history: {
       title: "Histórico", icon: "history", search: "Buscar no histórico",
-      listSig: () => JSON.stringify(S.get().history),
+      tools: historyTools,
+      listSig: () => historyMode + "|" + JSON.stringify(historyMode === "stats" ? historyStatsView() : S.get().history),
       actions: () => [act("trash", "Limpar histórico", () => clearHistory())],
       list(q) {
+        if (historyMode === "stats") return historyStatsList();
         const items = S.get().history.filter((x) => pass(q, x.title, x.url));
         if (!items.length) return empty("history", q ? "Nada encontrado" : "Seu histórico está vazio", q ? "Tente outro termo." : "As páginas que você visitar aparecem aqui.");
         const shown = items.slice(0, cur.limit);
@@ -388,6 +391,60 @@
     }));
   }
 
+  /* ---------- history statistics ---------- */
+  /* Local fallback when a state has no aggregate from the core (older snapshots, tests). */
+  function historyStatsFrom(entries) {
+    const days = new Map(), sites = new Map();
+    for (const x of entries || []) {
+      const d = Math.floor((x.time || 0) / 86400);
+      days.set(d, (days.get(d) || 0) + 1);
+      const site = U.host(x.url || "");
+      if (site) sites.set(site, (sites.get(site) || 0) + 1);
+    }
+    return {
+      total: (entries || []).length,
+      days: Array.from(days, ([day, count]) => ({ day, count })).sort((a, b) => b.day - a.day),
+      sites: Array.from(sites, ([site, count]) => ({ site, count })).sort((a, b) => b.count - a.count || a.site.localeCompare(b.site)),
+    };
+  }
+
+  function historyStatsView() {
+    const st = S.get().historyStats;
+    return st && Array.isArray(st.days) && Array.isArray(st.sites) ? st : historyStatsFrom(S.get().history);
+  }
+
+  function historyDayText(day) {
+    const today = Math.floor(Date.now() / 86400000);
+    if (day === today) return "Hoje";
+    if (day === today - 1) return "Ontem";
+    return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" }).format(new Date(day * 86400000));
+  }
+
+  function historyTools() {
+    const paint = () => {
+      const box = document.getElementById("panel");
+      if (!box) return;
+      box.querySelectorAll("[data-hist-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.histMode === historyMode)));
+    };
+    const tab = (mode, label, aria) => h("button", { class: "btn sm", type: "button", "data-hist-mode": mode, "aria-label": aria, "aria-pressed": String(historyMode === mode), onClick: () => { historyMode = mode; paint(); update(true); } }, label);
+    return h("div", { class: "p-tools hist-tabs" }, tab("list", "Lista", "Ver histórico"), tab("stats", "Estatísticas", "Ver estatísticas do histórico"));
+  }
+
+  function historyStatsList() {
+    const st = historyStatsView();
+    if (!st.total) return empty("history", "Sem estatísticas", "As páginas que você visitar aparecem aqui.");
+    const row = (key, cls, label, count) => KEY(h("div", { class: "li hist-stat " + cls },
+      h("div", { class: "li-main" }, h("span", { class: "li-t" }, label)),
+      h("span", { class: "hist-count" }, String(count))), key, label + "\u0001" + count);
+    const out = [KEY(h("div", { class: "p-group hist-total" }, "Total: " + st.total + (st.total === 1 ? " visita" : " visitas")), "hist-total", String(st.total)), group("Visitas por dia")];
+    if (!st.days.length) out.push(KEY(h("div", { class: "p-group" }, "Sem visitas"), "hist-no-days", ""));
+    else st.days.forEach((d) => out.push(row("hday:" + d.day, "hist-day", historyDayText(d.day), d.count)));
+    out.push(group("Visitas por site"));
+    if (!st.sites.length) out.push(KEY(h("div", { class: "p-group" }, "Sem sites"), "hist-no-sites", ""));
+    else st.sites.forEach((s) => out.push(row("hsite:" + s.site, "hist-site", s.site, s.count)));
+    return out;
+  }
+
   /* ---------- history clear ---------- */
   async function clearHistory() {
     const ok = await T.dialog.confirm({ title: "Limpar histórico", text: "Isso apaga todo o histórico de navegação. Não dá para desfazer.", ok: "Limpar tudo" });
@@ -444,44 +501,52 @@
   }
 
   /* Panel slide: width only. Timing and easing come from tokens.css (--dur-med open, --dur-fast close, --ease-out), read when the animation starts. */
-  let slide = null;
+  let slide = null, closing = false;
   const tokenNum = (name) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
   const tokenText = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   function slideWidth(box, opening) {
     if (slide) slide.cancel();
-    if (U.reducedMotion()) return false;
+    if (U.reducedMotion()) { closing = false; return false; }
+    closing = !opening;
     const w = box.offsetWidth;
     box.classList.add("sliding");
     box.style.setProperty("--pw", w + "px");
     const frames = opening ? [{ width: "0px" }, { width: w + "px" }] : [{ width: w + "px" }, { width: "0px" }];
     const duration = tokenNum(opening ? "--dur-med" : "--dur-fast");
     const a = box.animate(frames, { duration, easing: tokenText("--ease-out"), fill: opening ? "none" : "forwards" });
-    const end = () => { if (slide === a) slide = null; box.classList.remove("sliding"); if (!opening) { finishClose(box); a.cancel(); } };
+    const end = () => {
+      if (slide !== a) return;
+      slide = null;
+      closing = false;
+      box.classList.remove("sliding");
+      if (!opening) { finishClose(box); a.cancel(); }
+    };
     a.onfinish = end;
-    a.oncancel = () => box.classList.remove("sliding");
+    a.oncancel = () => { if (slide === a) { slide = null; closing = false; } box.classList.remove("sliding"); };
     slide = a;
     return true;
   }
 
+  /* Hide the panel but keep the mounted DOM so reopening the same panel does not rebuild it. */
   function finishClose(box) {
-    if (cur) return;
     box.classList.remove("on");
-    box.textContent = "";
   }
 
   function render() {
     T.rail.render();
     const box = document.getElementById("panel");
     const want = S.ui.panel && DEFS[S.ui.panel] && (S.ui.panel === "web" || S.settings().panels.includes(S.ui.panel)) ? S.ui.panel : null;
-    const was = box.classList.contains("on") && !(slide && !cur);
+    const was = box.classList.contains("on") && !closing;
     if (S.get().webPanel != null && want !== "web") send("webpanel_close");
     if (!want) {
-      cur = null;
-      if (was && slideWidth(box, false)) { T.layout.sync(); return; }
-      if (slide) slide.cancel();
-      if (!box.classList.contains("on") && !box.childElementCount) return;
-      finishClose(box);
+      if (closing) { /* close animation already running */ }
+      else if (box.classList.contains("on") && slideWidth(box, false)) { T.layout.sync(); return; }
+      else {
+        if (slide) slide.cancel();
+        if (!box.classList.contains("on") && !box.childElementCount) return;
+        finishClose(box);
+      }
     } else {
       if (!box.classList.contains("on")) box.classList.add("on");
       if (!cur || cur.id !== want || cur.sig !== (DEFS[want].sig ? DEFS[want].sig() : "")) mountPanel(want);

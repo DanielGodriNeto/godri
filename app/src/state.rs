@@ -127,6 +127,8 @@ pub struct State<'a> {
     pub groups: Vec<GroupView>,
     pub bookmarks: &'a [Bookmark],
     pub history: Vec<&'a HistoryEntry>,
+    /// Local aggregates over the whole history (visits per day and per site).
+    pub history_stats: crate::history::HistoryStats,
     pub notes: &'a [Note],
     pub reading: &'a [ReadingItem],
     pub downloads: &'a [Download],
@@ -286,24 +288,25 @@ fn serialize_sections_cached(
         cached_section("groups", &s.groups, prev, 4),
         cached_section("bookmarks", &s.bookmarks, prev, 5),
         cached_section("history", &s.history, prev, 6),
-        cached_section("notes", &s.notes, prev, 7),
-        cached_section("reading", &s.reading, prev, 8),
-        cached_section("downloads", &s.downloads, prev, 9),
-        cached_section("sessions", &s.sessions, prev, 10),
-        cached_section("memory", &s.memory, prev, 11),
-        cached_section("settings", &s.settings, prev, 12),
-        cached_section("agent", &s.agent, prev, 13),
-        cached_section("ai", &s.ai, prev, 14),
-        cached_section("obscura", &s.obscura, prev, 15),
-        cached_section("blocker", &s.blocker, prev, 16),
-        cached_section("webPanels", &s.web_panels, prev, 17),
-        cached_section("webPanel", &s.web_panel, prev, 18),
-        cached_section("panelUnread", &s.panel_unread, prev, 19),
-        cached_section("tile", &s.tile, prev, 20),
-        cached_section("tileLayouts", &s.tile_layouts, prev, 21),
-        cached_section("site", &s.site, prev, 22),
-        cached_section("profile", &s.profile, prev, 23),
-        cached_section("profiles", &s.profiles, prev, 24),
+        cached_section("historyStats", &s.history_stats, prev, 7),
+        cached_section("notes", &s.notes, prev, 8),
+        cached_section("reading", &s.reading, prev, 9),
+        cached_section("downloads", &s.downloads, prev, 10),
+        cached_section("sessions", &s.sessions, prev, 11),
+        cached_section("memory", &s.memory, prev, 12),
+        cached_section("settings", &s.settings, prev, 13),
+        cached_section("agent", &s.agent, prev, 14),
+        cached_section("ai", &s.ai, prev, 15),
+        cached_section("obscura", &s.obscura, prev, 16),
+        cached_section("blocker", &s.blocker, prev, 17),
+        cached_section("webPanels", &s.web_panels, prev, 18),
+        cached_section("webPanel", &s.web_panel, prev, 19),
+        cached_section("panelUnread", &s.panel_unread, prev, 20),
+        cached_section("tile", &s.tile, prev, 21),
+        cached_section("tileLayouts", &s.tile_layouts, prev, 22),
+        cached_section("site", &s.site, prev, 23),
+        cached_section("profile", &s.profile, prev, 24),
+        cached_section("profiles", &s.profiles, prev, 25),
     ]
 }
 
@@ -623,6 +626,7 @@ mod tests {
             groups: Vec::new(),
             bookmarks: &[],
             history: history.iter().collect(),
+            history_stats: crate::history::stats(history.iter()),
             notes: &[],
             reading: &[],
             downloads: &[],
@@ -649,6 +653,7 @@ mod tests {
         let parsed_full: serde_json::Value = serde_json::from_str(&full_json).unwrap();
         assert_eq!(parsed_full["tabs"].as_array().unwrap().len(), 20);
         assert_eq!(parsed_full["history"].as_array().unwrap().len(), 50);
+        assert_eq!(parsed_full["historyStats"]["total"], 50);
         assert_eq!(parsed_full["profile"]["slug"], "default");
         assert_eq!(parsed_full["profile"]["isDefault"], true);
         assert_eq!(parsed_full["profiles"].as_array().unwrap().len(), 1);

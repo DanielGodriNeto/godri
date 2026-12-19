@@ -2,11 +2,20 @@
 //! type holds nothing else, so typed text, script code, cookies and page
 //! content cannot end up in the file.
 
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 const FILE_NAME: &str = "agent.log";
 /// Past this size the file is moved to `agent.log.1`.
 const MAX_BYTES: u64 = 1024 * 1024;
+/// Lines waiting for the writer thread; when full, a new line is dropped instead of
+/// blocking the command path.
+const QUEUE_CAP: usize = 1024;
 
 pub struct Entry<'a> {
     pub unix: i64,
@@ -71,17 +80,146 @@ pub fn append(entry: &Entry) {
 /// line from clean parts only. Failures are ignored.
 pub fn append_line(file_name: &str, line: &str) {
     let Some(path) = crate::store::path(file_name) else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let Some(tx) = sender() else { return };
+    let _ = enqueue(tx, Msg::Line(path, line.to_string()));
+}
+
+/// Closes the open log files after draining queued lines. Call before erasing a log
+/// so a stale handle cannot keep writing to the deleted file.
+pub fn close_all() {
+    let Some(Some(tx)) = SENDER.get() else { return };
+    let (done, wait) = mpsc::channel();
+    if tx.send(Msg::Close(done)).is_ok() {
+        let _ = wait.recv_timeout(Duration::from_secs(1));
     }
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let mut old = path.as_os_str().to_owned();
+}
+
+enum Msg {
+    Line(PathBuf, String),
+    Close(Sender<()>),
+}
+
+static SENDER: OnceLock<Option<SyncSender<Msg>>> = OnceLock::new();
+
+fn sender() -> Option<&'static SyncSender<Msg>> {
+    SENDER
+        .get_or_init(|| spawn_worker(MAX_BYTES, QUEUE_CAP))
+        .as_ref()
+}
+
+fn spawn_worker(max_bytes: u64, cap: usize) -> Option<SyncSender<Msg>> {
+    let (tx, rx) = mpsc::sync_channel(cap);
+    std::thread::Builder::new()
+        .name("agent-log".into())
+        .spawn(move || run_worker(rx, max_bytes))
+        .ok()
+        .map(|_| tx)
+}
+
+fn run_worker(rx: Receiver<Msg>, max_bytes: u64) {
+    let mut logger = Logger::new(max_bytes);
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            Msg::Line(path, line) => logger.line(path, line),
+            Msg::Close(done) => {
+                logger.close_all();
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+fn enqueue(tx: &SyncSender<Msg>, msg: Msg) -> bool {
+    tx.try_send(msg).is_ok()
+}
+
+struct Logger {
+    files: HashMap<PathBuf, Sink>,
+    max_bytes: u64,
+}
+
+impl Logger {
+    fn new(max_bytes: u64) -> Self {
+        Self { files: HashMap::new(), max_bytes }
+    }
+
+    fn line(&mut self, path: PathBuf, line: String) {
+        let max = self.max_bytes;
+        self.files.entry(path.clone()).or_insert_with(|| Sink::new(path, max)).append(&line);
+    }
+
+    fn close_all(&mut self) {
+        self.files.clear();
+    }
+}
+
+/// One open log file; kept open across lines and rotated by size.
+struct Sink {
+    path: PathBuf,
+    max_bytes: u64,
+    file: Option<File>,
+    len: u64,
+    #[cfg(test)]
+    opens: u32,
+}
+
+impl Sink {
+    fn new(path: PathBuf, max_bytes: u64) -> Self {
+        Self {
+            path,
+            max_bytes,
+            file: None,
+            len: 0,
+            #[cfg(test)]
+            opens: 0,
+        }
+    }
+
+    fn append(&mut self, line: &str) {
+        if self.file.is_none() {
+            self.open();
+        }
+        if self.file.is_some() && self.len > self.max_bytes {
+            self.rotate();
+        }
+        if let Some(file) = self.file.as_mut() {
+            if writeln!(file, "{line}").is_ok() {
+                self.len += line.len() as u64 + 1;
+            }
+        }
+    }
+
+    fn open(&mut self) {
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::metadata(&self.path).is_ok_and(|m| m.len() > self.max_bytes) {
+            self.rename_old();
+        }
+        match OpenOptions::new().create(true).append(true).open(&self.path) {
+            Ok(file) => {
+                self.len = file.metadata().map_or(0, |m| m.len());
+                self.file = Some(file);
+                #[cfg(test)]
+                {
+                    self.opens += 1;
+                }
+            }
+            Err(_) => self.file = None,
+        }
+    }
+
+    fn rename_old(&mut self) {
+        let mut old = self.path.as_os_str().to_owned();
         old.push(".1");
-        let _ = std::fs::rename(&path, old);
+        let _ = std::fs::rename(&self.path, old);
     }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
-    if let Ok(mut file) = file {
-        let _ = writeln!(file, "{line}");
+
+    fn rotate(&mut self) {
+        self.file = None;
+        self.rename_old();
+        self.len = 0;
+        self.open();
     }
 }
 
@@ -124,5 +262,118 @@ mod tests {
         let entry = Entry { unix: 0, cmd: "type", tab: Some(1), host: "bank.test" };
         assert!(!entry.line().contains(typed));
         assert_eq!(entry.line().split(' ').count(), 4);
+    }
+
+    fn temp_log(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("godri-log-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("agent.log");
+        (dir, path)
+    }
+
+    #[test]
+    fn one_open_serves_many_lines() {
+        let (dir, path) = temp_log("open-count");
+        let mut sink = Sink::new(path.clone(), MAX_BYTES);
+        for i in 0..100 {
+            sink.append(&format!("line-{i}"));
+        }
+        assert_eq!(sink.opens, 1, "the file must stay open across appends");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 100);
+        assert_eq!(text.lines().last(), Some("line-99"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rotation_past_the_limit_moves_to_the_old_copy() {
+        let (dir, path) = temp_log("rotate");
+        let mut sink = Sink::new(path.clone(), 16);
+        sink.append("first-line-1234567890");
+        sink.append("second-line-12345678901");
+        sink.append("third-line");
+        let old = std::fs::read_to_string(path.with_extension("log.1")).unwrap();
+        let new = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(old, "second-line-12345678901\n");
+        assert_eq!(new, "third-line\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn full_queue_drops_lines_without_blocking() {
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(1);
+        assert!(enqueue(&tx, Msg::Line(PathBuf::from("a"), "one".into())));
+        assert!(!enqueue(&tx, Msg::Line(PathBuf::from("b"), "two".into())));
+    }
+
+    #[test]
+    fn worker_writes_queued_lines_in_order_and_drains_on_close() {
+        let (dir, path) = temp_log("queue");
+        let tx = spawn_worker(MAX_BYTES, 64).unwrap();
+        for i in 0..20 {
+            assert!(enqueue(&tx, Msg::Line(path.clone(), format!("q{i}"))));
+        }
+        let (done, wait) = mpsc::channel();
+        tx.send(Msg::Close(done)).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        assert_eq!(lines, (0..20).map(|i| format!("q{i}")).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn logger_reopens_after_close_and_erase() {
+        let (dir, path) = temp_log("reopen");
+        let mut logger = Logger::new(MAX_BYTES);
+        logger.line(path.clone(), "before".into());
+        logger.close_all();
+        std::fs::remove_file(&path).unwrap();
+        logger.line(path.clone(), "after".into());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn appended_line_keeps_the_exact_audit_fields() {
+        let (dir, path) = temp_log("fields");
+        let entry = Entry { unix: 1_765_195_200, cmd: "type", tab: Some(4), host: "example.com" };
+        let mut sink = Sink::new(path.clone(), MAX_BYTES);
+        sink.append(&entry.line());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "2025-12-08T12:00:00Z type tab=4 host=example.com\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn last_line_is_written_without_a_flush_or_close() {
+        let (dir, path) = temp_log("crash");
+        let mut sink = Sink::new(path.clone(), MAX_BYTES);
+        sink.append("last-line");
+        // No drop/flush: a crash right here must still leave the written line in the file.
+        std::mem::forget(sink);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "last-line\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_permissions_are_not_changed_by_append() {
+        let (dir, path) = temp_log("perms");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "kept\n").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let mut sink = Sink::new(path.clone(), MAX_BYTES);
+        sink.append("ignored");
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(meta.permissions().readonly(), "readonly attribute must stay as the user left it");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept\n");
+        let mut perms = meta.permissions();
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(&path, perms);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

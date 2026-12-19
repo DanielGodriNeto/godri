@@ -65,6 +65,11 @@ pub trait Engine {
     /// Cookies this engine holds for `url`, as Set-Cookie strings.
     /// Used only to carry a login across an engine swap; never logged.
     fn cookies(&self, url: &str) -> Vec<String>;
+    /// Clears cookies and site storage for the origin of `url`. False when this engine
+    /// cannot clear per-site data or rejected the request.
+    fn clear_site_data(&self, _url: &str) -> bool {
+        false
+    }
     /// Runs `js` in the page and passes the JSON text of its value to `done`
     /// when finished. False when this engine cannot (Chromium runs it directly; Servo wraps the
     /// expression in `JSON.stringify`).

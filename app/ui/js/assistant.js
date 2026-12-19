@@ -16,14 +16,16 @@
   let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn;
 
   const isWeb = (t) => /^https?:\/\//.test(t.url || "");
+  /* Private tabs (and sites marked protected) never join the assistant context. */
+  const eligible = (t) => isWeb(t) && !t.private && !t.protected;
   const webLink = (u) => typeof u === "string" && /^https?:\/\//.test(u);
   const titleOf = (t) => t.title || t.url || "Sem título";
   const tabById = (id) => S.get().tabs.find((t) => t.id === id);
-  const workspaceTabs = () => S.wsTabs().filter(isWeb);
+  const workspaceTabs = () => S.wsTabs().filter(eligible);
 
   /* ---------- sending ---------- */
   function targetIds() {
-    if (!multi) { const t = S.activeTab(); return t && isWeb(t) ? [t.id] : []; }
+    if (!multi) { const t = S.activeTab(); return t && eligible(t) ? [t.id] : []; }
     return workspaceTabs().map((t) => t.id).filter((id) => picked.has(id)).slice(0, MAX_TABS);
   }
 
@@ -172,9 +174,14 @@
     });
   }
 
+  function contextNames() {
+    if (!multi) { const t = S.activeTab(); return t && eligible(t) ? [titleOf(t)] : []; }
+    return workspaceTabs().filter((t) => picked.has(t.id)).slice(0, MAX_TABS).map(titleOf);
+  }
+
   function paintCtx() {
-    const t = S.activeTab();
-    ctxEl.textContent = multi ? picked.size + " de " + MAX_TABS + " abas escolhidas" : (t && isWeb(t) ? "Lendo: " + titleOf(t) : "Abra uma página da web para começar.");
+    const names = contextNames();
+    ctxEl.textContent = names.length ? "Lendo: " + names.join(", ") : "Abra uma página da web para começar.";
   }
 
   function paint() {
@@ -205,6 +212,13 @@
     if (root) paint();
   }
 
+  /* Closing the conversation drops the selected context; the next question starts on the current tab. */
+  function closeConversation() {
+    clearTimeout(waitTimer);
+    waiting = null; thread = []; consent = null; picked = new Set(); multi = false;
+    paint();
+  }
+
   function build() {
     if (root) { paint(); return root; }
     ctxEl = h("div", { class: "as-ctx" });
@@ -216,7 +230,7 @@
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
     sendBtn = h("button", { class: "btn primary sm", "data-act": "send", onClick: submit }, "Enviar");
     sumBtn = h("button", { class: "btn sm", "data-act": "summary", onClick: summarize }, T.icon("note", 14), "Resumir");
-    const clear = h("button", { class: "btn ghost sm", title: "Apagar a conversa", onClick: () => { clearTimeout(waitTimer); waiting = null; thread = []; consent = null; paint(); } }, "Limpar");
+    const clear = h("button", { class: "btn ghost sm", title: "Apagar a conversa", onClick: closeConversation }, "Limpar");
     root = h("div", { class: "as" },
       h("div", { class: "as-scope", role: "group", "aria-label": "O que o assistente lê" },
         h("button", { "data-act": "page", onClick: () => setScope(false) }, "Esta página"),

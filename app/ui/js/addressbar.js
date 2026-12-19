@@ -64,7 +64,7 @@
     el.fwd = ibtn("forward", "Avançar (Alt+→)", () => send("forward"));
     el.reload = ibtn("reload", "Recarregar (F5)", () => { const t = S.activeTab(); send(t && t.loading ? "stop" : "reload"); });
     el.home = ibtn("home", "Página inicial", () => T.actions.navigate(S.settings().homePage || "godri://start"));
-    el.sec = h("span", { class: "sec" });
+    el.sec = h("button", { class: "sec", title: "Informações do site", "aria-label": "Informações do site", onClick: () => T.siteInfo.open(el.sec) });
     el.view = h("div", { class: "view", onMouseDown: (e) => { e.preventDefault(); focus(); } });
     el.input = h("input", { spellcheck: false, autocomplete: "off", "aria-label": "Endereço ou pesquisa", placeholder: "Pesquisar ou digitar um endereço" });
     el.zoom = h("button", { class: "zoom-pill", title: "Redefinir zoom da página", onClick: () => T.actions.setZoom(T.store.settings().defaultZoom || 1) });

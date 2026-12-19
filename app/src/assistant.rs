@@ -16,8 +16,10 @@ use crate::reader::{self, Article};
 pub const MAX_TABS: usize = 6;
 const MAX_QUESTION_CHARS: usize = 2_000;
 const MAX_PASSAGE_CHARS: usize = 1_200;
-const MAX_TAB_CHARS: usize = 24_000;
-const MAX_TOTAL_CHARS: usize = 60_000;
+/// Most text bytes one tab contributes to an assistant prompt.
+pub const MAX_TAB_BYTES: usize = 6 * 1024;
+/// Most text bytes all tabs together contribute to an assistant prompt.
+pub const MAX_TOTAL_BYTES: usize = 24 * 1024;
 const MAX_LABEL_CHARS: usize = 200;
 const MAX_URL_CHARS: usize = 2_048;
 const MAX_ANSWER_CHARS: usize = 20_000;
@@ -53,16 +55,32 @@ pub fn page_from_article(tab: u32, url: &str, article: &Article) -> Option<Page>
         if text.is_empty() {
             continue;
         }
-        used += text.chars().count();
-        if used > MAX_TAB_CHARS {
+        let piece = take_bytes(&text, MAX_TAB_BYTES - used).trim_end();
+        if piece.is_empty() {
             break;
         }
-        passages.push(text);
+        used += piece.len();
+        passages.push(piece.to_string());
+        if used == MAX_TAB_BYTES {
+            break;
+        }
     }
     if passages.is_empty() {
         return None;
     }
     Some(Page { tab, url: url.to_string(), title: tidy(&article.title, MAX_LABEL_CHARS), passages })
+}
+
+/// The longest prefix of `text` that fits in `max` bytes, never cutting a UTF-8 character.
+fn take_bytes(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// One line of plain text: control characters and runs of blanks collapse into one space.
@@ -77,6 +95,32 @@ pub fn tidy(text: &str, max: usize) -> String {
 /// caller passes `false`) must never leak by default.
 pub fn needs_consent(agent: bool, private: bool) -> bool {
     agent || private
+}
+
+pub type TabId = u32;
+
+/// Tabs in one assistant conversation, in the user's order. Lives in memory only:
+/// `clear` drops it when the conversation closes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextSet {
+    pub tabs: Vec<TabId>,
+}
+
+impl ContextSet {
+    /// Starts a conversation with only the current tab in context.
+    pub fn for_current(active: Option<TabId>) -> Self {
+        Self { tabs: active.into_iter().collect() }
+    }
+
+    /// The chosen ids once each, in order, at most `MAX_TABS`.
+    pub fn from_ids(ids: &[TabId]) -> Self {
+        Self { tabs: pick_ids(ids) }
+    }
+
+    /// Closing the conversation forgets the context.
+    pub fn clear(&mut self) {
+        self.tabs.clear();
+    }
 }
 
 /// The tab ids of a request: each once, in order, at most `MAX_TABS`.
@@ -129,16 +173,24 @@ Answer in plain text (no HTML, no links), in the language of the question; for a
 pub fn build_prompt(mode: Mode, question: &str, pages: &[Page], nonce: &str) -> Prompt {
     let mut slots = Vec::new();
     let mut data = String::new();
-    let mut used = 0;
+    let mut used_total = 0;
     'pages: for (pi, page) in pages.iter().enumerate() {
         data.push_str(&format!("[source {}] title: {} | address: {}\n", pi + 1, tidy(&page.title, MAX_LABEL_CHARS), tidy(&page.url, MAX_URL_CHARS)));
+        let mut used_tab = 0;
         for (qi, passage) in page.passages.iter().enumerate() {
-            used += passage.chars().count();
-            if used > MAX_TOTAL_CHARS {
+            let clean = tidy(passage, MAX_PASSAGE_CHARS);
+            let room = (MAX_TAB_BYTES - used_tab).min(MAX_TOTAL_BYTES - used_total);
+            let piece = take_bytes(&clean, room).trim_end();
+            if piece.is_empty() {
+                break;
+            }
+            used_tab += piece.len();
+            used_total += piece.len();
+            slots.push(Slot { page: pi, passage: qi });
+            data.push_str(&format!("[{}] {}\n", slots.len(), piece));
+            if used_total == MAX_TOTAL_BYTES {
                 break 'pages;
             }
-            slots.push(Slot { page: pi, passage: qi });
-            data.push_str(&format!("[{}] {}\n", slots.len(), tidy(passage, MAX_PASSAGE_CHARS)));
         }
     }
     let task = match mode {
@@ -418,7 +470,56 @@ mod tests {
         let passages: Vec<&str> = (0..100).map(|_| big.as_str()).collect();
         let pages = [page(1, "https://a.com/", &passages)];
         let p = build_prompt(Mode::Summary, "", &pages, "n");
-        assert!(p.slots.len() <= 60 && p.slots.len() >= 59);
+        assert_eq!(p.slots.len(), 7, "six full passages plus the 144-byte tail of 6 KiB");
+    }
+
+    #[test]
+    fn context_set_defaults_to_the_current_tab_and_clears_on_close() {
+        assert_eq!(ContextSet::for_current(Some(7)).tabs, [7]);
+        assert!(ContextSet::for_current(None).tabs.is_empty());
+        let mut set = ContextSet::from_ids(&[3, 1, 3, 2]);
+        assert_eq!(set.tabs, [3, 1, 2], "stable user order, no duplicates");
+        set.clear();
+        assert!(set.tabs.is_empty(), "closing the conversation drops the context");
+    }
+
+    #[test]
+    fn private_tabs_never_enter_the_context() {
+        let tab = |id, private, agent| crate::tabs::AssistantTab { id, title: format!("Aba {id}"), agent, private, readable: true };
+        let tabs = [tab(1, false, false), tab(2, true, false), tab(3, false, true)];
+        let allowed: Vec<u32> = tabs.iter().filter(|t| t.in_context()).map(|t| t.id).collect();
+        assert_eq!(allowed, [1, 3], "a private tab never joins; agent tabs still go through consent");
+    }
+
+    #[test]
+    fn each_tab_contributes_at_most_six_kib_of_text() {
+        let blocks: Vec<_> = (0..12).map(|_| serde_json::json!({ "t": "p", "x": "z".repeat(1_200) })).collect();
+        let json = serde_json::json!({ "title": "T", "blocks": blocks }).to_string();
+        let p = page_from_article(1, "https://a.com/", &article(&json)).unwrap();
+        let bytes: usize = p.passages.iter().map(String::len).sum();
+        assert_eq!(bytes, MAX_TAB_BYTES);
+    }
+
+    #[test]
+    fn text_is_cut_on_a_utf8_boundary() {
+        let blocks: Vec<_> = (0..6).map(|_| serde_json::json!({ "t": "p", "x": "é".repeat(1_200) })).collect();
+        let json = serde_json::json!({ "title": "T", "blocks": blocks }).to_string();
+        let p = page_from_article(1, "https://a.com/", &article(&json)).unwrap();
+        let bytes: usize = p.passages.iter().map(String::len).sum();
+        assert!(bytes <= MAX_TAB_BYTES && bytes > MAX_TAB_BYTES - 4);
+        assert!(p.passages.iter().all(|s| s.chars().all(|c| c == 'é')));
+    }
+
+    #[test]
+    fn prompt_total_is_capped_at_twenty_four_kib_in_tab_order() {
+        let passages: Vec<String> = (0..6).map(|_| "q".repeat(1_200)).collect();
+        let pages: Vec<Page> = (0..5)
+            .map(|i| Page { tab: i as u32 + 1, url: format!("https://s{i}.example/"), title: format!("T{i}"), passages: passages.clone() })
+            .collect();
+        let p = build_prompt(Mode::Summary, "", &pages, "n");
+        assert_eq!(p.user.chars().filter(|c| *c == 'q').count(), MAX_TOTAL_BYTES);
+        assert_eq!(p.slots.iter().map(|s| s.page).max(), Some(3), "only the first four tabs fit in 24 KiB");
+        assert!(p.slots.windows(2).all(|w| (w[0].page, w[0].passage) <= (w[1].page, w[1].passage)), "stable order");
     }
 
     #[test]

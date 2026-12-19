@@ -298,6 +298,9 @@ pub fn erase_servo_profile(plan: &Plan) -> bool {
 /// `erase_files_in` on the Godri data folder, plus the active named profile's
 /// Servo folder when engine data is being cleared.
 pub fn erase_files(plan: &Plan) -> bool {
+    if plan.history {
+        crate::agent::log::close_all();
+    }
     let files_ok = store::data_dir().is_none_or(|dir| erase_files_in(&dir, plan));
     files_ok & erase_servo_profile(plan)
 }

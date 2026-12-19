@@ -41,6 +41,10 @@ pub enum UiCommand {
     /// Page actions for the site of the active tab: whether it may load images, run scripts
     /// or never hibernate (absent leaves it as it is); `reset` forgets everything the site remembers.
     SitePref { images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: Option<bool> },
+    /// Asks for the active tab's site info; the answer comes back with `onSiteInfo`. Silent.
+    SiteInfo,
+    /// Clears the active page's site data (cookies and storage) in its engine.
+    SiteClearData,
     /// Find in page: `clear` drops the selection; `backwards` goes to the previous match.
     Find { text: String, backwards: Option<bool>, clear: Option<bool> },
     /// Reader view of the active tab: `on` true shows the article, false leaves; absent toggles.
@@ -207,7 +211,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect | Self::SiteInfo)
     }
 
     /// Stable short name used in per-action metrics.
@@ -240,7 +244,7 @@ impl Model {
         match cmd {
             C::Ready => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
-            C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
+            C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall | C::SiteInfo => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
@@ -261,6 +265,7 @@ impl Model {
                 self.tabs.set_layout(bounds);
             }
             C::SitePref { images, scripts, never_hibernate, reset } => return self.site_pref(images, scripts, never_hibernate, reset.unwrap_or(false)),
+            C::SiteClearData => return self.clear_site_data(),
             C::Hibernate { id } => return self.hibernate(id),
             C::FreeMemory => return self.free_memory(),
             C::Mute { id, muted } => return self.mute(id, muted),
@@ -978,6 +983,14 @@ mod tests {
         assert!(UiCommand::DefaultBrowserGet.is_silent() && UiCommand::DefaultBrowserRegister.is_silent() && UiCommand::DefaultBrowserOpenSettings.is_silent());
         assert!(parse(r#"{"cmd":"ai_key_set","kind":"openai"}"#).is_none());
         assert!(parse(r#"{"cmd":"ai_provider_set","kind":"openai"}"#).is_none());
+    }
+
+    #[test]
+    fn site_info_and_clear_commands_parse_and_are_silent_as_needed() {
+        assert!(matches!(parse(r#"{"cmd":"site_info"}"#), Some(UiCommand::SiteInfo)));
+        assert!(parse(r#"{"cmd":"site_info"}"#).unwrap().is_silent());
+        assert!(matches!(parse(r#"{"cmd":"site_clear_data"}"#), Some(UiCommand::SiteClearData)));
+        assert!(!parse(r#"{"cmd":"site_clear_data"}"#).unwrap().is_silent());
     }
 
     #[test]

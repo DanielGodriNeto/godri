@@ -15,6 +15,7 @@ let tabs = [
   { id: 2, url: "https://b.example/", title: "Página B", engine: "chromium", workspace: "Geral" },
   { id: 3, url: "godri://start", title: "Nova aba", engine: "internal", workspace: "Geral" },
   { id: 4, url: "https://c.example/", title: "Agente", engine: "chromium", workspace: "Geral", agent: true },
+  { id: 5, url: "https://priv.example/", title: "Privada", engine: "chromium", workspace: "Geral", private: true },
 ];
 T.ipc = { send: (cmd, f) => sent.push({ cmd, ...f }) };
 T.store = {
@@ -102,7 +103,8 @@ T_TEST(async () => {
   /* several tabs: only web tabs are offered, the choice is sent */
   $('[data-act=multi]').click();
   const boxes = $$('.as-tabs input[type=checkbox]', root);
-  assert(boxes.length === 3, 'internal pages are not offered (got ' + boxes.length + ')');
+  assert(boxes.length === 3, 'internal pages and private tabs are not offered (got ' + boxes.length + ')');
+  assert(!root.textContent.includes('Privada'), 'a private tab never appears in the selector');
   boxes[0].click(); boxes[1].click();
   $('.as-input').value = 'Compare';
   $('[data-act=send]').click();
@@ -137,6 +139,17 @@ T_TEST(async () => {
   assert(!$('[data-act=send]').disabled, 'Limpar frees the composer');
   T.assistant.onAssistant({ req: stuck, status: 'done', text: 'tarde', citations: [], skipped: [] });
   assert(!root.textContent.includes('tarde'), 'a late answer after cancel is ignored');
+  assert($('[data-act=page]', root).getAttribute('aria-pressed') === 'true', 'Limpar drops the context back to the current tab');
+  $('[data-act=multi]').click();
+  assert($$('.as-tabs input:checked', root).length === 0, 'the selected context is gone after closing the conversation');
+
+  /* an active private tab is never sent, not even as the default current tab */
+  $('[data-act=page]').click();
+  tabs = tabs.map((t) => Object.assign({}, t, { active: t.id === 5 }));
+  const beforePrivate = sent.length;
+  $('[data-act=summary]').click();
+  assert(sent.length === beforePrivate, 'private tab is not sent');
+  assert(root.textContent.includes('Abra uma página da web'), 'the user is told to pick a web tab');
 });
 </script>
 </body></html>

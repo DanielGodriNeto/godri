@@ -1043,6 +1043,10 @@ impl Engine for ChromiumEngine {
             .map(|list| list.iter().map(ToString::to_string).collect())
             .unwrap_or_default()
     }
+
+    fn clear_site_data(&self, url: &str) -> bool {
+        crate::webview2_ext::clear_site_data(&self.view, url)
+    }
 }
 
 #[cfg(test)]

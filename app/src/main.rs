@@ -58,6 +58,7 @@ mod https_only;
 mod http_get;
 mod http_wire;
 mod hibernate;
+mod history;
 mod import_browser;
 mod instance;
 mod ipc_gate;
@@ -107,6 +108,7 @@ mod scroll_memory;
 mod secret_store;
 mod session;
 mod site_actions;
+mod site_info;
 mod site_prefs;
 mod settings;
 mod sha256;
@@ -1173,6 +1175,13 @@ impl Browser {
         let _ = ui.evaluate_script(&script);
     }
 
+    /// Sends the lock panel data for the active tab (`null` for pages without a site).
+    fn site_info(&self) {
+        let json = serde_json::to_string(&self.model.site_info()).unwrap_or_else(|_| "null".into());
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onSiteInfo && window.godri.onSiteInfo({json})"));
+    }
+
     fn thumb(&self, id: u32, jpeg: &[u8]) {
         let Some(ui) = &self.ui else { return };
         let url = serde_json::to_string(&capture::data_url("image/jpeg", jpeg)).unwrap_or_else(|_| "\"\"".into());
@@ -1199,13 +1208,14 @@ impl Browser {
     }
 
     /// A question from the assistant panel: checks it, asks for consent where needed, then
-    /// asks each tab for its text. Nothing is read from an agent or private tab without consent.
+    /// asks each tab for its text. Private tabs never enter; agent tabs need consent.
     fn assistant_ask(&mut self, req: u64, mode: assistant::Mode, ids: &[u32], question: Option<&str>, confirmed: &[u32]) {
         let question = match assistant::clean_question(mode, question) {
             Ok(q) => q,
             Err(message) => return self.assistant_reply(&assistant::error_json(req, message)),
         };
-        let tabs: Vec<_> = assistant::pick_ids(ids).into_iter().filter_map(|id| self.model.tabs.assistant_tab(id)).collect();
+        let context = assistant::ContextSet::from_ids(ids);
+        let tabs: Vec<_> = context.tabs.iter().copied().filter_map(|id| self.model.tabs.assistant_tab(id)).filter(|t| t.in_context()).collect();
         if tabs.is_empty() {
             return self.assistant_reply(&assistant::error_json(req, "Não há aba para ler."));
         }
@@ -1675,6 +1685,10 @@ impl Browser {
         }
         if let UiCommand::McpTest { url, index } = cmd {
             self.mcp_test(url.as_deref(), index);
+            return;
+        }
+        if matches!(cmd, UiCommand::SiteInfo) {
+            self.site_info();
             return;
         }
         if self.page_action_command(&cmd) {
