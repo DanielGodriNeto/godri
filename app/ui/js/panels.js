@@ -236,7 +236,7 @@
         return out.concat(layoutList(q), sessionList(q));
       },
     },
-    memory: { title: "Memória", icon: "memory", search: "Buscar abas", tools: memoryTools, listSig: () => JSON.stringify([S.get().memory, S.get().tabs.map((t) => [t.id, t.url, t.title, t.engine, t.active, t.hibernated])]), list: memoryList },
+    memory: { title: "Memória", icon: "memory", search: "Buscar abas", tools: memoryTools, listSig: () => JSON.stringify([S.get().memory, S.get().tabs.map((t) => [t.id, t.url, t.title, t.engine, t.active, t.hibernated, t.tabMB])]), list: memoryList },
     web: {
       get title() { const p = openWebPanel(); return p ? p.title : "Painéis web"; },
       icon: "plus", search: null,
@@ -381,10 +381,11 @@
   function memoryList(q) {
     const tabs = S.get().tabs.filter((t) => t.engine !== "internal" && pass(q, t.title, t.url)).sort((a, b) => a.hibernated - b.hibernated);
     if (!tabs.length) return empty("memory", "Nenhuma aba", "Abas com motor aparecem aqui.");
+    const mb = (t) => (t.tabMB == null ? "indisponível" : t.tabMB + " MB");
     return tabs.map((t) => li({
       key: "mem:" + t.id,
       lead: T.favicon.make(t.url, t.title, 16), title: t.title, hib: t.hibernated, cur: t.active, tip: t.url,
-      sub: t.active ? "Ativa" : t.hibernated ? "Hibernada" : "Em memória",
+      sub: (t.active ? "Ativa" : t.hibernated ? "Hibernada" : "Em memória") + " · " + mb(t),
       tag: h("span", { class: "tag " + t.engine }, t.engine === "servo" ? "SERVO" : "CHROMIUM"),
       onClick: () => T.actions.selectTab(t.id),
       acts: [act("moon", t.hibernated ? "Já hibernada" : t.active ? "A aba ativa não hiberna" : "Hibernar", () => T.actions.hibernate(t.id))],

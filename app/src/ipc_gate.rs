@@ -121,7 +121,7 @@ impl ExtCommand {
     /// Extension commands install, enable and remove code: UI origin only.
     pub fn foreign_origin_may_send(&self) -> bool {
         match self {
-            Self::ExtList | Self::ExtInstall { .. } | Self::ExtInstallFolder | Self::ExtSet { .. } | Self::ExtRemove { .. } => false,
+            Self::ExtList | Self::ExtInstall { .. } | Self::ExtInstallFolder | Self::ExtSet { .. } | Self::ExtRemove { .. } | Self::ExtPopup { .. } | Self::ExtPopupClose => false,
         }
     }
 }
@@ -219,6 +219,8 @@ mod tests {
         r#"{"cmd":"ext_install_folder"}"#,
         r#"{"cmd":"ext_set","id":"x","enabled":true}"#,
         r#"{"cmd":"ext_remove","id":"x"}"#,
+        r#"{"cmd":"ext_popup","id":"x","x":0,"y":0,"width":20,"height":20}"#,
+        r#"{"cmd":"ext_popup_close"}"#,
         r#"{"cmd":"import_browsers"}"#,
         r#"{"cmd":"import_preferences","browser":"chrome","profile":"Default","confirm":true}"#,
         r#"{"cmd":"import_extensions","browser":"chrome","profile":"Default","confirm":true}"#,

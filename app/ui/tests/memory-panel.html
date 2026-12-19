@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Memory panel: Servo tabs with a report show MB; tabs without one show "indisponível".
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1000);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const base = T.store.get();
+  const tabs = [
+    { id: 1, url: 'https://a.example/', title: 'A', engine: 'servo', active: true, pinned: false, hibernated: false,
+      loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: 'Geral', zoom: 1,
+      agent: false, private: false, reader: false, tiled: false, tabMB: 42, hoverUrl: null, canBack: true,
+      canForward: false, audible: false, muted: false, blocked: 0, agentWaiting: null, agentWaitingBy: null },
+    { id: 2, url: 'https://b.example/', title: 'B', engine: 'servo', active: false, pinned: false, hibernated: false,
+      loading: false, group: null, groupSuggested: false, groupWhy: [], workspace: 'Geral', zoom: 1,
+      agent: false, private: false, reader: false, tiled: false, tabMB: null, hoverUrl: null, canBack: true,
+      canForward: false, audible: false, muted: false, blocked: 0, agentWaiting: null, agentWaitingBy: null },
+  ];
+  T.store.setState(Object.assign({}, base, {
+    tabs,
+    workspaces: ['Geral'],
+    memory: { appMB: 128, liveTabs: 2, hibernatedTabs: 0 },
+    settings: Object.assign({}, base.settings, { panels: T.store.PANEL_IDS.slice() }),
+  }));
+  T.store.setUi({ panel: 'memory' }, 'panel');
+  T.panels.render();
+  const rows = Array.from(d.querySelectorAll('#panel .p-body .li'));
+  assert(rows.length === 2, 'two memory rows, got ' + rows.length);
+  const subs = rows.map((r) => r.querySelector('.li-s').textContent);
+  assert(subs[0] === 'Ativa · 42 MB', 'tab with report shows MB: ' + subs[0]);
+  assert(subs[1] === 'Em memória · indisponível', 'tab without report shows indisponível: ' + subs[1]);
+});
+</script>
+</body></html>

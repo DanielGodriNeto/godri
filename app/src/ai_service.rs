@@ -121,6 +121,30 @@ pub fn run_test_live(config: Option<&ProviderConfig>) -> TestOutcome {
     run_test(config, &CredentialManager, &WinHttpQuick(TEST_TIMEOUT_MS))
 }
 
+/// Embeds one history visit when semantic search is on and a provider is configured.
+/// `None` means nothing was sent (feature off, no provider, private/agent/Authorization page,
+/// or a URL that may not leave the machine). The outgoing text is only the clean title and
+/// the host: no URL path, query, fragment or credentials.
+pub fn embed_visit(
+    settings: &Settings,
+    url: &str,
+    title: &str,
+    ctx: crate::embed_index::PageContext,
+    store: &dyn SecretStore,
+    transport: &dyn Transport,
+) -> Option<Result<(String, Vec<f32>), AiError>> {
+    if !settings.semantic_history() {
+        return None;
+    }
+    let text = crate::embed_index::embedding_text(url, title, ctx)?;
+    let config = settings.ai_provider()?;
+    let result = ai_chat::embed_with(&config, store, transport, std::slice::from_ref(&text)).map(|mut vectors| {
+        let vector = vectors.drain(..).next().unwrap_or_default();
+        (text, vector)
+    });
+    Some(result)
+}
+
 /// The JSON for `onAiTest`: a status and a fixed sentence, never text from the provider.
 pub fn test_json(outcome: &TestOutcome) -> String {
     match outcome {
@@ -269,5 +293,68 @@ mod tests {
         let off = without_provider(&on);
         assert!(off.ai_provider().is_none());
         assert_eq!(off.value()["theme"], "dark");
+    }
+
+    struct EmbedFake {
+        seen: std::cell::RefCell<Vec<crate::ai_chat::WireRequest>>,
+    }
+
+    impl Transport for EmbedFake {
+        fn post(&self, _: &ProviderConfig, wire: &crate::ai_chat::WireRequest) -> Result<crate::ai_http::Response, crate::ai_http::HttpError> {
+            self.seen.borrow_mut().push(crate::ai_chat::WireRequest { path: wire.path.clone(), headers: wire.headers.clone(), body: wire.body.clone() });
+            Ok(crate::ai_http::Response { status: 200, body: br#"{"embeddings":[[0.25,0.5]]}"#.to_vec() })
+        }
+    }
+
+    fn semantic_settings(on: bool) -> Settings {
+        Settings::from_value(json!({
+            "semanticHistory": on,
+            "aiProvider": { "kind": "ollama", "model": "nomic-embed-text" }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn semantic_search_off_sends_nothing() {
+        let fake = EmbedFake { seen: Default::default() };
+        let result = embed_visit(&semantic_settings(false), "https://cpu.example/cache", "Cache de CPU", Default::default(), &MemoryStore::default(), &fake);
+        assert!(result.is_none());
+        assert!(fake.seen.borrow().is_empty(), "off is the default and must not contact the provider");
+        let no_provider = Settings::from_value(json!({ "semanticHistory": true })).unwrap();
+        assert!(embed_visit(&no_provider, "https://cpu.example/cache", "Cache de CPU", Default::default(), &MemoryStore::default(), &fake).is_none());
+        assert!(fake.seen.borrow().is_empty(), "no provider means nothing leaves the machine");
+    }
+
+    #[test]
+    fn semantic_a_url_with_query_or_path_never_leaves_the_machine() {
+        let fake = EmbedFake { seen: Default::default() };
+        let url = "https://news.example/search?q=segredo&token=abc123";
+        let got = embed_visit(&semantic_settings(true), url, "Artigo sobre cache de CPU", Default::default(), &MemoryStore::default(), &fake).unwrap().unwrap();
+        assert_eq!(got.0, "Artigo sobre cache de CPU\nnews.example");
+        assert_eq!(got.1, vec![0.25, 0.5]);
+        let seen = fake.seen.borrow();
+        assert_eq!(seen.len(), 1);
+        let body = String::from_utf8_lossy(&seen[0].body);
+        assert!(body.contains("Artigo sobre cache de CPU") && body.contains("news.example"), "{body}");
+        for forbidden in ["segredo", "abc123", "token", "search", "q=", "https://", "news.example/search"] {
+            assert!(!body.contains(forbidden), "must not send {forbidden}: {body}");
+        }
+    }
+
+    #[test]
+    fn semantic_private_agent_and_authorization_pages_are_not_indexed() {
+        let fake = EmbedFake { seen: Default::default() };
+        let settings = semantic_settings(true);
+        let url = "https://secret.example/page";
+        for ctx in [
+            crate::embed_index::PageContext { private: true, ..Default::default() },
+            crate::embed_index::PageContext { agent: true, ..Default::default() },
+            crate::embed_index::PageContext { authorization: true, ..Default::default() },
+        ] {
+            let result = embed_visit(&settings, url, "Segredo", ctx, &MemoryStore::default(), &fake);
+            assert!(result.is_none(), "{ctx:?}");
+        }
+        assert!(embed_visit(&settings, "https://user:pw@secret.example/", "Segredo", Default::default(), &MemoryStore::default(), &fake).is_none());
+        assert!(fake.seen.borrow().is_empty(), "nothing was sent");
     }
 }

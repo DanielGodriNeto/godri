@@ -11,7 +11,8 @@ use crate::agent::Gateway;
 use crate::blocker::{self, Blocker};
 use crate::filter_lists;
 use crate::downloads::Downloads;
-use crate::library::{self, Dirty, Library};
+use crate::history_log::{Journal, Op};
+use crate::library::Library;
 use crate::memory;
 use crate::saved_sessions::SavedSessions;
 use crate::settings::Settings;
@@ -65,14 +66,16 @@ pub struct Model {
     pub proxy: EventLoopProxy<UserEvent>,
     /// When the filter lists were last checked for a newer download.
     blocker_checked: Option<Instant>,
-    /// True when `library.history` has uncommitted visits/retitles to flush off the hot path.
-    pub history_dirty: bool,
+    /// Append-only history journal written off the event loop (`None` without a data folder).
+    history_log: Option<Journal>,
     /// Masked API keys ("••••1234") by provider kind; the keys themselves stay in the
     /// Credential Manager.
     pub ai_key_hints: std::collections::BTreeMap<&'static str, String>,
     /// Active profile of this process and the known profiles (registry snapshot).
     pub profile: crate::profiles::ProfileView,
     pub profiles: Vec<crate::profiles::ProfileView>,
+    /// Latest omnibox request waiting for its semantic query vector (sequence, text).
+    pub pending_omnibox: Option<(u64, String)>,
 }
 
 impl Model {
@@ -80,12 +83,26 @@ impl Model {
     /// True when the UI needs a new snapshot.
     pub fn refresh(&mut self, now: i64) -> bool {
         let refresh = self.tabs.refresh(self.settings.engine_policy());
-        let mut history_changed = false;
+        let mut to_embed: Vec<(u64, String, String)> = Vec::new();
         for event in refresh.events {
-            history_changed |= apply_page_event(&mut self.library, event, now);
+            let url = match &event {
+                PageEvent::Committed { url, .. } | PageEvent::Retitled { url, .. } => url.clone(),
+            };
+            if let Some(op) = apply_page_event_logged(&mut self.library, event, now) {
+                self.log_history(op);
+                if self.settings.semantic_history() && self.settings.ai_provider().is_some() {
+                    let entry = self.library.history.iter().find(|h| h.url == url).cloned();
+                    if let Some(entry) = entry {
+                        let ctx = crate::embed_index::PageContext::default();
+                        if !self.library.semantic.contains(entry.id) && crate::embed_index::embedding_text(&entry.url, &entry.title, ctx).is_some() {
+                            to_embed.push((entry.id, entry.url, entry.title));
+                        }
+                    }
+                }
+            }
         }
-        if history_changed {
-            self.history_dirty = true;
+        for (id, url, title) in to_embed {
+            self.spawn_semantic_visit(id, &url, &title);
         }
         let grouped = self.settings.auto_group() && self.tabs.suggest_groups();
         let automated = self.apply_automations(&refresh.loaded);
@@ -120,10 +137,51 @@ impl Model {
         changed
     }
 
+    /// Writes the current history snapshot (compaction) and clears the journal.
     pub fn flush_history(&mut self) {
-        if self.history_dirty {
-            library::save(&self.library, Dirty::History);
-            self.history_dirty = false;
+        let Self { library, history_log, .. } = self;
+        if let Some(log) = history_log {
+            if log.pending() {
+                log.compact(&library.history);
+            }
+        }
+    }
+
+    /// Queues one history mutation to the background writer.
+    pub fn log_history(&mut self, op: Op) {
+        if let Some(log) = &mut self.history_log {
+            log.record(op);
+        }
+    }
+
+    /// Erases the history snapshot and journal right away (`HistoryClear`).
+    pub fn clear_history_log(&mut self) {
+        if let Some(log) = &mut self.history_log {
+            log.clear();
+        }
+    }
+
+    /// Stops the writer without saving (the exit clear erases the files).
+    pub fn discard_history(&mut self) {
+        if let Some(mut log) = self.history_log.take() {
+            log.discard();
+        }
+    }
+
+    /// Final compaction and writer shutdown (normal exit).
+    pub fn finish_history(&mut self) {
+        self.flush_history();
+        if let Some(mut log) = self.history_log.take() {
+            log.close();
+        }
+    }
+
+    /// Periodic compaction in the background when the journal grew or aged.
+    fn maybe_compact_history(&mut self) {
+        let now = Instant::now();
+        let Self { library, history_log, .. } = self;
+        if let Some(log) = history_log {
+            log.tick(&library.history, now);
         }
     }
 
@@ -134,7 +192,8 @@ impl Model {
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let history_log = crate::store::data_dir().map(Journal::open);
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_log, ai_key_hints, profile, profiles, pending_omnibox: None };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -153,7 +212,7 @@ impl Model {
     /// Hibernates idle tabs and renews old filter lists; true when visible state changed
     /// (a prompt expired or any engine was unloaded).
     pub fn tick(&mut self) -> bool {
-        self.flush_history();
+        self.maybe_compact_history();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
         let prompted = !expired.is_empty();
         crate::permissions::deny_all(expired);
@@ -208,18 +267,14 @@ impl Model {
         let mode = self.settings.adblock_mode();
         self.blocker_checked = Some(Instant::now());
         let (blocker, proxy) = (self.blocker.clone(), self.proxy.clone());
-        std::thread::spawn(move || {
-            let install = |blocker: &Blocker| {
-                if let Some(engine) = filter_lists::load_engine(mode) {
-                    blocker.install(mode, engine);
-                }
+        crate::blocker_lists::load_async(
+            mode,
+            move || filter_lists::refresh(mode),
+            move |engine| {
+                blocker.install(mode, engine);
                 let _ = proxy.send_event(UserEvent::StateChanged);
-            };
-            install(&blocker);
-            if filter_lists::refresh(mode) > 0 {
-                install(&blocker);
-            }
-        });
+            },
+        );
     }
 
     /// Starts a search suggestion request for the numbered `seq` in the background. It does
@@ -243,9 +298,59 @@ impl Model {
 
     /// The `onOmnibox` call that answers an `omnibox_query`.
     pub fn omnibox_script(&self, text: &str, seq: u64, now: i64) -> String {
-        let answer = crate::omnibox::query(&self.library, text, now);
+        self.omnibox_script_semantic(text, seq, now, None)
+    }
+
+    /// The `onOmnibox` call with an optional query vector (only used while semantic search is on).
+    pub fn omnibox_script_semantic(&self, text: &str, seq: u64, now: i64, vector: Option<&[f32]>) -> String {
+        let vector = vector.filter(|_| self.settings.semantic_history());
+        let answer = crate::omnibox::query_with_semantic(&self.library, text, now, vector);
         let json = serde_json::to_string(&answer).unwrap_or_else(|_| "null".into());
         format!("window.godri && window.godri.onOmnibox && window.godri.onOmnibox({seq},{json})")
+    }
+
+    /// Embeds one visited page in the background when semantic search is on and a provider is
+    /// chosen. The worker only receives the clean title and host (see `embedding_text`).
+    fn spawn_semantic_visit(&self, id: u64, url: &str, title: &str) {
+        if !self.settings.semantic_history() || self.settings.ai_provider().is_none() {
+            return;
+        }
+        if crate::embed_index::embedding_text(url, title, crate::embed_index::PageContext::default()).is_none() {
+            return;
+        }
+        let settings = self.settings.clone();
+        let (url, title) = (url.to_string(), title.to_string());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let ctx = crate::embed_index::PageContext::default();
+            let result = crate::ai_service::embed_visit(&settings, &url, &title, ctx, &crate::secret_store::CredentialManager, &crate::ai_chat::WinHttp);
+            if let Some(Ok((_, vector))) = result {
+                let _ = proxy.send_event(crate::UserEvent::SemanticIndexed(id, vector));
+            }
+        });
+    }
+
+    /// Starts the query embedding for the address bar. True when a worker was started and the
+    /// answer will arrive later with `UserEvent::OmniboxVector`; false answers immediately.
+    pub fn start_semantic_query(&mut self, text: &str, seq: u64) -> bool {
+        if !self.settings.semantic_history() || self.library.semantic.is_empty() {
+            return false;
+        }
+        let Some(config) = self.settings.ai_provider() else { return false };
+        let query = crate::embed_index::clean_title(text);
+        if query.is_empty() {
+            return false;
+        }
+        self.pending_omnibox = Some((seq, text.to_string()));
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let transport = crate::ai_chat::WinHttpQuick(8_000);
+            let vector = crate::ai_chat::embed_with(&config, &crate::secret_store::CredentialManager, &transport, std::slice::from_ref(&query))
+                .ok()
+                .and_then(|mut vectors| vectors.drain(..).next());
+            let _ = proxy.send_event(crate::UserEvent::OmniboxVector(seq, vector));
+        });
+        true
     }
 
     /// Builds `State` once for either full snapshot serialization or delta diffing.
@@ -297,13 +402,49 @@ impl Model {
     }
 }
 
+impl Drop for Model {
+    fn drop(&mut self) {
+        self.finish_history();
+    }
+}
+
 /// Applies one engine page event to the history; true when history changed.
 /// A title-only event for a URL not yet in history (the tab URL was set before
 /// the engine reported) records the visit instead of being dropped.
 fn apply_page_event(library: &mut Library, event: PageEvent, now: i64) -> bool {
+    apply_page_event_logged(library, event, now).is_some()
+}
+
+/// Like `apply_page_event`, also describing the mutation for the journal.
+fn apply_page_event_logged(library: &mut Library, event: PageEvent, now: i64) -> Option<Op> {
     match event {
-        PageEvent::Committed { url, title } => library.record_visit(&url, &title, now),
-        PageEvent::Retitled { url, title } => library.retitle(&url, &title) || library.record_visit(&url, &title, now),
+        PageEvent::Committed { url, title } => {
+            let before = library.history.front().map(|h| h.id);
+            if !library.record_visit(&url, &title, now) {
+                return None;
+            }
+            let front = library.history.front()?;
+            Some(if Some(front.id) == before {
+                Op::Retitle { url: front.url.clone(), title: front.title.clone() }
+            } else {
+                Op::Visit { entry: front.clone() }
+            })
+        }
+        PageEvent::Retitled { url, title } => {
+            if library.retitle(&url, &title) {
+                return Some(Op::Retitle { url, title });
+            }
+            let before = library.history.front().map(|h| h.id);
+            if !library.record_visit(&url, &title, now) {
+                return None;
+            }
+            let front = library.history.front()?;
+            Some(if Some(front.id) == before {
+                Op::Retitle { url: front.url.clone(), title: front.title.clone() }
+            } else {
+                Op::Visit { entry: front.clone() }
+            })
+        }
     }
 }
 
@@ -339,5 +480,18 @@ mod tests {
         assert_eq!(library.history.len(), 1);
         assert_eq!(library.history[0].url, "https://a.com/");
         assert_eq!(library.history[0].title, "A");
+    }
+
+    #[test]
+    fn journal_ops_match_the_history_changes() {
+        let mut library = Library::default();
+        let first = apply_page_event_logged(&mut library, PageEvent::Committed { url: "https://a.com/".into(), title: "A".into() }, 1).unwrap();
+        assert_eq!(first, Op::Visit { entry: library.history[0].clone() });
+        let repeat = apply_page_event_logged(&mut library, PageEvent::Committed { url: "https://a.com/".into(), title: "A".into() }, 2);
+        assert_eq!(repeat, None, "no journal line when nothing changed");
+        let retitle = apply_page_event_logged(&mut library, PageEvent::Retitled { url: "https://a.com/".into(), title: "B".into() }, 3).unwrap();
+        assert_eq!(retitle, Op::Retitle { url: "https://a.com/".into(), title: "B".into() });
+        let other = apply_page_event_logged(&mut library, PageEvent::Committed { url: "https://b.com/".into(), title: "C".into() }, 4).unwrap();
+        assert!(matches!(other, Op::Visit { entry } if entry.url == "https://b.com/" && entry.title == "C"));
     }
 }

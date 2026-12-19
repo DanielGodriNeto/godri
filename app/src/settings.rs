@@ -262,6 +262,11 @@ impl Settings {
         crate::tab_policy::CloseTo::parse(self.0.get("closeTabTo").and_then(Value::as_str))
     }
 
+    /// Semantic history search sends titles and hosts to the chosen AI provider. Off by default.
+    pub fn semantic_history(&self) -> bool {
+        self.0.get("semanticHistory").and_then(Value::as_bool).unwrap_or(false)
+    }
+
     /// AI agent mode is opt-in: off unless the user turned it on in Settings.
     pub fn agent_mode(&self) -> bool {
         self.0.get("agentMode").and_then(Value::as_bool).unwrap_or(false)
@@ -508,6 +513,14 @@ mod tests {
         assert!(Settings::default().passwords());
         assert!(settings(json!({"passwords": "no"})).passwords());
         assert!(!settings(json!({"passwords": false})).passwords());
+    }
+
+    #[test]
+    fn semantic_history_is_off_by_default_and_needs_a_real_bool() {
+        assert!(!Settings::default().semantic_history());
+        assert!(!settings(json!({"semanticHistory": "yes"})).semantic_history());
+        assert!(!settings(json!({"semanticHistory": 1})).semantic_history());
+        assert!(settings(json!({"semanticHistory": true})).semantic_history());
     }
 
     #[test]

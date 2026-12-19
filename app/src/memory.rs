@@ -1,8 +1,17 @@
 //! Private memory of this process and of the processes it started (the WebView2
 //! browser and its renderers), read through the Win32 process API.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use servo::profile_traits::mem::MemoryReportResult;
+
+/// Minimum gap between Servo memory reports while the policy asks for them.
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+/// Share of the memory ceiling above which hidden Servo tabs keep being sampled.
+pub const CEILING_TRIGGER_PERCENT: u64 = 70;
 
 type Handle = *mut c_void;
 
@@ -66,7 +75,77 @@ const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const TRIM_ACCESS: u32 = PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION;
 
 fn to_megabytes(bytes: usize) -> u64 {
-    (bytes as u64) / (1024 * 1024)
+    bytes_to_megabytes(bytes as u64)
+}
+
+fn bytes_to_megabytes(bytes: u64) -> u64 {
+    bytes / (1024 * 1024)
+}
+
+/// MB per open tab from a Servo memory report, matched by the `url(...)` path prefix
+/// Servo puts on document and layout reports. Process-wide reports (WebRender, network
+/// caches, shared JS heap) and reports for URLs no tab owns are left out. URLs are only
+/// compared, never returned or stored.
+pub fn tab_megabytes(report: &MemoryReportResult, tabs: &[(u32, &str)]) -> HashMap<u32, u64> {
+    tab_bytes(report, tabs).into_iter().map(|(id, b)| (id, bytes_to_megabytes(b))).collect()
+}
+
+fn tab_bytes(report: &MemoryReportResult, tabs: &[(u32, &str)]) -> HashMap<u32, u64> {
+    let mut prefixes: HashMap<String, u32> = HashMap::with_capacity(tabs.len());
+    for &(id, url) in tabs {
+        if !url.is_empty() {
+            prefixes.insert(format!("url({url})"), id);
+        }
+    }
+    let mut bytes: HashMap<u32, u64> = HashMap::new();
+    for process in &report.results {
+        for entry in &process.reports {
+            let Some(prefix) = entry.path.first() else { continue };
+            let Some(&id) = prefixes.get(prefix.as_str()) else { continue };
+            let slot = bytes.entry(id).or_insert(0);
+            *slot = slot.saturating_add(entry.size as u64);
+        }
+    }
+    bytes
+}
+
+/// Last Servo memory sample per tab id, in bytes. Only numbers and tab ids are kept.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MemoryReporter {
+    bytes: HashMap<u32, u64>,
+}
+
+impl MemoryReporter {
+    /// Replaces the stored sample with a fresh report for the currently open tabs.
+    pub fn apply_report(&mut self, report: &MemoryReportResult, tabs: &[(u32, &str)]) {
+        self.bytes = tab_bytes(report, tabs);
+    }
+
+    /// Last sampled memory of `tab_id` in MB; `None` when no report named it.
+    pub fn tab_megabytes(&self, tab_id: u32) -> Option<u64> {
+        self.bytes.get(&tab_id).map(|&bytes| bytes_to_megabytes(bytes))
+    }
+
+    /// Sum of the last samples in MB, for the ceiling trigger.
+    pub fn sum_megabytes(&self) -> u64 {
+        bytes_to_megabytes(self.bytes.values().fold(0u64, |sum, &b| sum.saturating_add(b)))
+    }
+
+    pub fn forget(&mut self, tab_id: u32) {
+        self.bytes.remove(&tab_id);
+    }
+}
+
+/// True when `sum_mb` is strictly above `ceiling_mb` at `CEILING_TRIGGER_PERCENT`.
+pub fn over_ceiling(sum_mb: u64, ceiling_mb: u64) -> bool {
+    ceiling_mb > 0 && sum_mb.saturating_mul(100) > ceiling_mb.saturating_mul(CEILING_TRIGGER_PERCENT)
+}
+
+/// Sampling policy: at most one report every `SAMPLE_INTERVAL`, and only while a Servo tab
+/// is visible or the last samples are above 70% of the memory ceiling.
+pub fn should_sample(now: Instant, last: Option<Instant>, visible: bool, sum_mb: u64, ceiling_mb: u64) -> bool {
+    let interval_elapsed = last.is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_INTERVAL);
+    interval_elapsed && (visible || over_ceiling(sum_mb, ceiling_mb))
 }
 
 /// Private bytes of the process behind `handle`; `None` if the query fails.
@@ -250,5 +329,70 @@ mod tests {
     #[test]
     fn trim_tree_working_set_trims_at_least_this_process() {
         assert!(trim_tree_working_set() >= 1);
+    }
+
+    const REPORT_FIXTURE: &str = include_str!("memory/fixtures/servo-memory-report.json");
+
+    fn fixture_report() -> servo::profile_traits::mem::MemoryReportResult {
+        serde_json::from_str(REPORT_FIXTURE).expect("fixture report parses")
+    }
+
+    #[test]
+    fn parses_sample_report_into_megabytes_per_tab_and_drops_urls() {
+        let report = fixture_report();
+        let tabs = [(1u32, "https://a.example/"), (2u32, "https://b.example/"), (3u32, "https://c.example/")];
+        let got = tab_megabytes(&report, &tabs);
+        assert_eq!(got.get(&1).copied(), Some(15));
+        assert_eq!(got.get(&2).copied(), Some(6));
+        assert_eq!(got.get(&3).copied(), None);
+
+        let mut reporter = MemoryReporter::default();
+        reporter.apply_report(&report, &tabs);
+        assert_eq!(reporter.tab_megabytes(1), Some(15));
+        assert_eq!(reporter.tab_megabytes(2), Some(6));
+        assert_eq!(reporter.tab_megabytes(3), None);
+        let kept = format!("{reporter:?}");
+        assert!(!kept.contains("example"), "stored state must not keep URLs: {kept}");
+    }
+
+    #[test]
+    fn a_tab_without_a_report_is_unavailable() {
+        let mut reporter = MemoryReporter::default();
+        assert_eq!(reporter.tab_megabytes(1), None);
+        reporter.apply_report(&fixture_report(), &[(1, "https://a.example/")]);
+        assert_eq!(reporter.tab_megabytes(1), Some(15));
+        assert_eq!(reporter.tab_megabytes(9), None);
+
+        let empty: servo::profile_traits::mem::MemoryReportResult = serde_json::from_str(r#"{"results":[]}"#).unwrap();
+        reporter.apply_report(&empty, &[(1, "https://a.example/")]);
+        assert_eq!(reporter.tab_megabytes(1), None, "new report without this tab leaves it unavailable");
+    }
+
+    #[test]
+    fn sampling_waits_five_seconds_and_needs_visibility_or_ceiling_pressure() {
+        let t0 = Instant::now();
+        assert!(should_sample(t0, None, true, 0, 0), "first sample with a visible tab");
+        assert!(!should_sample(t0 + Duration::from_millis(4999), Some(t0), true, 0, 0));
+        assert!(should_sample(t0 + Duration::from_secs(5), Some(t0), true, 0, 0));
+        assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 0, 0));
+        assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 1400, 2048));
+        assert!(should_sample(t0 + Duration::from_secs(5), Some(t0), false, 1435, 2048));
+        assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 700, 1000), "exactly 70% does not trigger");
+        assert!(should_sample(t0 + Duration::from_secs(5), Some(t0), false, 701, 1000));
+        assert!(!should_sample(t0 + Duration::from_secs(5), Some(t0), false, 9000, 0), "no ceiling never samples hidden tabs");
+    }
+
+    #[test]
+    fn parsing_cost_stays_below_one_percent_of_five_second_sampling() {
+        let report = fixture_report();
+        let tabs = [(1u32, "https://a.example/"), (2u32, "https://b.example/")];
+        let runs = 200u32;
+        let start = Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(tab_megabytes(&report, &tabs));
+        }
+        let per_sample = start.elapsed().as_secs_f64() / f64::from(runs);
+        eprintln!("servo memory report parse: {:.3} ms/sample", per_sample * 1000.0);
+        assert!(per_sample < SAMPLE_INTERVAL.as_secs_f64() * 0.01, "parse cost must stay below 1% of the 5 s interval");
     }
 }

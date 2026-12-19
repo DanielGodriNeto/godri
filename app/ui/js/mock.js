@@ -236,7 +236,8 @@
     const snap = JSON.parse(JSON.stringify(S));
     queueMicrotask(() => window.godri && window.godri.onState(snap));
   }
-  let mockExtensions = [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", enabled: true }];
+  let mockExtensions = [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", enabled: true, icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", popup: "chrome-extension://ddkjiahejlhfcafbddmgiahcphecmpfh/popup.html" }];
+  let lastExtPopup = null;
   const toast = (t) => setTimeout(() => window.godri && window.godri.onToast(t), 0);
 
   let feeds = [], feedItems = [], nextFeed = 1;
@@ -312,6 +313,8 @@
     ext_remove(m) { mockExtensions = mockExtensions.filter((x) => x.id !== m.id); toast("Extensão removida."); this.ext_list(); },
     ext_install() { toast("Instalação de extensões só funciona no app."); },
     ext_install_folder() { toast("Instalação de extensões só funciona no app."); },
+    ext_popup(m) { lastExtPopup = { id: m.id, x: m.x, y: m.y, width: m.width, height: m.height }; },
+    ext_popup_close() { lastExtPopup = null; },
     import_browsers() { setTimeout(() => window.godri && window.godri.onImport({ kind: "browsers", ok: true, profiles: [] }), 0); },
     import_preferences() { setTimeout(() => window.godri && window.godri.onImport({ kind: "preferences", ok: true, message: "Preferências importadas (simulado)." }), 0); },
     import_extensions() { setTimeout(() => window.godri && window.godri.onImport({ kind: "extensions", ok: true, message: "Nenhuma extensão encontrada (simulado)." }), 0); },
@@ -636,7 +639,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies", "site_info"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies", "site_info", "ext_popup", "ext_popup_close"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
@@ -656,5 +659,5 @@
     emit();
   }
 
-  T.mock = { handle, flood, initial: () => { recompute(); return JSON.parse(JSON.stringify(S)); } };
+  T.mock = { handle, flood, initial: () => { recompute(); return JSON.parse(JSON.stringify(S)); }, lastExtPopup: () => lastExtPopup };
 })((window.T = window.T || {}));

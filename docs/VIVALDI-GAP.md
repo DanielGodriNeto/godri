@@ -174,7 +174,7 @@ Digitar "yo" deixa "yo|utube.com" no campo, com "utube.com" selecionado. Abaixo,
 
 **Função:** instalar uBlock, Bitwarden, Dark Reader etc., com ícone e popup na barra.
 
-**Estado:** não existe. O Servo não roda extensões.
+**Estado:** na UI web (`--webview-ui`), o ícone de cada extensão instalada aparece na barra e o popup abre em `WebView` própria com a origem da extensão e sem o canal `ipc` da UI; o popup não é renderizado pela UI nativa. O Servo não roda extensões.
 
 **Como implementar (WebView2):**
 1. Criar o ambiente com `AreBrowserExtensionsEnabled = TRUE` (`ICoreWebView2EnvironmentOptions6`).

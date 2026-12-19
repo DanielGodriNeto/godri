@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
-const HISTORY_CAP: usize = 5000;
+pub(crate) const HISTORY_CAP: usize = 5000;
 /// How many history entries the UI state carries.
 pub const HISTORY_SENT: usize = 300;
 const DEFAULT_FOLDER: &str = "Favoritos";
@@ -71,7 +71,6 @@ pub struct ReadingItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dirty {
     Bookmarks,
-    History,
     Notes,
     Reading,
 }
@@ -83,6 +82,8 @@ pub struct Library {
     pub history: VecDeque<HistoryEntry>,
     pub notes: Vec<Note>,
     pub reading: Vec<ReadingItem>,
+    /// Local vector index for semantic history search (opt-in; `semantic.bin`).
+    pub semantic: crate::embed_index::EmbedIndex,
     next_id: u64,
 }
 
@@ -113,7 +114,7 @@ impl Library {
             .chain(notes.iter().map(|n| n.id))
             .chain(reading.iter().map(|r| r.id));
         let next_id = ids.max().map_or(1, |m| m + 1);
-        Self { bookmarks, history: history.into(), notes, reading, next_id }
+        Self { bookmarks, history: history.into(), notes, reading, semantic: Default::default(), next_id }
     }
 
     fn take_id(&mut self) -> u64 {
@@ -192,7 +193,9 @@ impl Library {
         }
         let id = self.take_id();
         if self.history.len() >= HISTORY_CAP {
-            self.history.pop_back();
+            if let Some(old) = self.history.pop_back() {
+                self.semantic.remove(old.id);
+            }
         }
         self.history.push_front(HistoryEntry { id, url: url.into(), title: title.into(), time: now, typed_count: 0 });
         true
@@ -212,13 +215,16 @@ impl Library {
     }
 
     pub fn clear_history(&mut self) -> bool {
-        let had = !self.history.is_empty();
+        let had = !self.history.is_empty() || !self.semantic.is_empty();
         self.history.clear();
+        self.semantic.clear();
         had
     }
 
     pub fn remove_history(&mut self, id: u64) -> bool {
-        remove_by_deque(&mut self.history, |h| h.id == id)
+        let removed = remove_by_deque(&mut self.history, |h| h.id == id);
+        let removed_semantic = self.semantic.remove(id);
+        removed || removed_semantic
     }
 
     /// The address of history entry `id`, if it exists.
@@ -226,9 +232,14 @@ impl Library {
         self.history.iter().find(|h| h.id == id).map(|h| h.url.as_str())
     }
 
-    /// Forgets every visit of `url` (the address bar's ×).
+    /// Forgets every visit of `url` (the address bar's ×), and its vectors.
     pub fn remove_history_url(&mut self, url: &str) -> bool {
-        remove_by_deque(&mut self.history, |h| h.url == url)
+        let ids: Vec<u64> = self.history.iter().filter(|h| h.url == url).map(|h| h.id).collect();
+        let mut removed = remove_by_deque(&mut self.history, |h| h.url == url);
+        for id in ids {
+            removed |= self.semantic.remove(id);
+        }
+        removed
     }
 
     /// Counts one pick of `url` from the address bar on its newest history entry.
@@ -277,18 +288,26 @@ fn remove_by_deque<T>(items: &mut VecDeque<T>, matches: impl Fn(&T) -> bool) -> 
 // ---- persistence (I/O edge) ----
 
 pub fn load() -> Library {
+    let Some(dir) = store::data_dir() else { return Library::default() };
+    let mut lib = load_from(&dir);
+    lib.semantic = crate::embed_index::load();
+    lib
+}
+
+/// Loads the library from `dir`; history merges `history.json` with the
+/// append-only journal (`history.jsonl`).
+pub fn load_from(dir: &std::path::Path) -> Library {
     Library::new(
-        store::load("bookmarks.json").unwrap_or_default(),
-        store::load("history.json").unwrap_or_default(),
-        store::load("notes.json").unwrap_or_default(),
-        store::load("reading.json").unwrap_or_default(),
+        store::load_from(dir, "bookmarks.json").unwrap_or_default(),
+        crate::history_log::load_from(dir),
+        store::load_from(dir, "notes.json").unwrap_or_default(),
+        store::load_from(dir, "reading.json").unwrap_or_default(),
     )
 }
 
 pub fn save(library: &Library, dirty: Dirty) {
     match dirty {
         Dirty::Bookmarks => store::save("bookmarks.json", &library.bookmarks),
-        Dirty::History => store::save("history.json", &library.history),
         Dirty::Notes => store::save("notes.json", &library.notes),
         Dirty::Reading => store::save("reading.json", &library.reading),
     }
@@ -341,6 +360,36 @@ mod tests {
         assert!(!lib.retitle("https://zzz.com/", "x"));
         assert_eq!(lib.history.len(), 2);
         assert_eq!(lib.history[1].title, "A new");
+    }
+
+    #[test]
+    fn clearing_history_clears_the_semantic_index() {
+        let mut lib = Library::default();
+        lib.record_visit("https://a.com/", "A", 1);
+        let id = lib.history[0].id;
+        lib.semantic.insert(id, "A", "a.com", vec![1.0, 0.0]);
+        assert_eq!(lib.semantic.len(), 1);
+        assert!(lib.clear_history());
+        assert!(lib.semantic.is_empty(), "clearing history must erase the index");
+        assert!(!lib.clear_history());
+    }
+
+    #[test]
+    fn removing_history_entries_removes_them_from_the_index() {
+        let mut lib = Library::default();
+        lib.record_visit("https://a.com/", "A", 1);
+        lib.record_visit("https://b.com/", "B", 2);
+        let (a, b) = (lib.history[0].id, lib.history[1].id);
+        lib.semantic.insert(a, "A", "a.com", vec![1.0]);
+        lib.semantic.insert(b, "B", "b.com", vec![1.0]);
+        assert!(lib.remove_history(a));
+        assert_eq!(lib.semantic.len(), 1);
+        assert!(lib.semantic.get(b).is_some());
+        lib.record_visit("https://a.com/x", "A2", 3);
+        let c = lib.history[0].id;
+        lib.semantic.insert(c, "A2", "a.com", vec![1.0]);
+        assert!(lib.remove_history_url("https://a.com/x"));
+        assert_eq!(lib.semantic.len(), 1);
     }
 
     #[test]

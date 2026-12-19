@@ -19,6 +19,8 @@ mod ai_test_host;
 mod assistant;
 mod assistant_model;
 mod blocker;
+mod blocker_cache;
+mod blocker_lists;
 mod capture;
 mod chromium_engine;
 mod clear_on_close;
@@ -36,6 +38,7 @@ mod default_browser;
 mod downloads;
 mod download_accel;
 mod devtools;
+mod embed_index;
 mod engine;
 mod ext_install;
 mod ext_manifest;
@@ -59,6 +62,7 @@ mod http_get;
 mod http_wire;
 mod hibernate;
 mod history;
+mod history_log;
 mod import_browser;
 mod instance;
 mod ipc_gate;
@@ -227,8 +231,14 @@ pub enum UserEvent {
     /// A Servo page menu is waiting for the UI to draw it.
     /// Servo wants a page menu: `seq` numbers it, `selection` is what the page has selected.
     ServoMenu { seq: u64, selection: Option<String> },
+    /// Servo answered a memory report request; parsed per tab and discarded.
+    ServoMemoryReport(Box<servo::profile_traits::mem::MemoryReportResult>),
     /// Search suggestions for the numbered request `seq` (the engine's phrases, maybe none).
     Suggestions(u64, Vec<String>),
+    /// A history page was embedded in the background: history id and its vector.
+    SemanticIndexed(u64, Vec<f32>),
+    /// The address bar query embedding finished for request `seq` (vector, or none on failure).
+    OmniboxVector(u64, Option<Vec<f32>>),
     /// A PDF save finished: the file, or `None` when it failed.
     PdfSaved(Option<std::path::PathBuf>),
     /// A download was cancelled because no free file name was left in Downloads.
@@ -261,6 +271,25 @@ pub enum UserEvent {
     AiKeyHints(std::collections::BTreeMap<&'static str, String>),
     /// Runs the next scripted measurement action (CLI driver).
     MeasureStep,
+}
+
+/// Startup reveal gate: the main window is created hidden and shown exactly once, when
+/// the first frame is ready (native paint or legacy `UiCommand::Ready`). Extra
+/// `RedrawRequested` events are ignored so first-paint work never repeats.
+#[derive(Debug, Default)]
+struct StartupReveal {
+    first_paint_done: bool,
+}
+
+impl StartupReveal {
+    /// Marks the first frame ready; true only on the first call (when the window must be shown).
+    fn first_frame_ready(&mut self) -> bool {
+        if self.first_paint_done {
+            return false;
+        }
+        self.first_paint_done = true;
+        true
+    }
 }
 
 fn window_bounds(window: &Window) -> Bounds {
@@ -367,6 +396,8 @@ struct Browser {
     native: Option<native_ui::NativeChrome>,
     native_toast: Option<String>,
     ui_hwnd: Option<isize>,
+    /// Extension popup: its own WebView2 view with the extension origin and no UI IPC handler.
+    ext_popup: Option<extensions::ExtensionPopup>,
     /// Popup rects (physical pixels) the raised UI layer is clipped to; empty when it sits below.
     popup_px: Vec<popup_layer::PxRect>,
     /// True while the UI child window is already below all page views.
@@ -399,8 +430,8 @@ struct Browser {
     feeds_loaded: bool,
     /// The translation in progress: request, start time, language tag.
     translating: Option<(u64, i64, String)>,
-    /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
-    first_paint_done: bool,
+    /// Startup reveal gate (hidden window shown once after the first frame).
+    startup: StartupReveal,
     /// The AI key hints were requested (only when the settings page becomes active).
     ai_hints_requested: bool,
     /// Last app memory MB published to the UI (status-bar RAM readout).
@@ -523,7 +554,8 @@ impl Browser {
             .with_decorations(false)
             .with_undecorated_shadow(true)
             .with_window_icon(app_icon(64))
-            .with_inner_size(LogicalSize::new(1400.0, 880.0));
+            .with_inner_size(LogicalSize::new(1400.0, 880.0))
+            .with_visible(false);
         startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
         startup_trace::mark("main window created");
@@ -557,7 +589,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
             koi_deadline: Instant::now(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
@@ -572,17 +604,32 @@ impl Browser {
         }));
         browser.lower_ui();
         browser.sync_native();
+        if let Some(native) = &mut browser.native {
+            // The window is still hidden: paint the first frame into the backbuffer before
+            // revealing it, so the user never sees an unpainted/blank window.
+            native.paint();
+            startup_trace::mark("first frame painted");
+        }
+        if browser.native.is_some() {
+            browser.on_first_paint();
+        }
         startup_trace::mark("browser ready");
         browser
     }
 
     /// Triggers idle engine prewarming once the first frame has painted so startup
     /// `first paint done` is never delayed by WebView2 or Servo initialization.
+    ///
+    /// Also reveals the window created hidden: native paints its first frame before calling
+    /// this; the legacy path reports `Ready` once its WebView2 UI booted. Showing happens
+    /// once, on the first call, with `set_visible(true)` followed by `request_redraw`.
     fn on_first_paint(&mut self) {
-        if self.first_paint_done {
+        if !self.startup.first_frame_ready() {
             return;
         }
-        self.first_paint_done = true;
+        self.window.set_visible(true);
+        self.window.request_redraw();
+        startup_trace::mark("window shown");
         metrics::action_end();
         startup_trace::mark("first paint done");
         // Revive the active lazy CLI tab after the frame is up.
@@ -700,18 +747,23 @@ impl Browser {
 
     /// UI layer below the pages, or raised and clipped to the open popups so they show above the page.
     fn lower_ui(&mut self) {
-        let Some(hwnd) = self.ui_hwnd else { return };
         let raised = self.model.tabs.raised_popups();
+        let ext_open = self.ext_popup.is_some();
+        let Some(hwnd) = self.ui_hwnd else {
+            popup_layer::set_active(ext_open);
+            return;
+        };
         if raised.is_empty() && self.ui_bottom {
+            popup_layer::set_active(ext_open);
             return;
         }
         let scale = self.window.scale_factor();
         let rects = popup_layer::to_physical(raised, scale);
         if rects.is_empty() {
+            popup_layer::set_active(ext_open);
             if self.ui_bottom {
                 return;
             }
-            popup_layer::set_active(false);
             if !self.popup_px.is_empty() {
                 popup_layer::lower_full(hwnd);
             } else {
@@ -737,14 +789,59 @@ impl Browser {
         self.ui_bottom = false;
     }
 
-    /// A press while popups are open: when it landed outside them, ask the UI to close them.
-    fn popup_press(&self) {
-        let Some(ui) = &self.ui else { return };
+    /// A press while popups are open: outside an extension popup it closes; outside the UI's
+    /// popups it asks the UI to close them.
+    fn popup_press(&mut self) {
         let (Some((x, y)), Ok(origin)) = (popup_layer::cursor(), self.window.inner_position()) else { return };
-        if popup_layer::contains(&self.popup_px, x - origin.x, y - origin.y) {
+        let (cx, cy) = (x - origin.x, y - origin.y);
+        if let Some(popup) = &self.ext_popup {
+            let px = popup_layer::to_physical(&[popup.rect], self.window.scale_factor());
+            if popup_layer::contains(&px, cx, cy) {
+                return;
+            }
+            self.close_ext_popup();
+        }
+        let Some(ui) = &self.ui else { return };
+        if popup_layer::contains(&self.popup_px, cx, cy) {
             return;
         }
         let _ = ui.evaluate_script("window.godri && window.godri.onPopupDismiss && window.godri.onPopupDismiss()");
+    }
+
+    /// Opens the extension popup anchored at its toolbar icon rect; clicking the same icon closes it.
+    fn open_ext_popup(&mut self, id: &str, anchor: Bounds) {
+        if !crate::crx::is_extension_id(id) {
+            return;
+        }
+        if self.ext_popup.as_ref().is_some_and(|p| p.id == id) {
+            self.close_ext_popup();
+            return;
+        }
+        self.close_ext_popup();
+        let Some(url) = extensions::popup_url(id) else {
+            let _ = self.proxy.send_event(UserEvent::ExtMessage("Esta extensão não tem popup.".into()));
+            return;
+        };
+        let env = self.ui.as_ref().map(|ui| {
+            use wry::WebViewExtWindows;
+            ui.environment()
+        });
+        let bounds = extensions::popup_bounds(anchor, window_bounds(&self.window));
+        match extensions::build_popup(self.window.as_ref(), env, id, &url, bounds) {
+            Ok(popup) => {
+                self.ext_popup = Some(popup);
+                self.lower_ui();
+            }
+            Err(_) => {
+                let _ = self.proxy.send_event(UserEvent::ExtMessage("Não consegui abrir o popup da extensão.".into()));
+            }
+        }
+    }
+
+    fn close_ext_popup(&mut self) {
+        if self.ext_popup.take().is_some() {
+            self.lower_ui();
+        }
     }
 
     /// The user quits. With "clear on close" on (and no other Godri on this profile), the plan is
@@ -764,6 +861,9 @@ impl Browser {
         let Some(marker) = marker_path() else { return };
         if !may_clear(instance::is_first()) {
             return;
+        }
+        if plan.history {
+            self.model.discard_history();
         }
         run_exit_in(&marker, &plan, &mut ExitClear { browser: self, plan });
     }
@@ -914,7 +1014,7 @@ impl Browser {
             native.state.profiles = profiles;
             native.refresh_panel_scroll();
             native.invalidate_full();
-            if self.first_paint_done {
+            if self.startup.first_paint_done {
                 self.window.request_redraw();
             }
         }
@@ -1505,8 +1605,16 @@ impl Browser {
             return self.on_window(cmd);
         }
         if let Some(cmd) = extensions::ExtCommand::parse(body) {
-            if let Some(ui) = &self.ui {
-                extensions::handle(cmd, ui, &self.proxy);
+            match cmd {
+                extensions::ExtCommand::ExtPopup { id, x, y, width, height } => {
+                    self.open_ext_popup(&id, Bounds { x, y, width, height });
+                }
+                extensions::ExtCommand::ExtPopupClose => self.close_ext_popup(),
+                other => {
+                    if let Some(ui) = &self.ui {
+                        extensions::handle(other, ui, &self.proxy);
+                    }
+                }
             }
             return false;
         }
@@ -1640,6 +1748,9 @@ impl Browser {
                     self.model.tabs.request_chromium_prewarm();
                 }
             }
+            if self.model.start_semantic_query(text, *seq) {
+                return;
+            }
             if let Some(ui) = &self.ui {
                 let _ = ui.evaluate_script(&self.model.omnibox_script(text, *seq, unix_now()));
             }
@@ -1713,6 +1824,7 @@ impl Browser {
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
         self.feeds_tick();
+        self.poll_servo_memory();
         let app_mb = memory::app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
         if self.model.tick() || memory_changed {
@@ -1725,6 +1837,19 @@ impl Browser {
 
     fn needs_memory_poll(&self, downloading: bool) -> bool {
         !downloading && self.model.settings.memory_ceiling_mb() > 0 && self.model.tabs.has_unloadable()
+    }
+
+    /// Asks Servo for a per-tab memory report when the sampling policy allows it.
+    fn poll_servo_memory(&mut self) {
+        let now = Instant::now();
+        let ceiling = self.model.settings.memory_ceiling_mb();
+        if !self.model.tabs.servo_memory_due(now, ceiling) {
+            return;
+        }
+        self.model.tabs.note_servo_memory_sample(now);
+        if let Some(host) = self.model.tabs.servo_host() {
+            let _ = host.request_memory_report(self.proxy.clone());
+        }
     }
 
     /// Schedules the next real deadline; `None` means sleep until the next input event.
@@ -1763,6 +1888,9 @@ impl Browser {
             merge(at);
         } else {
             self.memory_poll = None;
+        }
+        if let Some(at) = self.model.tabs.servo_memory_deadline(now, self.model.settings.memory_ceiling_mb()) {
+            merge(at);
         }
         if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
             merge(self.clock_deadline);
@@ -1822,6 +1950,9 @@ impl Browser {
         }
         if self.native.is_some() {
             self.sync_native();
+        }
+        if self.ext_popup.is_some() {
+            self.ext_popup = None;
         }
         if let Some(ui) = &self.ui {
             let _ = ui.set_bounds(full_rect(&self.window));
@@ -1972,6 +2103,11 @@ impl ApplicationHandler<UserEvent> for App {
                     b.push_state();
                 }
             }
+            UserEvent::ServoMemoryReport(report) => {
+                if b.model.tabs.apply_servo_memory_report(&report) {
+                    b.push_state_only();
+                }
+            }
             UserEvent::StateChanged => b.push_state_only(),
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
@@ -1991,6 +2127,28 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
             UserEvent::PwaPage(json) => b.pwa_page(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
+            UserEvent::SemanticIndexed(id, vector) => {
+                if b.model.settings.semantic_history() {
+                    if let Some(entry) = b.model.library.history.iter().find(|h| h.id == id).cloned() {
+                        let ctx = crate::embed_index::PageContext::default();
+                        if let Some((title, host)) = crate::embed_index::index_fields(&entry.url, &entry.title, ctx) {
+                            if b.model.library.semantic.insert(id, &title, &host, vector) {
+                                crate::embed_index::save(&b.model.library.semantic);
+                            }
+                        }
+                    }
+                }
+            }
+            UserEvent::OmniboxVector(seq, vector) => {
+                let pending = b.model.pending_omnibox.clone();
+                if let Some((expected, text)) = pending.filter(|(expected, _)| *expected == seq) {
+                    b.model.pending_omnibox = None;
+                    if let Some(ui) = &b.ui {
+                        let script = b.model.omnibox_script_semantic(&text, expected, unix_now(), vector.as_deref());
+                        let _ = ui.evaluate_script(&script);
+                    }
+                }
+            }
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
@@ -2047,6 +2205,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::ExtRefresh => {
+                b.close_ext_popup();
                 if let Some(ui) = &b.ui {
                     extensions::refresh(ui, &b.proxy);
                 }
@@ -2434,5 +2593,18 @@ mod idle_tests {
         assert_eq!(millis_to_next_minute(59_999), 1);
         assert_eq!(millis_to_next_minute(60_001), 59_999);
         assert!(next_minute_deadline() > Instant::now());
+    }
+
+    #[test]
+    fn hidden_window_is_revealed_once_on_first_frame() {
+        // The main window starts hidden; the first ready frame (native paint or legacy
+        // `Ready`) shows it once. Extra RedrawRequested / repeated Ready must not show it
+        // again or repeat the first-paint side effects.
+        let mut startup = StartupReveal::default();
+        assert!(!startup.first_paint_done);
+        assert!(startup.first_frame_ready());
+        assert!(startup.first_paint_done);
+        assert!(!startup.first_frame_ready());
+        assert!(!startup.first_frame_ready());
     }
 }

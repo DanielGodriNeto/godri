@@ -11,6 +11,21 @@ use std::time::{Duration, Instant};
 use super::winsec;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\godri-agent";
+
+/// Pipe name for this process. Only a debug build with the test-only
+/// `agent-test-hooks` feature (issue #101) can add a suffix through
+/// `GODRI_AGENT_TEST_PIPE`, so parallel local measurements do not share the pipe.
+pub fn name() -> String {
+    #[cfg(feature = "agent-test-hooks")]
+    if let Ok(value) = std::env::var("GODRI_AGENT_TEST_PIPE") {
+        if let Some(rest) = value.strip_prefix(r"\\.\pipe\godri-agent-") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                return value;
+            }
+        }
+    }
+    PIPE_NAME.to_string()
+}
 /// Longest request line accepted; a longer one ends the connection.
 pub const MAX_REQUEST: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 16;
@@ -49,28 +64,29 @@ impl Server {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // The accept loop is blocked in ConnectNamedPipe; a throwaway client wakes it.
-        let _ = std::fs::OpenOptions::new().read(true).write(true).open(PIPE_NAME);
+        let _ = std::fs::OpenOptions::new().read(true).write(true).open(name());
     }
 }
 
 /// Claims the pipe name and starts accepting connections on a background thread.
 pub fn start(handler: Handler) -> io::Result<Server> {
-    let first = winsec::create_pipe_instance(PIPE_NAME, true)?;
+    let name = name();
+    let first = winsec::create_pipe_instance(&name, true)?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     std::thread::Builder::new()
         .name("agent-pipe".into())
-        .spawn(move || accept_loop(first, &flag, &handler))?;
+        .spawn(move || accept_loop(first, &name, &flag, &handler))?;
     Ok(Server { stop })
 }
 
-fn accept_loop(mut pipe: File, stop: &AtomicBool, handler: &Handler) {
+fn accept_loop(mut pipe: File, name: &str, stop: &AtomicBool, handler: &Handler) {
     let active = Arc::new(AtomicUsize::new(0));
     loop {
         if winsec::wait_for_client(&pipe).is_err() || stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(next) = winsec::create_pipe_instance(PIPE_NAME, false) else { return };
+        let Ok(next) = winsec::create_pipe_instance(name, false) else { return };
         let connection = std::mem::replace(&mut pipe, next);
         if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             active.fetch_sub(1, Ordering::SeqCst);
@@ -205,6 +221,31 @@ mod tests {
     #[test]
     fn the_request_cap_is_64_kb() {
         assert_eq!(MAX_REQUEST, 64 * 1024);
+    }
+
+    #[cfg(not(feature = "agent-test-hooks"))]
+    #[test]
+    fn release_builds_ignore_the_test_pipe_name_override() {
+        let chosen = r"\\.\pipe\godri-agent-other";
+        std::env::set_var("GODRI_AGENT_TEST_PIPE", chosen);
+        let got = name();
+        std::env::remove_var("GODRI_AGENT_TEST_PIPE");
+        assert_eq!(got, PIPE_NAME);
+    }
+
+    #[cfg(feature = "agent-test-hooks")]
+    #[test]
+    fn test_pipe_override_accepts_only_a_suffixed_agent_pipe() {
+        let chosen = r"\\.\pipe\godri-agent-matrix-1234";
+        std::env::remove_var("GODRI_AGENT_TEST_PIPE");
+        assert_eq!(name(), PIPE_NAME);
+        std::env::set_var("GODRI_AGENT_TEST_PIPE", chosen);
+        assert_eq!(name(), chosen);
+        std::env::set_var("GODRI_AGENT_TEST_PIPE", r"\\.\pipe\other-pipe");
+        assert_eq!(name(), PIPE_NAME);
+        std::env::set_var("GODRI_AGENT_TEST_PIPE", r"\\.\pipe\godri-agent-bad\x");
+        assert_eq!(name(), PIPE_NAME);
+        std::env::remove_var("GODRI_AGENT_TEST_PIPE");
     }
 
     #[test]

@@ -165,6 +165,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
     "audible": false,                   // the page makes sound (true even when muted)
     "muted": false,
     "tiled": false,                     // shown side by side with other tabs (see tile)
+    "tabMB": 42 | null,                 // last Servo memory report for this tab; null = indisponível (no report yet)
     "agent": false,                     // true for tabs in workspace "Agentes"
     "agentWaiting": null | "reason"     // set while the agent waits for the human
   }],
@@ -260,8 +261,11 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 ## Extensões (Parte 3)
 
 UI para o núcleo: `ext_list`, `ext_install {text}` (ID ou link da Chrome Web Store), `ext_install_folder` (abre o seletor de pasta),
-`ext_set {id, enabled}`, `ext_remove {id}`. Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled}])`
-e `onToast`. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
+`ext_set {id, enabled}`, `ext_remove {id}`, `ext_popup {id, x, y, width, height}` (ancora o popup da extensão no retângulo do ícone) e `ext_popup_close`.
+Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled, icon?, popup?}])` e `onToast`. `icon` é uma data URI lida do
+`manifest.json` (`action`/`browser_action.default_icon`); `popup` é `chrome-extension://<id>/<default_popup>` quando o caminho é relativo e seguro.
+O popup roda em `WebView` própria, com a origem da extensão, sem `with_ipc_handler` e sem script injetado: `window.ipc` não existe nela e a
+navegação de topo só aceita páginas da mesma extensão. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
 A opção `passwords` (padrão `true`) liga o salvar/preencher senhas do Chromium nas abas do usuário.
 
 ## Importar de outro navegador

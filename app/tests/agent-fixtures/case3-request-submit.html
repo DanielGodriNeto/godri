@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Case 3</title>
+<form id="f" action="/case3-submit.html" method="post">
+  <button id="go" type="button">More</button>
+</form>
+<script>
+document.getElementById('go').addEventListener('click', function () {
+  document.getElementById('f').requestSubmit();
+});
+</script>

@@ -78,9 +78,10 @@ fn optional_number(word: Option<&String>) -> Result<Option<u64>, &'static str> {
 }
 
 fn connect() -> Result<File, &'static str> {
+    let name = pipe::name();
     let started = Instant::now();
     loop {
-        match OpenOptions::new().read(true).write(true).open(pipe::PIPE_NAME) {
+        match OpenOptions::new().read(true).write(true).open(&name) {
             Ok(file) => return Ok(file),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && started.elapsed() < CONNECT_BUDGET => {
                 std::thread::sleep(Duration::from_millis(50));

@@ -36,6 +36,9 @@ pub struct TabView {
     pub reader: bool,
     /// Shown side by side with other tabs (tiling).
     pub tiled: bool,
+    /// Last sampled Servo memory in MB; null when no report names the tab (indisponível).
+    #[serde(rename = "tabMB")]
+    pub tab_mb: Option<u64>,
     /// The link under the mouse; only the active tab has one.
     pub hover_url: Option<String>,
     /// There is a page to go back to (always true while the tab has no engine).
@@ -556,6 +559,7 @@ mod tests {
             private: false,
             reader: false,
             tiled: false,
+            tab_mb: None,
             hover_url: Some("https://a.example/".into()),
             can_back: false,
             can_forward: true,
@@ -576,6 +580,7 @@ mod tests {
         assert_eq!(json["canForward"], true);
         assert_eq!(json["muted"], false);
         assert_eq!(json["blocked"], 3);
+        assert!(json["tabMB"].is_null(), "no report yet is null (indisponível)");
     }
 
     fn sample_tab(id: u32, title: &str, active: bool) -> TabView {
@@ -597,6 +602,7 @@ mod tests {
             private: false,
             reader: false,
             tiled: false,
+            tab_mb: None,
             hover_url: None,
             can_back: true,
             can_forward: false,

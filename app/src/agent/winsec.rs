@@ -80,6 +80,19 @@ extern "system" {
 
 /// Yes/No question in front of everything; "No" is the default button.
 pub fn confirm(caption: &str, text: &str) -> bool {
+    // Test-only answer for the local matrix script (issue #101). The feature
+    // cannot be built in release (compile_error in `agent::rules`).
+    #[cfg(feature = "agent-test-hooks")]
+    if std::env::var_os("GODRI_AGENT_TEST_APPROVE").is_some_and(|v| v.to_str() == Some("1")) {
+        if let Some(path) = std::env::var_os("GODRI_AGENT_TEST_PROMPT_LOG") {
+            let flat = text.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n");
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                use std::io::Write;
+                let _ = writeln!(file, "{caption}\t{flat}");
+            }
+        }
+        return true;
+    }
     const YES_NO: u32 = 0x4;
     const WARNING: u32 = 0x30;
     const DEFAULT_NO: u32 = 0x100;

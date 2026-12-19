@@ -568,6 +568,7 @@ fn prop_clear_on_close_erases_exactly_the_planned_files_and_copies() {
 
     const HISTORY: &[&str] = &[
         "history.json",
+        "history.jsonl",
         "feed-items.json",
         "site-reuse.json",
         "session.json",

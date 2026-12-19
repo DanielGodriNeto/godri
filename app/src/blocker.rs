@@ -131,9 +131,6 @@ pub fn build_engine(mode: Mode, lists: &Lists) -> Option<Engine> {
     Some(engine)
 }
 
-const CACHE_MAGIC: &[u8; 4] = b"TEC1";
-const CACHE_HEADER: usize = 4 + 8 + 1;
-
 fn mode_byte(mode: Mode) -> u8 {
     match mode {
         Mode::Off => 0,
@@ -142,38 +139,21 @@ fn mode_byte(mode: Mode) -> u8 {
     }
 }
 
-/// Wraps compiled rules with a header naming the lists (`key`) and the mode they came from.
+/// Wraps compiled rules with the integrity header (version, SHA-256 and list key).
 pub fn pack_cache(key: u64, mode: Mode, engine: &Engine) -> Vec<u8> {
-    let payload = engine.serialize();
-    let mut out = Vec::with_capacity(CACHE_HEADER + payload.len());
-    out.extend_from_slice(CACHE_MAGIC);
-    out.extend_from_slice(&key.to_le_bytes());
-    out.push(mode_byte(mode));
-    out.extend_from_slice(&payload);
-    out
+    crate::blocker_cache::pack(key, mode, engine)
 }
 
-/// Rebuilds the rules from `pack_cache` bytes. `None` for a foreign, stale (other `key`
-/// or mode), truncated or corrupt file: the caller then compiles from the lists.
+/// Rebuilds the rules from `pack_cache` bytes; `None` for a foreign, old-version,
+/// stale, tampered, truncated or corrupt file.
 pub fn unpack_cache(bytes: &[u8], key: u64, mode: Mode) -> Option<Engine> {
-    let (head, payload) = bytes.split_at_checked(CACHE_HEADER)?;
-    if &head[..4] != CACHE_MAGIC || head[4..12] != key.to_le_bytes() || head[12] != mode_byte(mode) || mode == Mode::Off {
-        return None;
-    }
-    let mut engine = Engine::default();
-    engine.deserialize(payload).ok()?;
-    if mode == Mode::Ads {
-        engine.use_resources(crate::scriptlets::resources());
-    }
-    Some(engine)
+    crate::blocker_cache::unpack(bytes, key, mode)
 }
 
 struct Inner {
     mode: Mode,
     /// Hosts where the blocker is off (the host and its subdomains).
     allow: HashSet<String>,
-    /// Compiled rules and the mode they were built for.
-    engine: Option<(Mode, Engine)>,
 }
 
 struct CachedPageCosmetics {
@@ -240,6 +220,8 @@ pub struct Blocker {
     ready_flag: AtomicBool,
     generation: AtomicU64,
     inner: RwLock<Inner>,
+    /// Active compiled rules, swapped as a whole by a background rebuild.
+    rules: crate::blocker_lists::ActiveRules,
     cosmetic_cache: Mutex<CosmeticPageCache>,
 }
 
@@ -249,7 +231,8 @@ impl Default for Blocker {
             mode_raw: AtomicU8::new(0),
             ready_flag: AtomicBool::new(false),
             generation: AtomicU64::new(1),
-            inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new(), engine: None }),
+            inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new() }),
+            rules: crate::blocker_lists::ActiveRules::new(),
             cosmetic_cache: Mutex::new(CosmeticPageCache::default()),
         }
     }
@@ -482,18 +465,18 @@ impl Blocker {
         let Ok(mut inner) = self.inner.write() else { return false };
         inner.mode = mode;
         inner.allow = allow;
-        let ready = mode != Mode::Off && inner.engine.as_ref().is_some_and(|(built, _)| *built == mode);
+        let ready = mode != Mode::Off && self.rules.matches(mode);
         self.mode_raw.store(mode_byte(mode), Ordering::Relaxed);
         self.ready_flag.store(ready, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Relaxed);
-        mode != Mode::Off && inner.engine.as_ref().map(|(built, _)| *built) != Some(mode)
+        mode != Mode::Off && !ready
     }
 
     /// Installs rules built for `mode`; ignored when the user changed the mode meanwhile.
     pub fn install(&self, mode: Mode, engine: Engine) {
-        if let Ok(mut inner) = self.inner.write() {
+        if let Ok(inner) = self.inner.write() {
             if inner.mode == mode {
-                inner.engine = Some((mode, engine));
+                self.rules.swap(mode, Arc::new(engine));
                 self.ready_flag.store(mode != Mode::Off, Ordering::Relaxed);
                 self.generation.fetch_add(1, Ordering::Relaxed);
             }
@@ -514,10 +497,10 @@ impl Blocker {
             return hit;
         }
         let Ok(inner) = self.inner.read() else { return false };
-        let Some((built, engine)) = inner.engine.as_ref() else { return false };
-        if inner.mode == Mode::Off || *built != inner.mode {
+        if inner.mode == Mode::Off {
             return false;
         }
+        let Some(engine) = self.rules.get(inner.mode) else { return false };
         if !inner.allow.is_empty() && with_http_host_lower(page, |host| is_allowed(&inner.allow, host)).unwrap_or(false) {
             cache.insert(gen, url, page, kind, false);
             return false;
@@ -551,17 +534,17 @@ impl Blocker {
             return None;
         }
         let inner = self.inner.read().ok()?;
-        let (built, engine) = inner.engine.as_ref()?;
-        if inner.mode != Mode::Ads || *built != Mode::Ads {
+        if inner.mode != Mode::Ads {
             return None;
         }
+        let engine = self.rules.get(Mode::Ads)?;
         let allowed = with_http_host_lower(url, |host| is_allowed(&inner.allow, host))?;
         if allowed {
             return None;
         }
         let gen = self.generation.load(Ordering::Relaxed);
         let mut cache = self.cosmetic_cache.lock().ok()?;
-        let cached = cache.get_or_build(gen, url, engine);
+        let cached = cache.get_or_build(gen, url, &engine);
         match found {
             None => cached.site_css.clone(),
             Some((classes, ids)) => {
@@ -593,17 +576,17 @@ impl Blocker {
             return None;
         }
         let inner = self.inner.read().ok()?;
-        let (built, engine) = inner.engine.as_ref()?;
-        if inner.mode != Mode::Ads || *built != Mode::Ads {
+        if inner.mode != Mode::Ads {
             return None;
         }
+        let engine = self.rules.get(Mode::Ads)?;
         let allowed = with_http_host_lower(url, |host| is_allowed(&inner.allow, host))?;
         if allowed {
             return None;
         }
         let gen = self.generation.load(Ordering::Relaxed);
         let mut cache = self.cosmetic_cache.lock().ok()?;
-        cache.get_or_build(gen, url, engine).scriptlet_js.clone()
+        cache.get_or_build(gen, url, &engine).scriptlet_js.clone()
     }
 }
 
@@ -1184,8 +1167,7 @@ e.example##+js(addEventListener-defuser, load)
         let b = blocker(Mode::Ads, &[]);
         let guard = PageGuard::default();
         let expected: Vec<bool> = {
-            let inner = b.inner.read().unwrap();
-            let (_, engine) = inner.engine.as_ref().unwrap();
+            let engine = b.rules.get(Mode::Ads).unwrap();
             cases
                 .iter()
                 .map(|(u, p, k)| engine.check_network_request(&Request::new(u, p, k.rule_type(), "GET").unwrap()).should_block())

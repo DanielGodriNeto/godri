@@ -31,7 +31,7 @@ const MIN_RULES: usize = 200;
 const DOWNLOAD_SECONDS: &str = "60";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const FALLBACK: &str = include_str!("../assets/filters/fallback.txt");
+pub(crate) const FALLBACK: &str = include_str!("../assets/filters/fallback.txt");
 
 /// A list we download: cache name and its fixed HTTPS address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,10 +143,7 @@ pub fn load_cached() -> Lists {
     Lists { ads: cached(ADS), privacy: cached(PRIVACY), ubo: [UBO, UBO_QUICK].into_iter().filter_map(cached).collect(), fallback: FALLBACK.to_string() }
 }
 
-/// Largest engine cache read into memory (a real one is a few MB); a bigger file is deleted unread.
-const MAX_ENGINE_CACHE_BYTES: u64 = 128 * 1024 * 1024;
-
-fn engine_cache_path(mode: Mode) -> Option<std::path::PathBuf> {
+pub(crate) fn engine_cache_path(mode: Mode) -> Option<std::path::PathBuf> {
     store::path(&format!("filters/engine-{}.dat", mode.name()))
 }
 
@@ -165,41 +162,14 @@ pub fn cache_key(mode: Mode) -> u64 {
     hasher.finish()
 }
 
-/// Reads the rules compiled earlier, if the file exists and matches `key`.
+/// Reads the verified rules cache, if the file exists and matches `key`.
 /// A missing, stale or corrupt file gives `None` (a corrupt one is deleted).
 fn read_engine_cache(file: &Path, key: u64, mode: Mode) -> Option<Engine> {
-    if std::fs::metadata(file).ok()?.len() > MAX_ENGINE_CACHE_BYTES {
-        let _ = std::fs::remove_file(file);
-        return None;
-    }
-    let bytes = std::fs::read(file).ok()?;
-    let engine = blocker::unpack_cache(&bytes, key, mode);
-    if engine.is_none() {
-        let _ = std::fs::remove_file(file);
-    }
-    engine
+    crate::blocker_cache::read(file, key, mode)
 }
 
 fn write_engine_cache(file: &Path, key: u64, mode: Mode, engine: &Engine) {
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = store::write_atomic(file, &blocker::pack_cache(key, mode, engine));
-}
-
-/// Rules for `mode`: from the serialized cache when it is current (fast), otherwise
-/// compiled from the cached lists and saved for the next start. Slow when it compiles.
-pub fn load_engine(mode: Mode) -> Option<Engine> {
-    let file = engine_cache_path(mode);
-    let key = cache_key(mode);
-    if let Some(engine) = file.as_deref().and_then(|f| read_engine_cache(f, key, mode)) {
-        return Some(engine);
-    }
-    let engine = blocker::build_engine(mode, &load_cached())?;
-    if let Some(f) = file.as_deref() {
-        write_engine_cache(f, key, mode, &engine);
-    }
-    Some(engine)
+    crate::blocker_cache::write(file, key, mode, engine);
 }
 
 /// One refresh at a time: two of them would share the same `.part` and `.tmp` files.
@@ -358,7 +328,7 @@ mod tests {
         let file = temp_cache("oversized");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let handle = std::fs::File::create(&file).unwrap();
-        handle.set_len(MAX_ENGINE_CACHE_BYTES + 1).unwrap();
+        handle.set_len(crate::blocker_cache::MAX_BYTES + 1).unwrap();
         drop(handle);
         assert!(read_engine_cache(&file, 5, Mode::Ads).is_none());
         assert!(!file.exists());
