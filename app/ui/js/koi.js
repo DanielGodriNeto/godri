@@ -7,7 +7,7 @@
   const SEG = 18, FONT = 14, FRAME_MS = 1000 / 30, STEP = 1.7;
   const RAMP = " .:-=+*#%@";
   const RADII = [1.6, 2.4, 2.9, 3.0, 2.8, 2.5, 2.1, 1.7, 1.4, 1.15, .95, .8, .65, .55, .45, .4, .3, .25];
-  let food = [], canvas = null, ctx = null, mask = null, mctx = null, fish = [], raf = 0, last = 0, cw = 8, ch = FONT, cols = 0, rows = 0, host = null, ro = null, colors = ["#e8e4dc", "#e8412c"];
+  let colorsAt = 0, food = [], canvas = null, ctx = null, mask = null, mctx = null, fish = [], raf = 0, last = 0, cw = 8, ch = FONT, cols = 0, rows = 0, host = null, ro = null, colors = ["#e8e4dc", "#e8412c"];
 
   const rnd = (a, b) => a + Math.random() * (b - a);
   const css = (n, d) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || d;
@@ -76,8 +76,7 @@
     }
   }
 
-  /* Joga um grão sobre `el`; uma carpa nada até ele e come. A promessa resolve na mordida (ou em 8 s, se a página não estiver
-     visível ou o lago não estiver ligado): quem chama troca o texto e mostra o resultado. */
+  /* Joga um grão sobre `el`; uma carpa nada até ele e come. A promessa resolve na mordida (ou em 14 s, se a carpa não chegar): quem chama troca o texto e mostra o resultado. */
   const KATA = "アイウエオカキクケコサシスセソタチツテトナニヌネノ";
   function eat(el) {
     return new Promise((resolve) => {
@@ -106,6 +105,7 @@
     raf = requestAnimationFrame(loop);
     if (document.hidden || !host || !host.isConnected || now - last < FRAME_MS) return;
     const dt = Math.min(.1, (now - last) / 1000); last = now;
+    if (now - colorsAt > 1000) { colorsAt = now; colors = [css("--text", "#e8e4dc"), css("--servo", "#e8412c")]; }   // acompanha troca de tema
     step(dt); draw();
   }
 
