@@ -45,11 +45,12 @@ pub struct Koi {
     rows: usize,
     rng: Rng,
     fish: Vec<Fish>,
+    cache: Vec<Cell>,
 }
 
 impl Default for Koi {
     fn default() -> Self {
-        Self { cols: 0, rows: 0, rng: Rng(0x9e3779b97f4a7c15), fish: Vec::new() }
+        Self { cols: 0, rows: 0, rng: Rng(0x9e3779b97f4a7c15), fish: Vec::new(), cache: Vec::new() }
     }
 }
 
@@ -72,6 +73,7 @@ impl Koi {
         self.rows = rows;
         let n = ((cols * rows) as f64 / 2400.0).round().clamp(4.0, 11.0) as usize;
         self.fish = (0..n).map(|_| self.make_fish()).collect();
+        self.cache = self.rasterize();
         true
     }
 
@@ -118,10 +120,16 @@ impl Koi {
                 f.pts[j].1 += dy * e;
             }
         }
+        self.cache = self.rasterize();
     }
 
     /// Rasterizes bodies then spots; a spot cell replaces the body glyph on the same cell.
-    pub fn cells(&self) -> Vec<Cell> {
+    /// Glyph cells of the current frame (rasterized once per `step`/`resize`).
+    pub fn cells(&self) -> &[Cell] {
+        &self.cache
+    }
+
+    fn rasterize(&self) -> Vec<Cell> {
         let (cols, rows) = (self.cols, self.rows);
         let mut body = vec![0.0f64; cols * rows];
         let mut spot = vec![0.0f64; cols * rows];
@@ -193,7 +201,7 @@ mod tests {
         let k = lake();
         let cells = k.cells();
         assert!(!cells.is_empty());
-        for c in &cells {
+        for c in cells {
             assert!((c.col as usize) < 120 && (c.row as usize) < 40);
             assert!(RAMP[3..].contains(&c.ch), "glyph {}", c.ch as char);
         }

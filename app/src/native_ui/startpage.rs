@@ -170,8 +170,23 @@ fn layout(rect: Rect, _state: &ChromeState) -> Layout {
     }
 }
 
-fn draw_card(c: &Canvas<'_>, r: Rect, theme: &Theme) {
+/// Linear blend of two COLORREF colors: `t` = 0 gives `a`, 1 gives `b`.
+fn mix(a: Color, b: Color, t: f64) -> Color {
+    let ch = |shift: u32| {
+        let (x, y) = (((a >> shift) & 0xff) as f64, ((b >> shift) & 0xff) as f64);
+        ((x + (y - x) * t).round().clamp(0.0, 255.0) as u32) << shift
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
+/// Card background with the lake showing through (GDI has no alpha, so the glyphs are
+/// pre-blended toward the card color).
+fn draw_card(c: &Canvas<'_>, r: Rect, page: Rect, state: &ChromeState, theme: &Theme) {
     c.round_rect(r, 10.0, theme.bg2, Some(theme.line));
+    let inner = Rect::new(r.x + 3.0, r.y + 3.0, (r.w - 6.0).max(0.0), (r.h - 6.0).max(0.0));
+    c.with_clip(inner, || {
+        draw_koi(c, page, state, mix(theme.bg2, theme.text, KOI_UNDER_CARD), mix(theme.bg2, theme.servo, KOI_UNDER_CARD));
+    });
 }
 
 fn draw_header(
@@ -204,9 +219,11 @@ fn draw_list_card(
     title: &str,
     items: &[(String, String)],
     empty: &str,
+    page: Rect,
+    state: &ChromeState,
     theme: &Theme,
 ) {
-    draw_card(c, card, theme);
+    draw_card(c, card, page, state, theme);
     draw_header(c, card, Some(icon), title, true, theme);
     let list_w = (card.w - 28.0).max(0.0);
     if items.is_empty() {
@@ -263,7 +280,7 @@ pub fn draw_clock_card(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &
         return;
     }
     let clock_card = layout(rect, state).cards[2];
-    draw_card(c, clock_card, theme);
+    draw_card(c, clock_card, rect, state, theme);
     draw_header(c, clock_card, Some(Icon::History), "Relógio", false, theme);
     let hm = if state.snap.clock_hm.trim().is_empty() {
         CLOCK_DEFAULT
@@ -291,6 +308,8 @@ pub fn draw_clock_card(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &
 /// Logical size of one koi glyph cell (Consolas 13 px).
 pub const KOI_CELL_W: f64 = 7.15;
 pub const KOI_CELL_H: f64 = 15.0;
+/// How strongly the lake shows through a card (0 = hidden, 1 = full strength).
+const KOI_UNDER_CARD: f64 = 0.4;
 
 /// Grid (cols, rows) the lake needs to cover `rect`.
 pub fn koi_grid(rect: Rect) -> (usize, usize) {
@@ -298,7 +317,7 @@ pub fn koi_grid(rect: Rect) -> (usize, usize) {
 }
 
 /// Paints the koi as one monospace string per row and color (body, then coral spots).
-fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, body_color: Color, spot_color: Color) {
     let (cols, rows) = state.koi.size();
     if cols == 0 || rows == 0 {
         return;
@@ -310,7 +329,7 @@ fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         grid[cell.row as usize][cell.col as usize] = cell.ch;
     }
     let cw = c.text_width(c.fonts.mono, "M").max(1.0);
-    for (grid, color) in [(&body, theme.text), (&spots, theme.servo)] {
+    for (grid, color) in [(&body, body_color), (&spots, spot_color)] {
         for (row, line) in grid.iter().enumerate() {
             if line.iter().all(|&b| b == b' ') {
                 continue;
@@ -326,7 +345,7 @@ fn draw_koi(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.fill_rect(rect, theme.bg1);
-    c.with_clip(rect, || draw_koi(c, rect, state, theme));
+    c.with_clip(rect, || draw_koi(c, rect, state, theme.text, theme.servo));
     let l = layout(rect, state);
 
     // 1. Tabs strip.
@@ -382,6 +401,8 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         "Favoritos",
         &bookmarks,
         "Nenhum favorito ainda. Use Ctrl+D numa página.",
+        rect,
+        state,
         theme,
     );
     let history: Vec<(String, String)> = state.snap.history.iter().take(3).cloned().collect();
@@ -392,6 +413,8 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         "Recentes",
         &history,
         "O histórico aparece aqui.",
+        rect,
+        state,
         theme,
     );
 
@@ -400,7 +423,7 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
 
     // Weather card.
     let weather_card = l.cards[3];
-    draw_card(c, weather_card, theme);
+    draw_card(c, weather_card, rect, state, theme);
     draw_header(c, weather_card, Some(Icon::Cloud), "Clima", false, theme);
     let sub = Rect::new(
         weather_card.x + 14.0,
@@ -513,6 +536,14 @@ mod tests {
             assert!(l.weather_button.x >= wc.x && l.weather_button.right() <= wc.right());
             assert!(l.weather_input.bottom() <= wc.bottom() && l.weather_button.bottom() <= wc.bottom());
         }
+    }
+
+    #[test]
+    fn mix_blends_channels_and_keeps_endpoints() {
+        let (a, b) = (rgb(0, 100, 200), rgb(100, 200, 0));
+        assert_eq!(mix(a, b, 0.0), a);
+        assert_eq!(mix(a, b, 1.0), b);
+        assert_eq!(mix(a, b, 0.5), rgb(50, 150, 100));
     }
 
     #[test]
