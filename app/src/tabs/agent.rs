@@ -27,9 +27,17 @@ pub struct AgentTab {
     /// Set while the human has the tab (captcha, login, payment).
     pub waiting: Option<Waiting>,
     pub resumed: Option<Resumed>,
+    /// Last `window.open`/`target=_blank` destination refused in this tab (`blocked_popup`).
+    pub blocked_popup: Option<String>,
 }
 
 impl AgentTab {
+    /// Records a new-window request that was cancelled; the status command reports it.
+    pub fn block_popup(&mut self, url: String) {
+        self.blocked_popup = Some(url);
+    }
+
+
     /// Hands the tab to the human. A tab already waiting keeps its first
     /// reason. True when this call started the wait.
     pub fn hand_off(&mut self, text: String, by_agent: bool, code: Option<&'static str>, href: String) -> bool {
@@ -67,6 +75,7 @@ pub struct AgentInfo {
     pub title: String,
     pub loading: bool,
     pub waiting: Option<String>,
+    pub blocked_popup: Option<String>,
 }
 
 impl Tabs {
@@ -113,7 +122,19 @@ impl Tabs {
             title: tab.title.clone(),
             loading: tab.engine.as_ref().is_some_and(|e| e.loading()),
             waiting: waiting.map(|w| w.text.clone()),
+            blocked_popup: tab.agent.as_ref().and_then(|a| a.blocked_popup.clone()),
         })
+    }
+
+    /// Records that the Chromium view of an agent tab asked for a new window and was refused.
+    /// False when `view_id` does not belong to an agent tab.
+    pub fn agent_block_popup(&mut self, view_id: u64, url: &str) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.agent.is_some() && t.engine.as_ref().and_then(|e| e.view_id()) == Some(view_id)) else {
+            return false;
+        };
+        let Some(agent) = tab.agent.as_mut() else { return false };
+        agent.block_popup(url.to_string());
+        true
     }
 
     pub fn agent_engine(&self, id: u32) -> Option<&dyn Engine> {
@@ -226,5 +247,15 @@ mod tests {
         assert!(!tab.hand_off("segundo".into(), true, None, "u".into()));
         assert_eq!(tab.waiting.as_ref().map(|w| w.text.as_str()), Some("primeiro"));
         assert!(!AgentTab::default().resume(), "resuming a tab that is not waiting does nothing");
+    }
+
+    #[test]
+    fn a_blocked_popup_is_kept_in_the_agent_tab() {
+        let mut tab = AgentTab::default();
+        assert_eq!(tab.blocked_popup, None);
+        tab.block_popup("https://a.example/x".into());
+        assert_eq!(tab.blocked_popup.as_deref(), Some("https://a.example/x"));
+        tab.block_popup("https://b.example/y".into());
+        assert_eq!(tab.blocked_popup.as_deref(), Some("https://b.example/y"), "latest destination wins");
     }
 }

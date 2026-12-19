@@ -218,6 +218,8 @@ pub enum UserEvent {
     PageNote(u64, String),
     /// A Chromium user tab view `u64` requested a popup (`window.open`, `target=_blank`).
     NewWindowOpen(u64, String),
+    /// A Chromium agent view `u64` tried to open a window; cancelled and recorded as `blocked_popup`.
+    AgentPopupBlocked(u64, String),
     /// Test probe of the Chromium page menu built for a right-click (devtools/harness only).
     PageMenuProbe(String),
     /// A Servo page menu is waiting for the UI to draw it.
@@ -1362,6 +1364,12 @@ impl Browser {
         }
     }
 
+    /// An agent view tried to open a new window: it was cancelled; the destination goes to the
+    /// tab's agent status (`blocked_popup`) so the agent can ask for it with `open`/`goto`.
+    fn agent_popup_blocked(&mut self, view_id: u64, url: &str) {
+        self.model.tabs.agent_block_popup(view_id, url);
+    }
+
     /// Saves a page excerpt chosen in the Chromium page menu as a note linked to that page.
     fn page_note(&mut self, view_id: u64, text: &str) {
         let Some(url) = self.model.tabs.url_of_view(view_id) else { return };
@@ -1940,6 +1948,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
             UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),
             UserEvent::NewWindowOpen(view_id, url) => b.page_menu_open(view_id, page_menu::Placement::Foreground, &page_menu::Goal::Address(url)),
+            UserEvent::AgentPopupBlocked(view_id, url) => b.agent_popup_blocked(view_id, &url),
             UserEvent::PageMenuProbe(json) => b.page_menu_probe(&json),
             UserEvent::HttpsUpgrade(view_id, url) => {
                 if b.model.tabs.upgrade_view(view_id, &url) {

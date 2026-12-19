@@ -120,3 +120,9 @@ sequenceDiagram
   Note over T,E: Servo falhou ou página vazia → troca para Chromium, leva cookies, lembra o site
   T-->>UI: onState(state)
 ```
+
+## CSP da UI (#9)
+
+- `protocol::respond_from` envia `Content-Security-Policy` em todas as respostas (inclusive 404): `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://icons.duckduckgo.com; font-src 'self' data:; connect-src 'self' data: blob: https://geocoding-api.open-meteo.com https://api.open-meteo.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`.
+- Sem `unsafe-eval`, sem script inline e sem frames/objetos; estilos inline continuam permitidos porque a UI ajusta elementos via `style`. As unicas origens externas sao o favicon do DuckDuckGo e o geocoding/previsao do Open-Meteo.
+- Teste: `protocol::tests::every_ui_response_carries_a_restrictive_csp` percorre todos os arquivos embutidos.

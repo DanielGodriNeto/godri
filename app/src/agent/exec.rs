@@ -274,6 +274,7 @@ fn view(info: &AgentInfo) -> Value {
         "loading": info.loading,
         "state": state,
         "reason": info.waiting,
+        "blocked_popup": info.blocked_popup,
     })
 }
 
@@ -347,4 +348,29 @@ fn send(reply: &Sender<Response>, response: Response) {
 fn note(tabs: &Tabs, now: i64, cmd: &str, id: Option<u32>) {
     let host = id.and_then(|i| tabs.agent_info(i)).map_or_else(|| "-".to_string(), |i| log::host_of(&i.url));
     log::append(&Entry { unix: now, cmd, tab: id, host: &host });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(blocked_popup: Option<&str>) -> AgentInfo {
+        crate::tabs::AgentInfo {
+            id: 7,
+            url: "https://a.example/".into(),
+            title: "A".into(),
+            loading: false,
+            waiting: None,
+            blocked_popup: blocked_popup.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn status_reports_the_blocked_popup_destination() {
+        let value = view(&info(Some("https://evil.example/offer")));
+        assert_eq!(value["id"], 7);
+        assert_eq!(value["state"], "ready");
+        assert_eq!(value["blocked_popup"], "https://evil.example/offer");
+        assert!(view(&info(None))["blocked_popup"].is_null());
+    }
 }
