@@ -248,7 +248,9 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `--profile <slug>` (validado: minúsculas, dígitos e hífen, 1 a 32, sem nomes reservados) usa dados em `%APPDATA%\Godri\profiles\<slug>`, WebView2 em `%LOCALAPPDATA%\Godri\profiles\<slug>\webview2` (`WEBVIEW2_USER_DATA_FOLDER` definida antes de qualquer view), extensões em `%LOCALAPPDATA%\Godri\profiles\<slug>\extensions` e Servo em `%LOCALAPPDATA%\Godri\profiles\<slug>\servo`. Cada perfil é um processo; a troca abre uma janela/processo novo.
 - `--profiles` / `--list-profiles` imprime `slug<TAB>nome<TAB>cor` do registro (`%APPDATA%\Godri\profiles.json`) e sai.
 - Recursos globais por usuário nesta entrega: o pipe do agente é o nome único `\\.\pipe\godri-agent`, então só o primeiro processo Godri iniciado o segura (outro perfil aberto em paralelo fica sem agente; `Godri --profile <slug> agent ...` lê o token do próprio perfil e só autentica contra o processo dono do pipe); as chaves de IA ficam no Windows Credential Manager (`Godri/ai/<provider>`), compartilhadas entre todos os perfis; a Jump List e a pasta Downloads padrão do Windows também são globais. Extensões e config do Servo são por perfil.
-- `profile_create`, `profile_open` e `profile_color_cycle` estão na tabela de comandos; `state.profile`/`state.profiles` trazem o perfil ativo e a lista.
+- `profile_create`, `profile_open`, `profile_rename`, `profile_remove` e `profile_color_cycle` estao na tabela de comandos; `state.profile`/`state.profiles` trazem o perfil ativo e a lista.
+- Renomear muda apenas o nome de exibicao e o avatar de iniciais; o slug e as pastas ficam estaveis. Remover exige confirmacao na UI, nunca remove o perfil padrao nem o ativo, e apaga as duas pastas do perfil junto com a entrada do registro de forma atomica (staging + commit + rollback). Criar um perfil novo pode copiar opcionalmente favoritos, historico e configuracoes do perfil padrao (`copy_default`), nunca senhas, cookies nem chaves; chaves de IA e pipe do agente continuam compartilhados.
+- A tela de Perfis existe nas duas UIs (nativa nas Configuracoes e legada em Configuracoes > Perfis).
 
 ## Extensões (Parte 3)
 
