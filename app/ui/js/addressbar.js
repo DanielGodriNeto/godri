@@ -89,11 +89,7 @@
   /* Synchronous, on the same state change that switched tabs: the list closes, the pending query is cancelled,
      and the field shows the new tab's address. Nothing typed in the old tab can reach Enter or the core. */
   function watchTabs() {
-    let lastTab = S.activeTab() ? S.activeTab().id : null;
-    S.subscribe(() => {
-      const t = S.activeTab(), id = t ? t.id : null;
-      if (id === lastTab) return;
-      lastTab = id;
+    S.registerTabField((t) => {
       closeDD();
       el.input.value = t && t.url !== "godri://start" ? t.url : "";
       T.suggest.reset();
