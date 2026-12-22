@@ -5,7 +5,7 @@
   const el = {};
   let rows = [], sel = 0, release = null;
   let typed = "", seq = 0, noInline = false, inlined = false, coreItems = [];
-  const prev = { tabId: undefined, tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null };
+  const prev = { tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null };
 
   /* Buttons inside the address field that the user can hide or reorder. */
   const BUTTONS = { shield: "Bloqueador", site: "Ações do site", shot: "Captura", translate: "Traduzir", reader: "Modo leitura" };
@@ -83,6 +83,21 @@
     mount(tb, el.tbGroup, el.omni, el.progress);
     T.suggest.setOnChange(repaintSuggestions);
     wire();
+    watchTabs();
+  }
+
+  /* Synchronous, on the same state change that switched tabs: the list closes, the pending query is cancelled,
+     and the field shows the new tab's address. Nothing typed in the old tab can reach Enter or the core. */
+  function watchTabs() {
+    let lastTab = S.activeTab() ? S.activeTab().id : null;
+    S.subscribe(() => {
+      const t = S.activeTab(), id = t ? t.id : null;
+      if (id === lastTab) return;
+      lastTab = id;
+      closeDD();
+      el.input.value = t && t.url !== "godri://start" ? t.url : "";
+      T.suggest.reset();
+    });
   }
 
   /* Toolbar buttons draw 20px glyphs (Vivaldi's are larger than 16px, 1.3px strokes); the small ones inside the address field stay at 16. */
@@ -312,14 +327,6 @@
 
   function render() {
     const t = S.activeTab(), s = S.settings();
-    const tabId = t ? t.id : null;
-    if (tabId !== prev.tabId) {
-      /* Another tab: the pending query and the list belong to the old one. The field shows the new tab's address. */
-      prev.tabId = tabId;
-      T.suggest.cancel();
-      closeDD();
-      el.input.value = t && t.url !== "godri://start" ? t.url : "";
-    }
     historyButtons(t);
     secIcon(t);
     if (document.activeElement !== el.input) {
