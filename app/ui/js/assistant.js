@@ -11,9 +11,11 @@
   let thread = [];            // {kind: "user"|"ai"|"err"|"note", text, citations?, skipped?}
   let waiting = null;         // {req, mode, ids, question, confirm}
   let consent = null;         // {req, tabs:[{id,title}]} shown until answered
+  let stream = null;          // {req, text, done} reply text before `onAssistant` finishes
   let multi = false;
   let picked = new Set();
-  let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn;
+  let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn, stopBtn;
+  const MAX_STREAM_CHARS = 20000;
 
   const isWeb = (t) => /^https?:\/\//.test(t.url || "");
   const webLink = (u) => typeof u === "string" && /^https?:\/\//.test(u);
@@ -34,6 +36,7 @@
     const req = nextReq++;
     waiting = { req, mode, ids, question, confirm: confirm || null };
     consent = null;
+    stream = null;
     const msg = { req, mode, ids, question: mode === "ask" ? question : null };
     if (confirm) msg.confirm = confirm;
     send("assistant_ask", msg);
@@ -50,6 +53,7 @@
       if (!waiting || waiting.req !== req) return;
       waiting = null;
       consent = null;
+      stream = null;
       add({ kind: "err", text: "Sem resposta. Tente de novo." });
       paint();
     }, WAIT_MS);
@@ -81,15 +85,67 @@
   }
 
   /* ---------- the core's reply ---------- */
+  /* Streaming deltas are untrusted text: kept in `stream.text` and drawn as text nodes. */
+  function onAiChunk(ev) {
+    if (!ev || !waiting || Number(ev.id) !== waiting.req) return;
+    const text = String(ev.text || "");
+    if (!text) return;
+    if (!stream || stream.req !== waiting.req) stream = { req: waiting.req, text: "", done: false };
+    if (stream.text.length < MAX_STREAM_CHARS) stream.text += text.slice(0, MAX_STREAM_CHARS - stream.text.length);
+    paint();
+  }
+
+  function onAiDone(ev) {
+    if (!ev || !waiting || Number(ev.id) !== waiting.req) return;
+    if (stream && stream.req === waiting.req) stream.done = true;
+  }
+
+  function finishError(message, action) {
+    if (!waiting) return;
+    const req = waiting.req;
+    const partial = stream && stream.req === req ? stream.text : "";
+    clearTimeout(waitTimer);
+    waiting = null;
+    consent = null;
+    stream = null;
+    if (partial.trim()) add({ kind: "ai", text: partial, citations: [], skipped: [] });
+    add({ kind: "err", text: message, action: action === "open_settings" ? "open_settings" : null });
+    paint();
+  }
+
+  function onAiError(ev) {
+    if (!ev || !waiting || Number(ev.id) !== waiting.req) return;
+    finishError(String(ev.message || "Não foi possível responder."), ev.action);
+  }
+
   function onAssistant(res) {
-    if (!res || !waiting || res.req !== waiting.req) return;
+    if (!res || !waiting || Number(res.req) !== waiting.req) return;
     if (res.status === "consent") {
       consent = { req: res.req, tabs: Array.isArray(res.tabs) ? res.tabs.slice(0, MAX_TABS).map((t) => ({ id: Number(t.id), title: String(t.title || "") })) : [] };
       return paint();
     }
+    if (res.status === "done") {
+      clearTimeout(waitTimer);
+      waiting = null;
+      consent = null;
+      stream = null;
+      add({ kind: "ai", text: String(res.text || ""), citations: Array.isArray(res.citations) ? res.citations : [], skipped: Array.isArray(res.skipped) ? res.skipped : [] });
+      return paint();
+    }
+    finishError(String(res.message || "Não foi possível responder."), res.action);
+  }
+
+  /* "Parar": asks the core to close the connection, keeps what already arrived and frees the composer. */
+  function stop() {
+    if (!waiting) return;
+    const req = waiting.req;
+    const partial = stream && stream.req === req ? stream.text : "";
+    clearTimeout(waitTimer);
     waiting = null;
-    if (res.status === "done") add({ kind: "ai", text: String(res.text || ""), citations: Array.isArray(res.citations) ? res.citations : [], skipped: Array.isArray(res.skipped) ? res.skipped : [] });
-    else add({ kind: "err", text: String(res.message || "Não foi possível responder."), action: res.action === "open_settings" ? "open_settings" : null });
+    consent = null;
+    stream = null;
+    if (partial.trim()) add({ kind: "ai", text: partial, citations: [], skipped: [] });
+    send("assistant_stop", { req });
     paint();
   }
 
@@ -127,6 +183,12 @@
       ? h("div", { class: "as-row" }, h("button", { class: "btn sm", "data-act": "open-settings", onClick: () => T.actions.openInternal("godri://settings", "modelo-ia") }, "Abrir configurações de IA"))
       : null;
     return h("div", { class: "as-msg " + m.kind, role: m.kind === "err" ? "alert" : null }, m.text, fix);
+  }
+
+  function streamNode() {
+    if (!stream || !stream.text || !waiting || stream.req !== waiting.req) return null;
+    const paras = stream.text.split(/\n{2,}/).filter((p) => p.trim());
+    return h("div", { class: "as-msg ai", "data-streaming": "true" }, (paras.length ? paras : [stream.text]).map((p) => h("p", { class: "as-p" }, p)));
   }
 
   function consentNode() {
@@ -184,13 +246,17 @@
     if (multi) { tabsEl.hidden = false; mount(tabsEl, tabsNode()); } else tabsEl.hidden = true;
     const keep = threadEl.scrollTop;
     const nodes = thread.map(msgNode);
+    const live = streamNode();
+    if (live) nodes.push(live);
     if (consent) nodes.push(consentNode());
-    if (waiting && !consent) nodes.push(h("p", { class: "as-wait", role: "status" }, "Lendo as páginas e pensando…"));
+    if (waiting && !consent && !(stream && stream.text)) nodes.push(h("p", { class: "as-wait", role: "status" }, "Lendo as páginas e pensando…"));
     mount(threadEl, nodes.length ? nodes : h("div", { class: "as-empty" }, T.icon("sparkle", 32), h("b", null, "Pergunte sobre a página"), h("p", null, "Resuma, tire dúvidas ou compare abas. As respostas trazem fontes que levam ao trecho.")));
     threadEl.scrollTop = nodes.length > thread.length || !keep ? threadEl.scrollHeight : keep;
     const busy = !!waiting;
     sendBtn.disabled = busy; sumBtn.disabled = busy;
     input.disabled = busy;
+    stopBtn.hidden = !busy;
+    stopBtn.disabled = !busy;
   }
 
   function resize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 112) + "px"; }
@@ -216,16 +282,17 @@
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
     sendBtn = h("button", { class: "btn primary sm", "data-act": "send", onClick: submit }, "Enviar");
     sumBtn = h("button", { class: "btn sm", "data-act": "summary", onClick: summarize }, T.icon("note", 14), "Resumir");
-    const clear = h("button", { class: "btn ghost sm", title: "Apagar a conversa", onClick: () => { clearTimeout(waitTimer); waiting = null; thread = []; consent = null; paint(); } }, "Limpar");
+    stopBtn = h("button", { class: "btn sm", "data-act": "stop", hidden: true, onClick: stop }, "Parar");
+    const clear = h("button", { class: "btn ghost sm", title: "Apagar a conversa", onClick: () => { clearTimeout(waitTimer); waiting = null; thread = []; consent = null; stream = null; paint(); } }, "Limpar");
     root = h("div", { class: "as" },
       h("div", { class: "as-scope", role: "group", "aria-label": "O que o assistente lê" },
         h("button", { "data-act": "page", onClick: () => setScope(false) }, "Esta página"),
         h("button", { "data-act": "multi", onClick: () => setScope(true) }, "Várias abas")),
       ctxEl, tabsEl, skillsEl, threadEl,
-      h("div", { class: "as-comp" }, input, h("div", { class: "row" }, sumBtn, clear, h("span", { style: { flex: 1 } }), sendBtn)));
+      h("div", { class: "as-comp" }, input, h("div", { class: "row" }, sumBtn, clear, stopBtn, h("span", { style: { flex: 1 } }), sendBtn)));
     paint();
     return root;
   }
 
-  T.assistant = { build, onAssistant, startMulti };
+  T.assistant = { build, onAssistant, onAiChunk, onAiDone, onAiError, startMulti };
 })((window.T = window.T || {}));
