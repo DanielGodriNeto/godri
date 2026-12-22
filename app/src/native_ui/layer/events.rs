@@ -82,14 +82,30 @@ impl Generations {
 /// How long a permission request ignores what could answer it by accident.
 const GUARD: Duration = Duration::from_millis(500);
 
+/// Age of an input: how long after the paint it was made, never more than the layer
+/// has been `shown`. Ticks are the 32-bit millisecond counter, which wraps.
+pub(super) fn input_age(shown: Duration, painted: u32, made: u32) -> Duration {
+    // Beyond this the signed difference would turn negative.
+    if shown > Duration::from_secs(86_400) {
+        return shown;
+    }
+    let queued = made.wrapping_sub(painted) as i32;
+    shown.min(Duration::from_millis(queued.max(0) as u64))
+}
+
 /// `age` is the time the layer has been on screen.
 pub(super) fn too_soon(kind: Kind, age: Duration) -> bool {
     kind == Kind::Permission && age < GUARD
 }
 
-/// Enter and Space on a permission request: too early, or a key held from before.
+/// Keys a permission request ignores: Enter and Space too early or held from before,
+/// Tab and the arrows too early, so the selection stays on "Block".
 pub(super) fn swallow_key(kind: Kind, vk: u16, repeat: bool, age: Duration) -> bool {
-    matches!(vk, 0x0D | 0x20) && (too_soon(kind, age) || (repeat && kind == Kind::Permission))
+    match vk {
+        0x0D | 0x20 => too_soon(kind, age) || (repeat && kind == Kind::Permission),
+        0x09 | 0x25..=0x28 => too_soon(kind, age),
+        _ => false,
+    }
 }
 
 pub(super) fn restore_focus(reason: Reason, had_focus: bool) -> bool {
