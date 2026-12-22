@@ -45,6 +45,11 @@
       onAiTest: (res) => T.aiSettings.onAiTest(res),
       onDefaultBrowser: (res) => T.settingsPage.setDefaultBrowser(res),
       onImport: (res) => T.settingsPage.setImport(res),
+      onSettingsLegacy: (res) => {
+        if (!res || !res.ok) return;
+        if (res.uiState) S.applyUiState(res.uiState);
+        if (T.legacy) T.legacy.clear();
+      },
       onNlCommand: (res) => T.aiTools.onNlCommand(res),
       onMcpTest: (res) => T.aiTools.onMcpTest(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
@@ -68,7 +73,13 @@
     T.theme.watchSystem();
     T.themeEditor.applySaved();
     if (T.mods) T.mods.apply();
+    T.uiState.subscribe(() => {
+      if (T.themeEditor) T.themeEditor.applySaved();
+      if (T.mods) T.mods.apply();
+    });
     S.subscribe(schedule);
+    /* One-time migration: the core writes settings.json before we clear the old keys. */
+    if (T.legacy) T.legacy.migrate();
     T.ipc.send("ready");
     T.ipc.send("feeds_get");
     if (T.ipc.isMock) window.godri.onState(T.mock.initial());
