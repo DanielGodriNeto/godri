@@ -5,7 +5,7 @@
   const el = {};
   let rows = [], sel = 0, release = null;
   let typed = "", seq = 0, noInline = false, inlined = false, coreItems = [];
-  const prev = { tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null };
+  const prev = { tabId: undefined, tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null };
 
   /* Buttons inside the address field that the user can hide or reorder. */
   const BUTTONS = { shield: "Bloqueador", site: "Ações do site", shot: "Captura", translate: "Traduzir", reader: "Modo leitura" };
@@ -192,7 +192,7 @@
     typed = el.input.value;
     inlined = false;
     const q = typed.trim();
-    if (!q) { coreItems = []; T.suggest.cancel(); rows = recent(); sel = -1; return rows.length ? paintDD() : closeDD(); }
+    if (!q) { coreItems = []; T.suggest.reset(); rows = recent(); sel = -1; return rows.length ? paintDD() : closeDD(); }
     send("omnibox_query", { text: typed, seq: ++seq });
     T.suggest.ask(typed);
     rows = buildRows(q, null);
@@ -312,6 +312,14 @@
 
   function render() {
     const t = S.activeTab(), s = S.settings();
+    const tabId = t ? t.id : null;
+    if (tabId !== prev.tabId) {
+      /* Another tab: the pending query and the list belong to the old one. The field shows the new tab's address. */
+      prev.tabId = tabId;
+      T.suggest.cancel();
+      closeDD();
+      el.input.value = t && t.url !== "godri://start" ? t.url : "";
+    }
     historyButtons(t);
     secIcon(t);
     if (document.activeElement !== el.input) {
