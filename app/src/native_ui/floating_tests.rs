@@ -1,5 +1,14 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+
 use super::*;
+use crate::native_ui::ask::Target;
 use crate::native_ui::layer::Reason;
+use crate::permissions::{
+    deny_all, Answer, Asker, Decision, Hub, Kind as Wanted, Outcome as PermOutcome, Permissions,
+    Prompt, Resolve, ASK_TTL,
+};
 
 fn state_with_menu() -> ChromeState {
     let mut state = ChromeState { shell: Shell::V4, ..ChromeState::default() };
@@ -289,5 +298,366 @@ fn live_menu_layer_on_hidden_desktop() {
     drop(chrome);
     unsafe {
         let _ = DestroyWindow(owner);
+    }
+}
+
+fn ask_room() -> Room {
+    Room { client: (800.0, 600.0), scale: 1.0 }
+}
+
+fn ask_measure(s: &str) -> f64 {
+    s.chars().count() as f64 * 7.0
+}
+
+fn ask_prompt(id: u64, origin: &str) -> Prompt {
+    Prompt { id, origin: origin.into(), kind: Wanted::Camera, can_remember: true, top_origin: None }
+}
+
+fn ask_key(vk: u16, shift: bool) -> Event {
+    Event::Key { vk, ctrl: false, shift, alt: false }
+}
+
+fn rect_mid(r: Rect) -> (f64, f64) {
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn fake_resolve(calls: &Rc<RefCell<Vec<Decision>>>) -> Resolve {
+    let calls = Rc::clone(calls);
+    Box::new(move |d| calls.borrow_mut().push(d))
+}
+
+fn ask_hub(
+    hub: &mut Hub<Resolve>,
+    view: u64,
+    origin: &str,
+    now: Instant,
+    calls: &Rc<RefCell<Vec<Decision>>>,
+) -> Prompt {
+    match hub.request_from(Asker::Tab, view, origin, origin, Wanted::Camera, fake_resolve(calls), now) {
+        PermOutcome::Asked(p) => p,
+        _ => panic!("expected Asked"),
+    }
+}
+
+#[test]
+fn closing_key_emits_only_one_answer_and_does_not_leak_to_page_bar_or_next_prompt() {
+    let theme = Theme::koi_dark();
+    let p1 = ask_prompt(1, "https://a.example");
+    let p2 = ask_prompt(2, "https://b.example");
+    let closers = ["enter", "space", "esc", "click_block"];
+
+    for closer in closers {
+        let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+        let mut state = ChromeState {
+            shell: Shell::V4,
+            permission_prompt: Some(p1.clone()),
+            ..ChromeState::default()
+        };
+        assert_eq!(
+            floating.asking.sync(state.permission_prompt.as_ref(), ask_room(), &theme, &ask_measure),
+            Change::Open
+        );
+        let h = floating.host.fake_handle(Kind::Permission);
+        floating.ask = Some(h);
+        let block = rect_mid(floating.asking.card.as_ref().unwrap().layout.block);
+
+        match closer {
+            "enter" => floating.host.push_test_event(h, ask_key(0x0D, false)),
+            "space" => floating.host.push_test_event(h, ask_key(0x20, false)),
+            "esc" => floating.host.push_test_event(h, Event::Dismissed(Reason::Esc)),
+            "click_block" => {
+                floating.host.push_test_event(h, Event::Down(Button::Left, block.0, block.1));
+                floating.host.push_test_event(h, Event::Up(Button::Left, block.0, block.1));
+            }
+            _ => unreachable!(),
+        }
+        // Follow-up repeats, characters, button release and late Esc in the same drain.
+        floating.host.push_test_event(h, ask_key(0x0D, false));
+        floating.host.push_test_event(h, ask_key(0x20, false));
+        floating.host.push_test_event(h, Event::Char(' '));
+        floating.host.push_test_event(h, Event::Char('\r'));
+        floating.host.push_test_event(h, Event::Up(Button::Left, block.0, block.1));
+        floating.host.push_test_event(h, Event::Dismissed(Reason::Esc));
+
+        let actions = floating.drain(&mut state, None);
+        assert_eq!(
+            actions,
+            vec![NativeAction::PermissionAnswer { id: 1, allow: false, remember: false }],
+            "{closer}: only the current prompt answer is emitted, once"
+        );
+        assert!(state.permission_prompt.is_none(), "{closer}");
+
+        // If the next prompt arrives before sync_ask reopens the card, stale input answers nothing.
+        state.permission_prompt = Some(p2.clone());
+        floating.host.push_test_event(h, ask_key(0x0D, false));
+        floating.host.push_test_event(h, ask_key(0x20, false));
+        floating.host.push_test_event(h, Event::Char(' '));
+        floating.host.push_test_event(h, Event::Up(Button::Left, block.0, block.1));
+        floating.host.push_test_event(h, Event::Dismissed(Reason::Esc));
+
+        let next_actions = floating.drain(&mut state, None);
+        assert!(next_actions.is_empty(), "{closer}: must not answer the next prompt");
+        assert_eq!(state.permission_prompt.as_ref().map(|p| p.id), Some(2), "{closer}");
+    }
+}
+
+#[test]
+fn pending_hub_to_ask_to_resolve_once_in_classic_and_v4() {
+    let theme = Theme::koi_dark();
+    let t0 = Instant::now();
+
+    for shell in [Shell::Classic, Shell::V4] {
+        for (allow, expected) in [(false, Decision::Block), (true, Decision::Allow)] {
+            let calls: Rc<RefCell<Vec<Decision>>> = Rc::default();
+            let mut hub: Hub<Resolve> = Hub::new(Permissions::default(), None);
+            let prompt = ask_hub(&mut hub, 1, "https://a.example/page", t0, &calls);
+            assert!(calls.borrow().is_empty(), "{shell:?}: pending until user answers");
+
+            let state = ChromeState {
+                shell,
+                permission_prompt: hub.current_prompt_for(1).cloned(),
+                ..ChromeState::default()
+            };
+            let mut asking = Asking::default();
+            assert_eq!(asking.sync(state.permission_prompt.as_ref(), ask_room(), &theme, &ask_measure), Change::Open);
+            assert!(calls.borrow().is_empty(), "{shell:?}: opening never resolves");
+
+            if allow {
+                assert_eq!(asking.event(state.permission_prompt.as_ref(), ask_key(0x09, true)), Outcome::Repaint);
+            }
+            let out = asking.event(state.permission_prompt.as_ref(), ask_key(0x0D, false));
+            let Outcome::Answer { id, allow: ans_allow, remember } = out else {
+                panic!("{shell:?}: expected Answer, got {out:?}");
+            };
+            assert_eq!((id, ans_allow, remember), (prompt.id, allow, false));
+
+            let (decision, resolve, _notice) = hub
+                .answer_with_notice(1, id, Answer { allow: ans_allow, remember }, t0)
+                .expect("pending prompt resolves");
+            resolve(decision);
+            assert_eq!(*calls.borrow(), vec![expected], "{shell:?}");
+            assert!(hub.answer_with_notice(1, id, Answer { allow: true, remember: false }, t0).is_none());
+            assert_eq!(calls.borrow().len(), 1, "{shell:?}: resolved exactly once");
+        }
+    }
+}
+
+#[test]
+fn minimized_window_hides_ask_and_restore_keeps_pending_until_answer_or_expire() {
+    let theme = Theme::koi_dark();
+    let t0 = Instant::now();
+    let calls: Rc<RefCell<Vec<Decision>>> = Rc::default();
+    let mut hub: Hub<Resolve> = Hub::new(Permissions::default(), None);
+    let prompt = ask_hub(&mut hub, 1, "https://a.example/", t0, &calls);
+    let state = ChromeState {
+        shell: Shell::V4,
+        permission_prompt: hub.current_prompt_for(1).cloned(),
+        ..ChromeState::default()
+    };
+
+    // Minimized Floating::sync_ask filters the prompt out and never opens a layer.
+    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    floating.sync_ask(&state, &theme, true, ask_room(), 80.0, &ask_measure);
+    assert!(floating.ask.is_none());
+    assert!(floating.asking.card.is_none());
+    assert_eq!(hub.current_prompt_for(1), Some(&prompt));
+    assert!(calls.borrow().is_empty());
+
+    // Restored: the card opens with Block selected and the decision stays pending.
+    let mut asking = Asking::default();
+    assert_eq!(asking.sync(state.permission_prompt.as_ref().filter(|_| false), ask_room(), &theme, &ask_measure), Change::Keep);
+    assert_eq!(asking.sync(state.permission_prompt.as_ref(), ask_room(), &theme, &ask_measure), Change::Open);
+    assert_eq!(asking.card.as_ref().unwrap().selected, Target::Block);
+    assert!(calls.borrow().is_empty());
+
+    // If it expires unanswered, it is denied, never granted.
+    deny_all(hub.expire(t0 + ASK_TTL));
+    assert_eq!(*calls.borrow(), vec![Decision::Block]);
+    assert_eq!(hub.current_prompt_for(1), None);
+    assert_eq!(asking.sync(hub.current_prompt_for(1), ask_room(), &theme, &ask_measure), Change::Close);
+    assert!(asking.card.is_none());
+}
+
+#[test]
+fn expire_tab_switch_navigation_and_close_never_grant() {
+    let theme = Theme::koi_dark();
+    let t0 = Instant::now();
+
+    // Expiration.
+    let calls: Rc<RefCell<Vec<Decision>>> = Rc::default();
+    let mut hub: Hub<Resolve> = Hub::new(Permissions::default(), None);
+    let p = ask_hub(&mut hub, 1, "https://expire.example/", t0, &calls);
+    assert_eq!(hub.answer_from(1, p.id, Answer { allow: true, remember: true }, t0 + ASK_TTL).map(|(d, r)| { r(d); d }), Some(Decision::Block));
+    assert_eq!(*calls.borrow(), vec![Decision::Block]);
+    assert!(hub.entries().is_empty());
+
+    // Tab switch: view 2 sees no prompt and cannot answer view 1's request.
+    let calls: Rc<RefCell<Vec<Decision>>> = Rc::default();
+    let mut hub: Hub<Resolve> = Hub::new(Permissions::default(), None);
+    let p = ask_hub(&mut hub, 1, "https://tab1.example/", t0, &calls);
+    let mut asking = Asking::default();
+    assert_eq!(asking.sync(hub.current_prompt_for(1), ask_room(), &theme, &ask_measure), Change::Open);
+    assert_eq!(asking.sync(hub.current_prompt_for(2), ask_room(), &theme, &ask_measure), Change::Close);
+    assert!(hub.answer_from(2, p.id, Answer { allow: true, remember: true }, t0).is_none());
+    assert!(calls.borrow().is_empty());
+    assert_eq!(hub.current_prompt_for(1), Some(&p));
+
+    // Navigation (drop_view) denies.
+    deny_all(hub.drop_view(1));
+    assert_eq!(*calls.borrow(), vec![Decision::Block]);
+    assert_eq!(hub.current_prompt_for(1), None);
+
+    // Close / quit (drain) denies everything waiting.
+    let calls: Rc<RefCell<Vec<Decision>>> = Rc::default();
+    let mut hub: Hub<Resolve> = Hub::new(Permissions::default(), None);
+    ask_hub(&mut hub, 1, "https://one.example/", t0, &calls);
+    ask_hub(&mut hub, 2, "https://two.example/", t0, &calls);
+    deny_all(hub.drain());
+    assert_eq!(*calls.borrow(), vec![Decision::Block, Decision::Block]);
+    assert!(hub.current_prompt_for(1).is_none());
+    assert!(hub.current_prompt_for(2).is_none());
+}
+
+/// Captures the live `Kind::Permission` layer at 100% and 200% DPI into `GODRI_CAPTURE_DIR`.
+/// Run only on a hidden desktop with `GODRI_LAYER_LIVE=1`.
+#[test]
+#[ignore]
+fn live_capture_permission_card_100_and_200() {
+    use windows::core::w;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    assert_eq!(std::env::var("GODRI_LAYER_LIVE").as_deref(), Ok("1"), "run only on a hidden desktop");
+    let out_dir = std::path::PathBuf::from(
+        std::env::var("GODRI_CAPTURE_DIR").expect("GODRI_CAPTURE_DIR must be set"),
+    );
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let pump = || {
+        for _ in 0..8 {
+            // SAFETY: plain message pump of this thread.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    let capture_png = |hwnd: HWND, path: &std::path::Path| {
+        // SAFETY: live window of this thread; DIB memory is valid until DeleteObject.
+        unsafe {
+            let mut rc = RECT::default();
+            GetClientRect(hwnd, &mut rc).unwrap();
+            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+            assert!(w > 0 && h > 0, "empty layer client rect");
+            let src_dc = GetDC(Some(hwnd));
+            assert!(!src_dc.is_invalid(), "GetDC failed");
+            let mem_dc = CreateCompatibleDC(Some(src_dc));
+            assert!(!mem_dc.is_invalid(), "CreateCompatibleDC failed");
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: (w * h * 4) as u32,
+                ..Default::default()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            assert!(!bits.is_null(), "CreateDIBSection returned null bits");
+            let old = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+            BitBlt(mem_dc, 0, 0, w, h, Some(src_dc), 0, 0, SRCCOPY).unwrap();
+            let _ = GdiFlush();
+            let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            let mut rgba = Vec::with_capacity(src.len());
+            for px in src.chunks_exact(4) {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(Some(hwnd), src_dc);
+            image::save_buffer_with_format(
+                path,
+                &rgba,
+                w as u32,
+                h as u32,
+                image::ColorType::Rgba8,
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        }
+    };
+
+    let origin = "https://um-site-com-um-nome-de-host-muito-longo-para-caber-na-linha.exemplo.com.br";
+    let theme = Theme::koi_dark();
+
+    for (scale, file) in [(1.0_f64, "card-100.png"), (2.0_f64, "card-200.png")] {
+        // SAFETY: test-only window on this thread.
+        let owner = unsafe {
+            let owner = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("ask-capture-test"),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                (800.0 * scale) as i32,
+                (600.0 * scale) as i32,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = ShowWindow(owner, SW_SHOWNORMAL);
+            let _ = ShowWindow(owner, SW_RESTORE);
+            let _ = SetFocus(Some(owner));
+            owner
+        };
+        pump();
+
+        let mut floating = Floating::new(owner, scale, false, || {});
+        let state = ChromeState {
+            shell: Shell::V4,
+            permission_prompt: Some(ask_prompt(1, origin)),
+            ..ChromeState::default()
+        };
+        let mut fonts = crate::native_ui::canvas::Fonts::create(scale);
+        let cache = std::cell::RefCell::default();
+        // SAFETY: measuring DC for our own window, released right after sync_ask.
+        let dc = unsafe { GetDC(Some(owner)) };
+        let canvas = Canvas { dc, fonts: &fonts, scale, cache: &cache };
+        let measure = |s: &str| canvas.text_width(canvas.fonts.ui, s);
+        floating.sync_ask(&state, &theme, false, Room { client: (800.0, 600.0), scale }, 80.0, &measure);
+        // SAFETY: releases the DC taken above.
+        unsafe {
+            let _ = ReleaseDC(Some(owner), dc);
+        }
+        pump();
+
+        let h = floating.ask.expect("permission layer open");
+        assert_eq!(floating.asking.card.as_ref().unwrap().selected, Target::Block);
+        let hwnd = floating.host.layer_hwnd(h).expect("permission layer hwnd");
+        capture_png(hwnd, &out_dir.join(file));
+
+        drop(floating);
+        fonts.destroy();
+        // SAFETY: host dropped before destroying owner.
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
     }
 }
