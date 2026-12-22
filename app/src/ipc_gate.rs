@@ -106,6 +106,9 @@ impl UiCommand {
             | C::ObscuraRun { .. }
             | C::PictureInPicture
             | C::PwaInstall
+            | C::BoostGet
+            | C::BoostSet { .. }
+            | C::BoostZapStart
             | C::ProfileCreate { .. }
             | C::ProfileOpen { .. }
             | C::ProfileColorCycle => false,
