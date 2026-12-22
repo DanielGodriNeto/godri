@@ -3,11 +3,17 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Once;
+use std::time::Duration;
 
 type Handle = *mut c_void;
 
 /// Last tree sample taken off the event loop by the ticker thread.
 static CACHED_TREE_MB: AtomicU64 = AtomicU64::new(0);
+/// Last own-process sample, refreshed by the same background thread.
+static CACHED_APP_MB: AtomicU64 = AtomicU64::new(0);
+/// Interval between background memory samples (matches the old 30 s tick cadence).
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// `PROCESS_MEMORY_COUNTERS_EX` from psapi.h.
 #[repr(C)]
@@ -97,7 +103,7 @@ pub fn tree_megabytes() -> u64 {
     to_megabytes(own_bytes.saturating_add(children))
 }
 
-/// Refreshes the cached tree sample and returns it (called from the ticker thread).
+/// Refreshes the cached tree sample and returns it (called from the sampler thread).
 pub fn refresh_tree_megabytes() -> u64 {
     let mb = tree_megabytes();
     CACHED_TREE_MB.store(mb, Ordering::Relaxed);
@@ -107,6 +113,35 @@ pub fn refresh_tree_megabytes() -> u64 {
 /// Last sampled tree size in MB; cheap to read on the event loop.
 pub fn cached_tree_megabytes() -> u64 {
     CACHED_TREE_MB.load(Ordering::Relaxed)
+}
+
+/// Refreshes both cached counters and returns `(app_mb, tree_mb)`.
+pub fn refresh_memory_sample() -> (u64, u64) {
+    let tree = refresh_tree_megabytes();
+    let app = app_megabytes();
+    CACHED_APP_MB.store(app, Ordering::Relaxed);
+    (app, tree)
+}
+
+/// Last sampled own-process size in MB; cheap to read on the event loop.
+pub fn cached_app_megabytes() -> u64 {
+    CACHED_APP_MB.load(Ordering::Relaxed)
+}
+
+/// Samples memory off the event loop, once at startup and then every `SAMPLE_INTERVAL`.
+pub fn spawn_memory_sampler() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        // Seed the cheap own-process counter now so the first UI snapshot never shows 0.
+        CACHED_APP_MB.store(app_megabytes(), Ordering::Relaxed);
+        let _ = std::thread::Builder::new().name("memory-sampler".into()).spawn(|| {
+            refresh_memory_sample();
+            loop {
+                std::thread::sleep(SAMPLE_INTERVAL);
+                refresh_memory_sample();
+            }
+        });
+    });
 }
 
 /// Asks Windows to trim the working set of the process behind `handle`.
@@ -219,6 +254,15 @@ mod tests {
     #[test]
     fn the_tree_is_at_least_this_process() {
         assert!(tree_megabytes() >= app_megabytes());
+    }
+
+    #[test]
+    fn refresh_memory_sample_updates_both_cached_counters() {
+        let (app, tree) = refresh_memory_sample();
+        assert!(app > 0);
+        assert!(tree >= app);
+        assert_eq!(cached_app_megabytes(), app);
+        assert_eq!(cached_tree_megabytes(), tree);
     }
 
     #[test]
