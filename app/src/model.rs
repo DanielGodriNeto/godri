@@ -1,10 +1,10 @@
 //! Everything the browser remembers and shows, apart from the windows:
 //! tabs, library, settings and downloads.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::agent::Gateway;
@@ -76,6 +76,8 @@ pub struct Model {
     pub profiles: Vec<crate::profiles::ProfileView>,
     /// Latest omnibox request waiting for its semantic query vector (sequence, text).
     pub pending_omnibox: Option<(u64, String)>,
+    /// The one thread that asks for remote suggestions, started by the first request.
+    suggester: OnceCell<SuggestWorker>,
 }
 
 impl Model {
@@ -193,7 +195,7 @@ impl Model {
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
         let history_log = crate::store::data_dir().map(Journal::open);
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_log, ai_key_hints, profile, profiles, pending_omnibox: None };
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_log, ai_key_hints, profile, profiles, pending_omnibox: None, suggester: OnceCell::new() };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -277,20 +279,33 @@ impl Model {
         );
     }
 
-    /// Starts a search suggestion request for the numbered `seq` in the background. It does
-    /// nothing unless the user turned suggestions on and the text may leave the machine.
+    /// Hands a search suggestion request for the numbered `seq` to the worker thread. It does
+    /// nothing unless the user turned suggestions on and the text may leave the machine; a
+    /// request still waiting is then dropped too.
     pub fn suggest(&self, text: &str, seq: u64) {
-        let Some(request) = suggestion_request(&self.settings, self.tabs.active_persists(), text) else { return };
+        let request = suggestion_request(&self.settings, self.tabs.active_persists(), text);
+        // The answer of an older request that is already on the wire is not delivered.
         suggest::LATEST.store(seq, Ordering::Relaxed);
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            if suggest::LATEST.load(Ordering::Relaxed) != seq {
-                return;
+        let Some(request) = request else {
+            if let Some(worker) = self.suggester.get() {
+                worker.post(None);
             }
-            let body = winhttp::get(request.host, &request.path);
-            let phrases = body.map(|b| suggest::parse(&String::from_utf8_lossy(&b))).unwrap_or_default();
-            let _ = proxy.send_event(UserEvent::Suggestions(seq, phrases));
+            return;
+        };
+        let worker = self.suggester.get_or_init(|| {
+            let proxy = self.proxy.clone();
+            SuggestWorker::spawn(move || {
+                let mut client = winhttp::Client::default();
+                move |job: SuggestJob| {
+                    let body = client.get(job.request.host, &job.request.path);
+                    if suggest::LATEST.load(Ordering::Relaxed) == job.seq {
+                        let phrases = body.map(|b| suggest::parse(&String::from_utf8_lossy(&b))).unwrap_or_default();
+                        let _ = proxy.send_event(UserEvent::Suggestions(job.seq, phrases));
+                    }
+                }
+            })
         });
+        worker.post(Some(SuggestJob { seq, request }));
     }
 
     /// Bookmark and history rows for what is typed, for the native address bar. Read only and
@@ -412,6 +427,82 @@ impl Drop for Model {
     }
 }
 
+struct SuggestJob {
+    seq: u64,
+    request: suggest::Request,
+}
+
+#[derive(Default)]
+struct SuggestSlot {
+    /// The only waiting request: a newer one replaces it, so the queue never grows.
+    job: Option<SuggestJob>,
+    closed: bool,
+    /// The worker is blocked with nothing to do.
+    #[cfg(test)]
+    idle: bool,
+}
+
+#[derive(Default)]
+struct SuggestMailbox {
+    slot: Mutex<SuggestSlot>,
+    wake: Condvar,
+}
+
+impl SuggestMailbox {
+    fn lock(&self) -> MutexGuard<'_, SuggestSlot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Blocks, with no timer, until there is a request; `None` once closed.
+    fn take(&self) -> Option<SuggestJob> {
+        let mut slot = self.lock();
+        loop {
+            if slot.closed {
+                return None;
+            }
+            if let Some(job) = slot.job.take() {
+                return Some(job);
+            }
+            #[cfg(test)]
+            {
+                slot.idle = true;
+            }
+            slot = self.wake.wait(slot).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// One long-lived thread; dropping this tells it to end without waiting for it.
+struct SuggestWorker(Arc<SuggestMailbox>);
+
+impl SuggestWorker {
+    /// `make` runs on the new thread and returns what handles each request there.
+    fn spawn<F: FnMut(SuggestJob)>(make: impl FnOnce() -> F + Send + 'static) -> Self {
+        let mailbox = Arc::new(SuggestMailbox::default());
+        let inbox = mailbox.clone();
+        std::thread::spawn(move || {
+            let mut handle = make();
+            while let Some(job) = inbox.take() {
+                handle(job);
+            }
+        });
+        Self(mailbox)
+    }
+
+    /// Replaces the waiting request (`None` only drops it). Never waits on the network.
+    fn post(&self, job: Option<SuggestJob>) {
+        self.0.lock().job = job;
+        self.0.wake.notify_one();
+    }
+}
+
+impl Drop for SuggestWorker {
+    fn drop(&mut self) {
+        self.0.lock().closed = true;
+        self.0.wake.notify_one();
+    }
+}
+
 /// Applies one engine page event to the history; true when history changed.
 /// A title-only event for a URL not yet in history (the tab URL was set before
 /// the engine reported) records the visit instead of being dropped.
@@ -507,6 +598,63 @@ mod tests {
         assert!(query_provider(&settings, true).is_some());
         assert_eq!(suggestion_request(&settings, false, "rust"), None);
         assert!(query_provider(&settings, false).is_none());
+    }
+
+    fn job(seq: u64) -> SuggestJob {
+        SuggestJob { seq, request: suggest::Request { host: "example.invalid", path: format!("/{seq}") } }
+    }
+
+    /// A worker whose fetch reports each request and then holds until the test lets it go.
+    fn held_worker() -> (SuggestWorker, std::sync::mpsc::Receiver<u64>, std::sync::mpsc::Sender<()>) {
+        let (started, starts) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let worker = SuggestWorker::spawn(move || {
+            move |job: SuggestJob| {
+                let _ = started.send(job.seq);
+                let _ = held.recv();
+            }
+        });
+        (worker, starts, release)
+    }
+
+    #[test]
+    fn latest_request_wins() {
+        let (worker, starts, release) = held_worker();
+        worker.post(Some(job(1)));
+        assert_eq!(starts.recv(), Ok(1));
+        for seq in 2..=4 {
+            worker.post(Some(job(seq)));
+        }
+        release.send(()).unwrap();
+        assert_eq!(starts.recv(), Ok(4));
+        drop(worker);
+        release.send(()).unwrap();
+        // The thread ends and drops its sender: nothing else was fetched.
+        assert!(starts.recv().is_err());
+    }
+
+    #[test]
+    fn the_suggestion_queue_holds_one_request_and_a_refused_one_empties_it() {
+        let worker = SuggestWorker(Arc::default());
+        for seq in 1..=1000 {
+            worker.post(Some(job(seq)));
+        }
+        assert_eq!(worker.0.lock().job.as_ref().map(|j| j.seq), Some(1000));
+        worker.post(None);
+        assert!(worker.0.lock().job.is_none());
+    }
+
+    #[test]
+    fn an_idle_suggestion_worker_blocks_until_closed() {
+        let (worker, starts, _release) = held_worker();
+        let mailbox = worker.0.clone();
+        // `idle` is set under the lock right before the untimed wait that releases it.
+        while !mailbox.lock().idle {
+            std::thread::yield_now();
+        }
+        assert_eq!(starts.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        drop(worker);
+        assert!(starts.recv().is_err(), "closing wakes the thread and it ends");
     }
 
     #[test]
