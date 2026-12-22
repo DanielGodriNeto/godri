@@ -19,6 +19,8 @@ pub enum UiCommand {
     Layout { x: f64, y: f64, width: f64, height: f64 },
     Navigate { text: String },
     NewTab { url: Option<String> },
+    /// Opens an http(s) URL in a new tab (safe markdown links in the UI).
+    OpenUrl { url: String },
     NewPrivateTab { url: Option<String> },
     Select { id: u32 },
     Close { id: u32 },
@@ -207,6 +209,7 @@ impl UiCommand {
         match self {
             C::Navigate { .. } => "navigate",
             C::NewTab { .. } => "new_tab",
+            C::OpenUrl { .. } => "open_url",
             C::NewPrivateTab { .. } => "new_private_tab",
             C::Select { .. } => "select",
             C::Close { .. } => "close",
@@ -310,6 +313,7 @@ impl Model {
             C::ProfileCreate { name } => return self.create_profile(name.as_deref()),
             C::ProfileOpen { slug } => return self.open_profile(&slug),
             C::ProfileColorCycle => return self.cycle_profile_color(),
+            C::OpenUrl { url } => return self.open_url(&url),
             C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
             }
@@ -420,6 +424,18 @@ impl Model {
             return Some("Este perfil ja esta aberto.".into());
         }
         crate::profiles::open_profile_process(slug).err()
+    }
+
+    /// Opens only http(s) in a new tab: a link from model or page text can never reach an internal page.
+    fn open_url(&mut self, url: &str) -> Option<String> {
+        let u = url.trim();
+        let lower = u.to_ascii_lowercase();
+        let web = lower.starts_with("http://") || lower.starts_with("https://");
+        if !web || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Some("Link nao permitido: apenas http:// ou https://.".into());
+        }
+        self.tabs.open(u, &self.settings);
+        None
     }
 
     fn cycle_profile_color(&mut self) -> Option<String> {
@@ -838,6 +854,11 @@ mod tests {
             Some(UiCommand::Layout { .. })
         ));
         assert!(matches!(parse(r#"{"cmd":"new_tab"}"#), Some(UiCommand::NewTab { url: None })));
+        assert!(matches!(
+            parse(r#"{"cmd":"open_url","url":"https://a.test/x"}"#),
+            Some(UiCommand::OpenUrl { url }) if url == "https://a.test/x"
+        ));
+        assert!(parse(r#"{"cmd":"open_url"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"new_private_tab"}"#), Some(UiCommand::NewPrivateTab { url: None })));
         assert!(matches!(
             parse(r#"{"cmd":"set_group","id":3,"group":null}"#),
