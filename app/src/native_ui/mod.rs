@@ -25,6 +25,8 @@ mod findbar;
 mod drawer;
 #[allow(dead_code)]
 mod notes;
+#[allow(dead_code)]
+mod feeds;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
