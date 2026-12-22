@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use godri_chrome::Rect;
 
-use super::events::{decode_utf16, restore_focus, swallow_key, too_soon, Generations, Reason};
+use super::events::{decode_utf16, input_age, restore_focus, swallow_key, too_soon, Generations, Reason};
 use super::place::*;
 use super::state::{Open, Slot};
 
@@ -125,6 +125,11 @@ fn permission_cannot_be_answered_by_accident() {
         assert!(!swallow_key(Kind::Menu, vk, true, soon));
     }
     assert!(!swallow_key(Kind::Permission, 0x1B, false, soon), "Esc always blocks");
+    for vk in [0x09, 0x25, 0x26, 0x27, 0x28] {
+        assert!(swallow_key(Kind::Permission, vk, false, soon), "the selection stays on Block");
+        assert!(!swallow_key(Kind::Permission, vk, true, later));
+        assert!(!swallow_key(Kind::Menu, vk, false, soon));
+    }
 }
 
 /// Real windows. Never run on the user's desktop: use `stealth-run.ps1 -Desktop`
@@ -163,4 +168,33 @@ fn live_release_needs_its_own_press() {
 #[ignore]
 fn live_host_dropped_inside_the_owner_procedure() {
     super::live::dropped_inside_owner_procedure();
+}
+
+#[test]
+#[ignore]
+fn live_permission_guard_counts_from_the_paint() {
+    super::live::guard_from_paint();
+}
+
+#[test]
+#[ignore]
+fn live_permission_click_needs_one_button() {
+    super::live::same_button();
+}
+
+#[test]
+#[ignore]
+fn live_host_dropped_inside_the_layer_procedure() {
+    super::live::dropped_inside_layer_procedure();
+}
+
+#[test]
+fn input_is_as_old_as_the_paint_when_it_was_made() {
+    let ms = Duration::from_millis;
+    assert_eq!(input_age(ms(900), 1_000, 1_100), ms(100), "queued early, handled late");
+    assert_eq!(input_age(ms(900), 1_000, 990), ms(0), "made before the paint");
+    assert_eq!(input_age(ms(300), 1_000, 1_900), ms(300));
+    assert_eq!(input_age(ms(900), u32::MAX - 99, 500), ms(600), "the tick counter wrapped");
+    let days = Duration::from_secs(30 * 86_400);
+    assert_eq!(input_age(days, 0, 1 << 31), days, "open for longer than the counter can compare");
 }
