@@ -11,7 +11,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2Settings2, ICoreWebView2Settings4, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
 };
-use webview2_com::{take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, PrintToPdfCompletedHandler, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler, AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler, TrySuspendCompletedHandler, StatusBarTextChangedEventHandler, WebMessageReceivedEventHandler, PermissionRequestedEventHandler};
+use webview2_com::{take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, PrintToPdfCompletedHandler, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler, AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler, TrySuspendCompletedHandler, StatusBarTextChangedEventHandler, WebMessageReceivedEventHandler};
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
@@ -1001,72 +1001,3 @@ mod tests {
     }
 }
 
-/// Maps a WebView2 permission kind to one Godri asks about; `None` leaves WebView2's default.
-fn permission_kind(kind: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND) -> Option<crate::permissions::Kind> {
-    use crate::permissions::Kind;
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
-        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
-    };
-    match kind {
-        COREWEBVIEW2_PERMISSION_KIND_CAMERA => Some(Kind::Camera),
-        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => Some(Kind::Microphone),
-        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => Some(Kind::Geolocation),
-        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => Some(Kind::Notifications),
-        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => Some(Kind::Clipboard),
-        _ => None,
-    }
-}
-
-/// Routes the page's permission requests (camera, microphone, location, notifications,
-/// clipboard) to `ask(uri, kind, resolve)`. The request is denied first and held with a
-/// deferral; `resolve` finishes it later. A request that `ask` never resolves stays denied.
-pub fn on_permission(view: &wry::WebView, ask: impl Fn(&str, crate::permissions::Kind, crate::permissions::Resolve) + 'static) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2PermissionRequestedEventArgs3, COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY};
-    let core = view.webview();
-    let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
-        let Some(args) = args else { return Ok(()) };
-        let mut raw = PWSTR::null();
-        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-        // SAFETY: both out pointers are valid; take_pwstr frees the string WebView2 allocated.
-        let (uri, kind) = unsafe {
-            if args.Uri(&mut raw).is_err() || args.PermissionKind(&mut kind).is_err() {
-                return Ok(());
-            }
-            (take_pwstr(raw), kind)
-        };
-        let Some(kind) = permission_kind(kind) else { return Ok(()) };
-        // Godri's hub is the only memory: WebView2 must not cache any answer in the profile, or a
-        // one-time yes, a revoke or an agent tab's request would be decided without asking us.
-        // If that cannot be turned off, the request stays denied.
-        // SAFETY: the args belong to this event.
-        let unsaved = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>().is_ok_and(|a| unsafe { a.SetSavesInProfile(false) }.is_ok());
-        if !unsaved {
-            // SAFETY: as above; deny and finish without asking.
-            unsafe {
-                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-            }
-            return Ok(());
-        }
-        // SAFETY: the args belong to this event; denying first means any failure below stays denied.
-        let Ok(deferral) = (unsafe {
-            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-            args.GetDeferral()
-        }) else {
-            return Ok(());
-        };
-        let resolve: crate::permissions::Resolve = Box::new(move |decision| {
-            let state = if decision == crate::permissions::Decision::Allow { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY };
-            // SAFETY: the args and the deferral stay alive until Complete.
-            unsafe {
-                let _ = args.SetState(state);
-                let _ = deferral.Complete();
-            }
-        });
-        ask(&uri, kind, resolve);
-        Ok(())
-    }));
-    let mut token = 0i64;
-    // SAFETY: the handler is reference counted by WebView2 for the life of the view.
-    let _ = unsafe { core.add_PermissionRequested(&handler, &mut token) };
-}
