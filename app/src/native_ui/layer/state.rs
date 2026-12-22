@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::super::canvas::{Fonts, GdiBackbuffer, GdiCache};
-use super::events::{restore_focus, Button, Event, Generations, Handle, Reason};
+use super::events::{restore_focus, Button, Event, Generations, Handle, Reason, ReleaseKey};
 use super::place::{owner_shows, physical, place, Kind, Place};
 
 /// Content of a layer. Only [`Surface`] is exposed, so the renderer can be replaced.
@@ -53,7 +53,7 @@ pub(super) struct Slot<P> {
     /// The button whose press reached the content and whose release has not.
     pub(super) pressed: Option<Button>,
     /// The answering key whose press reached the content and whose release has not.
-    pub(super) armed: Option<u16>,
+    pub(super) armed: ReleaseKey,
     pub(super) high_surrogate: Option<u16>,
 }
 
@@ -72,14 +72,14 @@ impl<P> Slot<P> {
             saved_focus: HWND::default(),
             tracking: false,
             pressed: None,
-            armed: None,
+            armed: ReleaseKey::default(),
             high_surrogate: None,
         }
     }
 
     /// Starts over: the guard waits for a new paint and a held press is void.
     pub(super) fn disarm(&mut self) {
-        (self.pressed, self.armed) = (None, None);
+        (self.pressed, self.armed) = (None, ReleaseKey::default());
         if let Some(open) = self.open.as_mut() {
             open.since = None;
         }
@@ -120,7 +120,7 @@ pub(super) fn close<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) -> 
         let owner = inner.owner;
         let slot = &mut inner.slots[h.kind as usize];
         let Some(hwnd) = slot.hwnd else { return false };
-        (slot.tracking, slot.pressed, slot.armed, slot.high_surrogate) = (false, None, None, None);
+        (slot.tracking, slot.pressed, slot.armed, slot.high_surrogate) = (false, None, ReleaseKey::default(), None);
         (hwnd, slot.saved_focus, owner, focus == hwnd, slot.open.take(), slot.buffer.take())
     };
     drop((content, buffer));

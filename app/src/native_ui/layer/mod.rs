@@ -41,7 +41,7 @@ use windows::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::canvas::Fonts;
-use events::Generations;
+use events::{Generations, ReleaseKey};
 use place::dirty_px;
 use state::{close, sync, Inner, Open, Shared, Slot};
 use window::{owner_proc, wndproc, SUBCLASS_ID};
@@ -100,7 +100,7 @@ impl<P: Paint> LayerHost<P> {
                 slot.saved_focus = focus;
             }
             // A press on the replaced content must not be released on the new one.
-            (slot.pressed, slot.armed) = (None, None);
+            (slot.pressed, slot.armed) = (None, ReleaseKey::default());
             let old = slot.open.replace(Open::new(at, size, content));
             (handle, old)
         };

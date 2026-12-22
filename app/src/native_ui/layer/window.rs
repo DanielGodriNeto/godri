@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::super::canvas::{Canvas, Fonts, GdiBackbuffer};
-use super::events::{answers_on_release, decode_utf16, input_age, swallow_key, too_soon, Button, Event, Handle, Reason};
+use super::events::{answers_on_release, decode_utf16, ignores_alt_f4, input_age, swallow_key, too_soon, Button, Event, Handle, Reason};
 use super::ime::place_ime;
 use super::place::{dismiss_on_deactivate, Kind};
 use super::state::{dismiss, emit, rearm_permission, sync, Paint, Shared, Slot};
@@ -156,6 +156,8 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
             return default();
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // The close command of a request (Alt+F4 or the system menu) closes nothing.
+        WM_SYSCOMMAND if kind == Kind::Permission && wparam.0 & 0xFFF0 == 0xF060 => return LRESULT(0),
         WM_PAINT => {
             paint(shared, kind, hwnd);
             return LRESULT(0);
@@ -264,36 +266,35 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
             let vk = wparam.0 as u16;
             let repeat = lparam.0 & (1 << 30) != 0;
             if answers_on_release(kind, vk) {
-                if !repeat && !swallow_key(kind, vk, repeat, age(shared, kind)) {
-                    shared.inner.borrow_mut().slots[kind as usize].armed = Some(vk);
-                }
+                let age = age(shared, kind);
+                shared.inner.borrow_mut().slots[kind as usize].armed.down(kind, vk, repeat, age);
             // While composing, Esc arrives as VK_PROCESSKEY and only cancels the IME.
             } else if vk == 0x1B && kind.closes_on_esc() {
                 dismiss(shared, h, Reason::Esc);
             } else if !swallow_key(kind, vk, repeat, age(shared, kind)) {
                 key(shared, h, vk);
             }
-            // Alt+F4 and the system menu keep working.
-            if msg == WM_SYSKEYDOWN {
+            // Alt+F4 and the system menu keep working, except for a request.
+            if msg == WM_SYSKEYDOWN && !ignores_alt_f4(kind, vk) {
                 return default();
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
             let vk = wparam.0 as u16;
-            let armed = shared.inner.borrow_mut().slots[kind as usize].armed.take_if(|&mut a| a == vk);
-            if armed.is_some() {
+            let answers = shared.inner.borrow_mut().slots[kind as usize].armed.up(vk);
+            if answers {
                 if vk == 0x1B {
                     dismiss(shared, h, Reason::Esc);
                 } else {
                     key(shared, h, vk);
                 }
             }
-            if msg == WM_SYSKEYUP {
+            if msg == WM_SYSKEYUP && !ignores_alt_f4(kind, vk) {
                 return default();
             }
         }
         // A key released elsewhere answers nothing.
-        WM_KILLFOCUS => shared.inner.borrow_mut().slots[kind as usize].armed = None,
+        WM_KILLFOCUS => shared.inner.borrow_mut().slots[kind as usize].armed.lost_focus(),
         WM_CHAR => {
             let c = decode_utf16(&mut shared.inner.borrow_mut().slots[kind as usize].high_surrogate, wparam.0 as u16);
             let repeat = lparam.0 & (1 << 30) != 0;
