@@ -148,6 +148,8 @@ pub struct ChromeState {
     pub profile_copy: bool,
     pub profile_editing: Option<String>,
     pub profile_remove: Option<String>,
+    /// State and stored layout of every slice listed in `slices`.
+    pub(super) parts: slices::Parts,
 }
 
 impl Default for ChromeState {
@@ -174,6 +176,7 @@ impl Default for ChromeState {
             profile_copy: true,
             profile_editing: None,
             profile_remove: None,
+            parts: slices::Parts::default(),
         }
     }
 }
