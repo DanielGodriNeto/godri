@@ -19,7 +19,11 @@ impl NativeChrome {
             cursor_xy: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             theme: theme::from_settings(settings),
-            state: ChromeState { scale, ..ChromeState::default() },
+            state: ChromeState {
+                scale,
+                shell: shell_v4::from_env(std::env::var("GODRI_UI_V4").ok().as_deref()),
+                ..ChromeState::default()
+            },
             fonts: Fonts::create(scale),
             backbuffer: None,
             cache: RefCell::new(GdiCache::default()),
@@ -83,6 +87,10 @@ impl NativeChrome {
         let (w, h) = self.logical_size();
         let tb_h = self.theme.tabbar_h();
         let nav_h = self.theme.toolbar_h();
+        // Hover changes are events, not frames: the v4 shell repaints the window.
+        if self.state.shell == layout::Shell::V4 && !matches!(target, HitTarget::None | HitTarget::Part(..)) {
+            return Rect::new(0.0, 0.0, w, h);
+        }
         match target {
             HitTarget::WinMin | HitTarget::WinMax | HitTarget::WinClose | HitTarget::LogoMenu
             | HitTarget::WorkspaceBtn | HitTarget::Tab(_) | HitTarget::TabClose(_) | HitTarget::NewTab
@@ -168,7 +176,7 @@ impl NativeChrome {
         }
         let (w, h) = self.logical_size();
         let side = self.state.sidebar_rect(w, h, &self.theme);
-        let panel_x = self.theme.rail_w();
+        let panel_x = side.x + self.theme.rail_w();
         let (cx, cy) = self.cursor_xy;
         if cx < panel_x || cx >= side.x + side.w || cy < side.y || cy >= side.bottom() {
             return false;
@@ -195,9 +203,8 @@ impl NativeChrome {
         if !self.state.omnibox.focused {
             return;
         }
-        let (w, _) = self.logical_size();
-        let nav_r = Rect::new(0.0, self.theme.tabbar_h(), w, self.theme.toolbar_h());
-        let rect = toolbar::omnibox_text_rect(nav_r, &self.state, &self.theme);
+        let (w, h) = self.logical_size();
+        let rect = self.state.omnibox_text_rect(w, h, &self.theme);
         let dc = unsafe { windows::Win32::Graphics::Gdi::GetDC(Some(self.hwnd)) };
         if dc.is_invalid() {
             return;
@@ -211,14 +218,22 @@ impl NativeChrome {
     }
 
     pub fn invalidate_omnibox(&mut self) {
-        let (w, _) = self.logical_size();
+        let (w, h) = self.logical_size();
+        if self.state.shell == layout::Shell::V4 {
+            self.damage.add(shell_v4::omnibox_dirty(&self.state, w, h, &self.theme));
+            return;
+        }
         let tb_h = self.theme.tabbar_h();
         let nav_r = Rect::new(0.0, tb_h, w, self.theme.toolbar_h());
         self.damage.add(toolbar::dirty_rect(nav_r, &self.state, &self.theme));
     }
 
     pub fn invalidate_suggestions(&mut self) {
-        let (w, _) = self.logical_size();
+        let (w, h) = self.logical_size();
+        if self.state.shell == layout::Shell::V4 {
+            self.damage.add(shell_v4::omnibox_dirty(&self.state, w, h, &self.theme));
+            return;
+        }
         let nav_r = Rect::new(0.0, self.theme.tabbar_h(), w, self.theme.toolbar_h());
         if let Some(dd) = toolbar::suggest_rect(nav_r, &self.state, &self.theme) {
             self.damage.add(dd);
@@ -310,23 +325,35 @@ impl NativeChrome {
             |c| {
                 let regions = state.regions(lw, lh, theme);
                 let (tb_r, nav_r, sb_r, cr) = (regions.titlebar, regions.toolbar, regions.statusbar, regions.content);
-                if !content_only {
+                let v4 = state.shell == layout::Shell::V4;
+                let cr = if v4 { shell_v4::page(&regions) } else { cr };
+                if !content_only && !v4 {
                     c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
                     tabbar::draw(c, tb_r, state, theme);
                     toolbar::draw(c, nav_r, state, theme);
                     let side_r = regions.sidebar();
                     sidebar::draw(c, side_r, state, theme);
                 }
+                if !content_only && v4 {
+                    c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
+                }
                 if state.snap.active_url.starts_with("godri://") {
                     startpage::draw(c, cr, state, theme);
                 } else {
                     c.fill_rect(cr, theme.bg1);
                 }
-                if !content_only {
+                if !content_only && !v4 {
                     statusbar::draw(c, sb_r, state, theme);
                 }
+                if !content_only && v4 {
+                    shell_v4::draw(c, state, &regions, theme);
+                }
                 slices::draw(c, state, theme);
-                toolbar::draw_suggestions(c, nav_r, state, theme);
+                if v4 {
+                    shell_v4::draw_suggestions(c, state, &regions, theme);
+                } else {
+                    toolbar::draw_suggestions(c, nav_r, state, theme);
+                }
                 if let Some(menu) = &state.open_menu {
                     menus::draw(c, menu, state, theme);
                 }
