@@ -258,7 +258,9 @@ impl RateLimiter {
     }
 }
 
-pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// Safety net for `wait`: re-probes changes no page event announces (e.g. a
+/// selector added by a page timer).
+pub const WAIT_FALLBACK: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests {
