@@ -193,11 +193,11 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
     let (decide_blocker, decide_sites, decide_guard) = (blocker.clone(), sites.clone(), guard.clone());
     let requests = crate::webview2_ext::on_requests(
         view,
-        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_no_images()),
+        move || req_on.get() && (req_blocker.mode() != crate::blocker::Mode::Off || req_sites.borrow().has_image_rules()),
         move |uri, load| {
             let info_ref = info.borrow();
             let page = info_ref.url.as_deref();
-            if crate::site_actions::drops_for_site(&decide_sites.borrow(), page, load) {
+            if crate::site_actions::drops_for_site(&decide_sites.borrow(), page, uri, load) {
                 return true;
             }
             let dropped = decide_guard.should_drop(&decide_blocker, uri, page, load);
