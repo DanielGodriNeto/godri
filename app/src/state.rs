@@ -139,6 +139,8 @@ pub struct State<'a> {
     pub ai: crate::ai_service::AiView,
     pub obscura: crate::obscura::ObscuraView,
     pub blocker: BlockerView,
+    /// Local, aggregated blocked-tracker report (last 30 days, per week).
+    pub privacy: crate::stats::Report,
     pub web_panels: &'a [WebPanel],
     /// Id of the web panel open in the side panel.
     pub web_panel: Option<u32>,
@@ -260,6 +262,7 @@ fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
         ("ai", json_of(&s.ai)),
         ("obscura", json_of(&s.obscura)),
         ("blocker", json_of(&s.blocker)),
+        ("privacy", json_of(&s.privacy)),
         ("webPanels", json_of(&s.web_panels)),
         ("webPanel", json_of(&s.web_panel)),
         ("panelUnread", json_of(&s.panel_unread)),
