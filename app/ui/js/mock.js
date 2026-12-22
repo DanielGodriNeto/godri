@@ -57,6 +57,8 @@
       { id: 2, text: "Ideia: agrupar abas por domínio e por assunto.", url: null, time: now - 86400 },
       { id: 3, text: "Comprar monitor ultrawide até sexta.", url: "https://www.mercadolivre.com.br/", time: now - 3 * 86400 },
     ],
+    localNotes: [],
+    localNotesWarning: null,
     reading: [
       { id: 1, url: "https://blog.rust-lang.org/", title: "Rust Blog", time: now - 7200 },
       { id: 2, url: "https://css-tricks.com/", title: "CSS-Tricks - Tips, Tricks, and Techniques", time: now - 90000 },
@@ -110,6 +112,15 @@
     if (mode === "off" || !host) return 0;
     if ((S.settings.adblockAllow || []).some((a) => host === a || host.endsWith("." + a))) return 0;
     return (mode === "ads" ? 12 : 5) + ((host.length * 7) % 30);
+  }
+
+  const NOTE_TITLE_MAX = 200, NOTE_BODY_MAX = 20000;
+  function localNoteFields(m) {
+    const title = String(m.title || "").trim(), body = String(m.body || "");
+    if (!title) return "A nota precisa de um título.";
+    if ([...title].length > NOTE_TITLE_MAX) return "O título da nota passa do limite de " + NOTE_TITLE_MAX + " caracteres.";
+    if ([...body].length > NOTE_BODY_MAX) return "O texto da nota passa do limite de " + NOTE_BODY_MAX + " caracteres.";
+    return { title, body };
   }
 
   const find = (id) => S.tabs.find((t) => t.id === id);
@@ -499,6 +510,30 @@
       else S.notes.unshift({ id: nextId++, text: m.text, url: m.url || null, quote: m.quote || null, time: Math.floor(Date.now() / 1000) });
     },
     note_remove(m) { S.notes = S.notes.filter((n) => n.id !== m.id); },
+    note_list() {},
+    note_create(m) {
+      const clean = localNoteFields(m);
+      if (typeof clean === "string") return toast(clean);
+      const time = Math.floor(Date.now() / 1000);
+      const id = Math.max(0, ...(S.localNotes || []).map((n) => n.id)) + 1;
+      S.localNotes = S.localNotes || [];
+      S.localNotes.unshift({ id, title: clean.title, body: clean.body, created_at: time, updated_at: time });
+      S.localNotesWarning = null;
+    },
+    note_update(m) {
+      const n = (S.localNotes || []).find((x) => x.id === m.id);
+      if (!n) return toast("Nota não encontrada.");
+      const clean = localNoteFields(m);
+      if (typeof clean === "string") return toast(clean);
+      n.title = clean.title;
+      n.body = clean.body;
+      n.updated_at = Math.floor(Date.now() / 1000);
+      S.localNotesWarning = null;
+    },
+    note_delete(m) {
+      if (!(S.localNotes || []).some((n) => n.id === m.id)) return toast("Nota não encontrada.");
+      S.localNotes = S.localNotes.filter((n) => n.id !== m.id);
+    },
     reading_add(m) { S.reading.unshift({ id: nextId++, url: m.url, title: m.title, time: Math.floor(Date.now() / 1000) }); toast("Salvo na lista de leitura"); },
     reading_remove(m) { S.reading = S.reading.filter((n) => n.id !== m.id); },
     history_clear() { S.history = []; toast("Histórico limpo"); },
