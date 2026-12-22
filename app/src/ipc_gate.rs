@@ -83,6 +83,9 @@ impl UiCommand {
             | C::DownloadOpen { .. }
             | C::GroupRename { .. }
             | C::AssistantAsk { .. }
+            | C::AssistantTabsPlan { .. }
+            | C::AssistantTabsApply { .. }
+            | C::AssistantTabsUndo { .. }
             | C::Translate { .. }
             | C::FeedsGet
             | C::FeedAdd { .. }
@@ -182,6 +185,9 @@ mod tests {
         r#"{"cmd":"agent_resume","id":1}"#,
         r#"{"cmd":"agent_stop"}"#,
         r#"{"cmd":"assistant_ask","req":1,"mode":"summary","ids":[1]}"#,
+        r#"{"cmd":"assistant_tabs_plan","req":1,"text":"feche as abas"}"#,
+        r#"{"cmd":"assistant_tabs_apply","req":1}"#,
+        r#"{"cmd":"assistant_tabs_undo","req":1}"#,
         r#"{"cmd":"translate","req":1,"id":1,"lang":"pt-BR"}"#,
         r#"{"cmd":"nl_command","text":"nova aba"}"#,
         r#"{"cmd":"mcp_test","url":"https://a.example.com/mcp"}"#,
