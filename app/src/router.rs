@@ -36,32 +36,41 @@ enum Basis {
 /// Servo: always Servo, except sites known to be broken there (the built-in
 /// list and sites learned as needing Chromium). Chromium: always Chromium.
 pub fn pick_engine(url: &str, rules: &Rules, policy: EnginePolicy) -> EngineKind {
-    if policy == EnginePolicy::Chromium {
-        return EngineKind::Chromium;
+    #[cfg(not(feature = "servo"))]
+    {
+        // Lean build: no Servo engine, every page runs in Chromium.
+        let _ = (url, rules, policy);
+        EngineKind::Chromium
     }
-    let Some(engine) = crate::rules::with_host_lower(url, |host| {
-        let learned = if rules.is_empty() {
-            None
-        } else {
-            rules.get_host(crate::rules::strip_www(host))
-        };
-        match policy {
-            EnginePolicy::Chromium => EngineKind::Chromium,
-            EnginePolicy::Auto => learned.unwrap_or_else(|| {
-                if is_chromium_host(host) { EngineKind::Chromium } else { EngineKind::Servo }
-            }),
-            EnginePolicy::Servo => {
-                if learned == Some(EngineKind::Chromium) || is_chromium_host(host) {
-                    EngineKind::Chromium
-                } else {
-                    EngineKind::Servo
+    #[cfg(feature = "servo")]
+    {
+        if policy == EnginePolicy::Chromium {
+            return EngineKind::Chromium;
+        }
+        let Some(engine) = crate::rules::with_host_lower(url, |host| {
+            let learned = if rules.is_empty() {
+                None
+            } else {
+                rules.get_host(crate::rules::strip_www(host))
+            };
+            match policy {
+                EnginePolicy::Chromium => EngineKind::Chromium,
+                EnginePolicy::Auto => learned.unwrap_or_else(|| {
+                    if is_chromium_host(host) { EngineKind::Chromium } else { EngineKind::Servo }
+                }),
+                EnginePolicy::Servo => {
+                    if learned == Some(EngineKind::Chromium) || is_chromium_host(host) {
+                        EngineKind::Chromium
+                    } else {
+                        EngineKind::Servo
+                    }
                 }
             }
-        }
-    }) else {
-        return EngineKind::Servo;
-    };
-    engine
+        }) else {
+            return EngineKind::Servo;
+        };
+        engine
+    }
 }
 
 #[inline]
@@ -148,6 +157,7 @@ mod tests {
         assert_eq!(hosts.len(), CHROMIUM_HOSTS.len(), "a host is listed twice");
     }
 
+    #[cfg(feature = "servo")]
     #[test]
     fn github_stays_on_servo_because_the_matrix_has_no_green_page() {
         // docs/COMPAT-SERVO.md: every GitHub page is yellow or worse. Move it only with a green row.
@@ -156,17 +166,20 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "servo")]
     #[test]
     fn defaults_to_servo() {
         assert_eq!(pick("https://servo.org/"), EngineKind::Servo);
         assert_eq!(pick("not a url"), EngineKind::Servo);
     }
 
+    #[cfg(feature = "servo")]
     #[test]
     fn does_not_match_lookalike_hosts() {
         assert_eq!(pick("https://notyoutube.com/"), EngineKind::Servo);
     }
 
+    #[cfg(feature = "servo")]
     #[test]
     fn learned_rules_override_defaults() {
         let mut rules = Rules::default();
@@ -176,6 +189,7 @@ mod tests {
         assert_eq!(pick_engine("https://servo.org/x", &rules, EnginePolicy::Auto), EngineKind::Chromium);
     }
 
+    #[cfg(feature = "servo")]
     #[test]
     fn servo_policy_sticks_to_servo_except_known_broken_sites() {
         let rules = Rules::default();
@@ -185,6 +199,17 @@ mod tests {
         let mut learned = Rules::default();
         learned.remember("https://a.com/", EngineKind::Chromium);
         assert_eq!(pick_engine("https://a.com/", &learned, EnginePolicy::Servo), EngineKind::Chromium);
+    }
+
+    #[cfg(not(feature = "servo"))]
+    #[test]
+    fn lean_build_routes_everything_to_chromium() {
+        let mut rules = Rules::default();
+        rules.remember("https://servo.org/", EngineKind::Servo);
+        for policy in [EnginePolicy::Auto, EnginePolicy::Servo, EnginePolicy::Chromium] {
+            assert_eq!(pick_engine("https://servo.org/", &rules, policy), EngineKind::Chromium);
+            assert_eq!(pick_engine("not a url", &rules, policy), EngineKind::Chromium);
+        }
     }
 
     #[test]
