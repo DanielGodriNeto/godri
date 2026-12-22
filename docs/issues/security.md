@@ -27,6 +27,8 @@ Cliente que conecta no IP conferido: ver issue `pinned-https-client`. Opções, 
 
 Critério de aceite comum: um servidor DNS/hosts falso que devolve `127.0.0.1` para um nome público faz o pedido falhar sem abrir socket para o loopback.
 
+Limite com proxy: com proxy manual, o `net_guard` só resolve e classifica o nome localmente antes de abrir o socket quando esse caminho o usa; o IP final é escolhido pelo proxy (e no Chromium ou com `socks5h` o próprio DNS pode ficar com o proxy). O `net_guard` não vê o IP final nem cobre SSRF/DNS rebinding através do proxy.
+
 ## obscura-helper
 O auxiliar (`app/src/obscura/`) faz a rede por conta própria. O Godri só vê a URL pedida e o texto devolvido.
 - Antes de `open()` (navegação): resolver o host com `net_guard::resolve_public`; recusar se algum IP resolvido for bloqueado.
