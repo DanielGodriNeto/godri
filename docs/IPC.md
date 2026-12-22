@@ -184,6 +184,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
   "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
+  "capabilities": { "chromium": { "translate": true, "print": true, "savePdf": true, "mute": true, "mobileLayout": true, "passwords": true, "unsentForm": true }, "servo": { "translate": false, "print": false, "savePdf": false, "mute": false, "mobileLayout": false, "passwords": false, "unsentForm": false } },   // what each engine supports (#106); the UI disables unsupported items with a short reason and "Abrir no Chromium"
   "profile": { "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true },   // active profile of this process
   "profiles": [{ "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true }],   // registry list, default first
   "settings": { /* see below */ }
