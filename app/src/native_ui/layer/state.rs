@@ -52,6 +52,8 @@ pub(super) struct Slot<P> {
     pub(super) tracking: bool,
     /// The button whose press reached the content and whose release has not.
     pub(super) pressed: Option<Button>,
+    /// The answering key whose press reached the content and whose release has not.
+    pub(super) armed: Option<u16>,
     pub(super) high_surrogate: Option<u16>,
 }
 
@@ -70,13 +72,14 @@ impl<P> Slot<P> {
             saved_focus: HWND::default(),
             tracking: false,
             pressed: None,
+            armed: None,
             high_surrogate: None,
         }
     }
 
     /// Starts over: the guard waits for a new paint and a held press is void.
     pub(super) fn disarm(&mut self) {
-        self.pressed = None;
+        (self.pressed, self.armed) = (None, None);
         if let Some(open) = self.open.as_mut() {
             open.since = None;
         }
@@ -117,7 +120,7 @@ pub(super) fn close<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) -> 
         let owner = inner.owner;
         let slot = &mut inner.slots[h.kind as usize];
         let Some(hwnd) = slot.hwnd else { return false };
-        (slot.tracking, slot.pressed, slot.high_surrogate) = (false, None, None);
+        (slot.tracking, slot.pressed, slot.armed, slot.high_surrogate) = (false, None, None, None);
         (hwnd, slot.saved_focus, owner, focus == hwnd, slot.open.take(), slot.buffer.take())
     };
     drop((content, buffer));
