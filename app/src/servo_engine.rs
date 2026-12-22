@@ -284,8 +284,8 @@ fn tune_preferences(preferences: &mut servo::Preferences) {
 /// chose one (Servo's own default reads the proxy variables, which "system" keeps).
 ///
 /// Known limit: Servo's proxy connector tunnels every request with `CONNECT`, and for a plain
-/// `http://` address without a port it asks for port 443. A manual proxy therefore works for
-/// https pages only; http pages need Chromium.
+/// `http://` address without a port it asks for port 443. A manual HTTP proxy therefore works
+/// for https pages only; plain http pages are routed to Chromium (`router::proxy_engine`).
 /// Servo's global options: named profiles keep cookies, local storage and caches
 /// under their own `servo/` folder; the default profile stays in memory (no config dir).
 fn servo_opts(config_dir: Option<PathBuf>) -> servo::Opts {
@@ -295,12 +295,27 @@ fn servo_opts(config_dir: Option<PathBuf>) -> servo::Opts {
 }
 
 fn servo_preferences() -> servo::Preferences {
+    use crate::net_proxy::ServoProxy;
     let mut preferences = servo::Preferences::default();
     tune_preferences(&mut preferences);
-    if let Some((http, https)) = crate::net_proxy::current().servo_uris() {
-        preferences.network_http_proxy_uri = http;
-        preferences.network_https_proxy_uri = https;
-        preferences.network_http_no_proxy = "localhost,127.0.0.1,::1".into();
+    match crate::net_proxy::current().servo_proxy() {
+        ServoProxy::Default => {}
+        ServoProxy::Direct => {
+            preferences.network_http_proxy_uri = String::new();
+            preferences.network_https_proxy_uri = String::new();
+            preferences.network_http_no_proxy = "localhost,127.0.0.1,::1".into();
+        }
+        ServoProxy::Http { uri } => {
+            preferences.network_http_proxy_uri = uri.clone();
+            preferences.network_https_proxy_uri = uri;
+            preferences.network_http_no_proxy = "localhost,127.0.0.1,::1".into();
+        }
+        ServoProxy::Unsupported(_) => {
+            // No Servo tab is routed with an unsupported proxy (router::proxy_engine); clear
+            // any environment-derived proxy so it cannot silently be used.
+            preferences.network_http_proxy_uri = String::new();
+            preferences.network_https_proxy_uri = String::new();
+        }
     }
     preferences
 }
