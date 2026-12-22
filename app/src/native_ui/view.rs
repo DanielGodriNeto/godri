@@ -88,6 +88,11 @@ impl NativeChrome {
         self.state.update_scroll_bounds(w, h, &self.theme);
     }
 
+    /// True when `px_w` x `px_h` brings a minimized (empty) window back.
+    pub fn restores(&self, px_w: u32, px_h: u32) -> bool {
+        (self.px_size.0 == 0 || self.px_size.1 == 0) && px_w > 0 && px_h > 0
+    }
+
     /// Applies a new physical size/scale. False when neither changed (repeated Resized events),
     /// so callers do not invalidate and redraw the whole window for nothing.
     pub fn resize(&mut self, px_w: u32, px_h: u32, scale: f64) -> bool {
