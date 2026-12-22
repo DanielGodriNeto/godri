@@ -112,6 +112,8 @@ pub enum UiCommand {
     ReadingAdd { url: String, title: String },
     ReadingRemove { id: u64 },
     HistoryClear,
+    /// Erases the local privacy report (counters and file).
+    PrivacyClear,
     HistoryRemove { id: u64 },
     /// Forgets every visit of one address.
     HistoryRemoveUrl { url: String },
@@ -246,6 +248,9 @@ impl Model {
             C::PermissionRevoke { origin, kind } => self.revoke_permission(&origin, kind.as_deref()),
             C::PermissionRevokeAll => {
                 self.permissions.borrow_mut().revoke_all();
+            }
+            C::PrivacyClear => {
+                self.blocker.clear_stats();
             }
             C::Layout { x, y, width, height } => {
                 let bounds = Bounds { x, y, width: width.max(1.0), height: height.max(1.0) };
@@ -866,6 +871,7 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"pick_downloads_dir"}"#), Some(UiCommand::PickDownloadsDir)));
         assert!(matches!(parse(r#"{"cmd":"page_menu_pick","index":3}"#), Some(UiCommand::PageMenuPick { index: 3 })));
         assert!(parse(r#"{"cmd":"page_menu_pick"}"#).is_none());
+        assert!(matches!(parse(r#"{"cmd":"privacy_clear"}"#), Some(UiCommand::PrivacyClear)));
         assert!(matches!(parse(r#"{"cmd":"page_menu_close"}"#), Some(UiCommand::PageMenuClose)));
         assert!(UiCommand::PageMenuClose.is_silent());
         let ask = parse(r#"{"cmd":"assistant_ask","req":4,"mode":"ask","ids":[1,2],"question":"o que?","confirm":[2]}"#);
