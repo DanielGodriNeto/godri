@@ -187,6 +187,9 @@ fn inject_owner_dpi(dpi: u32) {
 
 /// Logical (300, 60) of the card must come back as the same point, at any scale.
 fn click_card(host: &LayerHost<Probe>, p: Handle, hwnd: HWND, scale: f64) {
+    // A permission card ignores presses for its guard time after it shows.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    pump();
     host.take_events();
     let (px, py) = ((300.0 * scale).round() as isize, (60.0 * scale).round() as isize);
     // SAFETY: live window of this thread.
@@ -606,6 +609,7 @@ pub fn run() {
         SetWindowPos(owner, None, 0, 0, 1000, 700, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
         pump();
         assert_eq!(rect(ph).left - after.left, 100, "stays centred");
+        inject_owner_dpi(144);
         SendMessageW(owner, WM_DPICHANGED, Some(WPARAM(144 | (144 << 16))), Some(LPARAM(&rect(owner) as *const RECT as isize)));
         pump();
         assert_eq!(rect(ph).right - rect(ph).left, 600);
