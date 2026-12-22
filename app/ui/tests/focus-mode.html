@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1100px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Focus mode: hides all chrome, reveals it from a 4 px edge, the shortcut or the address field.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const app = d.getElementById('app');
+  const tb = d.getElementById('toolbar');
+  const tabbar = d.getElementById('tabbar');
+  const F = T.layout.focus;
+  assert(F && typeof F.state === 'function', 'focus controller exists');
+  assert(F.state() === 'shown', 'starts shown');
+  assert(T.store.settings().focusMode === false, 'focus mode off by default');
+  assert(!app.classList.contains('focus-hidden'), 'no focus-hidden class by default');
+  assert(T.actions.bindings().get('F11') === 'focus-mode', 'F11 bound to focus mode');
+  assert(T.actions.keyLabel(T.actions.list().find((a) => a.id === 'focus-mode')) === 'F11', 'shortcut label');
+
+  T.shortcuts.replay({ key: 'F11', ctrlKey: false, shiftKey: false, altKey: false });
+  await wait(100);
+  assert(T.store.settings().focusMode === true, 'focus mode on');
+  assert(F.state() === 'hidden', 'hidden after shortcut: ' + F.state());
+  assert(app.classList.contains('focus-hidden'), 'focus-hidden class on');
+  assert(w.getComputedStyle(tb).display === 'none', 'toolbar hidden');
+  assert(w.getComputedStyle(tabbar).display === 'none', 'tab bar hidden');
+  assert(w.getComputedStyle(d.getElementById('panel')).display === 'none', 'panel hidden');
+  const edge = d.getElementById('focus-edge');
+  assert(edge && edge.classList.contains('on'), 'activation edge visible when hidden');
+  assert(parseFloat(w.getComputedStyle(edge).height) === 4, 'edge is 4 px: ' + w.getComputedStyle(edge).height);
+
+  // Pointer on the 4 px edge reveals the interface.
+  edge.dispatchEvent(new w.MouseEvent('mouseenter'));
+  await wait(100);
+  assert(F.state() === 'shown', 'edge shows the interface');
+  assert(!app.classList.contains('focus-hidden'), 'focus-hidden class removed');
+  assert(w.getComputedStyle(tb).display !== 'none', 'toolbar visible again');
+
+  // Shortcut hides it again; focusing the address field shows the bar.
+  T.shortcuts.replay({ key: 'F11', ctrlKey: false, shiftKey: false, altKey: false });
+  await wait(100);
+  assert(F.state() === 'hidden', 'shortcut hides again');
+  T.addressbar.focus();
+  await wait(100);
+  assert(F.state() === 'shown', 'address focus shows the interface: ' + F.state());
+  assert(!app.classList.contains('focus-hidden'), 'address focus removes focus-hidden');
+  assert(w.getComputedStyle(tb).display !== 'none', 'bar visible on address focus');
+  assert(T.addressbar.isFocused(), 'address input focused');
+  d.activeElement.blur();
+
+  // Direct focus inside the toolbar also reveals it.
+  F.hide();
+  assert(F.state() === 'hidden', 'hidden via API');
+  tb.dispatchEvent(new w.FocusEvent('focusin', { bubbles: true }));
+  await wait(50);
+  assert(F.state() === 'shown', 'focusin in toolbar shows the bar');
+
+  // Configurable shortcut replaces F11.
+  T.actions.setShortcut('focus-mode', 'Alt+Shift+F');
+  assert(T.actions.bindings().get('Alt+Shift+F') === 'focus-mode', 'shortcut is configurable');
+  assert(!T.actions.bindings().has('F11'), 'old shortcut released');
+  T.actions.setShortcut('focus-mode', null);
+
+  // Turning the setting off restores normal chrome.
+  F.hide();
+  T.store.updateSettings((s) => { s.focusMode = false; });
+  T.theme.apply(T.store.settings());
+  await wait(100);
+  assert(F.state() === 'shown', 'off returns to shown');
+  assert(!app.classList.contains('focus-mode') && !app.classList.contains('focus-hidden'), 'classes cleared');
+  assert(w.getComputedStyle(tb).display !== 'none', 'toolbar restored');
+  assert(!edge.classList.contains('on'), 'edge hidden when mode is off');
+});
+</script>
+</body></html>
