@@ -243,7 +243,7 @@ pub fn marker_path() -> Option<PathBuf> {
 const AGENT_LOG: &str = "agent.log";
 const AGENT_LOG_OLD: &str = "agent.log.1";
 /// The research agent's own audit log (host and time of each site it opened) and its rotation.
-const RESEARCH_LOG: &str = crate::obscura::audit::FILE;
+const RESEARCH_LOG: &str = "obscura-audit.log";
 const RESEARCH_LOG_OLD: &str = "obscura-audit.log.1";
 
 /// Erases the Godri files a plan names, under `dir` (each with its `.corrupt` and `.tmp` copies).
