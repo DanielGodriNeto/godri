@@ -240,6 +240,11 @@ impl Settings {
         self.0.get("httpsOnly").and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// Hides known cookie notices with local CSS; on unless turned off.
+    pub fn hide_cookie_notices(&self) -> bool {
+        self.0.get("hideCookieNotices").and_then(Value::as_bool).unwrap_or(true)
+    }
+
     /// What to erase when the app quits. Opt-in: `None` unless `clearOnClose.enabled` is exactly
     /// `true` and at least one kind of data is chosen.
     pub fn clear_on_close(&self) -> Option<crate::clear_on_close::Plan> {
@@ -302,6 +307,13 @@ mod tests {
 
     fn settings(v: Value) -> Settings {
         Settings::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn cookie_notice_hiding_is_on_unless_turned_off() {
+        assert!(settings(json!({})).hide_cookie_notices());
+        assert!(!settings(json!({"hideCookieNotices": false})).hide_cookie_notices());
+        assert!(settings(json!({"hideCookieNotices": "no"})).hide_cookie_notices());
     }
 
     #[test]
