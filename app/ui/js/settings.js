@@ -59,9 +59,19 @@
     return i;
   }
 
-  /* Same rule as net_proxy.rs: host:port or http://host:port, no user name, password or path. */
-  const PROXY_RE = /^(?:http:\/\/)?([a-z0-9][a-z0-9.-]*):([1-9][0-9]{0,4})$/i;
-  const validProxy = (text) => { const m = PROXY_RE.exec(text); return !!m && Number(m[2]) <= 65535 && !m[1].endsWith(".") && !m[1].endsWith("-"); };
+  /* Same rule as net_proxy.rs: [http|socks5|socks5h]://host:port, host IPv6 between brackets, no user name, password or path. */
+  const PROXY_RE = /^(?:(?:http|socks5h?):\/\/)?(.+):([1-9][0-9]{0,4})$/i;
+  const PROXY_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+  const validProxy = (text) => {
+    const m = PROXY_RE.exec(text);
+    if (!m || Number(m[2]) > 65535) return false;
+    const host = m[1];
+    if (host.startsWith('[') || host.endsWith(']')) {
+      if (!host.startsWith('[') || !host.endsWith(']')) return false;
+      try { return new URL('http://' + host + '/').hostname.length > 0; } catch { return false; }
+    }
+    return host.length <= 253 && host.split('.').every((label) => PROXY_LABEL_RE.test(label));
+  };
 
   function proxyCtl() {
     const sel = h("select", { class: "field", "aria-label": "Proxy" }, [["system", "Usar o proxy do Windows"], ["none", "Sem proxy"], ["manual", "Proxy manual"]].map(([v, l]) => h("option", { value: v }, l)));
@@ -70,7 +80,7 @@
     const err = h("span", { class: "net-err", role: "alert" });
     const check = () => {
       const text = input.value.trim();
-      err.textContent = text && !validProxy(text) ? "Use endereço:porta, sem usuário, senha ou caminho." : "";
+      err.textContent = text && !validProxy(text) ? "Use endereço:porta (http, socks5 ou socks5h; IPv6 entre colchetes), sem usuário, senha ou caminho." : "";
       return !err.textContent;
     };
     input.addEventListener("change", () => {
@@ -696,8 +706,8 @@
       R({ label: "Ícones dos sites", desc: "Os favicons vêm do DuckDuckGo (icons.duckduckgo.com), que recebe o domínio de cada site que você abre. O clima, se ativo, envia a cidade ao Open-Meteo.", type: "info" }),
     ] },
     { id: "rede", title: "Rede", icon: "shield", lead: "Como o Godri chega à internet.", rows: [
-      R({ label: "Proxy", desc: "Escolha o proxy do Windows (padrão), nenhum, ou um proxy HTTP seu. Vale para as abas Chromium e Servo, para sugestões e para listas. Você precisa reiniciar o Godri para a mudança valer. Endereços locais não passam pelo proxy.", type: "custom", col: true, kw: "proxy rede http empresa escola vpn", render: proxyCtl }),
-      R({ label: "Aviso", desc: "Com um proxy manual, todo o seu tráfego passa por quem o administra, que pode ver os sites que você abre. Use só um proxy em que você confia. Usuário e senha de proxy não são aceitos aqui.", type: "info" }),
+      R({ label: "Proxy", desc: "Escolha o proxy do Windows (padrão), nenhum, ou um proxy seu: HTTP ou SOCKS5 (socks5h deixa o proxy resolver o nome; IPv6 entre colchetes). O HTTP vale para Chromium, Servo (só https), sugestões e listas; SOCKS5 só nas abas Chromium e listas. Você precisa reiniciar o Godri para a mudança valer. Endereços locais não passam pelo proxy.", type: "custom", col: true, kw: "proxy rede http socks socks5 ipv6 empresa escola vpn", render: proxyCtl }),
+      R({ label: "Aviso", desc: "Com um proxy manual, todo o seu tráfego passa por quem o administra, que pode ver os sites que você abre. Use só um proxy em que você confia. Usuário e senha de proxy não são aceitos aqui. A verificação local de IP (net_guard) não vê o IP final quando o tráfego sai pelo proxy.", type: "info" }),
     ] },
     { id: "modelo-ia", title: "Modelo de IA", icon: "bolt", lead: "Escolha o modelo que responde no assistente, na tradução e na pesquisa. Sem escolha, a IA fica desligada e nada sai do seu computador.", rows: [
       R({ label: "Provedor, modelo e chave", type: "custom", col: true, kw: "ia modelo provedor chave api openai anthropic ollama lm studio assistente", render: () => T.aiSettings.build() }),
