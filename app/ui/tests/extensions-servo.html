@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Extensions only run in Chromium: a Servo tab warns in the toolbar and offers to open in Chromium.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1600);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const warnEl = () => d.querySelector('.ext-warn');
+  const visible = (el) => !!el && !el.hidden && w.getComputedStyle(el).display !== 'none';
+  const select = async (t) => { T.actions.selectTab(t.id); await wait(60); T.addressbar.render(); };
+
+  // The mock list arrives on boot (ext_list) and carries enabled Chromium extensions.
+  const servo = T.store.get().tabs.find((t) => t.engine === 'servo');
+  assert(servo, 'mock has a Servo tab');
+  await select(servo);
+  assert(T.store.activeTab().engine === 'servo', 'Servo tab is active');
+  assert(warnEl() && visible(warnEl()), 'warning is visible on a Servo tab with enabled extensions');
+
+  // Warning says what is wrong and offers the Chromium action.
+  const go = warnEl().querySelector('button');
+  assert(go && /Chromium/.test(go.textContent), 'warning offers opening in Chromium: ' + (go && go.textContent));
+  assert(/extens/i.test(warnEl().textContent), 'warning mentions extensions: ' + warnEl().textContent);
+
+  // Clicking opens the tab in Chromium and clears the warning.
+  go.click();
+  await wait(100);
+  T.addressbar.render();
+  assert(T.store.activeTab().engine === 'chromium', 'action moved the tab to Chromium: ' + T.store.activeTab().engine);
+  assert(!visible(warnEl()), 'warning hidden on a Chromium tab');
+
+  // Going back to Servo brings the warning back; switching to a Chromium tab hides it.
+  const other = T.store.get().tabs.find((t) => t.engine === 'servo');
+  await select(other);
+  assert(visible(warnEl()), 'warning visible again on Servo tab');
+  const chrome = T.store.get().tabs.find((t) => t.engine === 'chromium');
+  await select(chrome);
+  assert(!visible(warnEl()), 'warning hidden on Chromium tab');
+
+  // Only enabled extensions count: disabled ones do not raise the warning.
+  T.addressbar.setExtensions([{ id: 'x', name: 'Desligada', enabled: false, engine: 'chromium' }]);
+  await select(other);
+  assert(!visible(warnEl()), 'disabled extension does not warn');
+  T.addressbar.setExtensions([{ id: 'x', name: 'Ligada', enabled: true, engine: 'chromium' }]);
+  await wait(30);
+  assert(visible(warnEl()), 'enabled extension warns again');
+
+  // An extension mapped to Servo would not belong in the Chromium-only warning.
+  T.addressbar.setExtensions([{ id: 'y', name: 'Servo ext', enabled: true, engine: 'servo' }]);
+  await wait(30);
+  assert(!visible(warnEl()), 'an extension mapped to the active engine does not warn');
+});
+</script>
+</body></html>
