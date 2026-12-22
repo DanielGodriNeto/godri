@@ -249,7 +249,8 @@ const RESEARCH_LOG_OLD: &str = "obscura-audit.log.1";
 /// Erases the Godri files a plan names, under `dir` (each with its `.corrupt` and `.tmp` copies).
 /// `history` takes everything that records where the user went: the history file, the site-reuse
 /// memory, the last session (`session.json`, whose tabs are not restored afterwards), the
-/// engine choices learned per site and the audit logs of the agents (`agent.log` and `obscura-audit.log`, which list hosts).
+/// engine choices learned per site, the local privacy report (`stats.json`) and the audit logs
+/// of the agents (`agent.log` and `obscura-audit.log`, which list hosts).
 /// `permissions` takes the permission file and nothing else.
 /// Kept on purpose, because the user made or asked for them: bookmarks, notes, the reading list,
 /// named sessions, tile layouts, web panels, per-site zoom and settings and the tab-grouping model.
@@ -258,7 +259,7 @@ const RESEARCH_LOG_OLD: &str = "obscura-audit.log.1";
 pub fn erase_files_in(dir: &Path, plan: &Plan) -> bool {
     let mut names: Vec<&str> = Vec::new();
     if plan.history {
-        names.extend(["history.json", crate::feeds::ITEMS_FILE, crate::reuse::FILE_NAME, crate::session::FILE, crate::rules::FILE, AGENT_LOG, AGENT_LOG_OLD, RESEARCH_LOG, RESEARCH_LOG_OLD]);
+        names.extend(["history.json", crate::feeds::ITEMS_FILE, crate::reuse::FILE_NAME, crate::session::FILE, crate::rules::FILE, crate::stats::FILE, AGENT_LOG, AGENT_LOG_OLD, RESEARCH_LOG, RESEARCH_LOG_OLD]);
     }
     if plan.permissions {
         names.push(crate::permissions::FILE);
@@ -404,8 +405,8 @@ mod tests {
         assert_ne!(kinds & COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES.0, 0);
     }
 
-    const ALL_FILES: [&str; 14] = [
-        "history.json", "feed-items.json", "feeds.json", "site-reuse.json", "session.json", "engine-rules.json", "permissions.json", "bookmarks.json", "notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json",
+    const ALL_FILES: [&str; 15] = [
+        "history.json", "stats.json", "feed-items.json", "feeds.json", "site-reuse.json", "session.json", "engine-rules.json", "permissions.json", "bookmarks.json", "notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json",
     ];
 
     /// A data folder with every file (and a `.corrupt` and `.tmp` copy of each) present.
@@ -432,7 +433,7 @@ mod tests {
         let dir = full_folder("history");
         erase_files_in(&dir, &Plan { history: true, ..Plan::default() });
         let kept = left(&dir);
-        for gone in ["history.json", "feed-items.json", "site-reuse.json", "session.json", "engine-rules.json", "agent.log", "obscura-audit.log"] {
+        for gone in ["history.json", "stats.json", "feed-items.json", "site-reuse.json", "session.json", "engine-rules.json", "agent.log", "obscura-audit.log"] {
             assert!(!kept.iter().any(|n| n.starts_with(gone)), "{gone} must go, with its .tmp and .corrupt");
         }
         for stay in ["feeds.json", "permissions.json", "bookmarks.json", "notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json", "groups.json", "settings.json"] {
