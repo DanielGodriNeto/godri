@@ -36,3 +36,8 @@
 #tile-layer .tile-div.col{cursor:col-resize}
 #tile-layer .tile-div.row{cursor:row-resize}
 #tile-layer .tile-div:hover,#tile-layer .tile-div.drag{background:var(--accent-soft)}
+/* Focus mode: hidden parks all chrome; only the page stays. A 4 px top edge brings it back. */
+#app.focus-hidden{grid-template-rows:minmax(0,1fr);grid-template-areas:"main"}
+#app.focus-hidden #tabbar,#app.focus-hidden #stackbar,#app.focus-hidden #toolbar,#app.focus-hidden #agentbar,#app.focus-hidden #findbar,#app.focus-hidden #rail,#app.focus-hidden #panel,#app.focus-hidden #vtabs,#app.focus-hidden #statusbar{display:none !important}
+#focus-edge{position:fixed;left:0;right:0;top:0;height:4px;z-index:1000;display:none}
+#focus-edge.on{display:block}
