@@ -507,8 +507,7 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
 
     fn erase_files(&mut self) -> bool {
         // Queued saves and erases land first, or they would undo the clear.
-        let drained = writer::barrier(closing::CLOSE_LIMIT);
-        clear_on_close::erase_files(&self.plan) && drained
+        closing::erase_after_drain(|| writer::barrier(closing::CLOSE_LIMIT), || clear_on_close::erase_files(&self.plan))
     }
 }
 
