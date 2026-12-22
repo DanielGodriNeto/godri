@@ -205,15 +205,7 @@ pub fn save(index: &EmbedIndex) {
 
 pub fn erase() {
     let Some(path) = store::path(FILE) else { return };
-    let mut paths = vec![path.clone()];
-    for suffix in [".tmp", ".corrupt"] {
-        let mut raw = path.as_os_str().to_owned();
-        raw.push(suffix);
-        paths.push(raw.into());
-    }
-    for path in paths {
-        let _ = std::fs::remove_file(path);
-    }
+    crate::writer::delete(&path, |_| {});
 }
 
 /// Collapses whitespace, drops control characters and bounds the length.
