@@ -24,6 +24,22 @@ fn regions(state: &ChromeState, width: f64, height: f64, theme: &Theme) -> Layou
     })
 }
 
+/// Clicks of the files that predate the contract. Each owner handles its own targets.
+pub(super) fn on_classic_click(
+    state: &mut ChromeState,
+    target: &HitTarget,
+    x: f64,
+    y: f64,
+    w: f64,
+) -> Option<NativeAction> {
+    menus::on_click(state, target, x, y, w)
+        .or_else(|| profiles::on_click(state, target))
+        .or_else(|| settings::on_click(state, target))
+        .or_else(|| sidebar::on_click(state, target))
+        .or_else(|| startpage::on_click(state, target))
+        .or_else(|| statusbar::on_click(state, target))
+}
+
 #[cfg(test)]
 fn check(
     slice: &str,
