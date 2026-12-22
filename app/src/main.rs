@@ -19,6 +19,7 @@ mod ai_test_host;
 mod assistant;
 mod assistant_model;
 mod blocker;
+mod capabilities;
 mod capture;
 mod chromium_engine;
 mod clear_on_close;
