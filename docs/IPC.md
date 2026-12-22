@@ -83,6 +83,10 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `bookmark_remove` | `id` | |
 | `note_save` | `id?, text, url?, quote?` | |
 | `note_remove` | `id` | |
+| `note_list` | | local notes; the list also arrives in `state.localNotes` |
+| `note_create` | `title, body` | creates a local note in `local-notes.json` (title at most 200 characters, body at most 20000, plain text); a refusal gets a toast. List in `state.localNotes` |
+| `note_update` | `id, title, body` | edits local note `id` with the same limits; an unknown id gets a toast |
+| `note_delete` | `id` | deletes local note `id` from the list and from disk |
 | `reading_add` | `url, title` | |
 | `reading_remove` | `id` | |
 | `history_clear` | | |
@@ -169,6 +173,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "bookmarks": [{ "id": 1, "url": "", "title": "", "folder": "Favoritos" }],
   "history": [{ "id": 1, "url": "", "title": "", "time": 1765100000, "typed_count": 0 }],   // newest first, max 300
   "notes": [{ "id": 1, "text": "", "url": null, "time": 0 }],
+  "localNotes": [{ "id": 1, "title": "", "body": "", "created_at": 1765100000, "updated_at": 1765100000 }],   // local only, newest first
+  "localNotesWarning": null,            // fixed message when local-notes.json was corrupt/unreadable at start
   "reading": [{ "id": 1, "url": "", "title": "", "time": 0 }],
   "sessions": [{ "id": 1, "name": "Pesquisa", "time": 1765100000, "tabs": 6, "workspaces": ["Geral"] }],   // named sessions, newest first
   "downloads": [{ "id": 1, "url": "", "file": "C:\\…\\x.zip", "state": "running" | "done" | "failed" }],
