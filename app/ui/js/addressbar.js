@@ -39,7 +39,7 @@
   function wirePeek(tb) {
     tb.addEventListener("mouseenter", () => peekToolbar(true));
     tb.addEventListener("mouseleave", () => peekToolbar(false));
-    tb.addEventListener("focusin", () => peekToolbar(true));
+    tb.addEventListener("focusin", () => { peekToolbar(true); if (T.layout && T.layout.focus) T.layout.focus.show(); });
     tb.addEventListener("focusout", () => peekToolbar(false));
   }
 
@@ -85,6 +85,7 @@
   }
 
   function focus() {
+    if (T.layout && T.layout.focus) T.layout.focus.show(); /* focus mode: bring the interface back first */
     el.omni.classList.add("focus"); /* the input is display:none until .focus, so reveal it first */
     el.input.focus();
     el.input.select();
