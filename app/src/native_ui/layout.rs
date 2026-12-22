@@ -7,6 +7,8 @@ use std::cell::Cell;
 use super::canvas::Rect;
 use super::theme::Theme;
 
+mod v4;
+
 /// Width of one window control; mirrors the private `WIN_W` of `tabbar`.
 const WIN_W: f64 = 46.0;
 /// The tab list menu opens this far from the right edge, never left of `MENU_MIN_X`.
@@ -30,6 +32,8 @@ pub enum Shell {
     /// `tabs`, `vtabs_w`, `mesa_open`, `mesa_push_w` and `foot_h` do not apply.
     #[default]
     Classic,
+    /// The v4 mockup. Becomes the only one when the strip and tab row are drawn.
+    V4,
 }
 
 /// Everything the geometry depends on. Equal keys give equal layouts.
@@ -170,6 +174,7 @@ pub fn compute(key: LayoutKey) -> Layout {
     } else {
         match key.shell {
             Shell::Classic => classic(key),
+            Shell::V4 => v4::compute(key),
         }
     };
     Layout { tabs_menu_x, ..layout }.map(|r| snap(r, key.scale))
