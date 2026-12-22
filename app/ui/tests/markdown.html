@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<script src="harness.js"></script></head>
+<body>
+<div id="host"></div>
+<script src="../js/markdown.js"></script>
+<script>
+const sent = [];
+T.ipc = { send: (cmd, f) => sent.push(Object.assign({ cmd }, f || {})) };
+T.actions = { navigate: (url, tab) => sent.push({ cmd: "navigate", url, tab }) };
+
+function render(text) {
+  const fn = typeof T.markdown === "function" ? T.markdown : T.markdown && T.markdown.render;
+  assert(typeof fn === "function", "T.markdown renderer exposed");
+  return fn(text);
+}
+function box(text) {
+  const d = document.createElement("div");
+  d.appendChild(render(text));
+  return d;
+}
+const $ = (s, r) => r.querySelector(s);
+const $$ = (s, r) => Array.from(r.querySelectorAll(s));
+
+T_TEST(async () => {
+  /* entry returns a DocumentFragment */
+  const frag = render("oi");
+  assert(frag instanceof DocumentFragment, "render returns a DocumentFragment");
+
+  /* blocks and inline */
+  const d = box("# Título\n\n## Sub\n\nParágrafo com **forte**, *itálico* e `código`.\n\n- um\n- dois\n\n1. a\n2. b\n\n> citação\n\n```js\nconst x = 1 < 2;\n```\n");
+  assert($("h1", d) && $("h1", d).textContent === "Título", "heading 1");
+  assert($("h2", d) && $("h2", d).textContent === "Sub", "heading 2");
+  assert($("strong", d) && $("strong", d).textContent === "forte", "bold");
+  assert($("em", d) && $("em", d).textContent === "itálico", "italic");
+  assert($("code", d) && $("p code", d) && $("p code", d).textContent === "código", "inline code");
+  assert($("ul li", d) && $$("ul li", d).length === 2, "unordered list");
+  assert($("ol li", d) && $$("ol li", d).length === 2, "ordered list");
+  assert($("blockquote", d) && $("blockquote", d).textContent.includes("citação"), "blockquote");
+  assert($("pre code", d) && $("pre code", d).textContent === "const x = 1 < 2;", "fenced code stays literal");
+
+  /* links: http(s) only, rel/target, clicks go through open_url and never navigate the UI */
+  const ld = box("[site](https://example.com/a?b=1&c=2)");
+  const a = $("a", ld);
+  assert(a && a.getAttribute("href") === "https://example.com/a?b=1&c=2", "http link rendered");
+  assert(a.getAttribute("rel") === "noopener noreferrer", "link rel is noopener noreferrer");
+  const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+  a.dispatchEvent(ev);
+  assert(ev.defaultPrevented, "click is intercepted");
+  assert(sent.length === 1 && sent[0].cmd === "open_url" && sent[0].url === "https://example.com/a?b=1&c=2", "click sends open_url");
+  assert(!window.location.href.includes("example.com"), "UI never navigates");
+
+  /* unsafe schemes stay text, no anchor */
+  for (const bad of ["javascript:alert(1)", "data:text/html,<script>1<\/script>", "vbscript:msgbox(1)", "file:///c:/x", "//evil.example/x"]) {
+    const bd = box("[x](" + bad + ")");
+    assert(!$("a", bd), "unsafe link not clickable: " + bad);
+    assert(bd.textContent.includes("x"), "unsafe link text kept: " + bad);
+  }
+
+  /* raw HTML, script and event handlers appear as text and never run */
+  window.pwned = 0;
+  const hd = box('<img src=x onerror="window.pwned=1"> <script>window.pwned=2<\/script> <b>raw</b>');
+  assert(!$("img", hd) && !$("script", hd) && !$("b", hd), "raw HTML creates no elements");
+  assert(hd.textContent.includes('<img src=x onerror="window.pwned=1">'), "raw HTML stays text");
+  assert(hd.textContent.includes("<script>"), "script stays text");
+  assert(window.pwned === 0, "no handler ran");
+
+  /* images do not load: alt text plus a safe link */
+  const id = box("![foto](https://example.com/p.png) ![x](javascript:alert(1))");
+  assert(!$("img", id), "markdown image never becomes img");
+  assert(id.textContent.includes("foto") && id.textContent.includes("x"), "alt text kept");
+  const links = $$("a", id);
+  assert(links.length === 1 && links[0].getAttribute("href") === "https://example.com/p.png", "image becomes safe link");
+  assert(!links.some((x) => /javascript:/i.test(x.getAttribute("href") || "")), "image unsafe URL not linked");
+
+  /* extreme nesting does not hang or overflow */
+  const t0 = performance.now();
+  box("[".repeat(20000) + "x" + "]".repeat(20000));
+  box("> ".repeat(3000) + "x");
+  box("*".repeat(50000));
+  box("_".repeat(50000));
+  box("[a](".repeat(5000) + "x");
+  assert(performance.now() - t0 < 1000, "extreme nesting finishes fast");
+
+  /* 200 KiB stays under 100 ms */
+  const unit = "## Título\n\nParágrafo com **negrito**, *itálico*, `código` e [link](https://example.com/a).\n\n- item um\n- item dois\n\n> citação com _ênfase_\n\n```js\nconst x = 1 < 2;\n```\n\n";
+  const big = unit.repeat(Math.ceil((200 * 1024) / unit.length)).slice(0, 200 * 1024);
+  assert(big.length === 200 * 1024, "input is 200 KiB");
+  const t1 = performance.now();
+  const bf = render(big);
+  const ms = performance.now() - t1;
+  assert(bf instanceof DocumentFragment, "big render returns fragment");
+  assert(ms < 100, "200 KiB renders in under 100 ms (took " + ms.toFixed(1) + " ms)");
+
+  /* the 200 KiB limit truncates extra input */
+  const over = box("a".repeat(230 * 1024));
+  assert(over.textContent.length <= 200 * 1024, "input truncated at 200 KiB");
+});
+</script>
+</body></html>
