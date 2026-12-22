@@ -3,9 +3,10 @@
   const S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
 
-  /* What the core says about the active tab's site: {host, zoom, images, scripts, neverHibernate, scriptsSupported}. */
+  /* What the core says about the active tab's site: {host, zoom, images, scripts, neverHibernate, scriptsSupported, hideCookieNotices}. */
   const site = () => S.get().site || null;
-  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts || !!s.neverHibernate);
+  const globalCookies = () => S.settings().hideCookieNotices !== false;
+  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts || !!s.neverHibernate || !!s.hideCookieNotices !== globalCookies());
   let lastPaintKey = null;
 
   function paint(btn, internal) {
@@ -31,6 +32,7 @@
       { sep: true },
       { label: "Carregar imagens", checked: s.images, onClick: () => send("site_pref", { images: !s.images }) },
       { label: s.scriptsSupported || !s.scripts ? "Executar scripts" : "Executar scripts (só em abas Chromium)", checked: s.scripts, disabled: s.scripts && !s.scriptsSupported, onClick: () => send("site_pref", { scripts: !s.scripts }) },
+      { label: "Esconder avisos de cookies", checked: !!s.hideCookieNotices, onClick: () => send("site_pref", { hide_cookie_notices: !s.hideCookieNotices }) },
       { label: "Nunca hibernar", checked: !!s.neverHibernate, onClick: () => send("site_pref", { never_hibernate: !s.neverHibernate }) },
       { sep: true },
       { label: "Picture-in-Picture do vídeo", icon: "external", onClick: () => send("picture_in_picture") },
