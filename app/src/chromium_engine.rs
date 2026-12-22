@@ -207,6 +207,7 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             dropped
         },
     );
+    let cosmetic_sites = sites.clone();
     // Weak: WebView2 owns this handler, so a strong reference would make the view live forever.
     let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites, guard, active.clone());
     let nav_filter = requests.clone();
@@ -232,11 +233,23 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             }
         }
     });
-    let (cosmetic, cosmetic_active, cos_on) = (blocker.clone(), blocker.clone(), active.clone());
+    let (cosmetic, cosmetic_active, cos_on, cos_sites, cos_page_sites) =
+        (blocker.clone(), blocker.clone(), active.clone(), cosmetic_sites.clone(), cosmetic_sites);
     crate::webview2_ext::on_cosmetics(
         view,
-        move || cos_on.get() && cosmetic_active.mode() == crate::blocker::Mode::Ads && cosmetic_active.ready(),
-        move |uri, found| cosmetic.cosmetic_css(uri, found),
+        move || {
+            cos_on.get()
+                && ((cosmetic_active.mode() == crate::blocker::Mode::Ads && cosmetic_active.ready())
+                    || cos_sites.borrow().cookie_hiding_possible())
+        },
+        move |uri, found| {
+            let ad = cosmetic.cosmetic_css(uri, found);
+            if found.is_some() {
+                return ad;
+            }
+            let cookie = crate::cookie_banners::css_for(uri, &cos_page_sites.borrow());
+            crate::cookie_banners::merge(ad, cookie)
+        },
     );
     let (scriptlets, scriptlets_active, scr_on) = (blocker.clone(), blocker, active);
     crate::webview2_ext::on_page_script(
