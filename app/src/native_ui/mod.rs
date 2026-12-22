@@ -222,6 +222,16 @@ impl ChromeState {
         }
     }
 
+    /// Updates only the link under the mouse in the status bar; True when it changed.
+    pub fn apply_hover(&mut self, hover: Option<&str>) -> bool {
+        let next = hover.map(str::to_string);
+        if self.snap.hover == next {
+            return false;
+        }
+        self.snap.hover = next;
+        true
+    }
+
     #[allow(dead_code)]
     pub fn sync_tabs(&mut self, tabs: &[TabView], maximized: bool, toast: Option<String>) {
         let snap = snapshot_from_tabs(tabs, maximized, toast);
@@ -875,6 +885,14 @@ impl NativeChrome {
         self.damage.add(r);
     }
 
+    /// Marks only the status bar strip for redraw (where the hover link is drawn).
+    pub fn invalidate_statusbar(&mut self) {
+        let (w, h) = self.logical_size();
+        let top = (self.theme.tabbar_h() + self.theme.toolbar_h()).min(h);
+        let sb_top = (h - self.theme.statusbar_h()).max(top);
+        self.damage.add(Rect::new(0.0, sb_top, w, self.theme.statusbar_h()));
+    }
+
     pub fn has_damage(&self) -> bool {
         self.damage.has_damage()
     }
@@ -1131,6 +1149,17 @@ impl NativeChrome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_hover_only_changes_the_status_link() {
+        let mut state = ChromeState::default();
+        assert!(!state.apply_hover(None), "no link to no link changes nothing");
+        assert!(state.apply_hover(Some("https://a.example/link")), "a link changes the status bar");
+        assert_eq!(state.snap.hover.as_deref(), Some("https://a.example/link"));
+        assert!(!state.apply_hover(Some("https://a.example/link")), "same link changes nothing");
+        assert!(state.apply_hover(None), "clearing changes the status bar");
+        assert!(state.snap.hover.is_none());
+    }
 
     #[test]
     fn content_bounds_accounts_for_rail_and_bars() {
