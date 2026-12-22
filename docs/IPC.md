@@ -79,6 +79,11 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `permission_revoke` | `origin, kind?` | forgets a remembered decision; without `kind`, all of the origin's. An unknown `kind` is ignored |
 | `permission_revoke_all` | | forgets every remembered site permission |
 | `settings_set` | `settings` (full object) | persisted to `%APPDATA%\Godri\settings.json` |
+| `rules_create` | `text` | creates a declarative rule ("quando X, faça Y") from text: triggers `aba aberta há N min`, `visitar <site>`, `for HH:MM`; actions `fechar aba`, `mover para pilha <nome>`, `resumir`. Risky actions (click, type, send, download, script) and invalid text are refused with a toast; stored in `settings.aiRules`, at most 50 rules, 200 characters each |
+| `rules_remove` | `id` | removes a rule; toast names the refusal if missing |
+| `rules_toggle` | `id, enabled` | enables or disables a rule |
+| `rules_log_revoke` | `id` | marks a logged execution as undone and undoes what it can (restores the previous group; closing a tab asks to use reopen closed) |
+| `rules_log_clear` | | clears `settings.aiRulesLog` (at most 100 executions are kept) |
 | `bookmark_add` | `url, title, folder?` | |
 | `bookmark_remove` | `id` | |
 | `note_save` | `id?, text, url?, quote?` | |
