@@ -6,7 +6,7 @@ use godri_chrome::Rect;
 
 use super::events::{decode_utf16, ignores_alt_f4, input_age, restore_focus, swallow_key, too_soon, Generations, Reason, ReleaseKey};
 use super::place::*;
-use super::state::{Open, Slot};
+use super::state::{scale_for_dpi, Open, Slot};
 
 const AREA: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
 
@@ -91,6 +91,29 @@ fn hidden_with_the_owner() {
     assert!(owner_shows(true, false));
     assert!(!owner_shows(true, true));
     assert!(!owner_shows(false, false));
+}
+
+/// A 630x177 layout is that many px times the DPI scale, for every common DPI.
+#[test]
+fn card_px_is_layout_times_dpi_scale() {
+    for (dpi, scale) in [(96u32, 1.0_f64), (120, 1.25), (144, 1.5), (192, 2.0)] {
+        assert_eq!(scale_for_dpi(dpi), scale);
+        let r = place(Rect::new(0.0, 0.0, 1400.0, 880.0), Place::TopCenter(8.0), (630.0, 177.0));
+        let (_, _, w, h) = physical(r, (0, 0), scale_for_dpi(dpi));
+        assert_eq!((w, h), ((630.0 * scale).round() as i32, (177.0 * scale).round() as i32), "DPI {dpi}");
+    }
+}
+
+#[test]
+#[ignore]
+fn live_owner_dpi_sizes_the_card() {
+    super::live::owner_dpi_sizes_the_card();
+}
+
+#[test]
+#[ignore]
+fn live_owner_dpi_change_resizes_open_card() {
+    super::live::owner_dpi_change_resizes_open_card();
 }
 
 #[test]
