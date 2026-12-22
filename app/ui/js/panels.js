@@ -187,6 +187,26 @@
         return out;
       },
     },
+    archive: {
+      title: "Arquivo", icon: "file", search: "Buscar no arquivo",
+      listSig: () => JSON.stringify(S.get().archive),
+      list(q) {
+        const all = S.get().archive || [];
+        const items = all.map((a, index) => ({ a, index })).filter((x) => pass(q, x.a.title, x.a.url, x.a.workspace, x.a.group));
+        if (!items.length) return empty("file", q ? "Nada encontrado" : "Nenhuma aba arquivada", q ? "Tente outro termo." : "Abas paradas há muito tempo vêm para cá e podem ser reabertas aqui.");
+        const shown = items.slice(0, cur.limit);
+        const out = shown.map(({ a, index }) => li({
+          key: "arc:" + index + ":" + a.archivedAt + ":" + a.url,
+          lead: T.favicon.make(a.url, a.title, 16), title: a.title || a.url, tip: a.url,
+          sub: (U.host(a.url) || a.url) + " · " + a.workspace + (a.group ? " · " + a.group : ""),
+          time: U.dayLabel(a.archivedAt),
+          onClick: () => send("archive_open", { index }),
+          acts: [act("undo", "Reabrir aba", () => send("archive_open", { index })), act("trash", "Apagar do arquivo", () => send("archive_remove", { index }))],
+        }));
+        if (items.length > shown.length) out.push(moreRow(items.length, shown.length));
+        return out;
+      },
+    },
     notes: {
       title: "Notas", icon: "note", search: "Buscar notas",
       listSig: () => JSON.stringify(S.get().notes),
@@ -390,7 +410,7 @@
 
   /* ---------- history clear ---------- */
   async function clearHistory() {
-    const ok = await T.dialog.confirm({ title: "Limpar histórico", text: "Isso apaga todo o histórico de navegação. Não dá para desfazer.", ok: "Limpar tudo" });
+    const ok = await T.dialog.confirm({ title: "Limpar histórico", text: "Isso apaga todo o histórico de navegação e o Arquivo de abas. Não dá para desfazer.", ok: "Limpar tudo" });
     if (ok) send("history_clear");
   }
 
