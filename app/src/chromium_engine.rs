@@ -315,7 +315,7 @@ pub(crate) fn build_browser_args(devtools_port: Option<&str>, proxy_arg: Option<
 /// Builds lean Chromium browser arguments while keeping DevTools port and proxy settings intact.
 pub fn lean_browser_args() -> String {
     let port = std::env::var("GODRI_DEVTOOLS_PORT").ok();
-    let proxy = crate::net_proxy::current().chromium_arg();
+    let proxy = crate::net_proxy::current().chromium_launch_args();
     build_browser_args(port.as_deref(), proxy.as_deref())
 }
 
