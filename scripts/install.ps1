@@ -12,6 +12,9 @@ if ($Uninstall) {
     Get-Process Godri -ErrorAction SilentlyContinue | Stop-Process -Force
     Remove-Item $startMenu, $desktop -ErrorAction SilentlyContinue
     Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
+    # Default-browser registration (same per-user keys the Configurações button writes).
+    Remove-Item 'HKCU:\Software\Clients\StartMenuInternet\Godri' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name 'Godri' -ErrorAction SilentlyContinue
     Write-Output 'Godri removed (your data in %APPDATA%\Godri stays).'
     return
 }
