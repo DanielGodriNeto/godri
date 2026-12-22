@@ -133,6 +133,7 @@ mod tile_layouts;
 mod webpanels;
 mod webview2_ext;
 mod winhttp;
+mod writer;
 mod zip_check;
 
 #[cfg(test)]

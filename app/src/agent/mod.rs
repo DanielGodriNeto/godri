@@ -13,7 +13,7 @@ pub mod script;
 pub mod token;
 pub mod winsec;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::net::ToSocketAddrs;
@@ -27,16 +27,67 @@ use approvals::Approvals;
 use log::Entry;
 use proto::{Cmd, Response, WaitTarget};
 
+use crate::tabs::Tabs;
 use crate::UserEvent;
 
 /// Commands per second the pipe accepts.
 const RATE_PER_SECOND: u32 = 20;
 /// Longest a single step may take on the event loop.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// A question nobody answers in this time is a No.
+const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often a waiting thread looks for "Parar IA".
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// The session answer: not asked yet, yes, no.
+const UNASKED: u8 = 0;
+const ALLOWED: u8 = 1;
+const DENIED: u8 = 2;
+
+const CONSENT_QUESTION: &str = "Um programa neste computador quer usar o agente do Godri nesta sessão.\n\nEle poderá abrir sites com os seus logins e ler o texto das páginas nas abas dele.\n\nPermitir?";
+
+/// What v1 lets the agent do: read and move around its own tabs. Anything not
+/// listed here, including commands added later, is refused.
+fn available_in_v1(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Open { .. }
+            | Cmd::Goto { .. }
+            | Cmd::Tabs {}
+            | Cmd::Read { .. }
+            | Cmd::Status { .. }
+            | Cmd::Wait { .. }
+            | Cmd::Close { .. }
+            // Only gives the tab to the user: it can restrict the agent, never widen it.
+            | Cmd::Handoff { .. }
+    )
+}
+
+/// What the native UI shows about the agent. "Parar" is [`Gateway::revoke`];
+/// "Devolver" is `Tabs::agent_resume` with the id of the waiting tab.
+#[allow(dead_code)] // the native UI is wired up later
+#[derive(Debug, PartialEq)]
+pub enum AgentState {
+    /// Disabled, stopped, or no program allowed in this session.
+    Off,
+    Connected,
+    Working,
+    /// `Some`: that tab is with the user. `None`: a Yes/No box is open.
+    WaitingForYou(Option<u32>),
+}
+
+/// Marks the native box as closed, however its thread ends.
+struct BoxOpen(Arc<AtomicBool>);
+
+impl Drop for BoxOpen {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Authenticates requests on the pipe threads and forwards them to the event loop.
 pub struct Gateway {
-    proxy: EventLoopProxy<UserEvent>,
+    host: Host,
     token: Mutex<String>,
     limiter: Mutex<proto::RateLimiter>,
     /// "Parar IA" was pressed: final until the browser restarts.
@@ -47,6 +98,17 @@ pub struct Gateway {
     nonce: AtomicU64,
     /// One question to the user at a time.
     asking: Mutex<()>,
+    /// A box is on screen, maybe one already given up on.
+    box_open: Arc<AtomicBool>,
+    /// The user's answer for this session, and the lock that asks only once.
+    consent: AtomicU8,
+    consenting: Mutex<()>,
+    /// Grows on every stop: whatever started before it is discarded.
+    epoch: AtomicU64,
+    /// Requests being served.
+    busy: AtomicUsize,
+    /// How long a box may stay unanswered before it counts as No.
+    ask_timeout: Duration,
     /// Sites the user allowed the agent to open in this run.
     approved: Mutex<Approvals>,
     /// Sites the task may reach; anything else needs the user's yes (`guard`).
@@ -55,24 +117,27 @@ pub struct Gateway {
     last_denied_log: Mutex<Option<Instant>>,
 }
 
+/// What the gateway needs from outside; tests replace it so they touch no
+/// window, token file or log of the user.
+struct Host {
+    post: Box<dyn Fn(AgentJob) -> bool + Send + Sync>,
+    confirm: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
+    rotate: Box<dyn Fn() -> String + Send + Sync>,
+    audit: Box<dyn Fn(&Entry) + Send + Sync>,
+}
+
 /// Starts the pipe. It exists from launch but refuses every request with
 /// `disabled` until agent mode is on (opt-in, off by default); the token file
 /// is only created when it is turned on. `None` when the pipe cannot start
 /// (for example another Godri already owns it); the browser runs on without it.
 pub fn start(proxy: EventLoopProxy<UserEvent>, enabled: bool) -> Option<Arc<Gateway>> {
-    let gateway = Arc::new(Gateway {
-        proxy,
-        token: Mutex::new(String::new()),
-        limiter: Mutex::new(proto::RateLimiter::new(RATE_PER_SECOND, Instant::now())),
-        revoked: AtomicBool::new(false),
-        live: Arc::new(AtomicBool::new(false)),
-        server: Mutex::new(None),
-        nonce: AtomicU64::new(unix_now() as u64),
-        asking: Mutex::new(()),
-        approved: Mutex::new(Approvals::default()),
-        task: Mutex::new(guard::TaskSites::default()),
-        last_denied_log: Mutex::new(None),
-    });
+    let host = Host {
+        post: Box::new(move |job| proxy.send_event(UserEvent::Agent(job)).is_ok()),
+        confirm: Arc::new(winsec::confirm),
+        rotate: Box::new(|| token::rotate().unwrap_or_default()),
+        audit: Box::new(log::append),
+    };
+    let gateway = Arc::new(Gateway::new(host));
     gateway.set_enabled(enabled);
     let handler = gateway.clone();
     let server = pipe::start(Arc::new(move |line, conn| handler.handle_line(line, conn))).ok()?;
@@ -143,6 +208,28 @@ fn unix_now() -> i64 {
 }
 
 impl Gateway {
+    fn new(host: Host) -> Self {
+        Self {
+            host,
+            token: Mutex::new(String::new()),
+            limiter: Mutex::new(proto::RateLimiter::new(RATE_PER_SECOND, Instant::now())),
+            revoked: AtomicBool::new(false),
+            live: Arc::new(AtomicBool::new(false)),
+            server: Mutex::new(None),
+            nonce: AtomicU64::new(unix_now() as u64),
+            asking: Mutex::new(()),
+            box_open: Arc::default(),
+            consent: AtomicU8::new(UNASKED),
+            consenting: Mutex::new(()),
+            epoch: AtomicU64::new(0),
+            busy: AtomicUsize::new(0),
+            ask_timeout: ASK_TIMEOUT,
+            approved: Mutex::new(Approvals::default()),
+            task: Mutex::new(guard::TaskSites::default()),
+            last_denied_log: Mutex::new(None),
+        }
+    }
+
     /// One request line in, one response line out.
     pub fn handle_line(&self, line: &str, conn: &mut pipe::Conn) -> String {
         self.answer(line, conn).to_line()
@@ -155,7 +242,58 @@ impl Gateway {
             return;
         }
         let ready = on && self.load_token();
-        self.live.store(ready, Ordering::SeqCst);
+        if self.live.swap(ready, Ordering::SeqCst) && !ready {
+            self.forget_session();
+        }
+    }
+
+    /// Drops the session answer and everything still in flight.
+    fn forget_session(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.consent.store(UNASKED, Ordering::SeqCst);
+    }
+
+    /// The first request of a session needs the user's yes; the answer holds
+    /// until agent mode is turned off, stopped or the browser restarts.
+    fn consented(&self, epoch: u64) -> bool {
+        let _one_question = self.consenting.lock();
+        match self.consent.load(Ordering::SeqCst) {
+            ALLOWED => true,
+            DENIED => false,
+            _ => {
+                let yes = self.ask("Godri: agente quer se conectar", CONSENT_QUESTION);
+                if self.epoch.load(Ordering::SeqCst) != epoch {
+                    return false;
+                }
+                self.consent.store(if yes { ALLOWED } else { DENIED }, Ordering::SeqCst);
+                let cmd = if yes { "allow_session" } else { "deny_session" };
+                (self.host.audit)(&Entry { unix: unix_now(), cmd, tab: None, host: "-" });
+                yes
+            }
+        }
+    }
+
+    /// The state for the native UI.
+    #[allow(dead_code)] // the native UI is wired up later
+    pub fn state(&self, tabs: &Tabs) -> AgentState {
+        let waiting = tabs.agent_infos().iter().find(|t| t.waiting.is_some()).map(|t| t.id);
+        self.state_with(waiting)
+    }
+
+    fn state_with(&self, waiting_tab: Option<u32>) -> AgentState {
+        if self.halted().is_some() {
+            AgentState::Off
+        } else if self.box_open.load(Ordering::SeqCst) {
+            AgentState::WaitingForYou(None)
+        } else if self.consent.load(Ordering::SeqCst) != ALLOWED {
+            AgentState::Off
+        } else if waiting_tab.is_some() {
+            AgentState::WaitingForYou(waiting_tab)
+        } else if self.busy.load(Ordering::SeqCst) > 0 {
+            AgentState::Working
+        } else {
+            AgentState::Connected
+        }
     }
 
     fn load_token(&self) -> bool {
@@ -193,10 +331,24 @@ impl Gateway {
         if !take_token(&self.limiter, Instant::now()) {
             return Response::err("rate_limited");
         }
-        match envelope.into_cmd() {
-            Ok(cmd) => self.dispatch(cmd),
-            Err(code) => Response::err(code),
+        let cmd = match envelope.into_cmd() {
+            Ok(cmd) => cmd,
+            Err(code) => return Response::err(code),
+        };
+        // Before anything happens, the question to the user included.
+        if !available_in_v1(&cmd) {
+            return Response::err_with("not_available", json!({ "message": "não disponível nesta versão" }));
         }
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        let response = if self.consented(epoch) { self.dispatch(cmd) } else { Response::err("denied_by_user") };
+        self.busy.fetch_sub(1, Ordering::SeqCst);
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            // Stopped while this was running: the late answer is not delivered.
+            conn.close = true;
+            return Response::err(self.halted().unwrap_or("cancelled"));
+        }
+        response
     }
 
     /// Logs a refused token, at most once a second, so noise cannot push real history out of the log.
@@ -207,7 +359,7 @@ impl Gateway {
             return;
         }
         *last = Some(now);
-        log::append(&Entry { unix: unix_now(), cmd: "denied", tab: None, host: "-" });
+        (self.host.audit)(&Entry { unix: unix_now(), cmd: "denied", tab: None, host: "-" });
     }
 
     fn token_matches(&self, offered: &str) -> bool {
@@ -312,7 +464,7 @@ impl Gateway {
                 has.data.as_ref().and_then(|d| d.get("has")).and_then(Value::as_bool)
             },
             |caption, text| self.ask(caption, text),
-            |yes| log::append(&Entry { unix: unix_now(), cmd: guard::SideEffect::LeaveSite.log_word(yes), tab: id, host: &host }),
+            |yes| (self.host.audit)(&Entry { unix: unix_now(), cmd: guard::SideEffect::LeaveSite.log_word(yes), tab: id, host: &host }),
             || self.halted(),
         );
         result.err().map(Response::err)
@@ -345,19 +497,50 @@ impl Gateway {
         None
     }
 
-    /// A Yes/No box (default No); one at a time.
+    /// A Yes/No box (default No); one at a time, on its own thread so this one
+    /// can give up. No answer in time, a box that cannot open, one still on
+    /// screen or "Parar IA" all count as No; a late answer is ignored.
     fn ask(&self, caption: &str, text: &str) -> bool {
         let _one_at_a_time = self.asking.lock();
-        winsec::confirm(caption, text)
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        if self.halted().is_some() || self.box_open.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let open = BoxOpen(self.box_open.clone());
+        let (confirm, caption, text) = (self.host.confirm.clone(), caption.to_string(), text.to_string());
+        let (reply, answer) = mpsc::channel();
+        let asked = std::thread::Builder::new().name("agent-ask".into()).spawn(move || {
+            let yes = confirm(&caption, &text);
+            drop(open);
+            let _ = reply.send(yes);
+        });
+        asked.is_ok() && self.wait_for(&answer, self.ask_timeout, epoch) == Some(true)
     }
 
-    /// Stops the agent for good: the token is replaced, the pipe closes, and
-    /// every request is refused until the browser restarts.
+    /// The next message, or `None` after `limit`, a dead sender or "Parar IA".
+    fn wait_for<T>(&self, from: &mpsc::Receiver<T>, limit: Duration, epoch: u64) -> Option<T> {
+        let deadline = Instant::now() + limit;
+        while self.epoch.load(Ordering::SeqCst) == epoch && Instant::now() < deadline {
+            match from.recv_timeout(STOP_POLL) {
+                Ok(message) => return Some(message),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        None
+    }
+
+    /// "Parar IA". Stops the agent for good: what is waiting is cancelled, late
+    /// answers are dropped, the token is replaced, the pipe closes, the agent's
+    /// tabs are closed and every request is refused until the browser restarts.
     pub fn revoke(&self) {
         self.revoked.store(true, Ordering::SeqCst);
         self.live.store(false, Ordering::SeqCst);
+        self.forget_session();
+        let (reply, _) = mpsc::channel();
+        (self.host.post)(AgentJob { op: Op::CloseAll, reply, live: self.live.clone() });
         if let Ok(mut token) = self.token.lock() {
-            *token = token::rotate().unwrap_or_default();
+            *token = (self.host.rotate)();
         }
         if let Some(server) = self.server.lock().ok().and_then(|mut s| s.take()) {
             server.stop();
@@ -380,12 +563,13 @@ impl Gateway {
         if !take_token(&self.limiter, Instant::now()) {
             return Response::err("rate_limited");
         }
+        let epoch = self.epoch.load(Ordering::SeqCst);
         let (reply, answer) = mpsc::channel();
         let job = AgentJob { op, reply, live: self.live.clone() };
-        if self.proxy.send_event(UserEvent::Agent(job)).is_err() {
+        if !(self.host.post)(job) {
             return Response::err("browser_closed");
         }
-        answer.recv_timeout(STEP_TIMEOUT).unwrap_or_else(|_| Response::err("timeout"))
+        self.wait_for(&answer, STEP_TIMEOUT, epoch).unwrap_or_else(|| Response::err(self.halted().unwrap_or("timeout")))
     }
 
     /// `type` in two steps: look at the element, apply the rules, then write.
@@ -473,7 +657,7 @@ impl Gateway {
     /// host only) to the audit log.
     fn confirm_effect(&self, id: Option<u32>, effect: guard::SideEffect, host: &str, label: &str) -> bool {
         let yes = self.ask("Godri: a IA quer agir", &guard::effect_question(effect, host, label));
-        log::append(&Entry { unix: unix_now(), cmd: effect.log_word(yes), tab: id, host });
+        (self.host.audit)(&Entry { unix: unix_now(), cmd: effect.log_word(yes), tab: id, host });
         yes
     }
 
@@ -521,6 +705,212 @@ mod tests {
     use std::time::Instant;
 
     use crate::agent::proto::RateLimiter;
+
+    mod channel {
+        use super::super::*;
+        use std::sync::atomic::AtomicUsize;
+
+        const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
+
+        #[derive(Default)]
+        struct Seen {
+            ops: Mutex<Vec<&'static str>>,
+            asked: AtomicUsize,
+        }
+
+        fn name(op: &Op) -> &'static str {
+            match op {
+                Op::Cmd(cmd) => cmd.name(),
+                Op::HasCookies { .. } => "has_cookies",
+                Op::Detect { .. } => "detect",
+                Op::Decide { .. } => "decide",
+                Op::Probe { .. } => "probe",
+                Op::CloseAll => "close_all",
+                _ => "other",
+            }
+        }
+
+        fn reply_to(job: AgentJob) {
+            let data = match job.op {
+                Op::HasCookies { .. } => json!({ "has": false }),
+                Op::Detect { .. } => json!({ "codes": [], "href": "" }),
+                Op::Decide { .. } => json!({ "detected": null }),
+                _ => json!({ "ready": true }),
+            };
+            let _ = job.reply.send(Response::ok(data));
+        }
+
+        /// A gateway with agent mode on. `answer` is the user; `page` is the browser.
+        fn gateway(
+            answer: impl Fn() -> bool + Send + Sync + 'static,
+            page: impl Fn(AgentJob) + Send + Sync + 'static,
+        ) -> (Arc<Gateway>, Arc<Seen>) {
+            let seen = Arc::new(Seen::default());
+            let (ops, asked) = (seen.clone(), seen.clone());
+            let host = Host {
+                post: Box::new(move |job| {
+                    ops.ops.lock().unwrap().push(name(&job.op));
+                    page(job);
+                    true
+                }),
+                confirm: Arc::new(move |_, _| {
+                    asked.asked.fetch_add(1, Ordering::SeqCst);
+                    answer()
+                }),
+                rotate: Box::new(String::new),
+                audit: Box::new(|_| {}),
+            };
+            let mut gateway = Gateway::new(host);
+            gateway.ask_timeout = Duration::from_millis(300);
+            *gateway.token.lock().unwrap() = TOKEN.to_string();
+            gateway.live.store(true, Ordering::SeqCst);
+            (Arc::new(gateway), seen)
+        }
+
+        fn send(gateway: &Gateway, cmd: &str, args: Value) -> Value {
+            let line = json!({ "token": TOKEN, "cmd": cmd, "args": args }).to_string();
+            serde_json::from_str(&gateway.handle_line(&line, &mut pipe::Conn::default())).unwrap()
+        }
+
+        fn until(what: impl Fn() -> bool) {
+            let start = Instant::now();
+            while !what() {
+                assert!(start.elapsed() < Duration::from_secs(5), "gave up waiting");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        fn every_forbidden_command_is_refused_without_any_effect() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            for (cmd, args) in [
+                ("click", json!({ "id": 1, "selector": "#a" })),
+                ("type", json!({ "id": 1, "selector": "#a", "text": "x" })),
+                ("eval", json!({ "id": 1, "js": "1" })),
+                ("screenshot", json!({ "id": 1, "file": "C:\\x.png" })),
+            ] {
+                let reply = send(&gateway, cmd, args);
+                assert_eq!(reply["error"], "not_available", "{cmd}: {reply}");
+                assert_eq!(reply["data"]["message"], "não disponível nesta versão", "{cmd}");
+            }
+            assert!(seen.ops.lock().unwrap().is_empty(), "nothing reached the browser: {:?}", seen.ops.lock().unwrap());
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 0, "and nothing was asked");
+        }
+
+        #[test]
+        fn the_session_is_asked_about_once_and_read_only_commands_then_run() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            assert_eq!(send(&gateway, "tabs", json!({}))["ok"], true);
+            assert_eq!(send(&gateway, "read", json!({ "id": 1 }))["ok"], true);
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn a_no_denies_the_session_without_touching_the_browser_or_asking_again() {
+            let (gateway, seen) = gateway(|| false, reply_to);
+            assert_eq!(send(&gateway, "tabs", json!({}))["error"], "denied_by_user");
+            assert_eq!(send(&gateway, "open", json!({ "url": "https://a.invalid/" }))["error"], "denied_by_user");
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 1);
+            assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn no_answer_in_time_is_a_no() {
+            let slow = || {
+                std::thread::sleep(Duration::from_secs(2));
+                true
+            };
+            let (gateway, seen) = gateway(slow, reply_to);
+            let start = Instant::now();
+            assert_eq!(send(&gateway, "tabs", json!({}))["error"], "denied_by_user");
+            assert!(start.elapsed() < Duration::from_secs(1));
+            assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_box_that_cannot_open_is_a_no() {
+            let (gateway, seen) = gateway(|| panic!("no desktop"), reply_to);
+            assert_eq!(send(&gateway, "tabs", json!({}))["error"], "denied_by_user");
+            assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn stop_ends_a_wait_for_the_user_and_a_late_yes_changes_nothing() {
+            let slow = || {
+                std::thread::sleep(Duration::from_millis(200));
+                true
+            };
+            let (gateway, seen) = gateway(slow, reply_to);
+            let other = gateway.clone();
+            let waiting = std::thread::spawn(move || send(&other, "tabs", json!({})));
+            until(|| seen.asked.load(Ordering::SeqCst) == 1);
+            gateway.revoke();
+            assert_eq!(waiting.join().unwrap()["error"], "revoked");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!seen.ops.lock().unwrap().contains(&"tabs"));
+        }
+
+        #[test]
+        fn a_reply_that_arrives_after_stop_is_dropped() {
+            let held: Arc<Mutex<Vec<AgentJob>>> = Arc::default();
+            let keep = held.clone();
+            let (gateway, _) = gateway(|| true, move |job| keep.lock().unwrap().push(job));
+            let other = gateway.clone();
+            let waiting = std::thread::spawn(move || send(&other, "tabs", json!({})));
+            until(|| !held.lock().unwrap().is_empty());
+            gateway.revoke();
+            let _ = held.lock().unwrap()[0].reply.send(Response::ok(json!({ "tabs": ["secret"] })));
+            let reply = waiting.join().unwrap();
+            assert_eq!(reply["error"], "revoked", "{reply}");
+            assert!(reply.get("data").is_none());
+        }
+
+        #[test]
+        fn only_the_listed_commands_exist_in_v1() {
+            for cmd in [
+                Cmd::Open { url: String::new() },
+                Cmd::Goto { id: 1, url: String::new() },
+                Cmd::Tabs {},
+                Cmd::Read { id: 1 },
+                Cmd::Status { id: None },
+                Cmd::Wait { id: 1, target: String::new(), timeout_ms: None },
+                Cmd::Close { id: 1 },
+                Cmd::Handoff { id: 1, reason: None },
+            ] {
+                assert!(available_in_v1(&cmd), "{}", cmd.name());
+            }
+        }
+
+        #[test]
+        fn the_ui_state_follows_the_session() {
+            let (gateway, _) = gateway(|| true, reply_to);
+            assert_eq!(gateway.state_with(None), AgentState::Off);
+            send(&gateway, "tabs", json!({}));
+            assert_eq!(gateway.state_with(None), AgentState::Connected);
+            assert_eq!(gateway.state_with(Some(4)), AgentState::WaitingForYou(Some(4)));
+            gateway.busy.store(1, Ordering::SeqCst);
+            assert_eq!(gateway.state_with(None), AgentState::Working);
+            gateway.revoke();
+            assert_eq!(gateway.state_with(None), AgentState::Off);
+        }
+
+        #[test]
+        fn turning_agent_mode_off_forgets_the_yes() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            send(&gateway, "tabs", json!({}));
+            gateway.set_enabled(false);
+            gateway.live.store(true, Ordering::SeqCst);
+            send(&gateway, "tabs", json!({}));
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn stop_asks_the_browser_to_close_the_agent_tabs() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            gateway.revoke();
+            assert_eq!(*seen.ops.lock().unwrap(), ["close_all"]);
+        }
+    }
 
     #[test]
     fn goto_to_a_new_site_with_cookies_asks_once_with_both_reasons() {

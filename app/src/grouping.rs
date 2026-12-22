@@ -432,11 +432,7 @@ pub fn load() -> GroupModel {
 }
 
 pub fn save(model: &GroupModel) {
-    let Some(path) = model_path() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = crate::store::write_atomic(&path, model.to_json().as_bytes());
+    crate::store::save_bytes("groups.json", model.to_json().as_bytes());
 }
 
 #[cfg(test)]

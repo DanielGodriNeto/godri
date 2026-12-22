@@ -38,6 +38,8 @@ pub enum Op {
     Quarantine { id: u32 },
     /// Does the shared profile hold cookies for `url`?
     HasCookies { url: String },
+    /// "Parar IA": closes the agent's tabs. The one job that runs after the agent is stopped.
+    CloseAll,
 }
 
 pub struct AgentJob {
@@ -74,11 +76,12 @@ impl fmt::Debug for AgentJob {
 /// Executes one job on the event loop.
 pub fn execute(tabs: &mut Tabs, settings: &mut Settings, job: AgentJob, now: i64) -> Effects {
     let AgentJob { op, reply, live } = job;
-    if !live.load(Ordering::SeqCst) {
+    if !live.load(Ordering::SeqCst) && !matches!(op, Op::CloseAll) {
         send(&reply, Response::err("cancelled"));
         return Effects::default();
     }
     match op {
+        Op::CloseAll => Effects::changed(tabs.agent_close_all(settings) > 0),
         Op::Cmd(cmd) => Effects::changed(run_cmd(tabs, settings, cmd, &reply, now)),
         Op::TypeFind { id, selector, nonce } => {
             note(tabs, now, "type", Some(id));
