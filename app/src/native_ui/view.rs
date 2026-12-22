@@ -130,12 +130,34 @@ impl NativeChrome {
         let old = self.state.hovered.clone();
         let changed = self.state.on_cursor_move(w, h, &self.theme, x, y);
         if changed {
-            let old_r = self.dirty_for_target(&old);
-            let new_r = self.dirty_for_target(&self.state.hovered);
-            self.damage.add(old_r);
-            self.damage.add(new_r);
+            let new = self.state.hovered.clone();
+            self.damage_hover(&old);
+            self.damage_hover(&new);
         }
         changed
+    }
+
+    /// The pointer left the window: nothing stays hovered. V4 only.
+    pub fn cursor_left(&mut self) -> bool {
+        if self.state.shell != layout::Shell::V4 || self.state.hovered == HitTarget::None {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.state.hovered, HitTarget::None);
+        self.damage_hover(&old);
+        true
+    }
+
+    fn damage_hover(&mut self, target: &HitTarget) {
+        let r = self.dirty_for_target(target);
+        self.damage.add(r);
+        // Zoom reset has two homes in V4: the status bar and the address bar.
+        if self.state.shell == layout::Shell::V4 && *target == HitTarget::ZoomReset {
+            let (w, h) = self.logical_size();
+            let at = self.state.regions(w, h, &self.theme);
+            if let Some(chip) = shell_v4::zoom_chip(&self.state, &at, &self.theme) {
+                self.damage.add(chip);
+            }
+        }
     }
 
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> NativeAction {
