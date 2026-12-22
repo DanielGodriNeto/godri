@@ -3,6 +3,8 @@
 
 pub mod canvas;
 pub mod koi;
+#[allow(dead_code)]
+mod layout;
 pub mod menus;
 pub mod settings;
 pub mod sidebar;
