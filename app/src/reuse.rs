@@ -153,7 +153,7 @@ pub fn load() -> Reuse {
         store::set_aside(&file);
         return Reuse::default();
     }
-    let Ok(text) = std::fs::read_to_string(&file) else { return Reuse::default() };
+    let Some(text) = store::read_text(&file) else { return Reuse::default() };
     let parsed = serde_json::from_str::<Reuse>(&text).is_ok();
     if !parsed {
         store::set_aside(&file);
@@ -174,7 +174,12 @@ pub fn today() -> u32 {
 /// Deletes the saved file and its leftovers (the "clear history" action).
 pub fn erase() {
     if let Some(file) = store::path(FILE_NAME) {
-        crate::writer::delete(&file, |_| {});
+        let path = file.clone();
+        crate::writer::delete(&file, move |ok| {
+            if !ok {
+                crate::writer::log_failure(&path, true);
+            }
+        });
     }
 }
 
@@ -186,7 +191,14 @@ pub(crate) fn erase_at(file: &std::path::Path) {
 }
 
 /// `erase_at`, saying whether every copy is gone (a copy that never existed counts as gone).
+/// A save still queued for it is dropped first.
 pub(crate) fn erase_at_checked(file: &std::path::Path) -> bool {
+    let idle = crate::writer::forget(file);
+    erase_copies(file) && idle
+}
+
+/// The disk part of `erase_at_checked`, which the writer thread uses.
+pub(crate) fn erase_copies(file: &std::path::Path) -> bool {
     let mut corrupt = file.as_os_str().to_owned();
     corrupt.push(".corrupt");
     let main = gone(file);

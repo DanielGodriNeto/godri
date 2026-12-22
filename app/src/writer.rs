@@ -1,8 +1,8 @@
 //! The one durable writer: the caller hands over the bytes, a thread does the disk.
 //!
 //! Without `init` everything runs on the caller's thread. With it: the path is fixed at
-//! request time, only the newest value per file is written, a failure keeps the old file
-//! and is retried with a capped backoff, and `seal` refuses later writes.
+//! request time, only the newest value per file is written, a failed write or erase is
+//! retried with a capped backoff, and `seal` refuses later writes.
 // The barrier, `init` and `seal` are wired by the shutdown work; until then only tests call them.
 #![allow(dead_code)]
 
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const RETRY_BASE: Duration = Duration::from_secs(1);
 pub(crate) const RETRY_MAX: Duration = Duration::from_secs(60);
+const ERASE_FAILED: &str = "erase failed";
 
 pub type Done = Box<dyn FnOnce(bool) + Send>;
 /// `Some(bytes)` writes the file, `None` erases it and its leftovers.
@@ -24,7 +25,9 @@ type Part = Box<dyn FnOnce(Done)>;
 
 #[derive(Default)]
 struct Slot {
-    /// Callers of a queued erase; it runs before `write`.
+    /// An erase is owed; it runs before `write` and stays until it happens.
+    erase: bool,
+    /// Callers waiting for the first attempt of that erase.
     delete: Vec<Done>,
     write: Option<Arc<Vec<u8>>>,
     /// What the worker is doing right now (`Some(None)` is an erase).
@@ -36,7 +39,7 @@ struct Slot {
 
 impl Slot {
     fn has_work(&self) -> bool {
-        self.write.is_some() || !self.delete.is_empty()
+        self.write.is_some() || self.erase
     }
 }
 
@@ -130,17 +133,18 @@ impl Writer {
 
     /// Does one due file's disk work; false when nothing is due.
     fn step(&self, now: Instant) -> bool {
-        let (path, delete, write, seq) = {
+        let (path, erase, delete, write, seq) = {
             let mut state = self.lock();
             let Some(path) = state.due(now) else { return false };
             let Some(slot) = state.slots.get_mut(&path) else { return false };
+            let erase = std::mem::take(&mut slot.erase);
             let delete = std::mem::take(&mut slot.delete);
             let write = slot.write.take();
             slot.busy = Some(write.clone());
             let seq = slot.seq;
-            (path, delete, write, seq)
+            (path, erase, delete, write, seq)
         };
-        let erased = if delete.is_empty() { Ok(()) } else { (self.disk)(&path, None) };
+        let erased = if erase { (self.disk)(&path, None) } else { Ok(()) };
         let written = write.as_ref().map_or(Ok(()), |bytes| (self.disk)(&path, Some(bytes.as_slice())));
         let ok = erased.is_ok() && written.is_ok();
         let (on_error, finished) = {
@@ -148,12 +152,14 @@ impl Writer {
             let state = &mut *guard;
             if let Some(slot) = state.slots.get_mut(&path) {
                 slot.busy = None;
-                if written.is_ok() {
+                if ok {
                     slot.attempts = 0;
                     slot.retry_at = None;
                 } else {
-                    // A newer request wins over the bytes that failed.
-                    if !slot.has_work() {
+                    slot.erase |= erased.is_err();
+                    // A newer request wins. Otherwise the bytes go again: they failed, or
+                    // the retried erase would take them.
+                    if slot.seq == seq {
                         slot.write = write;
                     }
                     slot.attempts = slot.attempts.saturating_add(1);
@@ -216,8 +222,25 @@ impl Writer {
         let slot = state.request(path);
         slot.write = None;
         slot.retry_at = None;
+        slot.erase = true;
         slot.delete.push(done);
         self.wake.notify_one();
+    }
+
+    /// The caller is erasing `path` by itself: an older queued write must not bring it back.
+    /// False while the worker is still on that file (it erases it again right after).
+    fn forget(&self, path: &Path) -> bool {
+        let mut state = self.lock();
+        if !state.slots.contains_key(path) {
+            return true;
+        }
+        let slot = state.request(path);
+        slot.write = None;
+        slot.retry_at = None;
+        slot.erase = true;
+        let idle = slot.busy.is_none();
+        self.wake.notify_one();
+        idle
     }
 
     fn seal(&self, path: &Path) {
@@ -248,7 +271,7 @@ impl Writer {
         let slot = state.slots.get(path)?;
         let value = if slot.write.is_some() {
             slot.write.clone()
-        } else if !slot.delete.is_empty() {
+        } else if slot.erase {
             None
         } else {
             slot.busy.clone()?
@@ -265,8 +288,8 @@ impl Writer {
 fn disk(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
     match bytes {
         Some(bytes) => crate::store::write_durable(path, bytes),
-        None if crate::reuse::erase_at_checked(path) => Ok(()),
-        None => Err(io::Error::other("erase failed")),
+        None if crate::reuse::erase_copies(path) => Ok(()),
+        None => Err(io::Error::other(ERASE_FAILED)),
     }
 }
 
@@ -289,6 +312,25 @@ pub fn write(path: &Path, bytes: Vec<u8>) -> bool {
 /// Erases `path` and its leftovers after anything already being written to it.
 pub fn delete(path: &Path, done: impl FnOnce(bool) + Send + 'static) {
     global().delete(path, Box::new(done));
+}
+
+/// Drops what is queued for `path` before it is erased outside the queue. False when a
+/// write of it is under way, so the erase is not yet certain.
+pub(crate) fn forget(path: &Path) -> bool {
+    global().forget(path)
+}
+
+/// Whether `error`, as given to `on_error`, came from an erase.
+pub(crate) fn is_erase(error: &io::Error) -> bool {
+    error.to_string() == ERASE_FAILED
+}
+
+/// One line in the data folder's `app.log`: the file name only, never its content or path.
+pub(crate) fn log_failure(path: &Path, erase: bool) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let what = if erase { "erase" } else { "write" };
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    crate::agent::log::append_line("app.log", &format!("{} {what} failed file={name}", crate::agent::log::iso_utc(unix as i64)));
 }
 
 /// Refuses every later write to `path` (what is already queued still goes).
@@ -489,6 +531,65 @@ mod tests {
         drain(&f.writer, now + RETRY_MAX);
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         assert!(!f.writer.pending(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_erase_is_retried_with_backoff_until_it_happens() {
+        let dir = temp_dir("erase-retry");
+        let file = dir.join("a.json");
+        std::fs::write(&file, "secret").unwrap();
+        let f = queued();
+        f.full.store(true, Ordering::SeqCst);
+        let wait = delete(&f.writer, &file);
+        let start = Instant::now();
+        drain(&f.writer, start);
+        assert_eq!(wait.try_recv(), Ok(false));
+        assert!(f.writer.pending(&file), "the erase is still owed");
+        assert_eq!(f.writer.queued(&file), Some(None));
+        assert_eq!(f.writer.next_retry(), Some(start + RETRY_BASE), "no busy loop");
+        drain(&f.writer, start + RETRY_BASE);
+        assert_eq!(f.writer.next_retry(), Some(start + RETRY_BASE * 3), "backs off");
+        let wait = flush(&f.writer);
+        drain(&f.writer, start + RETRY_BASE * 3);
+        assert_eq!(wait.try_recv(), Ok(false), "not erased, not a success");
+        f.full.store(false, Ordering::SeqCst);
+        let wait = flush(&f.writer);
+        drain(&f.writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(true));
+        assert!(!file.exists());
+        assert!(!f.writer.pending(&file));
+        assert_eq!(f.writer.next_retry(), None, "idle has no timer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_after_a_failed_erase_survives_the_retry() {
+        let dir = temp_dir("erase-then-write");
+        let file = dir.join("a.json");
+        let aside = dir.join("a.json.corrupt");
+        std::fs::write(&aside, "secret").unwrap();
+        let stuck = Arc::new(AtomicBool::new(true));
+        let s = stuck.clone();
+        let writer = Writer::new(Box::new(move |path, bytes| {
+            if bytes.is_none() && s.load(Ordering::SeqCst) {
+                return Err(io::Error::other("locked"));
+            }
+            disk(path, bytes)
+        }));
+        writer.queue(Box::new(|_, _| {}));
+        let wait = delete(&writer, &file);
+        writer.write(&file, b"new".to_vec());
+        let start = Instant::now();
+        drain(&writer, start);
+        assert_eq!(wait.try_recv(), Ok(false));
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(writer.pending(&file) && aside.exists());
+        stuck.store(false, Ordering::SeqCst);
+        drain(&writer, start + RETRY_BASE);
+        assert!(!aside.exists(), "the erase happened");
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(!writer.pending(&file));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

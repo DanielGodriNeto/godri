@@ -145,7 +145,7 @@ fn rules_path() -> Option<PathBuf> {
 
 pub fn load() -> Rules {
     rules_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| crate::store::read_text(&p))
         .map(|t| Rules::from_json(&t))
         .unwrap_or_default()
 }

@@ -24,6 +24,7 @@ mod blocker_lists;
 mod capture;
 mod chromium_engine;
 mod clear_on_close;
+mod closing;
 mod clear_run;
 mod clipboard;
 mod closed;
@@ -175,6 +176,8 @@ pub enum UserEvent {
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
+    /// The file writer could not save a file; user-facing text.
+    SaveFailed(String),
     /// Servo crashed or showed nothing; the reason is user-facing text.
     ServoFailed(servo::WebViewId, &'static str),
     Ui(UiBody),
@@ -346,6 +349,11 @@ mod zorder {
         fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     }
 
+    pub fn window_hwnd(window: &Window) -> Option<isize> {
+        let RawWindowHandle::Win32(h) = window.window_handle().ok()?.as_raw() else { return None };
+        Some(h.hwnd.get())
+    }
+
     /// First WebView2 host created under `window`: the UI layer.
     pub fn first_webview(window: &Window) -> Option<isize> {
         let RawWindowHandle::Win32(h) = window.window_handle().ok()?.as_raw() else { return None };
@@ -420,9 +428,6 @@ struct Browser {
     saved_session: String,
     /// Last session fingerprint serialized, to skip serialization when unchanged.
     saved_session_hash: Option<u64>,
-    /// Background writer for `session.json`: the event loop never waits on disk.
-    session_writer: Option<std::sync::mpsc::Sender<String>>,
-    session_thread: Option<std::thread::JoinHandle<()>>,
     /// The exit-time clear began: the session is never written again.
     exiting: bool,
     /// Rate limit for gesture-opened tabs.
@@ -457,12 +462,19 @@ struct Browser {
     proxy: EventLoopProxy<UserEvent>,
 }
 
+/// The last saves. Every way out ends here, including an event loop error.
 impl Drop for Browser {
     fn drop(&mut self) {
-        self.model.tabs.save_reuse();
-        self.session_writer.take();
-        if let Some(handle) = self.session_thread.take() {
-            let _ = handle.join();
+        instance::announce_closing();
+        self.window.set_visible(false);
+        if !self.exiting {
+            self.save_session();
+            self.model.tabs.save_reuse();
+        }
+        let model = &mut self.model;
+        let report = closing::finish(closing::CLOSE_LIMIT, |limit| model.finish_history(limit), writer::barrier);
+        if let Some(dir) = store::data_dir() {
+            closing::record(&dir, report);
         }
     }
 }
@@ -494,7 +506,8 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 
     fn erase_files(&mut self) -> bool {
-        clear_on_close::erase_files(&self.plan)
+        // Queued saves and erases land first, or they would undo the clear.
+        closing::erase_after_drain(|| writer::barrier(closing::CLOSE_LIMIT), || clear_on_close::erase_files(&self.plan))
     }
 }
 
@@ -595,19 +608,11 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
             koi_deadline: Instant::now(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        browser.session_writer = Some(tx);
-        browser.session_thread = Some(std::thread::spawn(move || {
-            while let Ok(mut json) = rx.recv() {
-                while let Ok(next) = rx.try_recv() {
-                    json = next;
-                }
-                let _span = crate::startup_trace::span("session_writer::save");
-                crate::session::save_json(&json);
-            }
-        }));
+        if let Some(hwnd) = zorder::window_hwnd(&browser.window) {
+            closing::watch_end_session(hwnd, browser.model.history_flusher());
+        }
         browser.lower_ui();
         browser.sync_native();
         if let Some(native) = &mut browser.native {
@@ -862,6 +867,8 @@ impl Browser {
         let plan = self.model.settings.clear_on_close();
         if plan.as_ref().is_none_or(|p| !p.history) {
             self.model.flush_history();
+            // `Drop` saves nothing once the clear began.
+            self.model.tabs.save_reuse();
         }
         let Some(plan) = plan else { return };
         let Some(marker) = marker_path() else { return };
@@ -872,6 +879,14 @@ impl Browser {
             self.model.discard_history();
         }
         run_exit_in(&marker, &plan, &mut ExitClear { browser: self, plan });
+    }
+
+    /// The user closed the app: the window goes at once, the saving finishes behind it.
+    fn request_close(&mut self, event_loop: &ActiveEventLoop) {
+        instance::announce_closing();
+        self.window.set_visible(false);
+        self.clear_before_exit();
+        event_loop.exit();
     }
 
     /// Writes the open tabs to disk when they differ from the last write. Never after the exit
@@ -887,11 +902,7 @@ impl Browser {
         let session = self.model.tabs.session();
         let Ok(json) = serde_json::to_string(&session) else { return };
         if json != self.saved_session {
-            if let Some(writer) = &self.session_writer {
-                let _ = writer.send(json.clone());
-            } else {
-                crate::session::save_json(&json);
-            }
+            crate::session::save_json(&json);
             self.saved_session = json;
         }
         self.saved_session_hash = Some(hash);
@@ -2123,6 +2134,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
+            UserEvent::SaveFailed(message) => b.toast(&message),
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
@@ -2135,8 +2147,7 @@ impl ApplicationHandler<UserEvent> for App {
                     crate::secret_store::zero_string(&mut body);
                 }
                 if exit {
-                    b.clear_before_exit();
-                    event_loop.exit();
+                    b.request_close(event_loop);
                 }
             }
             UserEvent::PopupPress => b.popup_press(),
@@ -2273,8 +2284,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                b.clear_before_exit();
-                event_loop.exit();
+                b.request_close(event_loop);
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => b.on_resize(),
             WindowEvent::RedrawRequested => {
@@ -2308,8 +2318,7 @@ impl ApplicationHandler<UserEvent> for App {
                         ime_focus = Some(now);
                     }
                     if b.handle_native_action(act) {
-                        b.clear_before_exit();
-                        event_loop.exit();
+                        b.request_close(event_loop);
                     }
                 }
                 if let Some(focused) = ime_focus {
@@ -2372,8 +2381,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.model.suggest(&text, seq);
                 }
                 if b.handle_native_action(act) {
-                    b.clear_before_exit();
-                    event_loop.exit();
+                    b.request_close(event_loop);
                 }
             }
             WindowEvent::Ime(ime) => {
@@ -2440,8 +2448,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.model.suggest(&text, seq);
                 }
                 if b.handle_native_action(act) {
-                    b.clear_before_exit();
-                    event_loop.exit();
+                    b.request_close(event_loop);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -2557,6 +2564,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     startup_trace::begin();
     metrics::action_begin("startup");
+    // A previous instance may still be saving: reading now would load stale data.
+    if !instance::wait_for_closing(Duration::from_secs(20)) {
+        eprintln!("previous instance is still saving");
+    }
     migrate::run_at_startup();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -2565,6 +2576,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     net_proxy::init(boot_settings.net_proxy());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     startup_trace::mark("event loop built");
+    let notices = event_loop.create_proxy();
+    closing::start_writer(move |message| {
+        let _ = notices.send_event(UserEvent::SaveFailed(message));
+    });
     let mut app = App::Initial { proxy: event_loop.create_proxy(), settings: boot_settings };
     let result = event_loop.run_app(&mut app);
     metrics::finish();

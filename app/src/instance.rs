@@ -3,10 +3,11 @@
 //! and a clear would wipe the first instance's open pages and logins.
 
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
 /// Stable 64-bit FNV-1a, enough to name a mutex after a folder.
 fn fnv(text: &str) -> u64 {
@@ -48,6 +49,45 @@ pub fn is_first() -> bool {
     })
 }
 
+/// A second named mutex that exists while an instance of this profile is closing.
+fn closing_name(instance: &str) -> String {
+    format!("{instance}.Closing")
+}
+
+/// Says that this process is saving its last data. The handle is never closed: the name
+/// goes away when the process ends, however it ends.
+pub fn announce_closing() {
+    announce(&closing_name(&current_name()));
+}
+
+/// Waits, at most `limit`, for a closing instance of this profile to end, so that its
+/// last saves are on disk before anything is read. False: it is still there.
+pub fn wait_for_closing(limit: Duration) -> bool {
+    wait_gone(&closing_name(&current_name()), limit)
+}
+
+fn announce(name: &str) {
+    // SAFETY: a plain named-mutex create; the handle is leaked on purpose.
+    let _ = unsafe { CreateMutexW(None, false, &HSTRING::from(name)) };
+}
+
+fn wait_gone(name: &str, limit: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        // SAFETY: opening by name; the handle is closed at once so it does not keep the name alive.
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) } {
+            Err(_) => return true,
+            Ok(handle) => {
+                let _ = unsafe { CloseHandle(handle) };
+            }
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +99,24 @@ mod tests {
         assert_ne!(a, mutex_name("C:\\Temp\\iso\\wv", "C:\\Users\\x\\AppData\\Roaming"));
         assert_ne!(a, mutex_name("C:\\App\\godri.exe", "C:\\Temp\\iso\\appdata"));
         assert!(a.starts_with("Local\\Godri.Instance."));
+    }
+
+    #[test]
+    fn a_new_instance_waits_while_the_old_one_is_closing() {
+        let name = closing_name(&mutex_name("test-closing", &std::process::id().to_string()));
+        assert!(wait_gone(&name, Duration::ZERO), "nobody is closing");
+        // SAFETY: the test owns this handle and closes it to stand for the old process ending.
+        let held = unsafe { CreateMutexW(None, false, &HSTRING::from(&name)) }.unwrap();
+        assert!(!wait_gone(&name, Duration::from_millis(80)), "the ceiling is honoured");
+        let raw = held.0 as isize;
+        let old = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = unsafe { CloseHandle(windows::Win32::Foundation::HANDLE(raw as *mut _)) };
+        });
+        assert!(wait_gone(&name, Duration::from_secs(10)));
+        old.join().unwrap();
+        announce(&name);
+        assert!(!wait_gone(&name, Duration::ZERO), "announced");
     }
 
     #[test]
