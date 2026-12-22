@@ -116,12 +116,19 @@ pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
     load_from(file.parent()?, file.file_name()?.to_str()?)
 }
 
-/// Moves an unreadable file out of the way, keeping its bytes. If it cannot be moved it is
-/// protected instead.
+/// Moves an unreadable file out of the way, keeping its bytes and those of earlier copies
+/// (`.corrupt`, then `.corrupt.1`...). If it cannot be moved it is protected instead.
 pub fn set_aside(file: &Path) {
-    let mut aside = file.as_os_str().to_owned();
-    aside.push(".corrupt");
-    if std::fs::rename(file, PathBuf::from(aside)).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    let free = (0..1000)
+        .map(|n| {
+            let mut aside = file.as_os_str().to_owned();
+            aside.push(if n == 0 { ".corrupt".to_string() } else { format!(".corrupt.{n}") });
+            PathBuf::from(aside)
+        })
+        .find(|aside| std::fs::symlink_metadata(aside).is_err_and(|e| e.kind() == NotFound));
+    let moved = free.map_or_else(|| Err(AlreadyExists.into()), |aside| std::fs::rename(file, aside));
+    if moved.is_err_and(|e| e.kind() != NotFound) {
         crate::writer::protect(file);
     }
 }
@@ -345,5 +352,20 @@ mod tests {
         write_durable(&file, br#"{"v":3}"#).unwrap();
         assert_eq!(load_from::<serde_json::Value>(&dir, "a.json"), Some(serde_json::json!({"v": 3})));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn setting_aside_never_replaces_an_earlier_copy_and_erasing_takes_all() {
+        let dir = temp_dir("aside-twice");
+        let file = dir.join("a.json");
+        for bytes in ["one", "two", "three"] {
+            std::fs::write(&file, bytes).unwrap();
+            set_aside(&file);
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!([read("a.json.corrupt"), read("a.json.corrupt.1"), read("a.json.corrupt.2")], ["one", "two", "three"]);
+        assert!(crate::reuse::erase_copies(&file));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
