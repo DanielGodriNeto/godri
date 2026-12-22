@@ -128,6 +128,8 @@ pub enum UiCommand {
     /// answer goes back with `onSuggest(seq, phrases)`, and nothing at all when off.
     SuggestQuery { text: String, seq: u64 },
     DownloadOpen { id: u32 },
+    /// Stops a running download and deletes its partial file.
+    DownloadCancel { id: u32 },
     GroupRename { from: String, to: String },
     /// A question about tabs for the assistant panel. The answer comes back with
     /// `onAssistant(json)` carrying the same `req`. `confirm` lists agent or private tabs the
@@ -313,6 +315,9 @@ impl Model {
             C::Reader { on } => return self.reader(on),
             C::Find { text, backwards, clear } => return self.find(&text, backwards.unwrap_or(false), clear.unwrap_or(false)),
             C::DownloadOpen { id } => self.open_download(id),
+            C::DownloadCancel { id } => {
+                crate::downloads::cancel(&self.downloads, id);
+            }
             C::AgentResume { id } => {
                 self.tabs.agent_resume(id);
             }
