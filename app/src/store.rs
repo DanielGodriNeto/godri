@@ -116,20 +116,46 @@ pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
     load_from(file.parent()?, file.file_name()?.to_str()?)
 }
 
-/// Moves an unreadable file out of the way, keeping its bytes and those of earlier copies
-/// (`.corrupt`, then `.corrupt.1`...). If it cannot be moved it is protected instead.
-pub fn set_aside(file: &Path) {
+/// The names a copy of `file` can be set aside under: `.corrupt`, then `.corrupt.1`...
+fn asides(file: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (0..1000).map(move |n| {
+        let mut aside = file.as_os_str().to_owned();
+        aside.push(if n == 0 { ".corrupt".to_string() } else { format!(".corrupt.{n}") });
+        PathBuf::from(aside)
+    })
+}
+
+/// The first of them that is not taken, so an earlier copy is never replaced.
+fn free_aside(file: &Path) -> std::io::Result<PathBuf> {
     use std::io::ErrorKind::{AlreadyExists, NotFound};
-    let free = (0..1000)
-        .map(|n| {
-            let mut aside = file.as_os_str().to_owned();
-            aside.push(if n == 0 { ".corrupt".to_string() } else { format!(".corrupt.{n}") });
-            PathBuf::from(aside)
-        })
-        .find(|aside| std::fs::symlink_metadata(aside).is_err_and(|e| e.kind() == NotFound));
-    let moved = free.map_or_else(|| Err(AlreadyExists.into()), |aside| std::fs::rename(file, aside));
-    if moved.is_err_and(|e| e.kind() != NotFound) {
+    asides(file)
+        .find(|aside| std::fs::symlink_metadata(aside).is_err_and(|e| e.kind() == NotFound))
+        .ok_or_else(|| AlreadyExists.into())
+}
+
+/// Moves an unreadable file out of the way, keeping its bytes and those of earlier copies.
+/// If it cannot be moved it is protected instead.
+pub fn set_aside(file: &Path) {
+    let moved = free_aside(file).and_then(|aside| std::fs::rename(file, aside));
+    if moved.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
         crate::writer::protect(file);
+    }
+}
+
+/// `set_aside`, unless an identical copy is already kept (a failure that repeats on every start).
+pub fn set_aside_once(file: &Path) {
+    let kept = std::fs::read(file)
+        .is_ok_and(|now| asides(file).any(|aside| std::fs::read(aside).is_ok_and(|old| old == now)));
+    if !kept {
+        set_aside(file);
+    }
+}
+
+/// Keeps a copy aside and leaves `file` where it is, for a replacement that may still fail.
+pub fn copy_aside(file: &Path) -> std::io::Result<()> {
+    match free_aside(file).and_then(|aside| std::fs::copy(file, aside)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -366,6 +392,19 @@ mod tests {
         assert_eq!([read("a.json.corrupt"), read("a.json.corrupt.1"), read("a.json.corrupt.2")], ["one", "two", "three"]);
         assert!(crate::reuse::erase_copies(&file));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failure_that_repeats_keeps_one_identical_copy() {
+        let dir = temp_dir("aside-once");
+        let file = dir.join("a.json");
+        for bytes in ["one", "one", "two", "one"] {
+            std::fs::write(&file, bytes).unwrap();
+            set_aside_once(&file);
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!([read("a.json.corrupt"), read("a.json.corrupt.1"), read("a.json.corrupt.2")], ["one", "two", ""]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
