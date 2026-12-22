@@ -83,6 +83,7 @@ impl UiCommand {
             | C::OmniboxQuery { .. }
             | C::SuggestQuery { .. }
             | C::DownloadOpen { .. }
+            | C::DownloadCancel { .. }
             | C::GroupRename { .. }
             | C::AssistantAsk { .. }
             | C::Translate { .. }
@@ -193,6 +194,7 @@ mod tests {
         r#"{"cmd":"history_remove","id":1}"#,
         r#"{"cmd":"history_remove_url","url":"https://a.test"}"#,
         r#"{"cmd":"download_open","id":1}"#,
+        r#"{"cmd":"download_cancel","id":1}"#,
         r#"{"cmd":"pick_downloads_dir"}"#,
         r#"{"cmd":"capture"}"#,
         r#"{"cmd":"capture_save","png":"x"}"#,
