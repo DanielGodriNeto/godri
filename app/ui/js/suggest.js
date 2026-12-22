@@ -3,6 +3,14 @@
   const { h } = T.dom, S = T.store;
   const DEBOUNCE_MS = 150, SHOWN = 4, MAX_TEXT = 100;
   let seq = 0, timer = 0, phrases = [], onChange = () => {};
+  let pending = false, pendingTab = null;
+
+  /* A tab switch or a private tab cancels the wait: the query must belong to the tab that was typed in. */
+  S.subscribe(() => {
+    if (!pending) return;
+    const a = S.activeTab();
+    if (!a || a.id !== pendingTab || a.private) cancel();
+  });
 
   const enabled = () => !!S.settings().searchSuggest;
 
@@ -18,16 +26,28 @@
   function cancel() {
     clearTimeout(timer);
     seq++;
+    pending = false;
+    pendingTab = null;
     phrases = [];
   }
 
-  /* Asks the core after a short pause. Only phrases that still start with the new text stay on screen meanwhile. */
+  /* Asks the core after a short pause. Only phrases that still start with the new text stay on screen meanwhile.
+     Text typed in a private tab, or with no tab at all, is never sent. */
   function ask(text) {
     clearTimeout(timer);
     const q = text.trim().toLowerCase();
     phrases = phrases.filter((p) => p.toLowerCase().startsWith(q));
-    if (!enabled() || !sendable(text)) { phrases = []; return; }
-    timer = setTimeout(() => T.ipc.send("suggest_query", { text: text.trim(), seq: ++seq }), DEBOUNCE_MS);
+    const tab = S.activeTab();
+    if (!enabled() || !sendable(text) || !tab || tab.private) { phrases = []; pending = false; return; }
+    const tabId = tab.id;
+    pending = true;
+    pendingTab = tabId;
+    timer = setTimeout(() => {
+      const now = S.activeTab();
+      if (!now || now.id !== tabId || now.private) { cancel(); return; }
+      pending = false;
+      T.ipc.send("suggest_query", { text: text.trim(), seq: ++seq });
+    }, DEBOUNCE_MS);
   }
 
   function onSuggest(n, list) {
