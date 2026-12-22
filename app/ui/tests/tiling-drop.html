@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Drag a tab onto the page area: edge/center drop zones, layout preview and the max of four panes.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const refresh = async () => { T.tabs.render(); T.tiling.render(); await wait(40); };
+  const tabEl = (id) => d.querySelector('.tab[data-id="' + id + '"]');
+  const content = d.getElementById('content');
+  const rect = content.getBoundingClientRect();
+  assert(rect.width > 300 && rect.height > 200, 'content area has a measurable size: ' + rect.width + 'x' + rect.height);
+
+  // The pure drop rule mirrored in the UI handles every zone and caps at four.
+  assert(JSON.stringify(T.tiling.apply('left', 20, [10])) === '[20,10]', 'left puts the tab first');
+  assert(JSON.stringify(T.tiling.apply('right', 20, [10])) === '[10,20]', 'right puts the tab last');
+  assert(JSON.stringify(T.tiling.apply('top', 20, [10])) === '[20,10]', 'top puts the tab first');
+  assert(JSON.stringify(T.tiling.apply('bottom', 20, [10])) === '[10,20]', 'bottom puts the tab last');
+  assert(JSON.stringify(T.tiling.apply('center', 20, [10])) === '[10,20]', 'center adds beside a single pane');
+  assert(JSON.stringify(T.tiling.apply('center', 3, [1, 2])) === '[1,3,2]', 'center is the middle column');
+  assert(T.tiling.apply('left', 5, [1, 2, 3, 4]) === null, 'a fifth pane is refused');
+  assert(T.tiling.apply('bogus', 5, [1, 2]) === null, 'an unknown zone is refused');
+  assert(T.tiling.apply('left', 1, [1]) === null, 'the same tab cannot tile with itself');
+
+  const dt = new w.DataTransfer();
+  const drag = (id) => {
+    const el = tabEl(id);
+    assert(el, 'tab ' + id + ' is rendered');
+    el.dispatchEvent(new w.DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  };
+  const over = (x, y) => {
+    const e = new w.DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y });
+    content.dispatchEvent(e);
+    return e;
+  };
+  const drop = async (x, y) => {
+    const e = new w.DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y });
+    content.dispatchEvent(e);
+    await wait(60);
+    await refresh();
+  };
+  const preview = () => d.getElementById('tile-drop');
+  const previewIds = () => Array.from(d.querySelectorAll('#tile-drop .tile-pane')).map((n) => n.dataset.id);
+  const dropper = (id) => tabEl(id).dispatchEvent(new w.DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+
+  // Active tab is 3 (mock). Drag tab 1 to the right edge: two columns, tab 1 on the right.
+  const activeId = S.activeTab().id;
+  assert(activeId === 3, 'mock active tab is 3');
+  drag(1);
+  const rightX = Math.round(rect.left + rect.width * 0.9), midY = Math.round(rect.top + rect.height * 0.5);
+  const ev = over(rightX, midY);
+  assert(ev.defaultPrevented, 'dragover over content accepts the tab');
+  await refresh();
+  const p = preview();
+  assert(p && p.classList.contains('on'), 'preview overlay is shown');
+  assert(p.dataset.zone === 'right', 'right edge highlights the right zone: ' + p.dataset.zone);
+  assert(previewIds().join(',') === activeId + ',1', 'preview shows the two panes in order: ' + previewIds());
+  assert(d.querySelectorAll('#tile-drop .tile-zone').length === 5, 'all five drop zones are available');
+  // Top edge and the four corners map to their zones and preview the same order rule.
+  const overAt = async (fx, fy, zone, order) => {
+    over(Math.round(rect.left + rect.width * fx), Math.round(rect.top + rect.height * fy));
+    await refresh();
+    assert(preview() && preview().dataset.zone === zone, 'at ' + fx + ',' + fy + ' zone ' + zone + ', got ' + (preview() && preview().dataset.zone));
+    assert(previewIds().join(',') === order, 'at ' + fx + ',' + fy + ' preview ' + order + ', got ' + previewIds());
+  };
+  await overAt(0.5, 0.05, 'top', '1,' + activeId);
+  await overAt(0.05, 0.05, 'left', '1,' + activeId);
+  await overAt(0.95, 0.05, 'right', activeId + ',1');
+  await overAt(0.05, 0.95, 'left', '1,' + activeId);
+  await overAt(0.95, 0.95, 'right', activeId + ',1');
+  await drop(rightX, midY);
+  assert(S.get().tile && S.get().tile.ids.join(',') === activeId + ',1', 'drop tiles active and tab 1 on the right: ' + JSON.stringify(S.get().tile));
+  assert(tabEl(1).classList.contains('tiled'), 'tab 1 is marked tiled');
+  dropper(1);
+
+  // Drag tab 2 to the left edge: three columns, tab 2 first.
+  drag(2);
+  const leftX = Math.round(rect.left + rect.width * 0.05);
+  over(leftX, midY);
+  await refresh();
+  assert(preview() && preview().dataset.zone === 'left', 'left edge highlights the left zone');
+  assert(previewIds().join(',') === '2,' + activeId + ',1', 'preview shows three columns: ' + previewIds());
+  await drop(leftX, midY);
+  assert(S.get().tile && S.get().tile.ids.join(',') === '2,' + activeId + ',1', 'drop puts tab 2 on the left: ' + JSON.stringify(S.get().tile));
+  dropper(2);
+
+  // Drag tab 4 to the bottom edge: the 2x2 grid.
+  drag(4);
+  const bottomY = Math.round(rect.top + rect.height * 0.95);
+  over(Math.round(rect.left + rect.width * 0.5), bottomY);
+  await refresh();
+  assert(preview() && preview().dataset.zone === 'bottom', 'bottom edge highlights the bottom zone');
+  assert(previewIds().join(',') === '2,' + activeId + ',1,4', 'preview shows four panes: ' + previewIds());
+  await drop(Math.round(rect.left + rect.width * 0.5), bottomY);
+  assert(S.get().tile && S.get().tile.ids.join(',') === '2,' + activeId + ',1,4', 'drop fills the 2x2 grid: ' + JSON.stringify(S.get().tile));
+  dropper(4);
+
+  // A fifth tab is refused: no preview and the drop changes nothing.
+  const before = S.get().tile.ids.join(',');
+  const sent = [];
+  const origSend = T.ipc.send;
+  T.ipc.send = (c, m) => { sent.push([c, m]); return origSend(c, m); };
+  drag(5);
+  const fifth = over(leftX, midY);
+  await refresh();
+  assert(!preview() || !preview().classList.contains('on'), 'no preview for a fifth pane');
+  assert(!fifth.defaultPrevented, 'over the limit the drop is not accepted');
+  await drop(leftX, midY);
+  T.ipc.send = origSend;
+  assert(S.get().tile.ids.join(',') === before, 'the four panes stay after a refused drop');
+  assert(!sent.some(([c]) => c === 'tile_drop'), 'a refused drop sends no tile_drop: ' + JSON.stringify(sent));
+  assert(!S.get().tabs.find((t) => t.id === 5).tiled, 'tab 5 stays untitled');
+
+  // Center zone: moving tab 2 (already tiled) to the center reorders it.
+  drag(2);
+  const centerX = Math.round(rect.left + rect.width * 0.5), centerY = Math.round(rect.top + rect.height * 0.5);
+  over(centerX, centerY);
+  await refresh();
+  assert(preview() && preview().dataset.zone === 'center', 'center highlights the center zone');
+  await drop(centerX, centerY);
+  assert(S.get().tile.ids.join(',') === activeId + ',1,2,4', 'center moves tab 2 to the middle: ' + S.get().tile.ids.join(','));
+  dropper(2);
+
+  // An invalid zone drops nothing, keeping the layout and every tab.
+  const kept = S.get().tile.ids.join(',');
+  const bodies = [];
+  T.ipc.send = (c, m) => { bodies.push([c, m]); return origSend(c, m); };
+  T.tiling.drop('bogus', 5);
+  T.ipc.send = origSend;
+  assert(bodies.length === 0, 'the UI refuses an invalid zone without sending it');
+  assert(S.get().tile.ids.join(',') === kept, 'an invalid zone keeps the layout');
+  assert(S.get().tabs.every((t) => t.id !== 5 || t.tiled === false), 'no tab is lost or tiled by an invalid drop');
+});
+</script>
+</body></html>
