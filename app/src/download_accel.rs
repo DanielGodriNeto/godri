@@ -727,7 +727,7 @@ fn worker(id: usize, shared: &Shared) {
                 shared.cv.notify_all();
                 shared.release_slot();
                 lost_connections += 1;
-                if lost_connections > MAX_NETWORK_RETRIES {
+                if lost_connections >= MAX_NETWORK_RETRIES {
                     shared.fail(Error::Network);
                     break;
                 }
@@ -1373,7 +1373,7 @@ mod tests {
         let dest = dir.join("file.bin");
         assert!(matches!(download(&url, &dest), Err(Error::Network)));
         assert!(load_state(&state_path(&dest)).unwrap().completed.is_empty());
-        assert!(requests.load(Ordering::SeqCst) <= INITIAL_CONNECTIONS * (MAX_NETWORK_RETRIES as usize + 1));
+        assert!(requests.load(Ordering::SeqCst) <= INITIAL_CONNECTIONS * MAX_NETWORK_RETRIES as usize);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
