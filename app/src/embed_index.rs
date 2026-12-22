@@ -189,7 +189,7 @@ impl EmbedIndex {
 
 pub fn load() -> EmbedIndex {
     let Some(path) = store::path(FILE) else { return EmbedIndex::default() };
-    let Ok(bytes) = std::fs::read(&path) else { return EmbedIndex::default() };
+    let Some(bytes) = store::read_bytes(&path) else { return EmbedIndex::default() };
     match EmbedIndex::decode(&bytes) {
         Some(index) => index,
         None => {
