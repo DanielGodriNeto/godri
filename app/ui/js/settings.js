@@ -589,6 +589,46 @@
     return wrap;
   }
 
+  /* Workspace rules: which workspace opens links/tabs of a site. Local list; does not isolate cookies. */
+  function workspaceRulesCtl() {
+    const wrap = h("div", { class: "wsrules-ed", style: { display: "grid", gap: ".5rem", width: "100%" } });
+    const note = h("div", { class: "mono-note" }, "As regras só escolhem o espaço da aba e não isolam cookies nem logins. A regra mais específica vence; um espaço apagado desativa a regra e não criam outro. Abas privadas e da IA ignoram as regras.");
+    const listEl = h("div", { class: "wsrules-list", style: { display: "grid", gap: ".25rem" } });
+    const host = h("input", { class: "field mono", placeholder: "exemplo.com", "aria-label": "Domínio da regra", spellcheck: false });
+    const sel = h("select", { class: "field", "aria-label": "Espaço de trabalho da regra" });
+    const msg = h("p", { class: "ai-msg", role: "status", "aria-live": "polite" });
+    const spaces = () => S.allWorkspaces().filter((w) => w !== "Agentes");
+    const save = (list) => S.updateSettings((s) => { s.workspaceRules = S.sanitizeWorkspaceRules(list); });
+    const paint = () => {
+      const rules = S.workspaceRules();
+      mount(listEl, rules.length ? rules.map((r, i) => h("div", { class: "ed eng" },
+        h("span", null, h("b", { class: "mono" }, r.hostSuffix), " → ", r.workspace),
+        h("button", { class: "btn sm", "aria-label": "Remover regra " + r.hostSuffix, onClick: () => { save(S.workspaceRules().filter((_, k) => k !== i)); paint(); } }, "Remover"))) : h("div", { class: "mono-note" }, "Nenhuma regra: os links abrem no espaço de onde você está."));
+      const cur = sel.value;
+      mount(sel, spaces().map((w) => h("option", { value: w }, w)));
+      if (spaces().includes(cur)) sel.value = cur;
+    };
+    const add = () => {
+      const hst = S.cleanHostSuffix(host.value);
+      if (!hst) { msg.textContent = "Domínio inválido: use exemplo.com ou docs.exemplo.com."; msg.dataset.state = "err"; return; }
+      if (!spaces().includes(sel.value)) { msg.textContent = "Escolha um espaço de trabalho existente."; msg.dataset.state = "err"; return; }
+      const list = S.workspaceRules();
+      if (!list.some((r) => r.hostSuffix === hst) && list.length >= S.WORKSPACE_RULE_MAX) {
+        msg.textContent = "Limite de " + S.WORKSPACE_RULE_MAX + " regras.";
+        msg.dataset.state = "err";
+        return;
+      }
+      save(list.filter((r) => r.hostSuffix !== hst).concat([{ hostSuffix: hst, workspace: sel.value }]));
+      host.value = "";
+      msg.textContent = "Regra salva.";
+      msg.dataset.state = "ok";
+      paint();
+    };
+    paint();
+    mount(wrap, note, listEl, h("div", { class: "ed" }, host, sel, h("button", { class: "btn primary", onClick: add }, "Adicionar regra")), msg);
+    return wrap;
+  }
+
   function aboutCtl() {
     const src = T.theme && T.theme.iconSrc ? T.theme.iconSrc(S.settings()) : "assets/icon-koi-day.svg";
     return h("div", { style: { display: "grid", gap: ".875rem", width: "100%" } },
@@ -643,6 +683,7 @@
       R({ label: "Pilhas de abas", desc: "Em linha mostra todas as abas da pilha na barra. Dois níveis põe uma aba por pilha e as abas dela numa segunda linha; na lista vertical vira sanfona (só a pilha ativa fica aberta).", type: "seg", path: "stackStyle", options: [["flat", "Em linha"], ["two", "Dois níveis"]] }),
       R({ label: "Agrupar abas automaticamente", desc: "O Godri sugere grupos; você aceita ou recusa.", type: "toggle", path: "autoGroup" }),
       R({ label: "Grupos de abas", desc: "Renomeie os grupos existentes.", type: "custom", col: true, kw: "grupo rename renomear", render: groupsCtl }),
+      R({ label: "Sempre abrir sites em um espaço", desc: "Regras por domínio: links e abas novas de um site abrem no espaço escolhido, e a regra mais específica vence. O link aberto em segundo plano não troca o espaço visível. Abas privadas e da IA ficam de fora. Não isola cookies nem logins. Até 100 regras.", type: "custom", col: true, kw: "regras regra dominio site espaco workspace roteamento cookies links abas", render: workspaceRulesCtl, paths: ["workspaceRules"] }),
     ] },
     { id: "paginas", title: "Páginas da web", icon: "globe", lead: "Como as páginas abrem, antes de qualquer ajuste por site.", rows: [
       R({ label: "Zoom padrão das páginas", desc: "Vale para todo site sem zoom próprio. O zoom que você escolhe num site continua valendo para ele. Abas já abertas mudam na próxima navegação.", type: "slider", path: "defaultZoom", min: 50, max: 300, step: 5, kw: "zoom página tamanho letra acessibilidade", to: (v) => Math.round(v * 100), from: (v) => v / 100, fmt: (v) => v + "%" }),
