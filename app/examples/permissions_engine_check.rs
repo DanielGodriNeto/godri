@@ -9,10 +9,17 @@ mod reuse {
     pub fn erase_at_checked<T>(_: T) -> bool {
         false
     }
+    pub fn erase_copies(_: &std::path::Path) -> bool {
+        false
+    }
 }
 mod agent {
     pub mod log {
         pub fn flush<T>(_: T) {}
+        pub fn append_line(_: &str, _: &str) {}
+        pub fn iso_utc(_: i64) -> String {
+            String::new()
+        }
     }
 }
 #[path = "../src/writer.rs"]
