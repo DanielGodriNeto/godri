@@ -98,6 +98,8 @@ pub struct EngineFactory {
     pub permissions: crate::permissions::Shared,
     /// Shared WebView2 environment (skips re-creating the environment per tab).
     pub env: RefCell<Option<ICoreWebView2Environment>>,
+    /// Agent gateway whose task sites and question box gate network egress in agent tabs.
+    pub agent: Option<Arc<crate::agent::Gateway>>,
     /// Strictly isolated warm view for `ViewRole::Tab` only; Private and Agent tabs never touch it.
     pub warm: RefCell<Option<WarmView>>,
     /// Deduplicates queued `UserEvent::PrewarmWebView` requests while one is already in flight.
@@ -214,6 +216,7 @@ impl EngineFactory {
                     self.passwords.get(),
                     self.https_only.clone(),
                     self.permissions.clone(),
+                    self.agent.clone(),
                 )?;
                 if allows_warm(role) {
                     self.request_prewarm();
