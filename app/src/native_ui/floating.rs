@@ -3,7 +3,7 @@
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, IsIconic, SM_SWAPBUTTON};
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey};
@@ -129,6 +129,12 @@ fn pass_through(state: &mut ChromeState, vk: u16, ctrl: bool, shift: bool, alt: 
         None | Some(NativeAction::None) => Some(NativeAction::Redraw),
         act => act,
     }
+}
+
+/// Whether the layer's actions leave the user typing in the address bar.
+fn keyboard_goes_to_bar(acts: &[NativeAction], was: bool, now: bool) -> bool {
+    (now && !was)
+        || acts.iter().any(|a| matches!(a, NativeAction::FocusOmnibox | NativeAction::NewTab(_)))
 }
 
 /// Input of the menu layer, `menu` in layer coordinates.
@@ -263,10 +269,22 @@ impl NativeChrome {
         let pressed_on = self.pressed_on();
         let Some(floating) = &mut self.floating else { return Vec::new() };
         let actions = floating.drain(&mut self.state, pressed_on.as_ref());
+        // Closes now: the layer gives the focus back to the page, which must happen before
+        // the actions move it.
+        self.sync_layers();
         if !actions.is_empty() {
             self.invalidate_full();
         }
         actions
+    }
+
+    /// After layer input that leaves the user typing in the address bar, the keyboard has
+    /// to leave the page. `was`: the bar had the text focus before.
+    pub fn focus_bar(&self, acts: &[NativeAction], was: bool) {
+        if keyboard_goes_to_bar(acts, was, self.state.omnibox.focused) {
+            // SAFETY: our own window, on its thread.
+            let _ = unsafe { SetFocus(Some(self.hwnd)) };
+        }
     }
 
     /// True when the press is used up closing the menu its button opened.
