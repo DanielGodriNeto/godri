@@ -67,14 +67,7 @@ impl<P: Paint> LayerHost<P> {
                 owner,
                 owner_alive: true,
                 scale,
-                slots: std::array::from_fn(|_| Slot {
-                    hwnd: None,
-                    open: None,
-                    buffer: None,
-                    saved_focus: HWND::default(),
-                    tracking: false,
-                    high_surrogate: None,
-                }),
+                slots: std::array::from_fn(|_| Slot::new()),
                 generations: Generations::default(),
                 fonts: None,
                 cache: RefCell::default(),
@@ -106,7 +99,7 @@ impl<P: Paint> LayerHost<P> {
             if focus != hwnd {
                 slot.saved_focus = focus;
             }
-            let old = slot.open.replace(Open { place: at, size, content, px: (0, 0) });
+            let old = slot.open.replace(Open::new(at, size, content));
             (handle, old)
         };
         drop(old);
@@ -118,7 +111,7 @@ impl<P: Paint> LayerHost<P> {
         // SAFETY: as above.
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
-            if kind.takes_keyboard() && IsWindowVisible(hwnd).as_bool() {
+            if kind.takes_focus_on_open() && IsWindowVisible(hwnd).as_bool() {
                 // Never SetForegroundWindow: another program keeps the foreground.
                 let _ = SetFocus(Some(hwnd));
             }
@@ -168,6 +161,19 @@ impl<P: Paint> LayerHost<P> {
         let Some(hwnd) = self.hwnd(h) else { return false };
         // SAFETY: live layered window.
         unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA).is_ok() }
+    }
+
+    /// Moves the keyboard into a visible layer (the app's F6 for a permission request).
+    pub fn focus(&self, h: Handle) -> bool {
+        let Some(hwnd) = self.hwnd(h).filter(|_| h.kind.takes_keyboard()) else { return false };
+        // SAFETY: live window owned by this host.
+        unsafe {
+            let shown = IsWindowVisible(hwnd).as_bool();
+            if shown {
+                let _ = SetFocus(Some(hwnd));
+            }
+            shown
+        }
     }
 
     pub fn close(&self, h: Handle) -> bool {
