@@ -8,9 +8,9 @@
     S.ui.pendingWs = S.ui.workspace;
     send("new_tab", url ? { url } : {});
   }
-  function newPrivateTab() {
+  function newPrivateTab(url) {
     S.ui.pendingWs = S.ui.workspace;
-    send("new_private_tab", {});
+    send("new_private_tab", url ? { url } : {});
   }
   const selectTab = (id) => send("select", { id });
   function closeTab(id) {
@@ -28,12 +28,14 @@
     newTab(url);
   }
 
+  /* The core acts only if the tab named here is still the active one: a switch in flight drops the text. */
   function navigate(text, inNewTab) {
     const t = text.trim();
     const custom = !T.util.isInternal(t) && !T.util.looksLikeUrl(t) ? T.util.customSearchUrl(S.settings(), t) : null;
     const target = custom || text;
-    if (inNewTab) return newTab(target);
-    send("navigate", { text: target });
+    const cur = S.activeTab();
+    if (inNewTab) return cur && cur.private ? newPrivateTab(target) : newTab(target);
+    send("navigate", { text: target, tab: cur ? cur.id : null });
   }
 
   function cycle(dir) {
