@@ -87,6 +87,14 @@ pub struct GroupView {
     pub color: &'static str,
 }
 
+/// An offer to move the active tab to Chromium; the browser never does it on its own.
+#[derive(Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineSuggestionView {
+    pub tab_id: u32,
+    pub reason: &'static str,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Memory {
@@ -119,6 +127,8 @@ pub struct BlockerView {
 pub struct State<'a> {
     /// The site permission question waiting for the user, if any.
     pub permission_prompt: Option<&'a crate::permissions::Prompt>,
+    /// Offer to open the active page in Chromium (script error or stalled load); never automatic.
+    pub engine_suggestion: Option<EngineSuggestionView>,
     /// Remembered site permissions, for the settings page.
     pub permissions: Vec<crate::permissions::Entry>,
     pub tabs: Vec<TabView>,
@@ -244,6 +254,7 @@ fn json_of<T: Serialize>(value: &T) -> String {
 fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
     vec![
         ("permissionPrompt", json_of(&s.permission_prompt)),
+        ("engineSuggestion", json_of(&s.engine_suggestion)),
         ("permissions", json_of(&s.permissions)),
         ("closedCount", json_of(&s.closed_count)),
         ("workspaces", json_of(&s.workspaces)),
@@ -330,6 +341,13 @@ mod tests {
     fn blocker_view_uses_the_documented_names() {
         let json = serde_json::to_value(BlockerView { mode: "ads", ready: false }).unwrap();
         assert_eq!((json["mode"].as_str(), json["ready"].as_bool()), (Some("ads"), Some(false)));
+    }
+
+    #[test]
+    fn engine_suggestion_uses_the_documented_names() {
+        let json = serde_json::to_value(EngineSuggestionView { tab_id: 7, reason: "teve erro de script" }).unwrap();
+        assert_eq!(json["tabId"], 7);
+        assert_eq!(json["reason"], "teve erro de script");
     }
 
     #[test]
@@ -421,6 +439,7 @@ mod tests {
 
         let make_state = |tabs: Vec<TabView>| State {
             permission_prompt: None,
+            engine_suggestion: None,
             permissions: Vec::new(),
             tabs,
             closed_count: 0,
