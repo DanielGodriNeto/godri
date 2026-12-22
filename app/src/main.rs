@@ -414,6 +414,7 @@ struct Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         self.model.tabs.save_reuse();
+        crate::reuse::flush();
         self.session_writer.take();
         if let Some(handle) = self.session_thread.take() {
             let _ = handle.join();
@@ -541,6 +542,7 @@ impl Browser {
             model.tabs.set_layout(n.content_bounds());
         }
         startup_trace::mark("model built");
+        memory::spawn_memory_sampler();
         if ui_hwnd.is_some() {
             let poll_proxy = proxy.clone();
             popup_layer::spawn_press_poller(move || {
@@ -548,7 +550,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::cached_app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -755,6 +757,9 @@ impl Browser {
         if !may_clear(instance::is_first()) {
             return;
         }
+        if plan.history {
+            self.model.tabs.clear_reuse();
+        }
         run_exit_in(&marker, &plan, &mut ExitClear { browser: self, plan });
     }
 
@@ -832,7 +837,7 @@ impl Browser {
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
             snap.feeds = self.feeds.sidebar_rows();
-            snap.memory_mb = memory::app_megabytes();
+            snap.memory_mb = memory::cached_app_megabytes();
             snap.workspaces = self.model.tabs.workspaces().to_vec();
 
             let v = self.model.settings.value();
@@ -1660,7 +1665,7 @@ impl Browser {
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
         self.feeds_tick();
-        let app_mb = memory::app_megabytes();
+        let app_mb = memory::cached_app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
         if self.model.tick() || memory_changed {
             self.last_app_mb = app_mb;
