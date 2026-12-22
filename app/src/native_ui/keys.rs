@@ -19,11 +19,13 @@ impl ChromeState {
                 NativeAction::NewTab(None)
             }
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
-            (true, false, false, "l") | (false, false, false, "F6") => {
+            (true, false, false, "l") | (true, false, false, "k") | (false, false, false, "F6") => {
                 let url = Self::display_url(&self.snap.active_url).to_owned();
                 self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
             }
+            (true, false, true, "n") => NativeAction::NewPrivateTab,
+            (true, false, false, "d") => NativeAction::Bookmark,
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
             (false, false, false, "F4") => {
                 self.active_panel = if self.active_panel.is_some() { None } else { Some(PanelKind::Bookmarks) };
