@@ -33,7 +33,11 @@
       onToast: (t) => T.toast.show(String(t)),
       onPictureInPicture: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
       onPwa: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
-      onExtensions: (list) => T.settingsPage.setExtensions(Array.isArray(list) ? list : []),
+      onExtensions: (list) => {
+        const arr = Array.isArray(list) ? list : [];
+        T.settingsPage.setExtensions(arr);
+        T.addressbar.setExtensions(arr);
+      },
       onFind: (r) => T.findbar.onFind(r),
       onSuggest: (n, list) => T.suggest.onSuggest(n, list),
       onOmnibox: (n, answer) => T.addressbar.onAnswer(n, answer),
@@ -71,6 +75,7 @@
     S.subscribe(schedule);
     T.ipc.send("ready");
     T.ipc.send("feeds_get");
+    T.ipc.send("ext_list");
     if (T.ipc.isMock) window.godri.onState(T.mock.initial());
   }
 
