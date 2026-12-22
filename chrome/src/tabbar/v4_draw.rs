@@ -28,7 +28,11 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
         if current {
             c.round_rect(r, 4.0, theme.bg3, Some(theme.line));
         }
-        c.text(Font::Ui, name, r, if current { theme.text } else { theme.text2 }, Align::Center);
+        let label = match l.form {
+            Form::Icons => &name[..name.chars().next().map_or(0, char::len_utf8)],
+            _ => name.as_str(),
+        };
+        c.text(Font::Ui, label, r, if current { theme.text } else { theme.text2 }, Align::Center);
     }
 
     for entry in &l.entries {
@@ -57,7 +61,16 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
             let r = item.rect;
             let hovered = state.hovered == HitTarget::TabListBtn;
             c.round_rect(r, 4.0, if hovered { theme.bg4 } else { theme.bg3 }, Some(theme.line));
-            let text = Rect::new(r.x + 10.0, r.y, (r.w - 82.0).max(0.0), r.h);
+            let mut left = r.x + 10.0;
+            if l.summary_private {
+                // Same badge and neutral underline as a private tab.
+                let badge = Rect::new(left, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
+                c.round_rect(badge, 3.0, theme.line_strong, None);
+                c.text(Font::Small, "P", badge, theme.text, Align::Center);
+                c.fill_rect(Rect::new(r.x + 2.0, r.bottom() - 2.0, r.w - 4.0, 2.0), theme.text2);
+                left += 22.0;
+            }
+            let text = Rect::new(left, r.y, (r.right() - 72.0 - left).max(0.0), r.h);
             c.with_clip(text, || c.text(Font::Ui, title, text, theme.text, Align::Left));
             let pill = Rect::new(r.right() - 66.0, r.y, 56.0, r.h);
             c.text(Font::Small, count, pill, theme.text2, Align::Right);
