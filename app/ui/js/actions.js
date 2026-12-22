@@ -10,7 +10,7 @@
   }
   /* The legacy UI has no private tabs: the request is refused here and never sent. */
   function newPrivateTab() {
-    if (T.toast) T.toast.show("Aba privada só na interface nova. Troque em Configurações.");
+    if (T.toast) T.toast.show("Aba privada não está disponível nesta interface.");
   }
   const selectTab = (id) => send("select", { id });
   function closeTab(id) {
