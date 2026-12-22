@@ -15,6 +15,7 @@ mod ai_nl_host;
 mod ai_provider;
 mod ai_service;
 mod ai_skills;
+mod ai_sse;
 mod ai_test_host;
 mod assistant;
 mod assistant_model;
@@ -184,8 +185,12 @@ pub enum UserEvent {
     Reader(u32, String, String),
     /// A tab's text for the assistant: request, tab id, the page URL asked, JSON text.
     AssistantPage(u64, u32, String, String),
-    /// The assistant's reply for a request: request number and the JSON for `onAssistant`.
-    AssistantAnswer(u64, String),
+    /// A new piece of the assistant's streamed reply: request number and untrusted text.
+    AiChunk(u64, String),
+    /// The assistant's reply finished: request number and the JSON for `onAssistant`.
+    AiDone(u64, String),
+    /// The assistant's model call failed: request number and the error JSON for `onAiError`.
+    AiError(u64, String),
     /// A research task ended: request number and the JSON for `onObscura`.
     ObscuraDone(u64, String),
     /// A tab's text for a translation: request, tab id, the page URL asked, JSON text.
@@ -385,6 +390,8 @@ struct Browser {
     gestures: gesture::Gate,
     /// Pages of the assistant question in progress.
     assistant: assistant::Collector,
+    /// Cancel flag of the assistant model call in progress ("Parar" sets it).
+    assistant_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A research task is running (one at a time).
     obscura_busy: bool,
     feeds: feeds::Hub,
@@ -548,7 +555,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), assistant_cancel: Default::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -1210,13 +1217,35 @@ impl Browser {
         let proxy = self.proxy.clone();
         let provider = self.model.settings.ai_provider();
         let boost = self.model.settings.ai_boost();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.assistant_cancel = cancel.clone();
         std::thread::spawn(move || {
-            let ask = |system: &str, user: &str| assistant_model::ask_model(provider.as_ref(), &ai_boost::boosted_system(system, boost.as_deref()), user);
-            let json = match assistant::answer(ready.mode, &ready.question, &ready.pages, &nonce, ask) {
-                Ok(answer) => assistant::done_json(ready.req, &answer, &ready.skipped),
-                Err(error) => assistant::model_error_json(ready.req, &error),
+            let prompt = assistant::build_prompt(ready.mode, &ready.question, &ready.pages, &nonce);
+            let system = ai_boost::boosted_system(&prompt.system, boost.as_deref());
+            let mut on_delta = |delta: &str| -> ai_chat::Flow {
+                use std::sync::atomic::Ordering;
+                if cancel.load(Ordering::Relaxed) {
+                    return ai_chat::Flow::Stop;
+                }
+                let _ = proxy.send_event(UserEvent::AiChunk(ready.req, delta.to_string()));
+                if cancel.load(Ordering::Relaxed) { ai_chat::Flow::Stop } else { ai_chat::Flow::Continue }
             };
-            let _ = proxy.send_event(UserEvent::AssistantAnswer(ready.req, json));
+            let result = assistant_model::ask_model_stream(provider.as_ref(), &system, &prompt.user, &cancel, &mut on_delta);
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            match result {
+                Ok((raw, ai_chat::StreamEnd::Done)) => {
+                    let answer = assistant::read_answer(&raw, &ready.pages, &prompt.slots);
+                    let json = assistant::done_json(ready.req, &answer, &ready.skipped);
+                    let _ = proxy.send_event(UserEvent::AiDone(ready.req, json));
+                }
+                Ok((_partial, ai_chat::StreamEnd::Stopped)) => {}
+                Err(error) => {
+                    let json = assistant::model_error_json(ready.req, &error);
+                    let _ = proxy.send_event(UserEvent::AiError(ready.req, json));
+                }
+            }
         });
     }
 
@@ -1279,13 +1308,48 @@ impl Browser {
         }
     }
 
-    /// The model call of `req` ended; shows the reply unless the request was dropped meanwhile.
-    fn assistant_answer(&mut self, req: u64, json: &str) {
+    /// A streamed piece of the assistant reply; the UI draws it as text.
+    fn ai_chunk(&self, req: u64, text: &str) {
+        let Some(ui) = &self.ui else { return };
+        let text = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAiChunk && window.godri.onAiChunk({{id:{req},text:{text}}})"));
+    }
+
+    /// The assistant model call finished; sends the streaming end signal and the final reply.
+    fn ai_done(&mut self, req: u64, json: &str) {
         let wanted = self.assistant.is_current(req);
         self.assistant.finish(req);
-        if wanted {
-            self.assistant_reply(json);
+        if !wanted {
+            return;
         }
+        if let Some(ui) = &self.ui {
+            let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAiDone && window.godri.onAiDone({{id:{req}}})"));
+        }
+        self.assistant_reply(json);
+    }
+
+    /// The assistant model call failed (possibly after some text arrived): the UI keeps the
+    /// text it already received and shows the fixed error message.
+    fn ai_error(&mut self, req: u64, json: &str) {
+        let wanted = self.assistant.is_current(req);
+        self.assistant.finish(req);
+        if !wanted {
+            return;
+        }
+        let Some(ui) = &self.ui else { return };
+        let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAiError && window.godri.onAiError(Object.assign({{id:{req}}}, {json}))"));
+    }
+
+    /// "Parar" in the assistant panel: sets the atomic cancel flag (the worker closes the
+    /// connection on its next read) and frees the panel for a new question right away.
+    fn assistant_stop(&mut self, req: Option<u64>) {
+        if let Some(req) = req {
+            if !self.assistant.is_current(req) {
+                return;
+            }
+        }
+        self.assistant_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.assistant.cancel();
     }
 
     /// A capture arrived: save it whole, or give it to the UI to crop or copy.
@@ -1604,6 +1668,10 @@ impl Browser {
             self.assistant_ask(req, mode, &ids, question.as_deref(), &confirm.unwrap_or_default());
             return;
         }
+        if let UiCommand::AssistantStop { req } = cmd {
+            self.assistant_stop(req);
+            return;
+        }
         if let UiCommand::ObscuraRun { req, task } = cmd {
             self.obscura_run(req, &task);
             return;
@@ -1919,7 +1987,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
-            UserEvent::AssistantAnswer(req, json) => b.assistant_answer(req, &json),
+            UserEvent::AiChunk(req, text) => b.ai_chunk(req, &text),
+            UserEvent::AiDone(req, json) => b.ai_done(req, &json),
+            UserEvent::AiError(req, json) => b.ai_error(req, &json),
             UserEvent::ObscuraDone(req, json) => b.obscura_done(req, &json),
             UserEvent::TranslatePage(req, id, url, json) => b.translate_page(req, id, &url, &json),
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
