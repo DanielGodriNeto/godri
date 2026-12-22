@@ -163,8 +163,15 @@ pub enum StatePush {
     Patch(String),
 }
 
+/// Script for the light hover update: only the link under the mouse (or `null` when none),
+/// sent through `onHover` without building or serializing a `State` snapshot.
+pub fn hover_script(url: Option<&str>) -> String {
+    let json = serde_json::to_string(&url).unwrap_or_else(|_| "null".into());
+    format!("window.godri && window.godri.onHover && window.godri.onHover({json})")
+}
+
 /// Caches the serialized JSON of each top-level `State` section and each `TabView` so
-/// routine updates (`PageChanged`, hover URL, `Tick`, tab switch/close) send only changed slices.
+/// routine updates (`PageChanged`, `Tick`, tab switch/close) send only changed slices.
 #[derive(Default)]
 pub struct StateCache {
     initialized: bool,
@@ -315,6 +322,22 @@ fn assemble_full(tabs: &[(u32, String)], sections: &[(&'static str, String)]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_script_updates_only_the_hover_channel() {
+        let some = hover_script(Some("https://a.example/\"x\""));
+        assert!(some.contains("window.godri.onHover("), "uses the light hover callback: {some}");
+        assert!(!some.contains("onState"), "never goes through onState/onStatePatch: {some}");
+        let parsed: String = some
+            .split_once("onHover(")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .map(|v| serde_json::from_str(v).unwrap())
+            .unwrap();
+        assert_eq!(parsed, "https://a.example/\"x\"");
+        let none = hover_script(None);
+        assert!(none.ends_with("onHover(null)"), "None clears the link: {none}");
+        assert!(!none.contains("onState"));
+    }
 
     #[test]
     fn site_view_uses_the_documented_names() {
