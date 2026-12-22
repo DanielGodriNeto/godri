@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::super::canvas::{Fonts, GdiBackbuffer, GdiCache};
-use super::events::{restore_focus, Event, Generations, Handle, Reason};
+use super::events::{restore_focus, Button, Event, Generations, Handle, Reason};
 use super::place::{owner_shows, physical, place, Kind, Place};
 
 /// Content of a layer. Only [`Surface`] is exposed, so the renderer can be replaced.
@@ -36,8 +36,11 @@ pub(super) struct Open<P> {
     pub(super) content: P,
     /// Physical size last applied.
     pub(super) px: (i32, i32),
-    /// When it last appeared on screen, or got new content.
-    pub(super) since: Instant,
+    /// Screen position last applied.
+    pub(super) at: (i32, i32),
+    /// When what is on screen was painted, with the tick count of that moment.
+    /// `None` until then: a permission request cannot be answered.
+    pub(super) since: Option<(Instant, u32)>,
 }
 
 pub(super) struct Slot<P> {
@@ -47,14 +50,14 @@ pub(super) struct Slot<P> {
     /// Focus owner before this layer took it.
     pub(super) saved_focus: HWND,
     pub(super) tracking: bool,
-    /// A button press reached the content and its release has not.
-    pub(super) pressed: bool,
+    /// The button whose press reached the content and whose release has not.
+    pub(super) pressed: Option<Button>,
     pub(super) high_surrogate: Option<u16>,
 }
 
 impl<P> Open<P> {
     pub(super) fn new(place: Place, size: (f64, f64), content: P) -> Self {
-        Self { place, size, content, px: (0, 0), since: Instant::now() }
+        Self { place, size, content, px: (0, 0), at: (0, 0), since: None }
     }
 }
 
@@ -66,8 +69,16 @@ impl<P> Slot<P> {
             buffer: None,
             saved_focus: HWND::default(),
             tracking: false,
-            pressed: false,
+            pressed: None,
             high_surrogate: None,
+        }
+    }
+
+    /// Starts over: the guard waits for a new paint and a held press is void.
+    pub(super) fn disarm(&mut self) {
+        self.pressed = None;
+        if let Some(open) = self.open.as_mut() {
+            open.since = None;
         }
     }
 
@@ -106,7 +117,7 @@ pub(super) fn close<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) -> 
         let owner = inner.owner;
         let slot = &mut inner.slots[h.kind as usize];
         let Some(hwnd) = slot.hwnd else { return false };
-        (slot.tracking, slot.pressed, slot.high_surrogate) = (false, false, None);
+        (slot.tracking, slot.pressed, slot.high_surrogate) = (false, None, None);
         (hwnd, slot.saved_focus, owner, focus == hwnd, slot.open.take(), slot.buffer.take())
     };
     drop((content, buffer));
@@ -152,6 +163,22 @@ pub(super) fn emit<P>(shared: &Shared<P>, h: Handle, event: Event) {
     (shared.wake)();
 }
 
+/// The user just came back: the permission request waits and is painted again.
+pub(super) fn rearm_permission<P>(shared: &Shared<P>) {
+    let hwnd = {
+        let mut inner = shared.inner.borrow_mut();
+        let slot = &mut inner.slots[Kind::Permission as usize];
+        slot.disarm();
+        slot.open.as_ref().and(slot.hwnd)
+    };
+    if let Some(hwnd) = hwnd {
+        // SAFETY: live window of this thread.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
 /// Places, shows or hides and stacks every open layer to match the owner.
 pub(super) fn sync<P: Paint>(shared: &Shared<P>) {
     let (owner, scale) = {
@@ -194,10 +221,16 @@ pub(super) fn sync<P: Paint>(shared: &Shared<P>) {
             let (Some(hwnd), Some(open)) = (slot.hwnd, slot.open.as_mut()) else { continue };
             let target = physical(place(area, open.place, open.size), origin, scale);
             let resized = open.px != (target.2, target.3);
-            open.px = (target.2, target.3);
-            (hwnd, (target, resized))
+            let moved = resized || open.at != (target.0, target.1);
+            (open.px, open.at) = ((target.2, target.3), (target.0, target.1));
+            // A request that jumps under the pointer must not take the click.
+            let rearm = moved && kind == Kind::Permission;
+            if rearm {
+                slot.disarm();
+            }
+            (hwnd, (target, resized || rearm))
         };
-        let ((x, y, w, h), resized) = target;
+        let ((x, y, w, h), redraw) = target;
         // SAFETY: live windows; SWP_NOACTIVATE never moves focus.
         unsafe {
             if !shows || w <= 0 || h <= 0 {
@@ -214,12 +247,11 @@ pub(super) fn sync<P: Paint>(shared: &Shared<P>) {
                 .unwrap_or(HWND_TOP);
             let _ = SetWindowPos(hwnd, Some(after), x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             if !IsWindowVisible(hwnd).as_bool() {
-                if let Some(open) = shared.inner.borrow_mut().slots[kind as usize].open.as_mut() {
-                    open.since = Instant::now();
-                }
+                shared.inner.borrow_mut().slots[kind as usize].disarm();
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
-            if resized {
+            if redraw {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         }
