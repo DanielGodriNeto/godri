@@ -5,7 +5,9 @@
   const el = {};
   let rows = [], sel = 0, release = null;
   let typed = "", seq = 0, noInline = false, inlined = false, coreItems = [];
-  const prev = { tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null };
+  const prev = { tb: null, sec: null, view: undefined, badge: null, star: null, shield: null, reading: null, zoom: null, loading: null, home: null, panelTip: null, back: null, fwd: null, extWarn: null };
+  /* Installed extensions as the core reports them (each carries its engine; Chromium only today). */
+  let extensions = [];
 
   /* Buttons inside the address field that the user can hide or reorder. */
   const BUTTONS = { shield: "Bloqueador", site: "Ações do site", shot: "Captura", translate: "Traduzir", reader: "Modo leitura" };
@@ -64,9 +66,12 @@
     el.star = ibtn("star", "Adicionar aos favoritos (Ctrl+D)", () => T.actions.toggleBookmark(), "sm");
     el.dd = h("div", { class: "sugg", role: "listbox", onMouseDown: (e) => e.preventDefault() });
     el.omni = h("div", { class: "omni" }, el.sec, el.view, el.input, el.end = h("div", { class: "omni-end" }, el.zoom, el.badge, el.shield, el.site, el.shot, el.translate, el.reader, el.star), el.dd);
+    el.extWarn = h("div", { class: "ext-warn", role: "status" },
+      T.icon("warn", 14), h("span", { class: "ext-warn-t" }, "Extens\u00f5es s\u00f3 no Chromium"),
+      h("button", { class: "ext-warn-go", onClick: () => { const t = S.activeTab(); if (t) T.actions.swapEngine(t.id); } }, "Abrir no Chromium"));
     el.progress = h("div", { class: "progress" }, h("i"));
     wirePeek(tb);
-    mount(tb, h("div", { class: "tb-group" }, el.panel, el.back, el.fwd, el.reload, el.home), el.omni, el.progress);
+    mount(tb, h("div", { class: "tb-group" }, el.panel, el.back, el.fwd, el.reload, el.home), el.omni, el.extWarn, el.progress);
     T.suggest.setOnChange(repaintSuggestions);
     wire();
   }
@@ -287,6 +292,17 @@
     el.badge.title = e === "internal" ? "Página interna: sem motor" : "Motor: " + name + ". Clique para trocar para " + (e === "servo" ? "Chromium" : "Servo");
   }
 
+  /* No silent failure: an enabled extension mapped to another engine warns on a Servo tab. */
+  function paintExtensions(t) {
+    const web = !!t && (t.engine === "servo" || t.engine === "chromium");
+    const missing = web && extensions.some((e) => e && e.enabled !== false && (e.engine || "chromium") !== t.engine);
+    const key = missing ? "1|" + t.engine : "0";
+    if (key === prev.extWarn) return;
+    prev.extWarn = key;
+    el.extWarn.classList.toggle("on", missing);
+    el.extWarn.title = missing ? "As extens\u00f5es instaladas n\u00e3o funcionam em abas " + (t.engine === "servo" ? "Servo" : "Chromium") + ". Abra esta aba no Chromium para us\u00e1-las." : "";
+  }
+
   /* The core says whether the page has history in each direction; no answer keeps both on. */
   function historyButtons(t) {
     const back = !!t && t.canBack === false;
@@ -307,6 +323,7 @@
       }
     }
     engineBadge(t);
+    paintExtensions(t);
     const internal = !t || U.isInternal(t.url);
     const bm = !!(t && S.get().bookmarks.find((b) => b.url === t.url));
     const starKey = (internal ? "1" : "0") + "|" + (bm ? "1" : "0");
@@ -409,5 +426,11 @@
 
   const mainMenu = (anchor) => T.mainmenu.open(anchor);
 
-  T.addressbar = { BUTTONS, orderOf, peekToolbar, build, render, focus, mainMenu, onAnswer, isFocused: () => document.activeElement === el.input, closeSuggestions: closeDD, isOpen: () => el.dd.classList.contains("on") };
+  function setExtensions(list) {
+    extensions = Array.isArray(list) ? list : [];
+    prev.extWarn = null;
+    if (el.extWarn) render();
+  }
+
+  T.addressbar = { BUTTONS, orderOf, peekToolbar, build, render, focus, mainMenu, onAnswer, setExtensions, isFocused: () => document.activeElement === el.input, closeSuggestions: closeDD, isOpen: () => el.dd.classList.contains("on") };
 })((window.T = window.T || {}));
