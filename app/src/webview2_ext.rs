@@ -1,10 +1,13 @@
 //! WebView2 features wry does not wrap: page capture, tab audio and key events. Every
 //! function takes the wry view and goes through its raw WebView2 objects.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2_22, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget,
+    ICoreWebView2, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_16, ICoreWebView2_22, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2Deferral, ICoreWebView2PrintSettings, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2ContextMenuTarget, ICoreWebView2WebResourceRequestedEventArgs,
     ICoreWebView2Environment9, ICoreWebView2WebResourceResponse, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
@@ -413,6 +416,117 @@ pub fn on_requests(
             // SAFETY: the response is built from constants and handed to WebView2.
             let response = cached(&handler_blocked, || unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) })?;
             unsafe { args.SetResponse(&response)? };
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: the handler is reference counted by WebView2 for the life of the view.
+    if unsafe { core.add_WebResourceRequested(&handler, &mut token) }.is_err() {
+        return None;
+    }
+    let filter = std::rc::Rc::new(RequestFilter { core: core.clone(), attached: std::cell::Cell::new(false), is_active: active });
+    filter.sync();
+    Some(filter)
+}
+
+/// What the agent-tab egress filter should do with one request.
+pub enum RequestAction {
+    Pass,
+    Block,
+    Ask(crate::agent::guard::SideEffect),
+}
+
+/// One held agent-tab request: answered No (403) or left to continue when the box closes.
+struct PendingEgress {
+    args: ICoreWebView2WebResourceRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    response: ICoreWebView2WebResourceResponse,
+}
+
+thread_local! {
+    /// Requests waiting for the human's answer. Only the UI thread touches it: the event handler
+    /// stores the deferral and `resolve_egress` finishes it when the answer arrives.
+    static PENDING_EGRESS: std::cell::RefCell<HashMap<u64, PendingEgress>> = std::cell::RefCell::new(HashMap::new());
+}
+
+static NEXT_EGRESS: AtomicU64 = AtomicU64::new(1);
+
+/// Finishes one deferred agent-tab request on the UI thread: a No answers with an empty 403; a
+/// Yes completes the deferral without a response so the request continues. Unknown ids are ignored.
+pub fn resolve_egress(id: u64, allowed: bool) {
+    let pending = PENDING_EGRESS.with(|map| map.borrow_mut().remove(&id));
+    let Some(pending) = pending else { return };
+    // SAFETY: args, deferral and response are live COM objects kept until this UI-thread call.
+    unsafe {
+        if !allowed {
+            let _ = pending.args.SetResponse(&pending.response);
+        }
+        let _ = pending.deferral.Complete();
+    }
+}
+
+/// Guards every request of an agent tab: `decide(uri, method, page_uri)` classifies it and
+/// `ask(effect, method, host)` asks the human off the UI thread. Pass runs, Block answers 403,
+/// and Ask holds the request with a WebView2 deferral until the answer comes back through
+/// `UserEvent::EgressResolved`; a deferred request that is never resolved stays denied. The
+/// filter stays attached while `is_active()` is true. None when the view cannot filter requests.
+pub fn on_agent_requests(
+    view: &wry::WebView,
+    proxy: winit::event_loop::EventLoopProxy<crate::UserEvent>,
+    is_active: impl Fn() -> bool + 'static,
+    decide: impl Fn(&str, &str, &str) -> RequestAction + 'static,
+    ask: impl Fn(crate::agent::guard::SideEffect, &str, &str) -> bool + Send + Sync + 'static,
+) -> Option<std::rc::Rc<RequestFilter>> {
+    let core = view.webview();
+    let Ok(environment) = core.cast::<ICoreWebView2_2>().and_then(|c| unsafe { c.Environment() }) else { return None };
+    let active: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(is_active);
+    let handler_active = active.clone();
+    let page_core = core.clone();
+    let ask: Arc<dyn Fn(crate::agent::guard::SideEffect, &str, &str) -> bool + Send + Sync> = Arc::new(ask);
+    let response_slot: std::rc::Rc<std::cell::RefCell<Option<ICoreWebView2WebResourceResponse>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let handler_response = response_slot.clone();
+    let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        if !handler_active() {
+            return Ok(());
+        }
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: out-parameter reads on the event args WebView2 passed in; take_pwstr frees both strings.
+        let (uri, method) = unsafe {
+            let request = args.Request()?;
+            let mut uri = PWSTR::null();
+            let mut method = PWSTR::null();
+            request.Uri(&mut uri)?;
+            request.Method(&mut method)?;
+            (take_pwstr(uri), take_pwstr(method))
+        };
+        let page_uri = current_uri(&page_core).unwrap_or_default();
+        match decide(&uri, &method, &page_uri) {
+            RequestAction::Pass => {}
+            RequestAction::Block => {
+                // SAFETY: the response is built from constants and handed to WebView2.
+                let response = cached(&handler_response, || unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) })?;
+                unsafe { args.SetResponse(&response)? };
+            }
+            RequestAction::Ask(effect) => {
+                // SAFETY: the response is built from constants and handed to WebView2 when denied.
+                let response = cached(&handler_response, || unsafe { environment.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("")) })?;
+                // SAFETY: args belongs to this event; the response is only set if the answer is No.
+                let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
+                    return Ok(());
+                };
+                let id = NEXT_EGRESS.fetch_add(1, Ordering::Relaxed);
+                PENDING_EGRESS.with(|map| map.borrow_mut().insert(id, PendingEgress { args: args.clone(), deferral, response }));
+                let (ask, proxy) = (ask.clone(), proxy.clone());
+                let host = crate::agent::log::host_of(&uri);
+                let spawned = std::thread::Builder::new().name("godri-egress".into()).spawn(move || {
+                    let yes = ask(effect, &method, &host);
+                    let _ = proxy.send_event(crate::UserEvent::EgressResolved(id, yes));
+                });
+                if spawned.is_err() {
+                    resolve_egress(id, false);
+                }
+            }
         }
         Ok(())
     }));
@@ -987,6 +1101,12 @@ mod tests {
     fn odd_user_agents_are_left_alone() {
         assert_eq!(phone_user_agent("curl/8"), None);
         assert_eq!(desktop_user_agent(DESKTOP), None);
+    }
+
+    #[test]
+    fn resolving_an_unknown_egress_request_is_a_no_op() {
+        resolve_egress(u64::MAX, false);
+        resolve_egress(u64::MAX, true);
     }
 }
 
