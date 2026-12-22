@@ -74,6 +74,18 @@ impl ChromeState {
                 _ => {}
             }
         }
+        self.parts.mark_stale();
+        let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
+        if let Some(press) = slice_press(logical, physical, ctrl, shift, alt) {
+            if let Some(act) = slices::on_key(self, &press) {
+                return act;
+            }
+        }
+        if let Some(t) = text.filter(|t| !ctrl && !alt && !t.chars().any(char::is_control)) {
+            if let Some(act) = slices::on_text(self, t) {
+                return act;
+            }
+        }
         if self.profile_remove.is_some() && matches!(logical, Key::Named(NamedKey::Escape)) {
             self.profile_remove = None;
             return NativeAction::Redraw;
@@ -121,7 +133,6 @@ impl ChromeState {
                 }
             }
         }
-        let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
         if ctrl || alt || matches!(logical, Key::Named(NamedKey::F4 | NamedKey::F5 | NamedKey::F6)) {
             if self.omnibox.focused && ctrl {
                 match physical {
@@ -249,8 +260,12 @@ impl ChromeState {
     }
 
     pub fn on_ime_commit(&mut self, text: &str) -> NativeAction {
+        self.parts.mark_stale();
         if self.ime_stale {
             return NativeAction::None;
+        }
+        if let Some(act) = (!text.is_empty()).then(|| slices::on_text(self, text)).flatten() {
+            return act;
         }
         if self.profile_name.focused && !text.is_empty() {
             self.profile_name.push_str(text);
@@ -294,6 +309,22 @@ impl ChromeState {
             NativeAction::Redraw
         }
     }
+}
+
+/// Keys a slice can act on: the editing and navigation keys, then the window shortcuts.
+fn slice_press(logical: &Key, physical: PhysicalKey, ctrl: bool, shift: bool, alt: bool) -> Option<KeyPress> {
+    let key = match logical {
+        Key::Named(NamedKey::Enter) => "Enter",
+        Key::Named(NamedKey::Escape) => "Escape",
+        Key::Named(NamedKey::Backspace) => "Backspace",
+        Key::Named(NamedKey::Delete) => "Delete",
+        Key::Named(NamedKey::ArrowUp) => "ArrowUp",
+        Key::Named(NamedKey::ArrowDown) => "ArrowDown",
+        Key::Named(NamedKey::Home) => "Home",
+        Key::Named(NamedKey::End) => "End",
+        _ => return winit_to_press(logical, physical, ctrl, shift, alt),
+    };
+    Some(KeyPress { key, ctrl, shift, alt })
 }
 
 pub(super) fn winit_to_press(logical: &Key, physical: PhysicalKey, ctrl: bool, shift: bool, alt: bool) -> Option<KeyPress> {
