@@ -108,7 +108,8 @@ struct Shared {
 /// Background writer for the journal and snapshot compaction. The queue has no limit and
 /// nothing is ever written on the caller's thread.
 struct Writer {
-    tx: Option<Sender<Msg>>,
+    /// Shared only so a `flusher` can reach the queue without keeping it open.
+    tx: Option<Arc<Sender<Msg>>>,
     /// The thread and a channel that disconnects when it ends.
     thread: Option<(JoinHandle<()>, Receiver<()>)>,
     shared: Arc<Shared>,
@@ -125,7 +126,7 @@ impl Writer {
             run_writer(&dir, &rx, &theirs);
         });
         match handle {
-            Ok(handle) => Self { tx: Some(tx), thread: Some((handle, finished)), shared },
+            Ok(handle) => Self { tx: Some(Arc::new(tx)), thread: Some((handle, finished)), shared },
             Err(_) => Self { tx: None, thread: None, shared },
         }
     }
@@ -315,6 +316,22 @@ impl Journal {
         self.writer.send(Msg::Flush(Box::new(done)));
     }
 
+    /// `flush` for a caller that cannot borrow the journal (the Windows end-session
+    /// message). A closed journal has nothing left to save.
+    pub fn flusher(&self) -> Box<dyn Fn(Done)> {
+        let queue = self.writer.tx.as_ref().map(Arc::downgrade);
+        Box::new(move |done| match queue.as_ref().and_then(std::sync::Weak::upgrade) {
+            Some(tx) => {
+                if let Err(refused) = tx.send(Msg::Flush(done)) {
+                    if let Msg::Flush(done) = refused.0 {
+                        done(false);
+                    }
+                }
+            }
+            None => done(true),
+        })
+    }
+
     /// A snapshot is owed: unfolded journal lines, or a failed write.
     pub fn pending(&self) -> bool {
         self.ops > 0 || self.writer.shared.failed.load(Ordering::SeqCst)
@@ -359,7 +376,6 @@ impl Journal {
     }
 
     /// Closes the writer, waiting at most `limit`; true when everything was saved.
-    #[allow(dead_code)] // wired by the shutdown work
     pub fn close_within(&mut self, limit: Duration) -> bool {
         self.writer.close_within(limit)
     }
