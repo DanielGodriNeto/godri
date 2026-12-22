@@ -223,7 +223,7 @@ impl Permissions {
 // ---- the file edge ----
 
 pub fn load_from(file: &Path) -> Permissions {
-    let Ok(text) = std::fs::read_to_string(file) else { return Permissions::default() };
+    let Some(text) = store::read_text(file) else { return Permissions::default() };
     let parsed = Permissions::parse(&text);
     if parsed.is_empty() && !text.trim().is_empty() && serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(&text).is_err() {
         store::set_aside(file);
@@ -595,6 +595,21 @@ pub fn leave_page(hub: &Shared, view_id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_permissions_are_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("godri-permissions-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("permissions.json");
+        std::fs::write(&file, "{}").unwrap();
+        let held = crate::store::hold(&file, 0);
+        let loaded = load_from(&file);
+        drop(held);
+        std::fs::write(&file, "kept").unwrap();
+        save_to(&file, &loaded);
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     impl<T> Hub<T> {
         /// The page itself asking (no frame).
