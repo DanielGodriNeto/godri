@@ -24,8 +24,9 @@ function number(name, text, max) {
   return n;
 }
 
-// Screens the native app reaches with launch args; mockup-only screens would compare unrelated images.
-export const SCREEN_ARGS = { 't2-inicio': [], 't7-config': ['godri://settings'] };
+// Screens the native app draws from launch args. godri://settings opens a tab but draws the start
+// page (native_ui/mod.rs:1194-1196); the settings panel opens only by click (mod.rs:444-446), so it is not listed.
+export const SCREEN_ARGS = { 't2-inicio': [] };
 
 export function parseOptions(argv) {
   const { values: opt } = parseArgs({ args: argv, options: {
