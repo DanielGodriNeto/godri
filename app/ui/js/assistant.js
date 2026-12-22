@@ -11,9 +11,11 @@
   let thread = [];            // {kind: "user"|"ai"|"err"|"note", text, citations?, skipped?}
   let waiting = null;         // {req, mode, ids, question, confirm}
   let consent = null;         // {req, tabs:[{id,title}]} shown until answered
+  let plan = null;            // {req, ops:[{op,ids,arg}], cloud, state, confirming, confirmCount}
+  let planWaiting = null;     // request number of the plan being built
   let multi = false;
   let picked = new Set();
-  let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn;
+  let root, ctxEl, tabsEl, threadEl, skillsEl, input, sendBtn, sumBtn, planInput, planBtn;
 
   const isWeb = (t) => /^https?:\/\//.test(t.url || "");
   const webLink = (u) => typeof u === "string" && /^https?:\/\//.test(u);
@@ -94,6 +96,136 @@
   }
 
   function add(m) { thread.push(m); if (thread.length > 60) thread = thread.slice(-60); }
+
+  /* ---------- natural-language tab commands (plan, Aplicar, Desfazer) ---------- */
+  const closeCountOf = (ops) => new Set((Array.isArray(ops) ? ops : [])
+    .filter((o) => o && o.op === "close")
+    .flatMap((o) => (Array.isArray(o.ids) ? o.ids : []).map(Number))
+    .filter(Number.isFinite)).size;
+  const tabLabel = (id) => { const t = tabById(id); return t ? titleOf(t) : "#" + id; };
+  const namesOf = (ids) => (Array.isArray(ids) ? ids : []).map(tabLabel).join(", ");
+
+  function stepText(s) {
+    const names = namesOf(s.ids);
+    const arg = String(s.arg == null ? "" : s.arg);
+    switch (s.op) {
+      case "group": return "Agrupar em \u201c" + arg + "\u201d: " + names;
+      case "name_group": return "Renomear o grupo para \u201c" + arg + "\u201d: " + names;
+      case "move_workspace": return "Mover para o espaço \u201c" + arg + "\u201d: " + names;
+      case "pin": return (arg === "false" ? "Desafixar: " : "Fixar: ") + names;
+      case "close": return "Fechar: " + names;
+      case "archive": return "Arquivar: " + names;
+      default: return String(s.op || "?") + ": " + names;
+    }
+  }
+
+  function requestPlan() {
+    const text = planInput.value.trim();
+    if (!text || planWaiting != null) return;
+    const req = nextReq++;
+    planWaiting = req;
+    plan = null;
+    send("assistant_tabs_plan", { req, text });
+    paint();
+  }
+
+  function applyPlan() {
+    if (!plan || plan.state !== "plan") return;
+    const closes = closeCountOf(plan.ops);
+    if (closes > 10 && !plan.confirming) {
+      plan.confirming = true;
+      plan.confirmCount = closes;
+      return paint();
+    }
+    plan.confirming = false;
+    plan.state = "applying";
+    send("assistant_tabs_apply", { req: plan.req });
+    paint();
+  }
+
+  function confirmApply() {
+    if (!plan) return;
+    plan.confirming = false;
+    plan.state = "applying";
+    send("assistant_tabs_apply", { req: plan.req, confirm: true });
+    paint();
+  }
+
+  function discardPlan() { plan = null; paint(); }
+
+  function undoPlan() {
+    if (!plan || plan.state !== "applied") return;
+    plan.state = "undoing";
+    send("assistant_tabs_undo", { req: plan.req });
+    paint();
+  }
+
+  function planNode() {
+    const p = plan;
+    const ops = Array.isArray(p.ops) ? p.ops : [];
+    const items = ops.length ? ops.map((s) => h("li", null, stepText(s))) : [h("li", null, "Nenhuma ação.")];
+    const warn = p.cloud
+      ? h("p", { class: "as-plan-warn", role: "note" }, "Provedor de nuvem: os títulos e endereços das abas saem deste computador.")
+      : null;
+    let controls;
+    if (p.state === "applied") {
+      controls = h("div", { class: "as-row" },
+        h("span", { class: "as-wait" }, "Plano aplicado."),
+        h("button", { class: "btn sm", "data-act": "undo-plan", onClick: undoPlan }, "Desfazer"));
+    } else if (p.state === "undone") {
+      controls = h("p", { class: "as-wait" }, "Plano desfeito.");
+    } else if (p.state === "applying" || p.state === "undoing") {
+      controls = h("p", { class: "as-wait", role: "status" }, p.state === "applying" ? "Aplicando…" : "Desfazendo…");
+    } else if (p.confirming) {
+      controls = h("div", { class: "as-row" },
+        h("span", { class: "as-wait" }, "Fechar " + p.confirmCount + " abas? Confirme."),
+        h("button", { class: "btn primary sm", "data-act": "confirm-apply", onClick: confirmApply }, "Confirmar fechamento"),
+        h("button", { class: "btn sm", "data-act": "cancel-apply", onClick: () => { p.confirming = false; paint(); } }, "Cancelar"));
+    } else {
+      controls = h("div", { class: "as-row" },
+        h("button", { class: "btn primary sm", "data-act": "apply-plan", onClick: applyPlan }, "Aplicar"),
+        h("button", { class: "btn sm", "data-act": "discard-plan", onClick: discardPlan }, "Descartar"));
+    }
+    return h("div", { class: "as-msg note as-plan", role: "group", "aria-label": "Plano de abas" },
+      h("p", { class: "as-p" }, "Plano para as abas:"), h("ul", { class: "as-plan-list" }, items), warn, controls);
+  }
+
+  /* The core's answer to assistant_tabs_plan / apply / undo. */
+  function onAssistantPlan(res) {
+    if (!res) return;
+    if (res.status === "plan") {
+      if (planWaiting !== res.req) return;
+      planWaiting = null;
+      const ops = Array.isArray(res.ops) ? res.ops.slice(0, 80).map((s) => ({
+        op: String(s && s.op || ""),
+        ids: Array.isArray(s && s.ids) ? s.ids.map(Number).filter(Number.isFinite) : [],
+        arg: String(s && s.arg != null ? s.arg : ""),
+      })) : [];
+      plan = { req: res.req, ops, cloud: !!res.cloud, state: "plan", confirming: false, confirmCount: 0 };
+      if (planInput) planInput.value = "";
+      return paint();
+    }
+    if (plan && res.req === plan.req) {
+      if (res.status === "confirm") {
+        plan.state = "plan";
+        plan.confirming = true;
+        plan.confirmCount = Number(res.count) || closeCountOf(plan.ops);
+        return paint();
+      }
+      if (res.status === "applied") { plan.state = "applied"; plan.confirming = false; return paint(); }
+      if (res.status === "undone") { plan.state = "undone"; return paint(); }
+      if (res.status === "error") {
+        plan = null;
+        add({ kind: "err", text: String(res.message || "Não foi possível aplicar o plano."), action: res.action === "open_settings" ? "open_settings" : null });
+        return paint();
+      }
+    }
+    if (res.status === "error" && res.req === planWaiting) {
+      planWaiting = null;
+      add({ kind: "err", text: String(res.message || "Não foi possível montar o plano."), action: res.action === "open_settings" ? "open_settings" : null });
+      return paint();
+    }
+  }
 
   /* ---------- drawing ---------- */
   /* Text with [n] markers: markers backed by a citation with an http(s) link become buttons, everything else stays text. */
@@ -185,12 +317,15 @@
     const keep = threadEl.scrollTop;
     const nodes = thread.map(msgNode);
     if (consent) nodes.push(consentNode());
+    if (plan) nodes.push(planNode());
     if (waiting && !consent) nodes.push(h("p", { class: "as-wait", role: "status" }, "Lendo as páginas e pensando…"));
     mount(threadEl, nodes.length ? nodes : h("div", { class: "as-empty" }, T.icon("sparkle", 32), h("b", null, "Pergunte sobre a página"), h("p", null, "Resuma, tire dúvidas ou compare abas. As respostas trazem fontes que levam ao trecho.")));
     threadEl.scrollTop = nodes.length > thread.length || !keep ? threadEl.scrollHeight : keep;
     const busy = !!waiting;
     sendBtn.disabled = busy; sumBtn.disabled = busy;
     input.disabled = busy;
+    if (planBtn) planBtn.disabled = planWaiting != null;
+    if (planInput) planInput.disabled = planWaiting != null;
   }
 
   function resize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 112) + "px"; }
@@ -216,16 +351,20 @@
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
     sendBtn = h("button", { class: "btn primary sm", "data-act": "send", onClick: submit }, "Enviar");
     sumBtn = h("button", { class: "btn sm", "data-act": "summary", onClick: summarize }, T.icon("note", 14), "Resumir");
-    const clear = h("button", { class: "btn ghost sm", title: "Apagar a conversa", onClick: () => { clearTimeout(waitTimer); waiting = null; thread = []; consent = null; paint(); } }, "Limpar");
+    const clear = h("button", { class: "btn ghost sm", title: "Apagar a conversa", onClick: () => { clearTimeout(waitTimer); waiting = null; thread = []; consent = null; plan = null; planWaiting = null; paint(); } }, "Limpar");
+    planInput = h("input", { class: "field as-plan-input", type: "text", placeholder: "Ex.: junte as abas de viagem num grupo", "aria-label": "Pedido sobre abas" });
+    planInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); requestPlan(); } });
+    planBtn = h("button", { class: "btn sm", "data-act": "plan-tabs", onClick: requestPlan }, "Ver plano");
     root = h("div", { class: "as" },
       h("div", { class: "as-scope", role: "group", "aria-label": "O que o assistente lê" },
         h("button", { "data-act": "page", onClick: () => setScope(false) }, "Esta página"),
         h("button", { "data-act": "multi", onClick: () => setScope(true) }, "Várias abas")),
       ctxEl, tabsEl, skillsEl, threadEl,
+      h("div", { class: "as-plan-cmd" }, planInput, planBtn),
       h("div", { class: "as-comp" }, input, h("div", { class: "row" }, sumBtn, clear, h("span", { style: { flex: 1 } }), sendBtn)));
     paint();
     return root;
   }
 
-  T.assistant = { build, onAssistant, startMulti };
+  T.assistant = { build, onAssistant, onAssistantPlan, startMulti };
 })((window.T = window.T || {}));
