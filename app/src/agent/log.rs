@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -94,9 +94,29 @@ pub fn close_all() {
     }
 }
 
+/// `done(true)` once every line queued before this call is synced to disk. Never blocks:
+/// a full queue answers `done(false)` at once.
+#[allow(dead_code)] // wired by the shutdown work
+pub fn flush(done: Box<dyn FnOnce(bool) + Send>) {
+    match SENDER.get() {
+        None => done(true),
+        Some(None) => done(false),
+        Some(Some(tx)) => flush_on(tx, done),
+    }
+}
+
+fn flush_on(tx: &SyncSender<Msg>, done: Box<dyn FnOnce(bool) + Send>) {
+    if let Err(TrySendError::Full(msg) | TrySendError::Disconnected(msg)) = tx.try_send(Msg::Flush(done)) {
+        if let Msg::Flush(done) = msg {
+            done(false);
+        }
+    }
+}
+
 enum Msg {
     Line(PathBuf, String),
     Close(Sender<()>),
+    Flush(Box<dyn FnOnce(bool) + Send>),
 }
 
 static SENDER: OnceLock<Option<SyncSender<Msg>>> = OnceLock::new();
@@ -125,6 +145,7 @@ fn run_worker(rx: Receiver<Msg>, max_bytes: u64) {
                 logger.close_all();
                 let _ = done.send(());
             }
+            Msg::Flush(done) => done(logger.sync()),
         }
     }
 }
@@ -136,16 +157,26 @@ fn enqueue(tx: &SyncSender<Msg>, msg: Msg) -> bool {
 struct Logger {
     files: HashMap<PathBuf, Sink>,
     max_bytes: u64,
+    /// A line was lost since the last flush.
+    failed: bool,
 }
 
 impl Logger {
     fn new(max_bytes: u64) -> Self {
-        Self { files: HashMap::new(), max_bytes }
+        Self { files: HashMap::new(), max_bytes, failed: false }
+    }
+
+    fn sync(&mut self) -> bool {
+        let mut ok = !std::mem::take(&mut self.failed);
+        for file in self.files.values().filter_map(|sink| sink.file.as_ref()) {
+            ok &= file.sync_data().is_ok();
+        }
+        ok
     }
 
     fn line(&mut self, path: PathBuf, line: String) {
         let max = self.max_bytes;
-        self.files.entry(path.clone()).or_insert_with(|| Sink::new(path, max)).append(&line);
+        self.failed |= !self.files.entry(path.clone()).or_insert_with(|| Sink::new(path, max)).append(&line);
     }
 
     fn close_all(&mut self) {
@@ -175,18 +206,20 @@ impl Sink {
         }
     }
 
-    fn append(&mut self, line: &str) {
+    /// False when the line did not reach the file.
+    fn append(&mut self, line: &str) -> bool {
         if self.file.is_none() {
             self.open();
         }
         if self.file.is_some() && self.len > self.max_bytes {
             self.rotate();
         }
-        if let Some(file) = self.file.as_mut() {
-            if writeln!(file, "{line}").is_ok() {
-                self.len += line.len() as u64 + 1;
-            }
+        let Some(file) = self.file.as_mut() else { return false };
+        let written = writeln!(file, "{line}").is_ok();
+        if written {
+            self.len += line.len() as u64 + 1;
         }
+        written
     }
 
     fn open(&mut self) {
@@ -374,6 +407,41 @@ mod tests {
         let mut perms = meta.permissions();
         perms.set_readonly(false);
         let _ = std::fs::set_permissions(&path, perms);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flush_answers_after_the_queued_lines_are_on_disk() {
+        let (dir, path) = temp_log("flush");
+        let tx = spawn_worker(MAX_BYTES, 64).unwrap();
+        for i in 0..20 {
+            assert!(enqueue(&tx, Msg::Line(path.clone(), format!("f{i}"))));
+        }
+        let (done, wait) = mpsc::channel();
+        flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
+        assert!(wait.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 20);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flush_on_a_full_queue_reports_failure_without_blocking() {
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(1);
+        assert!(enqueue(&tx, Msg::Line(PathBuf::from("a"), "one".into())));
+        let (done, wait) = mpsc::channel();
+        flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
+        assert_eq!(wait.try_recv(), Ok(false));
+    }
+
+    #[test]
+    fn flush_reports_a_line_that_could_not_be_written() {
+        let (dir, path) = temp_log("flush-fail");
+        std::fs::create_dir_all(&path).unwrap();
+        let tx = spawn_worker(MAX_BYTES, 8).unwrap();
+        assert!(enqueue(&tx, Msg::Line(path, "lost".into())));
+        let (done, wait) = mpsc::channel();
+        flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
+        assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
