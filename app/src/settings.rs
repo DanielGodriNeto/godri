@@ -180,6 +180,11 @@ impl Settings {
         self.0.get("rocker").and_then(Value::as_bool).unwrap_or(true)
     }
 
+    /// Optional Shift+arrow spatial navigation in user Chromium tabs; off unless turned on.
+    pub fn spatial_nav(&self) -> bool {
+        self.0.get("spatialNav").and_then(Value::as_bool).unwrap_or(false)
+    }
+
     /// What a stroke pattern does. A pattern the user did not set, or set to an unknown name,
     /// keeps its default; `"none"` turns the pattern off.
     pub fn gesture_action(&self, strokes: &str) -> Option<crate::gesture::Gesture> {
@@ -501,6 +506,14 @@ mod tests {
         assert!(settings(json!({})).rocker());
         assert!(settings(json!({"rocker": "no"})).rocker());
         assert!(!settings(json!({"rocker": false})).rocker());
+    }
+
+    #[test]
+    fn spatial_navigation_is_opt_in() {
+        assert!(!Settings::default().spatial_nav());
+        assert!(!settings(json!({"spatialNav": "yes"})).spatial_nav());
+        assert!(!settings(json!({"spatialNav": 1})).spatial_nav());
+        assert!(settings(json!({"spatialNav": true})).spatial_nav());
     }
 
     #[test]
