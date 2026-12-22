@@ -187,6 +187,8 @@ pub enum UserEvent {
     Ui(UiBody),
     /// A mouse button went down while popups are open over the page.
     PopupPress,
+    /// A floating chrome layer queued input.
+    Layer,
     /// Link under pointer changed: lightweight callback without full state snapshot.
     Hover(String),
     /// A page answered a find-in-page search (JSON text from `find::parse_result`).
@@ -584,8 +586,12 @@ impl Browser {
         startup_trace::mark("main window created");
         let (ui, native, ui_hwnd, shared_env) = if use_native_ui() {
             match native_ui::NativeChrome::new(&window, &boot_settings) {
-                Ok(native) => {
+                Ok(mut native) => {
                     startup_trace::mark("native chrome built");
+                    let wake = proxy.clone();
+                    native.attach_layers(move || {
+                        let _ = wake.send_event(UserEvent::Layer);
+                    });
                     (None, Some(native), None, None)
                 }
                 Err(_) => {
@@ -1869,6 +1875,14 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::PopupPress => b.popup_press(),
+            UserEvent::Layer => {
+                for act in b.native.as_mut().map(|n| n.layer_events()).unwrap_or_default() {
+                    b.window.request_redraw();
+                    if b.handle_native_action(act) {
+                        b.request_close(event_loop);
+                    }
+                }
+            }
             UserEvent::Hover(url) => b.push_hover(&url),
             UserEvent::FindResult(json) => b.find_result(&json),
             UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
@@ -2200,6 +2214,9 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         };
+        if let Some(native) = &mut b.native {
+            native.sync_layers();
+        }
         if b.exiting {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
