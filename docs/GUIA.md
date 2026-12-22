@@ -78,6 +78,13 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 ### Reabrir aba fechada
 - Use Ctrl+Shift+T ou "Reabrir aba fechada" na paleta.
 
+### Arquivo de abas
+- Abas paradas al�m do tempo configurado em Configura��es > Desempenho > "Arquivar abas paradas" saem da barra e v�o para o painel Arquivo (com busca).
+- Clique numa aba do Arquivo ou use "Reabrir aba" para traz�-la de volta ao espa�o e ao grupo de origem.
+- "Apagar do arquivo" remove s� a entrada. O arquivo fica em `archive.json` e guarda at� 500 abas; a mais antiga sai primeiro.
+- Abas fixadas, com som ou m�dia, em download, privadas e da IA nunca s�o arquivadas. Com o intervalo em 0, o arquivo fica desligado e o comportamento � o de antes.
+- "Limpar hist�rico" apaga tamb�m o Arquivo de abas.
+
 ### Motor da aba
 - Com "Mostrar detalhes técnicos" ligado em Configurações > Motores, clique no selo do motor na barra de endereço para trocar entre Servo e Chromium.
 - Também dá para trocar pelo menu da aba ("Trocar para...") ou pela paleta, em "Trocar motor da aba (Servo/Chromium)".
@@ -150,6 +157,7 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - Lista de leitura: Ctrl+Shift+L. O "+" salva a página atual; o botão de marcar remove da lista.
 - Feeds: sem atalho. Leitor de feeds RSS e Atom. Assine pelo botão "Assinar esta página" (procura feeds anunciados na página aberta) ou por "Endereço…" com uma URL https de site público. O painel filtra por feed, marca itens como lidos, abre os itens no navegador (Ctrl+clique ou botão do meio em nova aba) e atualiza a cada 30 minutos. Limite: até 30 assinaturas, só https de sites públicos (sem IP nem endereço local). As assinaturas e o cache ficam no computador; "Limpar histórico" apaga o cache e as marcações de lido, mas mantém as assinaturas.
 - Janelas e abas: Ctrl+Shift+Y. Mostra a árvore de abas por espaço, as sessões salvas e os layouts lado a lado.
+- Arquivo: sem atalho. Lista as abas arquivadas com busca; clique para reabrir no espaço e grupo de origem, use "Apagar do arquivo" para descartar.
 - Memória: sem atalho. Só aparece no trilho com "Mostrar detalhes técnicos" ligado. Mostra o uso de memória, abas em memória e hibernadas, e tem "Hibernar abas inativas".
 
 ### Painéis web
@@ -224,6 +232,7 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - Seções: Geral, Aparência, Navegador padrão, Abas, Páginas da web, Desempenho, Painéis, Página inicial, Barra de endereço e busca, Motores, Privacidade, Rede, Modelo de IA, IA (agentes), Extensões, Mods de interface, Atalhos e Sobre.
 - Pasta de downloads: Configurações > Geral, junto com as opções de PDF, "Perguntar onde salvar cada arquivo", "Mostrar o arquivo ao terminar", restaurar sessão, botão Página inicial e endereço da página inicial.
 - Privacidade: bloqueador, sites sem bloqueio, ícones dos sites, "Salvar e preencher senhas" (só abas Chromium normais; abas da IA, privadas e painéis não preenchem; as senhas ficam neste computador, cifradas pelo Windows), "Só HTTPS" (sobe http:// para https://, exceto endereços locais, redes internas e portas explícitas; só abas Chromium), "Limpar ao fechar" e "Permissões dos sites" de câmera, microfone, localização, notificações e área de transferência.
+- Desempenho: "Hibernar abas inativas", "Arquivar abas paradas" (0 = desligado; padrão 24 h) e "Teto de memória".
 - "Limpar ao fechar" vem desligado. Ao ligar, escolha entre cookies, cache, histórico do Godri, armazenamento de sites e permissões. Não apaga favoritos, notas, lista de leitura, sessões, layouts salvos, painéis, zoom e ajustes por site, grupos, configurações nem senhas salvas. Abas do Servo não guardam dados em disco e não entram na limpeza.
 - Navegador padrão: Configurações > Navegador padrão mostra se o Godri está registrado como candidato no Windows (chaves por usuário `HKCU\Software\Clients\StartMenuInternet\Godri` e `RegisteredApplications`). "Registrar como navegador padrão" grava a chave com o caminho deste executável; "Abrir Configurações do Windows" abre a página de aplicativos padrão. O Windows não permite que um programa se torne o padrão sozinho: escolha Godri na página do Windows. Nada é gravado sem clicar no botão.
 - Rede: proxy do Windows (padrão), sem proxy ou proxy HTTP manual (`host:porta`, sem usuário, senha ou caminho). A mudança vale depois de reiniciar o Godri; endereços locais não passam pelo proxy.
