@@ -6,4 +6,4 @@ Regras de UI do projeto (`docs/AGENT-RULES-UI.md`): nada técnico na tela fora d
 
 Limite de teste: a WebView nativa cobre a UI em parte da tela; o ponteiro sobre ela não avisa a UI (por isso a barra vertical que expande ao passar o mouse exige teste no app real, em área oculta). Teste real: `GODRI_DEVTOOLS_PORT` + `scripts/ui-drive.mjs`, sempre com APPDATA e WEBVIEW2_USER_DATA_FOLDER isolados.
 
-Já entregue (não refazer): calculadora, cadeias de comandos, presets de layout, apelidos de busca, Ctrl+Tab por uso, paleta, pilhas, barra vertical, tiling de 2 a 4 abas, acordes, anotação de captura, editor de tema, leitor de feeds, tradução, esconder a barra de ferramentas, editor dos botões do campo de endereço.
+Já entregue (não refazer): calculadora, cadeias de comandos, presets de layout, apelidos de busca, Ctrl+Tab por uso, paleta, pilhas, barra vertical, tiling de 2 a 4 abas, acordes, anotação de captura, editor de tema, leitor de feeds, tradução, esconder a barra de ferramentas, editor dos botões do campo de endereço, navegação espacial por teclado (opcional, Shift+setas em abas Chromium).
