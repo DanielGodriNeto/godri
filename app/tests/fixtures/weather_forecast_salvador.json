@@ -1,0 +1,25 @@
+{
+  "latitude": -12.970365,
+  "longitude": -38.50104,
+  "generationtime_ms": 0.128,
+  "utc_offset_seconds": -10800,
+  "timezone": "America/Bahia",
+  "timezone_abbreviation": "GMT-3",
+  "elevation": 5.0,
+  "current_units": {
+    "time": "iso8601",
+    "interval": "seconds",
+    "temperature_2m": "°C",
+    "apparent_temperature": "°C",
+    "precipitation": "mm",
+    "wind_speed_10m": "km/h"
+  },
+  "current": {
+    "time": "2026-12-18T09:00",
+    "interval": 900,
+    "temperature_2m": 28.4,
+    "apparent_temperature": 31.2,
+    "precipitation": 0.2,
+    "wind_speed_10m": 14.8
+  }
+}
