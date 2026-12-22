@@ -169,11 +169,21 @@ impl Model {
     }
 
     /// Final compaction and writer shutdown (normal exit).
-    pub fn finish_history(&mut self) {
+    /// False: not everything reached the disk within `limit`.
+    pub fn finish_history(&mut self, limit: std::time::Duration) -> bool {
         self.flush_history();
-        if let Some(mut log) = self.history_log.take() {
-            log.close();
+        let Some(mut log) = self.history_log.take() else { return true };
+        let saved = log.close_within(limit);
+        if !saved {
+            // Dropping it would wait for the stuck disk a second time.
+            std::mem::forget(log);
         }
+        saved
+    }
+
+    /// Flushes the history journal for a caller that cannot borrow the model.
+    pub fn history_flusher(&self) -> Option<Box<dyn Fn(crate::writer::Done)>> {
+        self.history_log.as_ref().map(Journal::flusher)
     }
 
     /// Periodic compaction in the background when the journal grew or aged.
@@ -401,7 +411,7 @@ impl Model {
 
 impl Drop for Model {
     fn drop(&mut self) {
-        self.finish_history();
+        let _ = self.finish_history(crate::closing::CLOSE_LIMIT);
     }
 }
 
