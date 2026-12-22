@@ -82,6 +82,70 @@ fn keyboard_and_pointer_drive_the_menu() {
     assert!(state.open_menu.is_none());
 }
 
+fn key(vk: u16, ctrl: bool, alt: bool) -> Event {
+    Event::Key { vk, ctrl, shift: false, alt }
+}
+
+fn press_on_menu(event: Event) -> (ChromeState, Option<NativeAction>) {
+    let mut state = state_with_menu();
+    state.snap.active_id = Some(7);
+    let menu = local(state.open_menu.as_ref().unwrap());
+    let act = input(&mut state, &menu, event);
+    (state, act)
+}
+
+#[test]
+fn a_shortcut_with_a_menu_open_closes_it_and_runs() {
+    for (event, expected) in [
+        (key(0x54, true, false), NativeAction::NewTab(None)),
+        (key(0x57, true, false), NativeAction::CloseTab(7)),
+        (key(0x52, true, false), NativeAction::Reload),
+        (key(0x74, false, false), NativeAction::Reload),
+        (key(0x73, false, true), NativeAction::WinClose),
+    ] {
+        let (state, act) = press_on_menu(event.clone());
+        assert_eq!(act, Some(expected), "{event:?}");
+        assert!(state.open_menu.is_none(), "{event:?}");
+    }
+}
+
+#[test]
+fn a_key_without_shortcut_only_closes_the_menu() {
+    let (state, act) = press_on_menu(key(0x58, false, false));
+    assert_eq!(act, Some(NativeAction::Redraw));
+    assert!(state.open_menu.is_none());
+}
+
+#[test]
+fn a_modifier_alone_keeps_the_menu_for_the_chord() {
+    for vk in [0x10, 0x11, 0x12] {
+        let (state, act) = press_on_menu(key(vk, false, false));
+        assert_eq!(act, None);
+        assert!(state.open_menu.is_some(), "{vk:#x}");
+    }
+}
+
+#[test]
+fn without_a_layer_no_press_is_used_up() {
+    let mut chrome = NativeChrome {
+        hwnd: HWND::default(),
+        px_size: (800, 600),
+        scale: 1.0,
+        cursor_xy: (0.0, 0.0),
+        modifiers: Default::default(),
+        theme: Theme::koi_dark(),
+        state: state_with_menu(),
+        fonts: crate::native_ui::canvas::Fonts::create(1.0),
+        backbuffer: None,
+        cache: Default::default(),
+        damage: Default::default(),
+        floating: None,
+    };
+    assert!(!chrome.layer_press(MouseButton::Left));
+    assert!(chrome.state.open_menu.is_some(), "Classic closes its own menu");
+    chrome.fonts.destroy();
+}
+
 #[test]
 fn releasing_on_a_row_runs_it() {
     let mut state = state_with_menu();
@@ -153,6 +217,20 @@ fn live_menu_layer_on_hidden_desktop() {
     pump();
     assert_eq!(floating.drain(&mut state, None), vec![NativeAction::Redraw]);
     assert!(state.open_menu.is_none(), "clicking outside closes: {:?}", Reason::Outside);
+    state = state_with_menu();
+    floating.sync(&mut state, &theme, false);
+    pump();
+    floating.drain(&mut state, None);
+    // SAFETY: plain query, then a post to that live window.
+    unsafe {
+        let _ = PostMessageW(Some(GetFocus()), WM_KEYDOWN, windows::Win32::Foundation::WPARAM(0x74), Default::default());
+    }
+    pump();
+    assert_eq!(floating.drain(&mut state, None), vec![NativeAction::Reload], "F5 reaches the app");
+    floating.sync(&mut state, &theme, false);
+    pump();
+    // SAFETY: plain query.
+    assert_eq!(unsafe { GetFocus() }, owner, "the keyboard goes back");
     state = state_with_menu();
     floating.sync(&mut state, &theme, false);
     floating.sync(&mut state, &theme, true);
