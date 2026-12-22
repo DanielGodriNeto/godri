@@ -39,8 +39,9 @@ label=(L(e)+' '+(c===e?'':L(c))).replace(/\s+/g,' ').trim().slice(0,200),
 U=function(v){try{return v?new URL(v,document.baseURI).href:'';}catch(x){return 'invalid:'+String(v).slice(0,40);}},
 href=a?U(a.getAttribute('href')||a.getAttribute('xlink:href')):'',
 fa=U(c.getAttribute('formaction')||(f?f.getAttribute('action')||'':'')),
-sub=!!f&&((tag==='button'&&(t===''||t==='submit'))||(tag==='input'&&(t==='submit'||t==='image')));
-return {found:true,label:label,href:href,submit:sub,formAction:fa,fp:JSON.stringify([tag,t,label,href,fa,sub])};}"#
+sub=!!f&&((tag==='button'&&(t===''||t==='submit'))||(tag==='input'&&(t==='submit'||t==='image'))),
+action=!!e.closest('[onclick],[role="button" i]');
+return {found:true,label:label,href:href,submit:sub,formAction:fa,action:action,fp:JSON.stringify([tag,t,label,href,fa,sub,action])};}"#
 }
 
 /// JS function `(element) => actionability`, shared by `click_find` and
@@ -346,6 +347,7 @@ mod tests {
         let (find, apply) = (click_find("#go", 5), click_apply(5, "x|__FACTS__"));
         for js in [&find, &apply] {
             assert!(js.contains("formAction") && js.contains("JSON.stringify([tag"), "{js}");
+            assert!(js.contains("action:action") && js.contains("JSON.stringify([tag,t,label,href,fa,sub,action])"), "{js}");
             assert!(!js.contains("__ARGS__"));
         }
         assert!(apply.contains("page_changed"));
@@ -572,19 +574,20 @@ mod tests {
         assert!(find.contains("var r=F(e),a=A(e);"), "{find}");
         assert!(find.contains("r.visible=a.visible;r.enabled=a.enabled;r.interactive=a.interactive;r.occluded=a.occluded;"), "{find}");
         assert!(find.contains("JSON.stringify([tag"), "fingerprint stays shared");
+        assert!(find.contains("role=\"button\"") && find.contains("[onclick]"), "action controls are reported: {find}");
         assert!(typed.contains("visible:a.visible,enabled:a.enabled,interactive:a.interactive,occluded:a.occluded"), "{typed}");
     }
 
     #[test]
     fn actionability_facts_are_valid_fact_fields() {
-        let raw = r#"{"found":true,"label":"Go","href":"","submit":false,"formAction":"","fp":"x","visible":true,"enabled":true,"interactive":true,"occluded":false}"#;
+        let raw = r#"{"found":true,"label":"Go","href":"","submit":false,"formAction":"","action":true,"fp":"x","visible":true,"enabled":true,"interactive":true,"occluded":false}"#;
         let data = shape_facts(raw).data.unwrap();
         assert_eq!(data["visible"], true);
         assert_eq!(data["enabled"], true);
         assert_eq!(data["interactive"], true);
         assert_eq!(data["occluded"], false);
         let facts: guard::ClickFacts = serde_json::from_value(data).unwrap();
-        assert!(facts.found && facts.fp == "x");
+        assert!(facts.found && facts.fp == "x" && facts.action);
     }
 
     #[test]
