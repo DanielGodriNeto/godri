@@ -274,7 +274,7 @@ pub fn done_json(req: u64, t: &Translation, language_tag: &str, url: &str) -> St
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     fn page(passages: &[&str]) -> Page {
@@ -358,6 +358,15 @@ mod tests {
             let burst = AtomicBool::new(false);
             let log = Mutex::new(Vec::<(usize, usize)>::new());
             let tries = Mutex::new(HashMap::<usize, usize>::new());
+            // Set when the throttled worker thread exits, that is, after it has recorded the throttle.
+            let recorded = Arc::new(AtomicBool::new(false));
+            struct SetOnExit(Arc<AtomicBool>);
+            impl Drop for SetOnExit {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            thread_local!(static ON_EXIT: std::cell::RefCell<Option<SetOnExit>> = const { std::cell::RefCell::new(None) });
             let out = translate_with(
                 &page,
                 "English",
@@ -384,7 +393,18 @@ mod tests {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                         active.fetch_sub(1, Ordering::SeqCst);
+                        ON_EXIT.with(|flag| *flag.borrow_mut() = Some(SetOnExit(recorded.clone())));
                         return Err(ModelError::Provider(crate::ai_chat::AiError::Status(code)));
+                    }
+                    // The rest of the first wave answers only once the throttle is recorded;
+                    // otherwise a free worker may take another chunk first.
+                    if call <= POOL_SIZE {
+                        for _ in 0..2_000 {
+                            if recorded.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(30));
                     active.fetch_sub(1, Ordering::SeqCst);
