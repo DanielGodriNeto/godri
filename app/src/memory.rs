@@ -281,7 +281,7 @@ fn descendants(root: u32, procs: &[(u32, u32)]) -> Vec<u32> {
 }
 
 /// Abstracts memory reading so ceiling checks can be tested deterministically.
-pub trait MemoryReporter {
+pub trait CeilingReporter {
     fn current_mb(&self) -> u64;
 }
 
@@ -305,7 +305,7 @@ impl CeilingMonitor {
         Self { ceiling_mb, warned: std::collections::HashSet::new() }
     }
 
-    pub fn check(&mut self, tab_id: u32, is_servo: bool, reporter: &dyn MemoryReporter) -> Option<CeilingWarning> {
+    pub fn check(&mut self, tab_id: u32, is_servo: bool, reporter: &dyn CeilingReporter) -> Option<CeilingWarning> {
         if !is_servo {
             return None;
         }
@@ -330,7 +330,7 @@ mod tests {
     }
 
     struct FakeReporter(u64);
-    impl MemoryReporter for FakeReporter {
+    impl CeilingReporter for FakeReporter {
         fn current_mb(&self) -> u64 {
             self.0
         }

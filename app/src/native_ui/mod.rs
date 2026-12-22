@@ -648,6 +648,16 @@ impl ChromeState {
                     self.profile_name.backspace();
                     return NativeAction::Redraw;
                 }
+                Key::Named(key @ (NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Home | NamedKey::End)) => {
+                    let shift = mods.shift_key();
+                    match key {
+                        NamedKey::ArrowLeft => self.profile_name.move_left(shift),
+                        NamedKey::ArrowRight => self.profile_name.move_right(shift),
+                        NamedKey::Home => self.profile_name.home(shift),
+                        _ => self.profile_name.end(shift),
+                    }
+                    return NativeAction::Redraw;
+                }
                 Key::Named(NamedKey::Space) => {
                     self.profile_name.push_str(" ");
                     return NativeAction::Redraw;
@@ -1345,8 +1355,10 @@ mod tests {
         state.profiles.push(p);
         state.profile_editing = Some("trabalho".into());
         state.profile_name.focus_with("Trabalho");
-        state.profile_name.push_str("x");
         let mods = ModifiersState::empty();
+        // The name starts selected; End keeps it and moves the cursor after it.
+        state.on_winit_key(&Key::Named(NamedKey::End), PhysicalKey::Code(KeyCode::End), None, mods);
+        state.profile_name.push_str("x");
         let act = state.on_winit_key(
             &Key::Named(NamedKey::Enter),
             PhysicalKey::Code(KeyCode::Enter),
