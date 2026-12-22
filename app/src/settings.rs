@@ -324,12 +324,25 @@ mod tests {
         let plain = Settings::default();
         assert_eq!(plain.gesture_action("L"), Some(Gesture::Back));
         assert_eq!(plain.gesture_action("D"), None);
+        assert_eq!(plain.gesture_action("2L"), Some(Gesture::Back));
+        assert_eq!(plain.gesture_action("2R"), Some(Gesture::Forward));
+        assert_eq!(plain.gesture_action("3L"), Some(Gesture::NextTab));
+        assert_eq!(plain.gesture_action("3R"), Some(Gesture::PrevTab));
+        assert_eq!(plain.gesture_action("3U"), Some(Gesture::NewTab));
+        assert_eq!(plain.gesture_action("3D"), Some(Gesture::CloseTab));
+        assert_eq!(plain.gesture_action("pinch-out"), Some(Gesture::ZoomIn));
+        assert_eq!(plain.gesture_action("pinch-in"), Some(Gesture::ZoomOut));
         let own = settings(json!({"gestureMap": {"L": "reload", "D": "close-tab", "R": "none", "U": "bogus", "DR": 3}}));
         assert_eq!(own.gesture_action("L"), Some(Gesture::Reload));
         assert_eq!(own.gesture_action("D"), Some(Gesture::CloseTab));
         assert_eq!(own.gesture_action("R"), None);
         assert_eq!(own.gesture_action("U"), Some(Gesture::NewTab));
         assert_eq!(own.gesture_action("DR"), Some(Gesture::CloseTab));
+        let tp = settings(json!({"gestureMap": {"3L": "zoom-in", "pinch-out": "none", "3D": "prev-tab"}}));
+        assert_eq!(tp.gesture_action("3L"), Some(Gesture::ZoomIn));
+        assert_eq!(tp.gesture_action("pinch-out"), None);
+        assert_eq!(tp.gesture_action("3D"), Some(Gesture::PrevTab));
+        assert_eq!(tp.gesture_action("2L"), Some(Gesture::Back), "unset trackpad keys keep defaults");
         assert_eq!(settings(json!({"gestureMap": "x"})).gesture_action("L"), Some(Gesture::Back));
     }
 
