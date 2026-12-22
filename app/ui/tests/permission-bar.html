@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1000px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Permission bar: names the frame and the top page, and has a label for every kind.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + (ms || 4000);
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch (e) {} await wait(30); }
+  const bar = document.getElementById('f').contentDocument.getElementById('agentbar'); throw new Error('timeout: ' + label + ' | ' + (bar ? bar.textContent + ' | ' + bar.className + ' hidden=' + bar.hidden : 'no bar'));
+}
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument;
+  await until(() => w.T && w.T.store && w.T.store.get().tabs && w.godri && w.godri.onState, 6000, 'app boot');
+  await wait(300);
+  const ask = async (prompt) => {
+    w.godri.onState(Object.assign(JSON.parse(JSON.stringify(w.T.store.get())), { permissionPrompt: prompt }));
+    w.T.agentbar.render();
+    return until(() => {
+      const msg = d.querySelector('.perm .ab-msg');
+      return msg && msg.textContent.indexOf(prompt.origin) >= 0 && msg.textContent;
+    }, 2000, 'prompt ' + prompt.id);
+  };
+  const framed = await ask({ id: 901, origin: 'https://quadro.example', kind: 'camera', canRemember: false, topOrigin: 'https://topo.example' });
+  assert(framed === 'https://quadro.example (quadro dentro de https://topo.example) quer usar a câmera', 'frame and top: ' + framed);
+  assert(!d.querySelector('#perm-remember'), 'a frame is never remembered');
+  const downloads = await ask({ id: 902, origin: 'https://a.example', kind: 'multiple_downloads', canRemember: true });
+  assert(downloads === 'https://a.example quer baixar vários arquivos', 'downloads label: ' + downloads);
+  const notif = await ask({ id: 903, origin: 'https://b.example', kind: 'notifications', canRemember: true });
+  assert(notif === 'https://b.example quer enviar notificações', 'no doubled verb: ' + notif);
+});
+</script>
+</body></html>
