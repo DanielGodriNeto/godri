@@ -667,8 +667,14 @@ impl ChromiumEngine {
             if !hover_active.get() {
                 return;
             }
-            hover_info.borrow_mut().hover = crate::hover::clean(&text);
-            let _ = hover_proxy.send_event(UserEvent::StateChanged);
+            let next = crate::hover::clean(&text);
+            let mut page = hover_info.borrow_mut();
+            if page.hover == next {
+                return;
+            }
+            page.hover = next;
+            drop(page);
+            let _ = hover_proxy.send_event(UserEvent::Hover);
         });
         let asker = match role {
             ViewRole::Tab => crate::permissions::Asker::Tab,
