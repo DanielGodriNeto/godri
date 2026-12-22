@@ -355,3 +355,235 @@ mod hook {
         });
     }
 
+    fn on_zoom(flags: u32, distance: u64) {
+        let d = distance as f64;
+        STATE.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else { return };
+            let Some(state) = guard.as_mut() else { return };
+            let now_ms = state.started.elapsed().as_millis() as u64;
+            if state.last_pointer_ms.is_some_and(|t| now_ms.saturating_sub(t) < 500) {
+                return;
+            }
+            if flags & GF_BEGIN != 0 || state.zoom.is_none() {
+                state.zoom = Some((d, false));
+                return;
+            }
+            let Some((start, mut fired)) = state.zoom else { return };
+            if !fired && start > 0.0 {
+                let ratio = d / start;
+                if ratio >= 1.25 {
+                    let _ = state.proxy.send_event(crate::UserEvent::Trackpad(TrackpadGesture::PinchOut.key()));
+                    fired = true;
+                } else if ratio <= 0.8 {
+                    let _ = state.proxy.send_event(crate::UserEvent::Trackpad(TrackpadGesture::PinchIn.key()));
+                    fired = true;
+                }
+            }
+            state.zoom = if flags & GF_END != 0 { None } else { Some((start, fired)) };
+        });
+    }
+
+    unsafe extern "system" fn gestures_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if msg == WM_GESTURE {
+            let handle = HGESTUREINFO(lparam.0 as *mut std::ffi::c_void);
+            let mut info = GESTUREINFO::default();
+            info.cbSize = std::mem::size_of::<GESTUREINFO>() as u32;
+            if GetGestureInfo(handle, &mut info).is_ok() {
+                let _ = CloseGestureInfoHandle(handle);
+                if info.dwID == GID_ZOOM.0 {
+                    on_zoom(info.dwFlags, info.ullArguments);
+                }
+                return LRESULT(0);
+            }
+        }
+        let prev = STATE.with(|cell| cell.try_borrow().ok().and_then(|guard| guard.as_ref().map(|s| s.prev_proc)));
+        if let Some(Some(proc)) = prev {
+            CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use hook::install;
+
+#[cfg(not(windows))]
+pub fn install(_window: &winit::window::Window, _proxy: winit::event_loop::EventLoopProxy<crate::UserEvent>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(id: u32, x: f64, y: f64) -> Contact {
+        Contact { id, x, y }
+    }
+
+    fn drive(frames: Vec<(u64, Vec<Contact>)>) -> Vec<TrackpadGesture> {
+        let mut rec = TrackpadRecognizer::new();
+        let mut out = Vec::new();
+        for (t, contacts) in frames {
+            if let Some(g) = rec.frame(t, &contacts) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    /// Recorded-style two-finger horizontal flick (two parallel contacts, short duration).
+    fn two_finger_swipe(dx: f64) -> Vec<(u64, Vec<Contact>)> {
+        let xs = [0.0, 35.0, 75.0, 115.0, 140.0];
+        xs.iter()
+            .enumerate()
+            .map(|(i, step)| {
+                let x = 300.0 + step * dx.signum();
+                (i as u64 * 20, vec![c(1, x, 200.0), c(2, x + 40.0, 200.0)])
+            })
+            .chain(std::iter::once((100, Vec::new())))
+            .collect()
+    }
+
+    #[test]
+    fn two_finger_horizontal_flick_left_and_right() {
+        assert_eq!(drive(two_finger_swipe(1.0)), vec![TrackpadGesture::TwoRight]);
+        assert_eq!(drive(two_finger_swipe(-1.0)), vec![TrackpadGesture::TwoLeft]);
+    }
+
+    #[test]
+    fn three_finger_swipes_in_four_directions() {
+        let swipe = |dx: f64, dy: f64| {
+            let base = [(300.0, 200.0), (340.0, 200.0), (380.0, 200.0)];
+            (0..=3)
+                .map(|i| {
+                    let f = i as f64 / 3.0;
+                    let contacts = base
+                        .iter()
+                        .enumerate()
+                        .map(|(k, (x, y))| c(k as u32 + 1, x + dx * f, y + dy * f))
+                        .collect();
+                    (i as u64 * 25, contacts)
+                })
+                .chain(std::iter::once((90, vec![
+                    c(1, 300.0 + dx, 200.0 + dy),
+                    c(2, 340.0 + dx, 200.0 + dy),
+                ])))
+                .chain(std::iter::once((110, Vec::new())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drive(swipe(-120.0, 0.0)), vec![TrackpadGesture::ThreeLeft]);
+        assert_eq!(drive(swipe(120.0, 0.0)), vec![TrackpadGesture::ThreeRight]);
+        assert_eq!(drive(swipe(0.0, -120.0)), vec![TrackpadGesture::ThreeUp]);
+        assert_eq!(drive(swipe(0.0, 120.0)), vec![TrackpadGesture::ThreeDown]);
+    }
+
+    #[test]
+    fn pinch_out_and_in_zoom_once_per_pinch() {
+        let pinch = |spread: [f64; 4]| {
+            spread
+                .iter()
+                .enumerate()
+                .map(|(i, &s)| (i as u64 * 30, vec![c(1, 340.0 - s / 2.0, 200.0), c(2, 340.0 + s / 2.0, 200.0)]))
+                .chain(std::iter::once((120, Vec::new())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drive(pinch([40.0, 70.0, 100.0, 100.0])), vec![TrackpadGesture::PinchOut]);
+        assert_eq!(drive(pinch([120.0, 80.0, 50.0, 50.0])), vec![TrackpadGesture::PinchIn]);
+    }
+
+    #[test]
+    fn ordinary_two_finger_vertical_scroll_never_triggers() {
+        // Recorded-style vertical scroll with small horizontal and spread jitter.
+        let frames = vec![
+            (0, vec![c(1, 300.0, 200.0), c(2, 340.0, 200.0)]),
+            (16, vec![c(1, 301.0, 208.0), c(2, 339.0, 206.0)]),
+            (32, vec![c(1, 302.0, 224.0), c(2, 338.0, 222.0)]),
+            (48, vec![c(1, 300.0, 244.0), c(2, 341.0, 247.0)]),
+            (64, vec![c(1, 299.0, 268.0), c(2, 340.0, 271.0)]),
+            (80, vec![c(1, 301.0, 296.0), c(2, 338.0, 299.0)]),
+            (96, vec![c(1, 302.0, 322.0), c(2, 339.0, 326.0)]),
+            (112, vec![c(1, 301.0, 350.0), c(2, 337.0, 354.0)]),
+            (128, vec![c(1, 302.0, 380.0), c(2, 338.0, 384.0)]),
+            (144, vec![c(1, 301.0, 410.0), c(2, 339.0, 413.0)]),
+            (160, vec![c(1, 302.0, 436.0), c(2, 338.0, 439.0)]),
+            (176, Vec::new()),
+        ];
+        assert_eq!(drive(frames), Vec::<TrackpadGesture>::new());
+    }
+
+    #[test]
+    fn slow_diagonal_or_horizontal_scroll_never_triggers() {
+        // Slow horizontal two-finger pan (normal horizontal scrolling, not a flick).
+        let slow: Vec<_> = (0..=10)
+            .map(|i| {
+                let x = 300.0 + i as f64 * 14.0;
+                (i as u64 * 80, vec![c(1, x, 200.0), c(2, x + 40.0, 200.0)])
+            })
+            .chain(std::iter::once((880, Vec::new())))
+            .collect();
+        assert_eq!(drive(slow), Vec::<TrackpadGesture>::new());
+        // Fast diagonal scroll: vertical motion dominates, stays a scroll.
+        let diagonal: Vec<_> = (0..=4)
+            .map(|i| {
+                let f = i as f64;
+                (
+                    i as u64 * 20,
+                    vec![c(1, 300.0 + f * 16.0, 200.0 + f * 40.0), c(2, 340.0 + f * 16.0, 200.0 + f * 40.0)],
+                )
+            })
+            .chain(std::iter::once((100, Vec::new())))
+            .collect();
+        assert_eq!(drive(diagonal), Vec::<TrackpadGesture>::new());
+    }
+
+    #[test]
+    fn a_third_finger_cancels_a_pending_two_finger_swipe() {
+        let frames = vec![
+            (0, vec![c(1, 300.0, 200.0), c(2, 340.0, 200.0)]),
+            (20, vec![c(1, 360.0, 200.0), c(2, 400.0, 200.0)]),
+            (40, vec![c(1, 360.0, 200.0), c(2, 400.0, 200.0), c(3, 440.0, 200.0)]),
+            (60, vec![c(1, 480.0, 200.0), c(2, 520.0, 200.0), c(3, 560.0, 200.0)]),
+            (80, vec![c(1, 600.0, 200.0), c(2, 640.0, 200.0), c(3, 680.0, 200.0)]),
+            (100, Vec::new()),
+        ];
+        assert_eq!(drive(frames), vec![TrackpadGesture::ThreeRight]);
+    }
+
+    #[test]
+    fn lifting_fingers_one_by_one_does_not_fire_a_two_finger_swipe() {
+        let frames = vec![
+            (0, vec![c(1, 400.0, 200.0), c(2, 440.0, 200.0), c(3, 480.0, 200.0)]),
+            (25, vec![c(1, 360.0, 200.0), c(2, 400.0, 200.0), c(3, 440.0, 200.0)]),
+            (50, vec![c(1, 310.0, 200.0), c(2, 350.0, 200.0), c(3, 390.0, 200.0)]),
+            (75, vec![c(1, 270.0, 200.0), c(2, 310.0, 200.0), c(3, 350.0, 200.0)]),
+            (95, vec![c(1, 240.0, 200.0), c(2, 280.0, 200.0)]),
+            (115, vec![c(1, 210.0, 200.0), c(2, 250.0, 200.0)]),
+            (135, Vec::new()),
+        ];
+        assert_eq!(drive(frames), vec![TrackpadGesture::ThreeLeft]);
+    }
+
+    #[test]
+    fn gestures_restart_after_all_fingers_lift() {
+        let mut frames = two_finger_swipe(1.0);
+        frames.extend(two_finger_swipe(-1.0).into_iter().map(|(t, cs)| (t + 500, cs)));
+        assert_eq!(drive(frames), vec![TrackpadGesture::TwoRight, TrackpadGesture::TwoLeft]);
+    }
+
+    #[test]
+    fn key_names_match_the_gesture_map() {
+        for g in [
+            TrackpadGesture::TwoLeft,
+            TrackpadGesture::TwoRight,
+            TrackpadGesture::ThreeLeft,
+            TrackpadGesture::ThreeRight,
+            TrackpadGesture::ThreeUp,
+            TrackpadGesture::ThreeDown,
+            TrackpadGesture::PinchIn,
+            TrackpadGesture::PinchOut,
+        ] {
+            assert!(!g.key().is_empty());
+        }
+        assert_eq!(TrackpadGesture::TwoLeft.key(), "2L");
+        assert_eq!(TrackpadGesture::PinchOut.key(), "pinch-out");
+    }
+}
