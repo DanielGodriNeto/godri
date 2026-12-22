@@ -3,7 +3,7 @@
 //! (`filter_lists.rs`). The rules come from Brave's `adblock` crate (MPL-2.0).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -67,6 +67,37 @@ pub enum Kind {
     Other,
 }
 
+/// Per-site blocking level chosen in the page actions menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// Only the tracking list (privacy), network only.
+    Light,
+    /// Follows the global blocker mode (`adblock`).
+    Standard,
+    /// Ads + trackers and third-party scripts.
+    Strict,
+}
+
+impl Level {
+    /// `light`, `default` or `strict` (Portuguese names accepted too); anything else is unknown.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "light" | "leve" => Some(Self::Light),
+            "default" | "padrao" | "padrão" => Some(Self::Standard),
+            "strict" | "estrito" => Some(Self::Strict),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Standard => "default",
+            Self::Strict => "strict",
+        }
+    }
+}
+
 impl Kind {
     fn rule_type(self) -> &'static str {
         match self {
@@ -99,6 +130,8 @@ pub struct Lists {
     pub privacy: Option<String>,
     /// uBlock lists: the only ones whose scriptlet rules are used.
     pub ubo: Vec<String>,
+    /// The user's own lists (parsed data only).
+    pub user: Vec<String>,
     /// Own small list, used when a downloaded one is missing.
     pub fallback: String,
 }
@@ -115,13 +148,21 @@ pub fn build_engine(mode: Mode, lists: &Lists) -> Option<Engine> {
     };
     match mode {
         Mode::Off => return None,
-        Mode::Trackers => add(lists.privacy.as_deref().unwrap_or(&lists.fallback).to_string()),
+        Mode::Trackers => {
+            add(lists.privacy.as_deref().unwrap_or(&lists.fallback).to_string());
+            for text in &lists.user {
+                add(without_scriptlets(&for_ublock(text)));
+            }
+        }
         Mode::Ads => {
             add(without_scriptlets(lists.ads.as_deref().unwrap_or(&lists.fallback)));
             if let Some(privacy) = lists.privacy.as_deref() {
                 add(without_scriptlets(privacy));
             }
             lists.ubo.iter().for_each(|text| add(for_ublock(text)));
+            for text in &lists.user {
+                add(without_scriptlets(&for_ublock(text)));
+            }
         }
     }
     let mut engine = Engine::new_with_filter_set(set);
@@ -168,12 +209,22 @@ pub fn unpack_cache(bytes: &[u8], key: u64, mode: Mode) -> Option<Engine> {
     Some(engine)
 }
 
+fn mode_slot(mode: Mode) -> usize {
+    match mode {
+        Mode::Off => 0,
+        Mode::Trackers => 1,
+        Mode::Ads => 2,
+    }
+}
+
 struct Inner {
     mode: Mode,
     /// Hosts where the blocker is off (the host and its subdomains).
     allow: HashSet<String>,
-    /// Compiled rules and the mode they were built for.
-    engine: Option<(Mode, Engine)>,
+    /// Per-site level overrides (host key without `www.`; absent means `Standard`).
+    levels: BTreeMap<String, Level>,
+    /// One compiled engine per mode (Trackers and Ads); Off never has one.
+    engines: [Option<Engine>; 3],
 }
 
 struct CachedPageCosmetics {
@@ -249,7 +300,7 @@ impl Default for Blocker {
             mode_raw: AtomicU8::new(0),
             ready_flag: AtomicBool::new(false),
             generation: AtomicU64::new(1),
-            inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new(), engine: None }),
+            inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new(), levels: BTreeMap::new(), engines: std::array::from_fn(|_| None) }),
             cosmetic_cache: Mutex::new(CosmeticPageCache::default()),
         }
     }
@@ -467,6 +518,24 @@ fn build_fast_request(
     Request::new(url, page, kind.rule_type(), "GET").ok()
 }
 
+fn same_site_party(a: &str, b: &str) -> bool {
+    fn registrable(host: &str) -> Option<String> {
+        psl::domain(host.as_bytes()).and_then(|d| std::str::from_utf8(d.as_bytes()).ok()).map(|s| s.to_ascii_lowercase())
+    }
+    match (registrable(a), registrable(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}")),
+    }
+}
+
+/// True when `url` (a script of the page at `page`) belongs to another site (eTLD+1).
+fn is_third_party_url(url: &str, page: &str) -> bool {
+    let (Some(resource), Some(document)) = (with_http_host_lower(url, str::to_string), with_http_host_lower(page, str::to_string)) else {
+        return false;
+    };
+    !same_site_party(&resource, &document)
+}
+
 thread_local! {
     static TLS_NET_CACHE: RefCell<NetCache> = RefCell::new(NetCache::default());
 }
@@ -476,27 +545,59 @@ impl Blocker {
         Mode::from_byte(self.mode_raw.load(Ordering::Relaxed))
     }
 
+    /// Replaces the per-site level overrides (only non-`Standard` entries matter).
+    pub fn set_levels(&self, levels: Vec<(String, Level)>) {
+        let Ok(mut inner) = self.inner.write() else { return };
+        let next: BTreeMap<String, Level> = levels.into_iter().filter(|(key, level)| !key.is_empty() && *level != Level::Standard).collect();
+        if inner.levels != next {
+            inner.levels = next;
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the compiled rules for `mode` are already installed.
+    pub fn has_engine(&self, mode: Mode) -> bool {
+        self.inner.read().is_ok_and(|inner| mode != Mode::Off && inner.engines[mode_slot(mode)].is_some())
+    }
+
+    fn level_for(inner: &Inner, page: &str) -> Level {
+        if inner.levels.is_empty() {
+            return Level::Standard;
+        }
+        crate::site_prefs::key_of(page).and_then(|key| inner.levels.get(&key).copied()).unwrap_or(Level::Standard)
+    }
+
+    fn effective_mode(inner: &Inner, level: Level) -> Mode {
+        match level {
+            Level::Light => Mode::Trackers,
+            Level::Standard => inner.mode,
+            Level::Strict => Mode::Ads,
+        }
+    }
+
     /// Applies the user's mode and exception hosts. Returns true when the
-    /// compiled rules no longer match the mode (the caller must rebuild them).
+    /// compiled rules for the mode are not loaded (the caller must build them).
     pub fn configure(&self, mode: Mode, allow: HashSet<String>) -> bool {
         let Ok(mut inner) = self.inner.write() else { return false };
         inner.mode = mode;
         inner.allow = allow;
-        let ready = mode != Mode::Off && inner.engine.as_ref().is_some_and(|(built, _)| *built == mode);
+        let ready = mode != Mode::Off && inner.engines[mode_slot(mode)].is_some();
         self.mode_raw.store(mode_byte(mode), Ordering::Relaxed);
         self.ready_flag.store(ready, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Relaxed);
-        mode != Mode::Off && inner.engine.as_ref().map(|(built, _)| *built) != Some(mode)
+        mode != Mode::Off && !ready
     }
 
-    /// Installs rules built for `mode`; ignored when the user changed the mode meanwhile.
+    /// Installs rules built for `mode`; a second mode may be installed later for site levels.
     pub fn install(&self, mode: Mode, engine: Engine) {
+        if mode == Mode::Off {
+            return;
+        }
         if let Ok(mut inner) = self.inner.write() {
-            if inner.mode == mode {
-                inner.engine = Some((mode, engine));
-                self.ready_flag.store(mode != Mode::Off, Ordering::Relaxed);
-                self.generation.fetch_add(1, Ordering::Relaxed);
-            }
+            inner.engines[mode_slot(mode)] = Some(engine);
+            let ready = inner.mode != Mode::Off && inner.engines[mode_slot(inner.mode)].is_some();
+            self.ready_flag.store(ready, Ordering::Relaxed);
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -514,19 +615,26 @@ impl Blocker {
             return hit;
         }
         let Ok(inner) = self.inner.read() else { return false };
-        let Some((built, engine)) = inner.engine.as_ref() else { return false };
-        if inner.mode == Mode::Off || *built != inner.mode {
+        if inner.mode == Mode::Off {
+            return false;
+        }
+        let level = Self::level_for(&inner, page);
+        let effective = Self::effective_mode(&inner, level);
+        if effective == Mode::Off {
             return false;
         }
         if !inner.allow.is_empty() && with_http_host_lower(page, |host| is_allowed(&inner.allow, host)).unwrap_or(false) {
             cache.insert(gen, url, page, kind, false);
             return false;
         }
+        let Some(engine) = inner.engines[mode_slot(effective)].as_ref() else { return false };
         let (page_host, page_etld1, page_has_etld1) = cache.page_info(page);
-        let Some(request) = build_fast_request(url, page, kind, page_host, page_etld1, page_has_etld1) else {
-            return false;
-        };
-        let blocked = engine.check_network_request(&request).should_block();
+        let strict_script = level == Level::Strict && kind == Kind::Script && is_third_party_url(url, page);
+        let blocked = strict_script
+            || match build_fast_request(url, page, kind, page_host, page_etld1, page_has_etld1) {
+                Some(request) => engine.check_network_request(&request).should_block(),
+                None => false,
+            };
         cache.insert(gen, url, page, kind, blocked);
         blocked
     }
@@ -547,14 +655,19 @@ impl Blocker {
     /// `found` is `None` for the rules of the site itself; with the classes and ids the page
     /// uses it returns the generic rules for those instead.
     pub fn cosmetic_css(&self, url: &str, found: Option<(&[String], &[String])>) -> Option<String> {
-        if self.mode() != Mode::Ads || !self.ready() {
+        if !self.ready() {
             return None;
         }
         let inner = self.inner.read().ok()?;
-        let (built, engine) = inner.engine.as_ref()?;
-        if inner.mode != Mode::Ads || *built != Mode::Ads {
+        if inner.mode == Mode::Off {
             return None;
         }
+        let level = Self::level_for(&inner, url);
+        let effective = Self::effective_mode(&inner, level);
+        if effective != Mode::Ads {
+            return None;
+        }
+        let engine = inner.engines[mode_slot(Mode::Ads)].as_ref()?;
         let allowed = with_http_host_lower(url, |host| is_allowed(&inner.allow, host))?;
         if allowed {
             return None;
@@ -589,14 +702,19 @@ impl Blocker {
     /// functions never become page globals, and only in the top frame; it must run before the
     /// page's own scripts.
     pub fn scriptlet_js(&self, url: &str) -> Option<String> {
-        if self.mode() != Mode::Ads || !self.ready() {
+        if !self.ready() {
             return None;
         }
         let inner = self.inner.read().ok()?;
-        let (built, engine) = inner.engine.as_ref()?;
-        if inner.mode != Mode::Ads || *built != Mode::Ads {
+        if inner.mode == Mode::Off {
             return None;
         }
+        let level = Self::level_for(&inner, url);
+        let effective = Self::effective_mode(&inner, level);
+        if effective != Mode::Ads {
+            return None;
+        }
+        let engine = inner.engines[mode_slot(Mode::Ads)].as_ref()?;
         let allowed = with_http_host_lower(url, |host| is_allowed(&inner.allow, host))?;
         if allowed {
             return None;
@@ -1185,7 +1303,7 @@ e.example##+js(addEventListener-defuser, load)
         let guard = PageGuard::default();
         let expected: Vec<bool> = {
             let inner = b.inner.read().unwrap();
-            let (_, engine) = inner.engine.as_ref().unwrap();
+            let engine = inner.engines[mode_slot(Mode::Ads)].as_ref().unwrap();
             cases
                 .iter()
                 .map(|(u, p, k)| engine.check_network_request(&Request::new(u, p, k.rule_type(), "GET").unwrap()).should_block())
@@ -1195,5 +1313,92 @@ e.example##+js(addEventListener-defuser, load)
             assert_eq!(b.blocks(u, p, k), want, "{u} on {p}");
             assert_eq!(guard.should_drop(&b, u, Some(p), Load::Resource(k)), want, "guard {u} on {p}");
         }
+    }
+
+    #[test]
+    fn user_list_rules_block_and_never_bring_scriptlets() {
+        let lists = Lists {
+            ads: Some("||ads.example^\n".into()),
+            user: vec!["||custom.example^\nnews.example##+js(set-constant, a, b)\n##.user-ad\n".into()],
+            ..Lists::default()
+        };
+        let b = Blocker::default();
+        b.configure(Mode::Ads, HashSet::new());
+        b.install(Mode::Ads, build_engine(Mode::Ads, &lists).unwrap());
+        assert!(b.blocks("https://custom.example/x.js", "https://plain.example/", Kind::Script));
+        assert!(b.blocks("https://ads.example/x.js", "https://plain.example/", Kind::Script));
+        assert_eq!(b.scriptlet_js("https://news.example/"), None);
+        assert!(b.cosmetic_css("https://news.example/", None).unwrap_or_default().contains(".user-ad"));
+    }
+
+    #[test]
+    fn levels_parse_and_fall_back_to_standard() {
+        assert_eq!(Level::parse("light"), Some(Level::Light));
+        assert_eq!(Level::parse("leve"), Some(Level::Light));
+        assert_eq!(Level::parse("default"), Some(Level::Standard));
+        assert_eq!(Level::parse("padrao"), Some(Level::Standard));
+        assert_eq!(Level::parse("strict"), Some(Level::Strict));
+        assert_eq!(Level::parse("estrito"), Some(Level::Strict));
+        assert_eq!(Level::parse("bogus"), None);
+        assert_eq!(Level::Strict.name(), "strict");
+    }
+
+    fn level_lists() -> Lists {
+        Lists {
+            ads: Some("||ads.example^\n##.banner-ad\n".into()),
+            privacy: Some("||track.example^$third-party\n".into()),
+            fallback: "||fallback.example^\n".into(),
+            ..Lists::default()
+        }
+    }
+
+    #[test]
+    fn per_site_levels_pick_the_engine_and_strict_drops_third_party_scripts() {
+        let lists = level_lists();
+        let b = Blocker::default();
+        b.configure(Mode::Ads, HashSet::new());
+        b.install(Mode::Ads, build_engine(Mode::Ads, &lists).unwrap());
+        b.install(Mode::Trackers, build_engine(Mode::Trackers, &lists).unwrap());
+        b.set_levels(vec![("light.example".into(), Level::Light), ("strict.example".into(), Level::Strict)]);
+        // Default site follows the global Ads mode.
+        assert!(b.blocks("https://ads.example/a.js", "https://plain.example/", Kind::Script));
+        assert!(b.blocks("https://track.example/t.gif", "https://plain.example/", Kind::Image));
+        // Light site only uses the tracking list engine (also through www.).
+        assert!(b.blocks("https://track.example/t.gif", "https://www.light.example/", Kind::Image));
+        assert!(!b.blocks("https://ads.example/a.js", "https://light.example/", Kind::Script));
+        // Strict site blocks ads and every third-party script, but not its own.
+        assert!(b.blocks("https://ads.example/a.js", "https://strict.example/", Kind::Script));
+        assert!(b.blocks("https://cdn.other.example/app.js", "https://strict.example/", Kind::Script));
+        assert!(b.blocks("https://cdn.other.example/app.js", "https://www.strict.example/", Kind::Script));
+        assert!(!b.blocks("https://strict.example/app.js", "https://strict.example/", Kind::Script));
+        assert!(!b.blocks("https://sub.strict.example/app.js", "https://strict.example/", Kind::Script));
+    }
+
+    #[test]
+    fn strict_loads_the_ads_engine_even_when_the_global_mode_is_trackers() {
+        let lists = level_lists();
+        let b = Blocker::default();
+        b.configure(Mode::Trackers, HashSet::new());
+        b.install(Mode::Trackers, build_engine(Mode::Trackers, &lists).unwrap());
+        b.set_levels(vec![("strict.example".into(), Level::Strict)]);
+        assert!(b.blocks("https://track.example/t.gif", "https://strict.example/", Kind::Image));
+        assert!(!b.blocks("https://ads.example/a.js", "https://strict.example/", Kind::Script), "no ads engine yet");
+        b.install(Mode::Ads, build_engine(Mode::Ads, &lists).unwrap());
+        assert!(b.blocks("https://ads.example/a.js", "https://strict.example/", Kind::Script));
+        assert!(b.blocks("https://cdn.other.example/app.js", "https://strict.example/", Kind::Script));
+    }
+
+    #[test]
+    fn allow_list_wins_over_strict_and_cosmetics_respect_levels() {
+        let lists = level_lists();
+        let b = Blocker::default();
+        b.configure(Mode::Ads, ["strict.example".to_string()].into_iter().collect());
+        b.install(Mode::Ads, build_engine(Mode::Ads, &lists).unwrap());
+        b.set_levels(vec![("strict.example".into(), Level::Strict)]);
+        assert!(!b.blocks("https://cdn.other.example/app.js", "https://strict.example/", Kind::Script));
+        let c = cosmetic_blocker(Mode::Ads, &[]);
+        c.set_levels(vec![("light.example".into(), Level::Light), ("strict.example".into(), Level::Strict)]);
+        assert!(c.cosmetic_css("https://light.example/", None).is_none());
+        assert!(c.cosmetic_css("https://strict.example/", None).is_some());
     }
 }
