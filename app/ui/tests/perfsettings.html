@@ -19,8 +19,10 @@ T_TEST(async () => {
   T.settingsPage.goto('desempenho');
   await wait(300);
   const text = d.querySelector('.set-main').textContent;
-  ['Hibernar abas inativas', 'Teto de memória', 'Liberar memória agora'].forEach((t) => assert(text.includes(t), 'row ' + t));
+  ['Hibernar abas inativas', 'Arquivar abas paradas', 'Teto de memória', 'Liberar memória agora'].forEach((t) => assert(text.includes(t), 'row ' + t));
   assert(text.includes('2 GB'), 'default ceiling shown as 2 GB');
+  const archiveSlider = d.querySelector('.set-main input[type=range][aria-label="Arquivar abas paradas"]');
+  assert(archiveSlider && archiveSlider.value === '1440', 'archive interval defaults to 24 h: ' + (archiveSlider && archiveSlider.value));
   T.settingsPage.goto('abas');
   await wait(300);
   assert(!d.querySelector('.set-main').textContent.includes('Hibernar abas inativas'), 'hibernation moved out of Abas');
