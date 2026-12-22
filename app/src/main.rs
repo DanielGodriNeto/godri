@@ -1846,7 +1846,12 @@ impl ApplicationHandler<UserEvent> for App {
                     b.push_state_only();
                 }
             }
-            UserEvent::StateChanged => b.push_state_only(),
+            UserEvent::StateChanged => {
+                if let Some(message) = b.model.take_refusal_notice() {
+                    b.toast(message);
+                }
+                b.push_state_only();
+            }
             UserEvent::TreeMemory(mb) => {
                 if b.native.as_mut().is_some_and(|n| n.set_memory_mb(mb)) {
                     b.window.request_redraw();
