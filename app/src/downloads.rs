@@ -161,11 +161,13 @@ impl Downloads {
     /// Picks a free target for a new download and records it as running.
     /// `exists` tells whether a path is already on disk (or claims it).
     /// `None` when no free name exists: the download must be cancelled.
+    /// Private by default: a download started here is never saved. Use `start_in(.., false)`
+    /// for a download from a normal tab.
     pub fn start(&mut self, url: &str, dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-        self.start_in(url, dir, name, exists, false)
+        self.start_in(url, dir, name, exists, true)
     }
 
-    /// Same as `start`; `private` marks a download from a private tab, which is never saved.
+    /// `private` true keeps the download out of the saved file; false lets it be saved.
     pub fn start_in(
         &mut self,
         url: &str,
@@ -321,16 +323,28 @@ mod tests {
 
     fn finished(url: &str, file: &str, ok: bool) -> Downloads {
         let mut d = Downloads::default();
-        d.start(url, Path::new("D"), file, |_| false).unwrap();
+        d.start_in(url, Path::new("D"), file, |_| false, false).unwrap();
         d.finish(url, None, ok);
         d
     }
 
     #[test]
+    fn default_start_is_never_saved() {
+        let mut d = Downloads::default();
+        d.start("https://a/default.zip", Path::new("D"), "default.zip", |_| false).unwrap();
+        d.finish("https://a/default.zip", None, true);
+        assert!(!String::from_utf8_lossy(&encode(d.items())).contains("default.zip"));
+        let mut saved = Downloads::default();
+        saved.start_in("https://a/normal.zip", Path::new("D"), "normal.zip", |_| false, false).unwrap();
+        saved.finish("https://a/normal.zip", None, true);
+        assert!(String::from_utf8_lossy(&encode(saved.items())).contains("normal.zip"));
+    }
+
+    #[test]
     fn round_trip_keeps_url_file_state_and_id() {
         let mut d = Downloads::default();
-        d.start("https://a/x\tq\\n?y=1", Path::new("D"), "x y.zip", |_| false).unwrap();
-        d.start("https://b/z\r\nw", Path::new("D"), "z.zip", |_| false).unwrap();
+        d.start_in("https://a/x\tq\\n?y=1", Path::new("D"), "x y.zip", |_| false, false).unwrap();
+        d.start_in("https://b/z\r\nw", Path::new("D"), "z.zip", |_| false, false).unwrap();
         d.finish("https://a/x\tq\\n?y=1", None, true);
         d.finish("https://b/z\r\nw", None, false);
         let back = Downloads::load_from_bytes_for_test(&encode(&d.items));
@@ -344,7 +358,7 @@ mod tests {
     #[test]
     fn running_download_loads_as_failed() {
         let mut d = Downloads::default();
-        d.start("https://a/x.zip", Path::new("D"), "x.zip", |_| false).unwrap();
+        d.start_in("https://a/x.zip", Path::new("D"), "x.zip", |_| false, false).unwrap();
         let back = Downloads::load_from_bytes_for_test(&encode(&d.items));
         assert_eq!(back.items[0].state, DownloadState::Failed);
     }
@@ -355,7 +369,7 @@ mod tests {
         let url = format!("https://secret.example/{SENTINEL}");
         d.start_in(&url, Path::new("D"), "private.zip", |_| false, true).unwrap();
         d.finish(&url, None, true);
-        d.start("https://public.example/ok.zip", Path::new("D"), "ok.zip", |_| false).unwrap();
+        d.start_in("https://public.example/ok.zip", Path::new("D"), "ok.zip", |_| false, false).unwrap();
         let bytes = encode(&d.items);
         assert!(!String::from_utf8_lossy(&bytes).contains(SENTINEL));
         assert!(!String::from_utf8_lossy(&bytes).contains("private.zip"));
@@ -382,9 +396,9 @@ mod tests {
     #[test]
     fn list_is_capped_and_keeps_running_entries() {
         let mut d = Downloads::default();
-        d.start("https://run/x", Path::new("D"), "run.zip", |_| false).unwrap();
+        d.start_in("https://run/x", Path::new("D"), "run.zip", |_| false, false).unwrap();
         for i in 0..MAX_LISTED + 20 {
-            d.start(&format!("https://a/{i}"), Path::new("D"), &format!("f{i}.zip"), |_| false).unwrap();
+            d.start_in(&format!("https://a/{i}"), Path::new("D"), &format!("f{i}.zip"), |_| false, false).unwrap();
             d.finish(&format!("https://a/{i}"), None, true);
         }
         assert_eq!(d.items().len(), MAX_LISTED);
