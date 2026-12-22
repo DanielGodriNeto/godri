@@ -86,6 +86,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `reading_add` | `url, title` | |
 | `reading_remove` | `id` | |
 | `history_clear` | | |
+| `privacy_clear` | | erases the local privacy report (blocked tracker counters per host and day, plus `stats.json`). Private tabs never count; "limpar ao fechar" with `history` also erases it |
 | `history_remove` | `id` | |
 | `history_remove_url` | `url` | forgets every visit of that address (the × on an address bar suggestion) |
 | `suggest_query` | `text, seq` | silent. Only when `searchSuggest` is true, the text passes `suggest::may_send` (at most 100 characters, no control characters, no user name or password in an address) and the engine has an endpoint (DuckDuckGo, Google, Bing, Brave; not Startpage): the core asks the engine over HTTPS through WinHTTP (no cookies, no redirects, about 1 s) and answers with `onSuggest`. Older requests that have not started are dropped. Otherwise nothing happens and nothing leaves the machine |
@@ -173,6 +174,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "sessions": [{ "id": 1, "name": "Pesquisa", "time": 1765100000, "tabs": 6, "workspaces": ["Geral"] }],   // named sessions, newest first
   "downloads": [{ "id": 1, "url": "", "file": "C:\\…\\x.zip", "state": "running" | "done" | "failed" }],
   "blocker": { "mode": "off" | "trackers" | "ads", "ready": true },   // ready = rules loaded; until then nothing is blocked
+  "privacy": { "total": 46, "weeks": [{ "startDay": 20735, "total": 46, "hosts": [{ "host": "tracker.example", "count": 30 }] }] },   // local blocked-tracker counters per host and day, last 30 days, grouped by week (newest first); no URLs; private tabs never count
   "webPanels": [{ "id": 1, "title": "Chat", "url": "https://…", "zoom": 1.0, "mobile": false }],   // sites pinned to the side panel
   "webPanel": 1 | null,                // web panel open now
   "panelUnread": { "1": 3 },          // panel id to the count at the start of its page title, "(3) Chat"; absent when 0
