@@ -4,6 +4,7 @@
   const RECENT_KEY = "godri.paletteRecent", RECENT_MAX = 20;
   const MARKS = /[̀-ͯ]/g, WORD = /[\p{L}\p{N}]/u;
   let el = null, rows = [], sel = 0, release = null, scope = null, input, list;
+  S.registerTabField(() => { if (el) close(); });
   let recent = loadRecent();
 
   /* ---------- sources ---------- */
@@ -101,7 +102,7 @@
 
   function remember(key) {
     recent = pushRecent(recent, key);
-    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch (e) { /* private mode */ }
+    try { T.store.writeStorage(RECENT_KEY, JSON.stringify(recent)); } catch (e) { /* private mode */ }
   }
 
   function keyOf(r) { return r.group + "|" + r.title; }
