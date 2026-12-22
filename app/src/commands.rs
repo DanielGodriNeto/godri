@@ -188,6 +188,16 @@ pub enum UiCommand {
     ProfileOpen { slug: String },
     /// Cycles the color of the currently active named profile.
     ProfileColorCycle,
+    /// Creates a declarative rule ("quando X, faça Y") from text; risky actions are refused.
+    RulesCreate { text: String },
+    /// Removes declarative rule `id`.
+    RulesRemove { id: u64 },
+    /// Enables or disables declarative rule `id`.
+    RulesToggle { id: u64, enabled: bool },
+    /// Revokes (undoes where possible) a logged rule execution.
+    RulesLogRevoke { id: u64 },
+    /// Clears the rule execution log.
+    RulesLogClear,
 }
 
 impl UiCommand {
@@ -310,6 +320,11 @@ impl Model {
             C::ProfileCreate { name } => return self.create_profile(name.as_deref()),
             C::ProfileOpen { slug } => return self.open_profile(&slug),
             C::ProfileColorCycle => return self.cycle_profile_color(),
+            C::RulesCreate { text } => return self.rules_create(&text),
+            C::RulesRemove { id } => return self.rules_remove(id),
+            C::RulesToggle { id, enabled } => return self.rules_toggle(id, enabled),
+            C::RulesLogRevoke { id } => return self.rules_log_revoke(id),
+            C::RulesLogClear => self.rules_log_clear(),
             C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
             }
@@ -690,6 +705,66 @@ impl Model {
             }
             library::save(&self.library, dirty);
         }
+    }
+
+    fn persist_rules(&mut self) {
+        let rules = self.rules.rules().to_vec();
+        let log = self.rules.log().to_vec();
+        self.settings.set_ai_rules(&rules);
+        self.settings.set_ai_rules_log(&log);
+        settings::save(&self.settings);
+    }
+
+    fn rules_create(&mut self, text: &str) -> Option<String> {
+        match self.rules.create(text) {
+            Ok(_) => {
+                self.persist_rules();
+                Some("Regra criada.".into())
+            }
+            Err(error) => Some(error.message().into()),
+        }
+    }
+
+    fn rules_remove(&mut self, id: u64) -> Option<String> {
+        if self.rules.remove(id) {
+            self.persist_rules();
+            None
+        } else {
+            Some(crate::rules_engine::Error::RuleNotFound.message().into())
+        }
+    }
+
+    fn rules_toggle(&mut self, id: u64, enabled: bool) -> Option<String> {
+        if self.rules.set_enabled(id, enabled) {
+            self.persist_rules();
+            None
+        } else {
+            Some(crate::rules_engine::Error::RuleNotFound.message().into())
+        }
+    }
+
+    fn rules_log_revoke(&mut self, id: u64) -> Option<String> {
+        use crate::rules_engine::{Error, Undo};
+        match self.rules.revoke_log(id) {
+            Ok(undo) => {
+                let message = match undo {
+                    Undo::RestoreGroup { tab_id, group } => {
+                        self.tabs.set_group(tab_id, group);
+                        "Execução revogada: a aba voltou para a pilha anterior."
+                    }
+                    Undo::Reopen { .. } => "Execução revogada. Use Reabrir aba fechada para voltar à aba.",
+                    Undo::Nothing => "Execução revogada.",
+                };
+                self.persist_rules();
+                Some(message.into())
+            }
+            Err(error) => Some(error.message().into()),
+        }
+    }
+
+    fn rules_log_clear(&mut self) {
+        self.rules.clear_log();
+        self.persist_rules();
     }
 
     fn set_settings(&mut self, value: Value) {
