@@ -85,7 +85,7 @@
   }
 
   function saveState(st) {
-    try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { /* storage unavailable */ }
+    try { T.store.writeStorage(KEY, JSON.stringify(st)); } catch (e) { /* storage unavailable */ }
   }
 
   function slugId(name) {

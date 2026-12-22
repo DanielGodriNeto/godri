@@ -12,7 +12,7 @@
   const SIZES = [0.9375, 1, 1.125, 1.25, 1.4375];
   prefs.size = T.util.clamp(Number.isFinite(Number(prefs.size)) ? Math.round(Number(prefs.size)) : 2, 0, SIZES.length - 1);
 
-  const save = () => { try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch (e) { /* private mode */ } };
+  const save = () => { try { T.store.writeStorage(PREFS, JSON.stringify(prefs)); } catch (e) { /* private mode */ } };
 
   function onReader(id, article) {
     articles.set(id, article);

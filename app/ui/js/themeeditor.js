@@ -88,7 +88,7 @@
   }
 
   function writeThemes(list) {
-    try { localStorage.setItem(KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
+    try { return T.store.writeStorage(KEY, JSON.stringify(list)); } catch (e) { return false; }
   }
 
   function currentTokens() {
@@ -181,7 +181,7 @@
     list.push({ name, tokens });
     if (!writeThemes(list)) return setStatus("Não foi possível salvar (armazenamento indisponível).", true);
     ui.saved = true;
-    try { localStorage.setItem(ACTIVE_KEY, name); } catch (e) { /* private mode */ }
+    try { T.store.writeStorage(ACTIVE_KEY, name); } catch (e) { /* private mode */ }
     refreshList();
     setStatus(`Tema "${name}" salvo.`, false);
   }
