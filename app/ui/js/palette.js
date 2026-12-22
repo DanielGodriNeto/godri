@@ -1,10 +1,9 @@
 (function (T) {
   "use strict";
   const { h, mount } = T.dom, S = T.store, U = T.util;
-  const RECENT_KEY = "godri.paletteRecent", RECENT_MAX = 20;
+  const RECENT_MAX = 20;
   const MARKS = /[̀-ͯ]/g, WORD = /[\p{L}\p{N}]/u;
   let el = null, rows = [], sel = 0, release = null, scope = null, input, list;
-  let recent = loadRecent();
 
   /* ---------- sources ---------- */
   function sources() {
@@ -89,10 +88,8 @@
 
   /* ---------- recent ---------- */
   function loadRecent() {
-    try {
-      const v = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
-      return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, RECENT_MAX) : [];
-    } catch (e) { return []; }
+    const v = T.uiState.get("paletteRecent", []);
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, RECENT_MAX) : [];
   }
 
   function pushRecent(list, key) {
@@ -100,14 +97,13 @@
   }
 
   function remember(key) {
-    recent = pushRecent(recent, key);
-    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch (e) { /* private mode */ }
+    T.uiState.set("paletteRecent", pushRecent(loadRecent(), key));
   }
 
   function keyOf(r) { return r.group + "|" + r.title; }
 
   function recentBonus(r) {
-    const idx = recent.indexOf(keyOf(r));
+    const idx = loadRecent().indexOf(keyOf(r));
     return idx < 0 ? 0 : (RECENT_MAX - idx) * 0.4;
   }
 
