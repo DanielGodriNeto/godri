@@ -448,7 +448,11 @@ impl<T> Hub<T> {
         // decisions, unless all of them were revoked.
         match change {
             Change::Grant => {}
-            Change::TakesAway => crate::store::set_aside(file),
+            Change::TakesAway => {
+                crate::store::set_aside(file);
+                // Still there: it could not be moved, and the access must not come back.
+                crate::reuse::gone(file);
+            }
             Change::RevokesAll => {
                 crate::reuse::gone(file);
             }
@@ -581,6 +585,12 @@ impl<T> Hub<T> {
 
     /// Forgets every remembered decision (the settings page's "revoke all").
     pub fn revoke_all(&mut self) -> bool {
+        // Copies set aside earlier still name the sites.
+        if let Some(file) = &self.file {
+            if !crate::reuse::remove_copies(file) {
+                crate::writer::report_lost(file, true);
+            }
+        }
         if self.store.is_empty() && !self.sealed() {
             return false;
         }
@@ -1269,5 +1279,39 @@ mod tests {
         assert!(std::fs::read_to_string(copy).unwrap_or_default().contains("b.com"));
         assert!(crate::writer::TOLD.lock().unwrap().contains(&(file.clone(), false)));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_drops_a_file_that_cannot_be_set_aside() {
+        let file = saved_with("no-slot", Decision::Allow);
+        // Every name a copy could take is taken, so the file cannot be moved.
+        for n in 0..1000 {
+            let mut aside = file.as_os_str().to_owned();
+            aside.push(if n == 0 { ".corrupt".to_string() } else { format!(".corrupt.{n}") });
+            std::fs::write(aside, b"").unwrap();
+        }
+        crate::writer::seal(&file);
+        let mut hub: Hub<&str> = Hub::new(load_from(&file), Some(file.clone()));
+        assert!(hub.revoke("https://a.com", Some(Kind::Camera)));
+        assert!(!file.exists());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn revoking_everything_takes_the_set_aside_copies_too() {
+        for (tag, remembered) in [("all-copies", true), ("all-copies-empty", false)] {
+            let file = saved_with(tag, Decision::Allow);
+            let copies = [".corrupt", ".corrupt.1"].map(|suffix| {
+                let mut copy = file.as_os_str().to_owned();
+                copy.push(suffix);
+                std::fs::copy(&file, &copy).unwrap();
+                PathBuf::from(copy)
+            });
+            let store = if remembered { load_from(&file) } else { Permissions::default() };
+            let mut hub: Hub<&str> = Hub::new(store, Some(file.clone()));
+            assert_eq!(hub.revoke_all(), remembered);
+            assert!(copies.iter().all(|copy| !copy.exists()), "{tag}");
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        }
     }
 }
