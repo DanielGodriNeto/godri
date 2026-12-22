@@ -65,6 +65,8 @@ pub struct ChromeSnapshot {
     pub active_id: Option<u32>,
     pub active_url: String,
     pub active_title: String,
+    /// The active tab is a private tab (the profile chip says "Privada").
+    pub active_private: bool,
     pub workspace: String,
     pub can_back: bool,
     pub can_forward: bool,
