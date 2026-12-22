@@ -129,6 +129,14 @@ pub enum UiCommand {
     /// `onAssistant(json)` carrying the same `req`. `confirm` lists agent or private tabs the
     /// user approved for this request.
     AssistantAsk { req: u64, mode: crate::assistant::Mode, ids: Vec<u32>, question: Option<String>, confirm: Option<Vec<u32>> },
+    /// Asks the model for a plan of tab actions from a natural-language request. Only the id,
+    /// title and host of workspace tabs go to the model; nothing changes until Aplicar. The
+    /// answer comes back with `onAssistantPlan` carrying `req`.
+    AssistantTabsPlan { req: u64, text: String },
+    /// Applies the pending tab plan of `req`. Closing more than 10 tabs needs `confirm: true`.
+    AssistantTabsApply { req: u64, confirm: Option<bool> },
+    /// Puts the tabs back as they were before the last applied plan.
+    AssistantTabsUndo { req: u64 },
     /// "Traduzir": the page text of tab `id` goes to the chosen AI model and comes back as
     /// `onTranslate(json)` with the same `req`. `lang` is a language tag such as `pt-BR`.
     /// `confirm` is the user's yes for an agent tab.
@@ -198,7 +206,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::AssistantTabsPlan { .. } | Self::AssistantTabsApply { .. } | Self::AssistantTabsUndo { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 
     /// Stable short name used in per-action metrics.
@@ -231,7 +239,13 @@ impl Model {
         match cmd {
             C::Ready => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
-            C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
+            C::AssistantAsk { .. }
+            | C::AssistantTabsPlan { .. }
+            | C::AssistantTabsApply { .. }
+            | C::AssistantTabsUndo { .. }
+            | C::ObscuraRun { .. }
+            | C::PictureInPicture
+            | C::PwaInstall => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
@@ -914,6 +928,21 @@ mod tests {
         assert!(parse(r#"{"cmd":"session_save"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"find","text":"a"}"#), Some(UiCommand::Find { backwards: None, clear: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"find","text":"","clear":true}"#), Some(UiCommand::Find { clear: Some(true), .. })));
+    }
+
+    #[test]
+    fn tab_plan_commands_parse_and_are_silent() {
+        let plan = parse(r#"{"cmd":"assistant_tabs_plan","req":7,"text":"feche as abas"}"#);
+        assert!(matches!(&plan, Some(UiCommand::AssistantTabsPlan { req: 7, text }) if text == "feche as abas"));
+        assert!(plan.is_some_and(|c| c.is_silent()));
+        assert!(parse(r#"{"cmd":"assistant_tabs_plan","req":7}"#).is_none());
+        let apply = parse(r#"{"cmd":"assistant_tabs_apply","req":7,"confirm":true}"#);
+        assert!(matches!(&apply, Some(UiCommand::AssistantTabsApply { req: 7, confirm: Some(true) })));
+        assert!(apply.is_some_and(|c| c.is_silent()));
+        assert!(matches!(parse(r#"{"cmd":"assistant_tabs_apply","req":7}"#), Some(UiCommand::AssistantTabsApply { req: 7, confirm: None })));
+        let undo = parse(r#"{"cmd":"assistant_tabs_undo","req":8}"#);
+        assert!(matches!(undo, Some(UiCommand::AssistantTabsUndo { req: 8 })));
+        assert!(undo.is_some_and(|c| c.is_silent()));
     }
 
     #[test]
