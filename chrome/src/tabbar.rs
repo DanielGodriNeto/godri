@@ -1,6 +1,9 @@
 //! Native tab strip: logo/workspace buttons, pinned tabs, grouped tab stacks,
 //! normal tabs, group-suggestion dot, new-tab button, drag strip and window controls.
 
+pub mod v4;
+pub mod v4_card;
+
 use crate::icons::{self, Icon};
 use crate::state::{ChromeState, ChromeTab, HitTarget};
 use crate::surface::{Align, Color, Font, Rect, Surface};
