@@ -50,6 +50,11 @@ pub fn on_key(_state: &mut ChromeState, _press: &KeyPress) -> Option<NativeActio
     None
 }
 
+/// Typed or composed text; `None` leaves it to the rest of the window.
+pub fn on_text(_state: &mut ChromeState, _text: &str) -> Option<NativeAction> {
+    None
+}
+
 /// Area to repaint while an animation runs; `None` when still.
 pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
     None
