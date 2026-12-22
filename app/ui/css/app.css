@@ -36,3 +36,15 @@
 #tile-layer .tile-div.col{cursor:col-resize}
 #tile-layer .tile-div.row{cursor:row-resize}
 #tile-layer .tile-div:hover,#tile-layer .tile-div.drag{background:var(--accent-soft)}
+#tile-drop{position:absolute;inset:0;z-index:6;pointer-events:none;display:none}
+#tile-drop.on{display:block}
+#tile-drop .tile-zone{position:absolute;box-sizing:border-box;display:grid;place-items:center;border:2px dashed color-mix(in srgb,var(--accent) 45%,transparent);border-radius:var(--r-sm);background:color-mix(in srgb,var(--bg0) 50%,transparent);color:var(--text-2);font-size:.75rem}
+#tile-drop .tile-zone::after{content:attr(data-label)}
+#tile-drop .tile-zone.left{left:0;top:0;bottom:0;width:25%}
+#tile-drop .tile-zone.right{right:0;top:0;bottom:0;width:25%}
+#tile-drop .tile-zone.top{top:0;left:25%;right:25%;height:25%}
+#tile-drop .tile-zone.bottom{bottom:0;left:25%;right:25%;height:25%}
+#tile-drop .tile-zone.center{left:25%;right:25%;top:25%;bottom:25%}
+#tile-drop .tile-zone.active{border-style:solid;border-color:var(--accent);background:var(--accent-soft);color:var(--text)}
+#tile-drop .tile-panes{position:absolute;inset:0}
+#tile-drop .tile-pane{position:absolute;box-sizing:border-box;border:2px solid var(--accent);border-radius:var(--r-sm);background:color-mix(in srgb,var(--accent) 18%,transparent)}
