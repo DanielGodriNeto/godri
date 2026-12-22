@@ -67,6 +67,15 @@ fn button(items: &mut Vec<Item>, target: HitTarget, rect: Rect, enabled: bool) {
     items.push(Item { target, rect, role: Role::Button, flags });
 }
 
+/// Real host (never the userinfo before `@`) and what follows it.
+fn split_url(url: &str) -> (&str, &str) {
+    let scheme = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    let split = url.split_once("://").filter(|(s, _)| scheme(s));
+    let bare = split.map_or(url, |(_, rest)| rest);
+    let (authority, path) = bare.split_at(bare.find(['/', '?', '#']).unwrap_or(bare.len()));
+    (authority.rsplit_once('@').map_or(authority, |(_, host)| host), path)
+}
+
 pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     let window = rect.w + CONTROLS_W;
     let (xs, narrow) = (window < 640.0, window < 900.0);
@@ -116,11 +125,15 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
 
     let url = ChromeState::display_url(&snap.active_url);
     let site = site_of(state, url);
-    let block = match site {
+    let mut block = match site {
         Site::Insecure => 90.0,
         Site::CertError => 140.0,
         _ => 28.0,
     };
+    // The label gives way before the domain does: icon and line still warn.
+    if omni.w - block - 13.0 < 40.0 {
+        block = 28.0;
+    }
     let pad_h = if block > 28.0 { 22.0 } else { 28.0 };
     let padlock = Rect::new(
         omni.x + 1.0,
@@ -150,8 +163,7 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
         button(&mut items, HitTarget::BlockerShield, r, true);
     }
 
-    let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let (domain, path) = bare.split_at(bare.find('/').unwrap_or(bare.len()));
+    let (domain, path) = split_url(url);
     let path = if narrow || path == "/" { "" } else { path };
 
     L {
@@ -268,10 +280,13 @@ fn draw_site<S: Surface + ?Sized>(c: &S, l: &L, theme: &Theme) {
         Site::CertError => (CERT_ERROR, theme.danger),
     };
     icon_in(c, Icon::Warn, Rect::new(r.x + 4.0, r.y, 12.0, r.h), 12.0, color);
-    let text = Rect::new(r.x + 20.0, r.y, (r.w - 22.0).max(0.0), r.h);
-    c.text(Font::Small, label, text, color, Align::Left);
     let line = Rect::new(l.omni.x + 4.0, l.omni.bottom() - 2.0, (l.omni.w - 8.0).max(0.0), 2.0);
     c.fill_rect(line, color);
+    if r.w <= 28.0 {
+        return;
+    }
+    let text = Rect::new(r.x + 20.0, r.y, (r.w - 22.0).max(0.0), r.h);
+    c.text(Font::Small, label, text, color, Align::Left);
 }
 
 fn draw_address<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
@@ -283,9 +298,11 @@ fn draw_address<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &
                 c.text(Font::Ui, PLACEHOLDER, area, theme.text3, Align::Left);
                 return;
             }
-            c.text(Font::Bold, &l.domain, area, theme.text, Align::Left);
-            if !l.path.is_empty() {
-                let skip = c.text_width(Font::Bold, &l.domain);
+            let skip = c.text_width(Font::Bold, &l.domain);
+            // A long host loses its start, never its end: that is the real site.
+            let host = if skip > area.w { Rect::new(area.right() - skip, area.y, skip, area.h) } else { area };
+            c.text(Font::Bold, &l.domain, host, theme.text, Align::Left);
+            if !l.path.is_empty() && skip < area.w {
                 let rest = Rect::new(area.x + skip, area.y, (area.w - skip).max(0.0), area.h);
                 c.text(Font::Ui, &l.path, rest, theme.text2, Align::Left);
             }
