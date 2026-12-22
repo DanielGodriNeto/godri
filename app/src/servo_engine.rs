@@ -535,13 +535,13 @@ impl WebViewDelegate for Delegate {
             return;
         }
         let mode = self.blocker.mode();
-        if mode == blocker::Mode::Off && !self.sites.borrow().has_no_images() {
+        if mode == blocker::Mode::Off && !self.sites.borrow().has_image_rules() {
             return;
         }
         let Some(page) = webview.url() else { return };
         let kind = blocker::servo_kind(load.request.destination.as_str());
         let url = load.request.url.as_url();
-        if drops_for_site(&self.sites.borrow(), Some(page.as_str()), Load::Resource(kind)) {
+        if drops_for_site(&self.sites.borrow(), Some(page.as_str()), url.as_str(), Load::Resource(kind)) {
             let response = servo::WebResourceResponse::new(url.clone());
             load.intercept(response).cancel();
             return;
