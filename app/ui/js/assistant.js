@@ -228,6 +228,7 @@
     skillsEl = h("div", { class: "as-skills", hidden: true });
     threadEl = h("div", { class: "as-thread", role: "log", "aria-live": "polite", "aria-label": "Conversa com o assistente" });
     input = h("textarea", { class: "field as-input", rows: 1, placeholder: "Pergunte sobre a página…", "aria-label": "Pergunta ao assistente" });
+    S.registerTabField(() => { input.value = ""; resize(); });
     input.addEventListener("input", resize);
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
     sendBtn = h("button", { class: "btn primary sm", "data-act": "send", onClick: submit }, "Enviar");
