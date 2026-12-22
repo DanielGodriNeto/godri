@@ -30,6 +30,8 @@ impl UiCommand {
             | C::SetWorkspace { .. }
             | C::Swap
             | C::PermissionAnswer { .. }
+            | C::AuthAnswer { .. }
+            | C::AuthCancel { .. }
             | C::PermissionRevoke { .. }
             | C::PermissionRevokeAll
             | C::Back
@@ -176,6 +178,8 @@ mod tests {
         r#"{"cmd":"settings_set","settings":{}}"#,
         r#"{"cmd":"site_pref","scripts":true}"#,
         r#"{"cmd":"permission_answer","id":1,"allow":true}"#,
+        r#"{"cmd":"auth_answer","id":1,"username":"u","password":"p"}"#,
+        r#"{"cmd":"auth_cancel","id":1}"#,
         r#"{"cmd":"permission_revoke_all"}"#,
         r#"{"cmd":"obscura_stealth","on":true}"#,
         r#"{"cmd":"obscura_run","req":1,"task":"t"}"#,
