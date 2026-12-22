@@ -3,6 +3,7 @@
 
 pub mod canvas;
 pub mod koi;
+pub mod layer;
 pub mod menus;
 pub mod settings;
 pub mod sidebar;
