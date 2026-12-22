@@ -4,6 +4,7 @@
 pub mod canvas;
 mod drafts;
 pub mod koi;
+pub mod layer;
 #[allow(dead_code)]
 mod layout;
 pub mod menus;
