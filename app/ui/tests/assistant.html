@@ -137,6 +137,77 @@ T_TEST(async () => {
   assert(!$('[data-act=send]').disabled, 'Limpar frees the composer');
   T.assistant.onAssistant({ req: stuck, status: 'done', text: 'tarde', citations: [], skipped: [] });
   assert(!root.textContent.includes('tarde'), 'a late answer after cancel is ignored');
+
+  /* ---------- natural-language tab commands: plan, apply, undo ---------- */
+  const planInput = $('.as-plan-input', root);
+  assert(planInput, 'tab command box exists');
+  planInput.value = '  feche as abas de viagem  ';
+  $('[data-act=plan-tabs]', root).click();
+  assert(last().cmd === 'assistant_tabs_plan' && last().text === 'feche as abas de viagem', 'plan request is trimmed and sent: ' + JSON.stringify(last()));
+  const planReq = last().req;
+  assert(!sent.some((s) => s.cmd === 'assistant_tabs_apply'), 'nothing is applied before Aplicar');
+  assert($('[data-act=plan-tabs]').disabled, 'plan button is off while waiting');
+
+  /* the plan is shown as text with the affected tab titles, plus a cloud warning */
+  T.assistant.onAssistantPlan({ req: planReq, status: 'plan', cloud: true,
+    ops: [{ op: 'group', ids: [1, 2], arg: 'Viagem <b>x</b>' }, { op: 'close', ids: [1], arg: '' }] });
+  assert($('.as-plan', root), 'plan is visible');
+  assert(root.textContent.includes('Página A') && root.textContent.includes('Página B'), 'plan names the tabs');
+  assert(!$('.as-plan b', root) && root.textContent.includes('Viagem <b>x</b>'), 'plan text stays literal');
+  assert($('.as-plan-warn', root) && root.textContent.includes('nuvem'), 'cloud provider warning is shown');
+  assert(!sent.some((s) => s.cmd === 'assistant_tabs_apply'), 'showing the plan changes nothing');
+
+  /* Aplicar sends the plan for the same request; then Desfazer appears */
+  $('[data-act=apply-plan]', root).click();
+  assert(last().cmd === 'assistant_tabs_apply' && last().req === planReq, 'apply asks the core for the shown plan');
+  assert(last().confirm === undefined, 'small close does not ask a second confirmation');
+  T.assistant.onAssistantPlan({ req: planReq, status: 'applied' });
+  assert(!$('[data-act=apply-plan]', root), 'apply button is gone after applying');
+  const undoBtn = $('[data-act=undo-plan]', root);
+  assert(undoBtn, 'Desfazer is offered after applying');
+  undoBtn.click();
+  assert(last().cmd === 'assistant_tabs_undo' && last().req === planReq, 'undo asks the core to restore the snapshot');
+  T.assistant.onAssistantPlan({ req: planReq, status: 'undone' });
+  assert(!$('[data-act=undo-plan]', root) && root.textContent.includes('desfeit'), 'undone state is shown');
+  assert(!sent.some((s) => s.cmd === 'assistant_tabs_apply' && s.confirm === true), 'small close never confirms twice');
+
+  /* closing more than 10 tabs asks for a second confirmation in the UI before sending */
+  planInput.value = 'feche todas';
+  $('[data-act=plan-tabs]', root).click();
+  const bigReq = last().req;
+  const eleven = Array.from({ length: 11 }, (_, i) => i + 1);
+  T.assistant.onAssistantPlan({ req: bigReq, status: 'plan', cloud: false, ops: [{ op: 'close', ids: eleven, arg: '' }] });
+  assert(!$('.as-plan-warn', root), 'no cloud warning for a local provider');
+  const beforeBig = sent.length;
+  $('[data-act=apply-plan]', root).click();
+  assert(sent.length === beforeBig, 'large close waits for the second confirmation');
+  assert($('[data-act=confirm-apply]', root), 'second confirmation is offered');
+  $('[data-act=confirm-apply]', root).click();
+  assert(last().cmd === 'assistant_tabs_apply' && last().req === bigReq && last().confirm === true, 'second confirmation sends confirm:true');
+  T.assistant.onAssistantPlan({ req: bigReq, status: 'applied' });
+
+  /* a core-side confirm reply also raises the second confirmation */
+  planInput.value = 'feche de novo';
+  $('[data-act=plan-tabs]', root).click();
+  const confirmReq = last().req;
+  T.assistant.onAssistantPlan({ req: confirmReq, status: 'plan', cloud: false, ops: [{ op: 'pin', ids: [2], arg: 'true' }] });
+  $('[data-act=apply-plan]', root).click();
+  const beforeConfirm = sent.length;
+  T.assistant.onAssistantPlan({ req: confirmReq, status: 'confirm', count: 12 });
+  assert(sent.length === beforeConfirm, 'core confirm reply asks first');
+  assert($('[data-act=confirm-apply]', root), 'core confirm shows the second confirmation');
+  $('[data-act=confirm-apply]', root).click();
+  assert(last().cmd === 'assistant_tabs_apply' && last().req === confirmReq && last().confirm === true, 'core confirm resends with confirm:true');
+
+  /* errors stay text and an errored plan cannot be applied */
+  T.assistant.onAssistantPlan({ req: confirmReq, status: 'error', message: 'Plano descartado <img src=x onerror="window.pwned2=1">' });
+  assert(!$('img', root) && root.textContent.includes('Plano descartado <img'), 'error text stays literal');
+  assert(window.pwned2 === undefined, 'no handler ran from plan error');
+  planInput.value = 'pedido novo';
+  $('[data-act=plan-tabs]', root).click();
+  const errReq = last().req;
+  T.assistant.onAssistantPlan({ req: errReq, status: 'error', message: 'O modelo não devolveu um plano válido; nada foi aplicado.' });
+  assert(!$('[data-act=apply-plan]', root), 'a failed plan has no apply button');
 });
 </script>
 </body></html>
