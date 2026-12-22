@@ -233,10 +233,6 @@ fn is_copy(rest: &str) -> bool {
     (rest.starts_with('.') && rest.ends_with(".tmp")) || rest == ".corrupt" || rest.strip_prefix(".corrupt.").is_some_and(numbered)
 }
 
-pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
-    remove_copies(file)
-}
-
 /// Removes the temp files that interrupted saves left in `dir`. Only call while no other
 /// process uses the folder: it would take a temp file that is being written.
 #[allow(dead_code)] // wired by the shutdown work
