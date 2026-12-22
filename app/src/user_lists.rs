@@ -366,3 +366,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lists_are_capped_and_stored_with_labels() {
+        let mut lists = UserLists::default();
+        let id = lists.add("A".into(), "file", "a.txt".into(), vec!["||a.example^".into()]).unwrap();
+        assert_eq!(lists.views()[0].rules, 1);
+        assert_eq!(lists.texts(), vec!["||a.example^".to_string()]);
+        assert!(lists.remove(id));
+        assert!(!lists.remove(id));
+        for n in 0..MAX_LISTS {
+            lists.add(format!("L{n}"), "file", format!("l{n}.txt"), vec!["||a.example^".into()]).unwrap();
+        }
+        assert!(lists.add("L".into(), "file", "x.txt".into(), vec!["||a.example^".into()]).is_err());
+    }
+
+    #[test]
+    fn tampered_rules_are_sanitized_when_loaded() {
+        let raw = UserLists {
+            lists: vec![UserList { id: 1, name: "x".into(), source: "file".into(), origin: "x".into(), rules: vec!["news.example##+js(alert, 1)".into(), "||ok.example^".into()] }],
+            next_id: 2,
+        };
+        let clean = UserLists::sanitized(raw);
+        assert_eq!(clean.lists.len(), 1);
+        assert_eq!(clean.lists[0].rules, vec!["||ok.example^"]);
+        assert!(clean.remove(1));
+    }
+}
