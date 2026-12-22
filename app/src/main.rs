@@ -377,7 +377,7 @@ mod zorder {
     }
 }
 
-fn use_native_ui() -> bool {
+pub(crate) fn use_native_ui() -> bool {
     std::env::var_os("GODRI_WEBVIEW_UI").is_none()
         && !std::env::args().any(|a| a == "--webview-ui")
 }
