@@ -89,6 +89,8 @@ pub struct EngineFactory {
     pub passwords: Cell<bool>,
     /// The user's "only HTTPS" setting; shared with the navigation handlers of normal tabs.
     pub https_only: Rc<Cell<bool>>,
+    /// Optional Shift+arrow spatial navigation, shared with the user tabs' page scripts.
+    pub spatial_nav: Rc<Cell<bool>>,
     pub downloads: Rc<RefCell<Downloads>>,
     /// Drops ad and tracker requests in normal Chromium tabs.
     pub blocker: Arc<Blocker>,
@@ -155,6 +157,7 @@ impl EngineFactory {
             self.passwords.get(),
             self.https_only.clone(),
             self.permissions.clone(),
+            self.spatial_nav.clone(),
         ) {
             if self.env.borrow().is_none() {
                 self.set_shared_env(crate::chromium_engine::shared_environment(None));
@@ -214,6 +217,7 @@ impl EngineFactory {
                     self.passwords.get(),
                     self.https_only.clone(),
                     self.permissions.clone(),
+                    self.spatial_nav.clone(),
                 )?;
                 if allows_warm(role) {
                     self.request_prewarm();
