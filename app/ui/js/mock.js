@@ -73,7 +73,7 @@
     ],
     memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 },
     settings: {
-      theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
+      theme: "dark", adblock: "ads", adblockAllow: ["example.org"], images: "load", accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
       searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
       startPage: {
@@ -179,13 +179,17 @@
   }
 
   /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate}. */
+  const IMAGE_MODES = ["load", "third-party", "all"];
+  const imageMode = (v) => IMAGE_MODES.includes(v) ? v : "load";
   const sitePrefs = {};
   const siteKey = (t) => (t && !T.util.isInternal(t.url) ? T.util.host(t.url).replace(/^www\./, "") : null);
   function siteView(t) {
     const key = siteKey(t);
     if (!key) return null;
     const p = sitePrefs[key] || {};
-    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
+    const defaultImages = imageMode(S.settings.images);
+    const override = IMAGE_MODES.includes(p.images) ? p.images : null;
+    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: override || defaultImages, imagesOverride: override, imagesDefault: defaultImages, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
   }
 
   function recompute() {
@@ -484,7 +488,10 @@
       if (m.scripts === false && t.engine !== "chromium") return toast("Desligar scripts do site só funciona em abas Chromium. Troque o motor da aba.");
       if (m.reset) { delete sitePrefs[key]; t.zoom = 1; }
       const p = (sitePrefs[key] = sitePrefs[key] || {});
-      if (m.images != null) p.images = m.images;
+      if (IMAGE_MODES.includes(m.images)) {
+        const d = imageMode(S.settings.images);
+        if (m.images === d) delete p.images; else p.images = m.images;
+      }
       if (m.scripts != null) p.scripts = m.scripts;
       if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
       load(t);
