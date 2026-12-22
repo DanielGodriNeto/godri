@@ -271,6 +271,8 @@ pub struct Tabs {
     memory: crate::memory::MemoryReporter,
     /// When the last Servo memory report was requested.
     last_memory_sample: Option<Instant>,
+    /// The legacy WebView UI has no private tabs: every private open is refused.
+    legacy_ui: bool,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -303,6 +305,7 @@ impl Tabs {
             thumb_due: ThumbQueue::default(),
             memory: crate::memory::MemoryReporter::default(),
             last_memory_sample: None,
+            legacy_ui: false,
         }
     }
 
@@ -423,8 +426,13 @@ impl Tabs {
     }
 
     /// Like `open`, but the tab is private: it saves nothing and teaches nothing (`Tab::persists`).
-    pub fn open_private(&mut self, text: &str, settings: &Settings) {
-        self.open_as(text, settings, true);
+    pub fn open_private(&mut self, text: &str, settings: &Settings) -> bool {
+        self.open_as(text, settings, true)
+    }
+
+    /// Marks the legacy WebView UI, which cannot show private tabs.
+    pub fn set_legacy_ui(&mut self, on: bool) {
+        self.legacy_ui = on;
     }
 
     /// Like `open`, but the tab is created hibernated (no engine yet) and becomes the active
@@ -434,15 +442,19 @@ impl Tabs {
     }
 
     /// Like `open_lazy`, for a private tab (never uses the warm pool; does not persist).
-    pub fn open_private_lazy(&mut self, text: &str, settings: &Settings) {
-        self.open_with(text, settings, true, true);
+    pub fn open_private_lazy(&mut self, text: &str, settings: &Settings) -> bool {
+        self.open_with(text, settings, true, true)
     }
 
-    fn open_as(&mut self, text: &str, settings: &Settings, private: bool) {
-        self.open_with(text, settings, private, false);
+    fn open_as(&mut self, text: &str, settings: &Settings, private: bool) -> bool {
+        self.open_with(text, settings, private, false)
     }
 
-    fn open_with(&mut self, text: &str, settings: &Settings, private: bool, lazy: bool) {
+    /// Returns false and opens nothing when the tab is refused (private in the legacy UI).
+    fn open_with(&mut self, text: &str, settings: &Settings, private: bool, lazy: bool) -> bool {
+        if !private_tab_allowed(self.legacy_ui, private) {
+            return false;
+        }
         let url = to_url(text, settings.search_engine());
         let workspace = self.active_workspace();
         let beside = self.tabs.get(self.active).map(|t| (self.active, t.pinned));
@@ -466,6 +478,7 @@ impl Tabs {
         } else {
             self.activate(at, settings);
         }
+        true
     }
 
     /// Builds the engine of the active tab if it is a web tab still hibernated (lazy CLI open).
@@ -2034,6 +2047,11 @@ fn needs_engine(tab: &Tab) -> bool {
 
 /// Whether a lazily opened tab starts hibernated (web pages) or already live (internal pages).
 /// The second value is the requested privacy, kept here so the rule is testable on its own.
+/// A private tab is allowed unless the legacy UI is active (it has no private tabs).
+pub fn private_tab_allowed(legacy_ui: bool, private: bool) -> bool {
+    !(legacy_ui && private)
+}
+
 fn lazy_tab_flags(url: &str, private: bool) -> (bool, bool) {
     (!is_internal(url), private)
 }
@@ -2263,6 +2281,14 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_tabs_are_refused_only_in_the_legacy_ui() {
+        assert!(!super::private_tab_allowed(true, true));
+        assert!(super::private_tab_allowed(true, false));
+        assert!(super::private_tab_allowed(false, true));
+        assert!(super::private_tab_allowed(false, false));
+    }
+
     use super::*;
 
     fn bounds(x: f64, width: f64) -> Bounds {
