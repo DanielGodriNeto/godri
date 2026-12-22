@@ -10,7 +10,7 @@
 //!
 //! Decisions (placement, order, focus, damage) are pure functions; Win32 is a shell.
 
-// Only the menu is wired so far (M01d); the other kinds have no caller yet.
+// Only the menu (M01d) and the permission request are wired so far.
 #![allow(dead_code)]
 
 mod events;
@@ -100,7 +100,7 @@ impl<P: Paint> LayerHost<P> {
                 slot.saved_focus = focus;
             }
             // A press on the replaced content must not be released on the new one.
-            slot.pressed = None;
+            (slot.pressed, slot.armed) = (None, None);
             let old = slot.open.replace(Open::new(at, size, content));
             (handle, old)
         };
