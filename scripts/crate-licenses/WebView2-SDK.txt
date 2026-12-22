@@ -1,0 +1,7 @@
+Microsoft WebView2 SDK (WebView2LoaderStatic.lib, linked into godri.exe through webview2-com-sys)
+
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Notice source: https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50/License
+The full license terms were read as a summary only and are not reproduced here.
+Read them at that page before publishing a release.
