@@ -12,7 +12,7 @@
     if (full || ch.tabs || ch.groups || ch.workspaces || ch.closedCount || ch.settings || ch.tile) T.tabs.render();
     if (full || ch.tabs || ch.site || ch.bookmarks || ch.blocker || ch.settings) T.addressbar.render();
     if (full || S.ui.panel || S.get().webPanel != null || ch.webPanels || ch.webPanel || ch.settings) T.panels.render();
-    if (full || ch.tabs || ch.memory || ch.site || ch.settings) T.statusbar.render();
+    if (full || ch.tabs || ch.memory || ch.site || ch.settings || ch.hover) T.statusbar.render();
     if (full || ch.tabs || ch.agent || ch.permissionPrompt) T.agentbar.render();
     if (full || T.findbar.isOpen() || ch.tabs) T.findbar.render();
     if (full || ch.tabs || ch.settings) T.content.render();
@@ -30,6 +30,7 @@
     window.godri = {
       onState: (s) => S.setState(s),
       onStatePatch: (p) => S.patchState(p),
+      onHover: (url) => S.setHover(url),
       onToast: (t) => T.toast.show(String(t)),
       onPictureInPicture: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
       onPwa: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
