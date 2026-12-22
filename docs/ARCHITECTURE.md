@@ -27,6 +27,8 @@ layout lado a lado (2 a 4), divisórias arrastáveis (frações)"]
 layouts salvos por workspace"]
   Model --> WebPanels["webpanels.rs
 sites fixados no painel"]
+  Browser["main.rs Browser"] --> Weather["weather.rs + weather_host.rs
+Open-Meteo via pinned_get, cache 30 min"]
   Tabs --> Panel["views Chromium dos painéis web
 ficam vivas em segundo plano (selo de não lidas, zoom, UA de celular)"]
   Chromium --> Keys["shortcut_keys.rs
@@ -75,6 +77,7 @@ Imprimir e salvar PDF (ShowPrintUI, PrintToPdf)"] --> Chromium
 - Menu da página (só abas Chromium normais): `page_menu.rs` decide as entradas (abrir link em nova aba, em segundo plano ou na pilha, copiar endereço, pesquisar a seleção, inspecionar) e quais entradas nativas ficam (editar, imagem, voltar, avançar, recarregar, imprimir). Só links http(s) são aceitos; texto selecionado vira sempre uma busca, nunca um endereço. Inspecionar liga o DevTools da aba na hora e o desliga na navegação seguinte.
 - Menu da página no Servo: `servo_menu.rs` (lógica pura) monta as entradas a partir do `ContextMenu` que o Servo entrega (voltar, avançar, recarregar, links, imagens, editar, selecionar tudo). O texto selecionado vem de um script (o Servo não o informa), então o menu aparece depois da resposta; a entrada de busca é sempre uma URL de busca. A UI só devolve o índice (`page_menu_pick`) e avisa o fechamento (`page_menu_close`); ações do Servo rodam nele (`menu.select`), abrir e copiar rodam no Godri.
 - PDF: `print` abre o diálogo do WebView2; `save_pdf` imprime a aba ativa em `Downloads`. O arquivo é reservado com `create_new` antes (nunca sobrescreve), só o erro "já existe" passa para o nome seguinte, no máximo 1000 tentativas, e nomes reservados do Windows são trocados por `pagina`. Orientação, margens, fundos, papel e cabeçalho e rodapé vêm das opções `pdfOrientation`, `pdfMargins`, `pdfBackgrounds`, `pdfPaper` e `pdfHeaderFooter` (`PdfOptions`), aplicadas por `ICoreWebView2PrintSettings`. Downloads usam o mesmo filtro de nomes reservados.
+- Clima: `weather.rs` (parser e cache) + `weather_host.rs` (comandos e worker). `weather_get` só acontece com `startPage.showWeather` ligado e cidade válida; `weather.rs` consulta a geocodificação e a previsão atual do Open-Meteo por `http_get::get_no_redirect` (que usa `pinned_get`: endereço resolvido checado, sem cookies), com corpo limitado a 64 KiB, respostas gravadas nos testes, cache em memória de 30 min e mensagens de erro fixas. Sem geolocalização do sistema; a UI só desenha o JSON de `onWeather`.
 
 ## Modo IA
 ```mermaid
