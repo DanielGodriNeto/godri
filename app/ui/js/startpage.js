@@ -377,8 +377,9 @@
     return { data: f.current, place: p.name + (p.country ? ", " + p.country : "") };
   }
 
-  /* ---------- custom background image (kept in localStorage, never in settings) ---------- */
-  const BG_KEY = "godri.startBg";
+  /* ---------- custom background image (stored by the core in settings.json uiState) ---------- */
+  const BG_KEY = "startBg";
+  const bgUrl = () => T.uiState.get("startBg", null);
   const BG_TYPES = ["image/png", "image/jpeg", "image/webp"];
   const BG_WIDTH = 1920;
   const BG_QUALITY = 0.85;
@@ -412,7 +413,7 @@
   }
 
   function applyBg(bg) {
-    const url = bg === "custom" ? localStorage.getItem(BG_KEY) : null;
+    const url = bg === "custom" ? bgUrl() : null;
     const key = bg + "|" + (url || "");
     if (key === bgKey) return;
     bgKey = key;
@@ -433,7 +434,7 @@
       if (!file) return;
       try {
         const url = await pickBg(file);
-        localStorage.setItem(BG_KEY, url);
+        T.uiState.set("startBg", url);
         setBg("custom");
       } catch (e) {
         T.toast.show(e.message || "Não consegui usar essa imagem.");
@@ -443,7 +444,7 @@
   }
 
   function removeBg() {
-    localStorage.removeItem(BG_KEY);
+    T.uiState.set("startBg", null);
     setBg("default");
   }
 
@@ -468,5 +469,5 @@
     update();
   }
 
-  T.startpage = { build, update, BGS, pickBg, bgDataUrl, removeBg, chooseBg, BG_KEY };
+  T.startpage = { build, update, BGS, pickBg, bgDataUrl, removeBg, chooseBg, hasBg: () => !!bgUrl(), BG_KEY };
 })((window.T = window.T || {}));
