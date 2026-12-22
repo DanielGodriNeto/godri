@@ -4,9 +4,11 @@
   const BGS = [["default", "Liso"], ["brasa", "Brasa"], ["mar", "Mar"], ["duo", "Duo"], ["grade", "Grade"]];
   const slots = {};
   let root = null, sheetOpen = false, clockTimer = 0;
-  const wx = { city: "", status: "idle", data: null, place: "", at: 0 };
+  const wx = { city: "", status: "idle", data: null, place: "", at: 0, message: "" };
+  const WEATHER_TTL = 30 * 60 * 1000;
 
   const sp = () => S.settings().startPage;
+  const cityName = () => String(sp().city || "").trim();
   const groupOf = (it) => it.group || sp().groups[0];
 
   /* ---------- skeleton ---------- */
@@ -253,7 +255,7 @@
     for (const t of st.tabs) { if (t.engine === "servo") sv++; else if (t.engine === "chromium") ch++; }
     return sv + ":" + ch + ":" + st.memory.hibernatedTabs + ":" + st.memory.appMB;
   };
-  const weatherKey = () => [sp().city, wx.city, wx.status, wx.at, wx.place, wx.message || ""].join("|");
+  const weatherKey = () => [cityName(), wx.city, wx.status, wx.at, wx.place, wx.message || ""].join("|");
 
   /* Each widget has its own slot: a change in one widget (or an unrelated state update) never rebuilds the others. */
   function syncWidgets(items) {
@@ -284,7 +286,7 @@
 
   function updateWidgets() {
     const p = sp(), st = S.get();
-    if (p.showWeather && p.city) ensureWeather(p.city);
+    if (p.showWeather && cityName()) ensureWeather(cityName());
     const items = [];
     if (p.showBookmarks) {
       const bms = st.bookmarks.slice(-LIST_MAX).reverse();
@@ -331,7 +333,7 @@
   }
 
   function weatherWidget() {
-    const city = sp().city;
+    const city = cityName();
     if (!city) return cityForm();
     ensureWeather(city);
     const edit = h("button", { class: "ibtn sm", title: "Trocar cidade", "aria-label": "Trocar cidade", onClick: () => editCity() }, T.icon("edit", 12));
@@ -355,26 +357,32 @@
 
   async function editCity() {
     const r = await T.dialog.ask({ title: "Cidade do clima", ok: "Salvar", fields: [{ key: "city", label: "Cidade", value: sp().city }] });
-    if (r) S.updateSettings((s) => { s.startPage.city = r.city; });
+    if (r) S.updateSettings((s) => { s.startPage.city = String(r.city || "").trim(); });
   }
 
+  /* The core fetches through pinned_get and caches a good answer for 30 min; off sends nothing. */
   function ensureWeather(city) {
-    const fresh = wx.city === city && Date.now() - wx.at < 15 * 60 * 1000 && wx.status !== "idle";
-    if (fresh || wx.status === "loading") return;
-    wx.city = city; wx.status = "loading";
-    fetchWeather(city).then((r) => Object.assign(wx, { status: "ok", data: r.data, place: r.place, at: Date.now() }))
-      .catch((e) => Object.assign(wx, { status: "error", message: e.message || "Sem conexão com o Open-Meteo.", at: Date.now() }))
-      .finally(update);
+    const fresh = wx.city === city && Date.now() - wx.at < WEATHER_TTL && (wx.status === "ok" || wx.status === "error");
+    if (fresh || (wx.city === city && wx.status === "loading")) return;
+    wx.city = city; wx.status = "loading"; wx.data = null; wx.place = ""; wx.message = ""; wx.at = Date.now();
+    T.ipc.send("weather_get");
   }
 
-  async function fetchWeather(city) {
-    const g = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(city) + "&count=1")).json();
-    const p = g.results && g.results[0];
-    if (!p) throw new Error("Cidade \"" + city + "\" não encontrada.");
-    const url = "https://api.open-meteo.com/v1/forecast?latitude=" + p.latitude + "&longitude=" + p.longitude + "&current=temperature_2m,apparent_temperature,precipitation,wind_speed_10m";
-    const f = await (await fetch(url)).json();
-    if (!f.current) throw new Error("Clima indisponível agora.");
-    return { data: f.current, place: p.name + (p.country ? ", " + p.country : "") };
+  function onWeather(d) {
+    if (!d || typeof d !== "object") return;
+    const city = cityName();
+    if (d.status === "off") {
+      if (wx.status === "loading") { wx.status = "idle"; wx.at = 0; update(); }
+      return;
+    }
+    if (!city || d.city !== city) return;
+    if (d.status === "ok" && d.data) {
+      Object.assign(wx, { status: "ok", data: d.data, place: String(d.place || city), at: Date.now() });
+      update();
+    } else if (d.status === "error") {
+      Object.assign(wx, { status: "error", message: String(d.message || "Sem conexão com o Open-Meteo."), at: Date.now() });
+      update();
+    }
   }
 
   /* ---------- custom background image (kept in localStorage, never in settings) ---------- */
@@ -468,5 +476,5 @@
     update();
   }
 
-  T.startpage = { build, update, BGS, pickBg, bgDataUrl, removeBg, chooseBg, BG_KEY };
+  T.startpage = { build, update, BGS, pickBg, bgDataUrl, removeBg, chooseBg, onWeather, BG_KEY };
 })((window.T = window.T || {}));
