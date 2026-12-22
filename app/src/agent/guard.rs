@@ -128,6 +128,7 @@ pub enum SideEffect {
     SubmitForm,
     LeaveSite,
     RunScript,
+    NetworkWrite,
 }
 
 /// What the guard decides for one click.
@@ -136,6 +137,14 @@ pub enum Verdict {
     Allow,
     Ask(SideEffect),
     Refuse(&'static str),
+}
+
+/// What the guard decides for one network request made by an agent tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressVerdict {
+    Allow,
+    Ask(SideEffect),
+    Deny,
 }
 
 impl SideEffect {
@@ -152,6 +161,8 @@ impl SideEffect {
             (Self::LeaveSite, false) => "deny_leave_site",
             (Self::RunScript, true) => "allow_run_script",
             (Self::RunScript, false) => "deny_run_script",
+            (Self::NetworkWrite, true) => "allow_network_write",
+            (Self::NetworkWrite, false) => "deny_network_write",
         }
     }
 
@@ -162,6 +173,7 @@ impl SideEffect {
             Self::SubmitForm => "enviar um formulário",
             Self::LeaveSite => "sair para outro site",
             Self::RunScript => "executar um script",
+            Self::NetworkWrite => "enviar dados pela rede",
         }
     }
 }
@@ -261,15 +273,80 @@ impl TaskSites {
         !(from_host.is_none_or(|h| h == "-") && self.0.is_empty())
     }
 
+    /// True when the task already reaches the registrable site of `site` (a host or a URL).
+    pub fn contains_site(&self, site: &str) -> bool {
+        let key = site_key(site);
+        !key.is_empty() && self.0.contains(&key)
+    }
+
     pub fn allow(&mut self, url: &str) {
         self.0.insert(registrable(&super::log::host_of(url)));
     }
+}
+
+/// Registrable site of a host or URL; empty when the destination cannot be identified.
+fn site_key(site: &str) -> String {
+    let site = site.trim();
+    if site.is_empty() || site == "-" {
+        return String::new();
+    }
+    let host = if site.contains("://") { super::log::host_of(site) } else { site.to_string() };
+    if host.is_empty() || host == "-" {
+        return String::new();
+    }
+    registrable(&host)
+}
+
+/// Decides one network request made by a page in an agent tab. Safe reads (GET, HEAD, OPTIONS)
+/// of the page's own site or of a task site pass. Writes (POST, PUT, PATCH, DELETE, anything
+/// else) ask; a safe read to another registrable site asks first. A request without a known
+/// method or destination cannot be classified and is denied.
+pub fn egress_verdict(method: &str, req_site: &str, page_site: &str, task_sites: &TaskSites) -> EgressVerdict {
+    let method = method.trim().to_ascii_uppercase();
+    if method.is_empty() {
+        return EgressVerdict::Deny;
+    }
+    let req = site_key(req_site);
+    if req.is_empty() {
+        return EgressVerdict::Deny;
+    }
+    if !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        return EgressVerdict::Ask(SideEffect::NetworkWrite);
+    }
+    let page = site_key(page_site);
+    if (!page.is_empty() && page == req) || task_sites.contains_site(&req) {
+        return EgressVerdict::Allow;
+    }
+    EgressVerdict::Ask(SideEffect::LeaveSite)
+}
+
+/// Runs `ask` on a helper thread and waits at most `timeout` for its answer. A timeout, a
+/// panic or a thread that cannot start is a No.
+pub fn ask_within(timeout: std::time::Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("godri-agent-ask".into()).spawn(move || {
+        let _ = tx.send(ask());
+    });
+    if spawned.is_err() {
+        return false;
+    }
+    rx.recv_timeout(timeout).unwrap_or(false)
 }
 
 /// Text of the box that asks the human. Only fixed words, the host and a short, cleaned label.
 pub fn question(effect: SideEffect, host: &str, label: &str) -> String {
     let shown: String = label.chars().map(|c| if c.is_control() || is_direction_mark(c) { ' ' } else { c }).take(60).collect();
     format!("A IA quer {} em {host}.\n\nControle: \"{}\"\n\nA página não pode aprovar isto; só você. Permitir?", effect.describe(), shown.trim())
+}
+
+/// Text of the box that asks before an agent tab sends a network request. Shows only the
+/// action, the method and the host; never the full URL, query, body or page text.
+pub fn egress_question(effect: SideEffect, method: &str, host: &str) -> String {
+    let method: String = method.chars().filter(|c| c.is_ascii_alphabetic()).take(10).collect::<String>().to_ascii_uppercase();
+    let method = if method.is_empty() { "?".to_string() } else { method };
+    let raw_host = if host.contains("://") { super::log::host_of(host) } else { host.to_string() };
+    let host: String = raw_host.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')).take(253).collect();
+    format!("A IA quer {} ({method}) em {host}.\n\nA página não pode aprovar isto; só você. Permitir?", effect.describe())
 }
 
 /// Longest stretch of the script shown from its start, and from its end, in the box.
@@ -614,7 +691,7 @@ mod tests {
 
     #[test]
     fn audit_words_name_the_kind_of_action_and_fit_the_log_field() {
-        for effect in [SideEffect::Purchase, SideEffect::SendMessage, SideEffect::SubmitForm, SideEffect::LeaveSite, SideEffect::RunScript] {
+        for effect in [SideEffect::Purchase, SideEffect::SendMessage, SideEffect::SubmitForm, SideEffect::LeaveSite, SideEffect::RunScript, SideEffect::NetworkWrite] {
             for allowed in [true, false] {
                 let word = effect.log_word(allowed);
                 assert!(word.len() <= 24 && word.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{word}");
@@ -694,5 +771,72 @@ mod tests {
         assert_eq!(eval_gate("a.example", "document.cookie", |_| true), Ok(true));
         assert_eq!(eval_gate("a.example", "document['coo'+'kie']", |_| true), Ok(false), "hidden words stay guarded at run time");
         assert_eq!(eval_gate("a.example", "document.cookie", |_| false), Err("denied_by_user"));
+    }
+
+    fn task_with(urls: &[&str]) -> TaskSites {
+        let mut task = TaskSites::default();
+        for url in urls {
+            task.allow(url);
+        }
+        task
+    }
+
+    #[test]
+    fn egress_verdict_table_decides_by_method_and_registrable_site() {
+        let task = task_with(&["https://shop.example/", "https://pay.other.example/"]);
+        // Safe reads on the same registrable site or on a task site pass without a box.
+        for method in ["GET", "HEAD", "OPTIONS", "get", " head "] {
+            assert_eq!(egress_verdict(method, "shop.example", "www.shop.example", &task), EgressVerdict::Allow, "{method}");
+            assert_eq!(egress_verdict(method, "www.shop.example", "shop.example", &task), EgressVerdict::Allow, "{method}");
+            assert_eq!(egress_verdict(method, "pay.other.example", "shop.example", &task), EgressVerdict::Allow, "{method}");
+        }
+        // A safe read to another registrable site asks first.
+        assert_eq!(egress_verdict("GET", "evil.example", "shop.example", &task), EgressVerdict::Ask(SideEffect::LeaveSite));
+        assert_eq!(egress_verdict("HEAD", "evil.example", "shop.example", &task), EgressVerdict::Ask(SideEffect::LeaveSite));
+        assert_eq!(egress_verdict("GET", "evil.github.io", "victim.github.io", &task), EgressVerdict::Ask(SideEffect::LeaveSite));
+        // Writes always ask, whether same-site or cross-site.
+        for method in ["POST", "PUT", "PATCH", "DELETE", "post", "delete", "PROPFIND"] {
+            assert_eq!(egress_verdict(method, "shop.example", "shop.example", &task), EgressVerdict::Ask(SideEffect::NetworkWrite), "{method}");
+            assert_eq!(egress_verdict(method, "evil.example", "shop.example", &task), EgressVerdict::Ask(SideEffect::NetworkWrite), "{method}");
+        }
+        // A page without a site (blank, error page) still lets task sites through on a safe read.
+        assert_eq!(egress_verdict("GET", "shop.example", "", &task), EgressVerdict::Allow);
+        assert_eq!(egress_verdict("GET", "shop.example", "-", &task), EgressVerdict::Allow);
+        assert_eq!(egress_verdict("GET", "evil.example", "", &task), EgressVerdict::Ask(SideEffect::LeaveSite));
+        // Unknown destination or method cannot be classified: deny.
+        assert_eq!(egress_verdict("GET", "", "shop.example", &task), EgressVerdict::Deny);
+        assert_eq!(egress_verdict("GET", "-", "shop.example", &task), EgressVerdict::Deny);
+        assert_eq!(egress_verdict("POST", "-", "shop.example", &task), EgressVerdict::Deny);
+        assert_eq!(egress_verdict("", "shop.example", "shop.example", &task), EgressVerdict::Deny);
+        // Task sites match by registrable domain, including the full URL form.
+        assert_eq!(egress_verdict("GET", "https://www.shop.example/cart", "evil.example", &task), EgressVerdict::Allow);
+        assert_eq!(egress_verdict("GET", "https://cdn.other.example/x.js", "shop.example", &task), EgressVerdict::Allow);
+        assert_eq!(egress_verdict("GET", "https://other.example/x.js", "shop.example", &task), EgressVerdict::Allow);
+    }
+
+    #[test]
+    fn the_egress_question_shows_only_the_method_and_host() {
+        let q = egress_question(SideEffect::NetworkWrite, "post\r\n\u{202e}", "https://shop.example/cart?token=secret#x");
+        assert!(q.contains("POST") && q.contains("shop.example"), "{q}");
+        assert!(!q.contains("secret") && !q.contains("/cart") && !q.contains('\u{202e}'), "{q}");
+        assert!(q.lines().count() < 8 && q.ends_with("Permitir?"));
+        let q = egress_question(SideEffect::LeaveSite, "GET", "evil.example");
+        assert!(q.contains("GET") && q.contains("evil.example") && q.contains("outro site"), "{q}");
+    }
+
+    #[test]
+    fn an_unanswered_egress_question_times_out_as_no() {
+        use std::time::{Duration, Instant};
+        assert!(ask_within(Duration::from_secs(1), || true));
+        assert!(!ask_within(Duration::from_secs(1), || false));
+        let start = Instant::now();
+        let yes = ask_within(Duration::from_millis(40), move || {
+            std::thread::sleep(Duration::from_millis(300));
+            true
+        });
+        assert!(!yes, "no answer before the deadline is a No");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let yes = ask_within(Duration::from_millis(50), || panic!("box failed"));
+        assert!(!yes, "a broken box is a No");
     }
 }
