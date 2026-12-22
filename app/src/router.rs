@@ -35,6 +35,16 @@ enum Basis {
 /// Auto: learned rules, then the built-in list, else Servo.
 /// Servo: always Servo, except sites known to be broken there (the built-in
 /// list and sites learned as needing Chromium). Chromium: always Chromium.
+/// Downshifts a Servo pick to Chromium when the run's manual proxy cannot be used by Servo for
+/// `url` (unsupported scheme, or a plain http:// page through an HTTP proxy).
+pub fn proxy_engine(url: &str, picked: EngineKind, proxy: &crate::net_proxy::ProxySpec) -> EngineKind {
+    if picked == EngineKind::Servo && !proxy.servo_supports_url(url) {
+        EngineKind::Chromium
+    } else {
+        picked
+    }
+}
+
 pub fn pick_engine(url: &str, rules: &Rules, policy: EnginePolicy) -> EngineKind {
     if policy == EnginePolicy::Chromium {
         return EngineKind::Chromium;
@@ -192,6 +202,21 @@ mod tests {
         let mut rules = Rules::default();
         rules.remember("https://servo.org/", EngineKind::Servo);
         assert_eq!(pick_engine("https://servo.org/", &rules, EnginePolicy::Chromium), EngineKind::Chromium);
+    }
+
+    #[test]
+    fn manual_proxy_sends_what_servo_cannot_load_to_chromium() {
+        use crate::net_proxy::ProxySpec;
+        let http = ProxySpec::from_settings(Some("manual"), Some("http://p.example:8080"));
+        assert_eq!(proxy_engine("https://site.example/", EngineKind::Servo, &http), EngineKind::Servo);
+        assert_eq!(proxy_engine("http://site.example/", EngineKind::Servo, &http), EngineKind::Chromium);
+        assert_eq!(proxy_engine("http://site.example/", EngineKind::Chromium, &http), EngineKind::Chromium);
+        let https = ProxySpec::from_settings(Some("manual"), Some("https://p.example:443"));
+        assert_eq!(proxy_engine("https://site.example/", EngineKind::Servo, &https), EngineKind::Chromium);
+        let socks = ProxySpec::from_settings(Some("manual"), Some("socks5://p.example:1080"));
+        assert_eq!(proxy_engine("https://site.example/", EngineKind::Servo, &socks), EngineKind::Chromium);
+        assert_eq!(proxy_engine("https://site.example/", EngineKind::Servo, &ProxySpec::System), EngineKind::Servo);
+        assert_eq!(proxy_engine("http://site.example/", EngineKind::Servo, &ProxySpec::Direct), EngineKind::Servo);
     }
 
     #[test]
