@@ -28,6 +28,10 @@ pub enum UiCommand {
     SetGroup { id: u32, group: Option<String> },
     SetWorkspace { id: u32, workspace: String },
     Swap,
+    /// The user accepted "Abrir no Chromium" on the engine suggestion bar.
+    SuggestionAccept,
+    /// The user dismissed the engine suggestion bar; the tab stays as it is.
+    SuggestionDismiss,
     /// The user's answer to the site permission prompt `id`.
     PermissionAnswer { id: u64, allow: bool, remember: Option<bool> },
     /// Forgets a remembered site permission (`kind` absent: all of the origin's).
@@ -310,7 +314,7 @@ impl Model {
             C::ProfileCreate { name } => return self.create_profile(name.as_deref()),
             C::ProfileOpen { slug } => return self.open_profile(&slug),
             C::ProfileColorCycle => return self.cycle_profile_color(),
-            C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
+            C::Navigate { .. } | C::Swap | C::SuggestionAccept | C::SuggestionDismiss | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
             }
             C::NewTab { .. }
@@ -602,6 +606,12 @@ impl Model {
         match cmd {
             C::Navigate { text } => self.tabs.navigate(&text, &self.settings),
             C::Swap => self.tabs.swap_engine(),
+            C::SuggestionAccept => {
+                self.tabs.accept_engine_suggestion();
+            }
+            C::SuggestionDismiss => {
+                self.tabs.dismiss_engine_suggestion();
+            }
             C::Back => self.tabs.with_active(|e| e.back()),
             C::Forward => self.tabs.with_active(|e| e.forward()),
             C::Reload => self.tabs.with_active(|e| e.reload()),
@@ -854,6 +864,8 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"group_rename","from":"a","to":"b"}"#), Some(UiCommand::GroupRename { .. })));
         assert!(matches!(parse(r#"{"cmd":"agent_resume","id":4}"#), Some(UiCommand::AgentResume { id: 4 })));
         assert!(matches!(parse(r#"{"cmd":"agent_stop"}"#), Some(UiCommand::AgentStop)));
+        assert!(matches!(parse(r#"{"cmd":"suggestion_accept"}"#), Some(UiCommand::SuggestionAccept)));
+        assert!(matches!(parse(r#"{"cmd":"suggestion_dismiss"}"#), Some(UiCommand::SuggestionDismiss)));
         assert!(matches!(parse(r#"{"cmd":"capture"}"#), Some(UiCommand::Capture { area: None, full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","area":true}"#), Some(UiCommand::Capture { area: Some(true), full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","full":true,"copy":true}"#), Some(UiCommand::Capture { area: None, full: Some(true), copy: Some(true) })));
