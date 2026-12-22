@@ -1,6 +1,8 @@
 //! Toolbar and address bar (omnibox): navigation, connection badge,
 //! suggestions dropdown, blocker/site pills and engine badge.
 
+pub mod v4;
+
 use crate::state::{ChromeState, HitTarget};
 use crate::surface::{Align, Color, Font, Rect, Surface};
 use crate::theme::Theme;
@@ -54,14 +56,24 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> Layout {
     let omni_w = (shield.x - GAP - omni_x).max(0.0);
     let omni = Rect::new(omni_x, omni_y, omni_w, omni_h);
 
-    let suggest = if state.omnibox.focused && !state.suggestions.is_empty() && omni.w > 20.0 {
-        let h = SUGG_PAD * 2.0 + state.suggestions.len() as f64 * SUGG_ITEM_H;
-        Some(Rect::new(omni.x, rect.bottom() + SUGG_GAP, omni.w, h))
-    } else {
-        None
-    };
+    let suggest = suggest_below(omni, rect.bottom(), state);
 
     Layout { back, forward, reload, omni, shield, site, engine, suggest }
+}
+
+/// Dropdown under an address bar whose strip ends at `bottom`.
+pub fn suggest_below(omni: Rect, bottom: f64, state: &ChromeState) -> Option<Rect> {
+    if !state.omnibox.focused || state.suggestions.is_empty() || omni.w <= 20.0 {
+        return None;
+    }
+    let h = SUGG_PAD * 2.0 + state.suggestions.len() as f64 * SUGG_ITEM_H;
+    Some(Rect::new(omni.x, bottom + SUGG_GAP, omni.w, h))
+}
+
+pub fn suggest_hit(dd: Rect, state: &ChromeState, x: f64, y: f64) -> HitTarget {
+    (0..state.suggestions.len())
+        .find(|&i| suggest_item_rect(dd, i).contains(x, y))
+        .map_or(HitTarget::None, HitTarget::SuggestItem)
 }
 
 pub fn omnibox_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
@@ -168,7 +180,7 @@ fn engine_color(label: &str, theme: &Theme) -> Color {
 
 pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
     let l = layout(rect, state, theme);
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome);
     // Bottom 1px hairline separator.
     c.fill_rect(Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0), theme.line_strong);
 
@@ -272,7 +284,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             state.snap.blocked.to_string()
         };
         let cr = Rect::new(l.shield.x, l.shield.y - 2.0, l.shield.w - 4.0, l.shield.h);
-        c.text(Font::Small, &count, cr, theme.ok, Align::Right);
+        c.text(Font::Small, &count, cr, theme.text, Align::Right);
     }
 
     if state.hovered == HitTarget::SiteActions {
@@ -288,17 +300,20 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
 
 /// Autocomplete dropdown, drawn after page content so it floats above it.
 pub fn draw_suggestions<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
-    let l = layout(rect, state, theme);
-    if let Some(dd) = l.suggest {
-        c.round_rect(dd, 6.0, theme.bg2, Some(theme.line_strong));
-        for (i, s) in state.suggestions.iter().enumerate() {
-            let item = suggest_item_rect(dd, i);
-            if state.hovered == HitTarget::SuggestItem(i) {
-                c.round_rect(item, 4.0, theme.bg3, None);
-            }
-            let tr = Rect::new(item.x + 8.0, item.y, (item.w - 16.0).max(0.0), item.h);
-            c.text(Font::Small, s, tr, theme.text2, Align::Left);
+    if let Some(dd) = layout(rect, state, theme).suggest {
+        draw_suggestions_at(c, dd, state, theme);
+    }
+}
+
+pub fn draw_suggestions_at<S: Surface + ?Sized>(c: &S, dd: Rect, state: &ChromeState, theme: &Theme) {
+    c.round_rect(dd, 6.0, theme.bg2, Some(theme.line_strong));
+    for (i, s) in state.suggestions.iter().enumerate() {
+        let item = suggest_item_rect(dd, i);
+        if state.hovered == HitTarget::SuggestItem(i) {
+            c.round_rect(item, 4.0, theme.bg3, None);
         }
+        let tr = Rect::new(item.x + 8.0, item.y, (item.w - 16.0).max(0.0), item.h);
+        c.text(Font::Small, s, tr, theme.text2, Align::Left);
     }
 }
 

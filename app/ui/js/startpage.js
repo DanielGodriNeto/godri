@@ -136,7 +136,7 @@
   let dragFrom = null;
 
   function folderTile(it, i) {
-    const minis = it.items.slice(0, 4).map((x) => T.favicon.make(x.url, x.title, 14));
+    const minis = it.items.slice(0, 4).map((x) => T.favicon.make(x.url, x.title, 14, false));
     return h("a", Object.assign(dropProps(i), { class: "tile folder", href: "#", title: it.title, onClick: (e) => { e.preventDefault(); openFolder(i); } }),
       h("span", { class: "fgrid" }, minis), h("span", { class: "tl ellipsis" }, it.title),
       h("span", { class: "tools" },
@@ -170,7 +170,7 @@
     const folder = sp().speedDial[i];
     const body = h("div", { class: "dial folder-body" }, folder.items.map((x, j) =>
       h("a", { class: "tile", href: "#", title: x.url, onClick: (e) => { e.preventDefault(); close(); T.actions.navigate(x.url, e.ctrlKey); } },
-        T.favicon.make(x.url, x.title, 28), h("span", { class: "tl ellipsis" }, x.title),
+        T.favicon.make(x.url, x.title, 28, false), h("span", { class: "tl ellipsis" }, x.title),
         h("span", { class: "tools" }, mini("close", "Tirar da pasta", () => { close(); S.updateSettings((s) => releaseFromFolder(s.startPage.speedDial, i, j)); })))));
     const close = T.dialog.open(folder.title, body);
   }
@@ -178,7 +178,7 @@
   function tile(it, i) {
     if (it.folder) return folderTile(it, i);
     const a = h("a", Object.assign(dropProps(i), { class: "tile", href: "#", title: it.url, onClick: (e) => { e.preventDefault(); T.actions.navigate(it.url, e.ctrlKey); }, onAuxClick: (e) => { if (e.button === 1) { e.preventDefault(); T.actions.navigate(it.url, true); } } }),
-      T.favicon.make(it.url, it.title, 48), h("span", { class: "tl ellipsis" }, it.title),
+      T.favicon.make(it.url, it.title, 48, false), h("span", { class: "tl ellipsis" }, it.title),
       h("span", { class: "tools" },
         mini("edit", "Editar", () => editTile(i)),
         mini("close", "Remover", () => removeTile(i))));
@@ -303,7 +303,7 @@
     const rows = items.slice(0, LIST_MAX).map((x) => h("a", { class: "wl-row", href: "#", title: x.url,
       onClick: (e) => { e.preventDefault(); T.actions.navigate(x.url, e.ctrlKey); },
       onAuxClick: (e) => { if (e.button === 1) { e.preventDefault(); T.actions.navigate(x.url, true); } } },
-      T.favicon.make(x.url, x.title, 16), h("span", { class: "ellipsis" }, x.title || x.url), h("span", { class: "wl-host ellipsis" }, U.host(x.url))));
+      T.favicon.make(x.url, x.title, 16, false), h("span", { class: "ellipsis" }, x.title || x.url), h("span", { class: "wl-host ellipsis" }, U.host(x.url))));
     const all = h("button", { class: "ibtn sm", title: "Abrir painel", "aria-label": "Abrir painel de " + title, onClick: () => T.actions.togglePanel(openPanel) }, T.icon("chevR", 12));
     return h("section", { class: "wg wl" }, wgHead(icon, title, all), rows.length ? h("div", { class: "wl-list" }, rows) : h("div", { class: "sub" }, emptyText));
   }

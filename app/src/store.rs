@@ -1,7 +1,9 @@
 //! Disk persistence under `%APPDATA%\Godri\` (the I/O edge). Pure data
 //! types live elsewhere; this module only reads and writes JSON files.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use serde::de::DeserializeOwned;
@@ -54,10 +56,29 @@ pub fn path(name: &str) -> Option<PathBuf> {
     Some(data_dir()?.join(name))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `write_durable` calls made by this thread: proof of who pays for the fsync.
+    pub(crate) static SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The current bytes of `file`: a save still in the writer's queue is newer than the disk.
+pub(crate) fn read_bytes(file: &Path) -> Option<Vec<u8>> {
+    match crate::writer::queued(file) {
+        Some(bytes) => bytes,
+        None => std::fs::read(file).ok(),
+    }
+}
+
+/// `read_bytes` as UTF-8.
+pub(crate) fn read_text(file: &Path) -> Option<String> {
+    String::from_utf8(read_bytes(file)?).ok()
+}
+
 /// Reads and parses `name` under `dir`; `None` when missing or corrupt.
 pub fn load_from<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> {
     let file = dir.join(name);
-    let text = std::fs::read_to_string(&file).ok()?;
+    let text = read_text(&file)?;
     let parsed = serde_json::from_str(&text);
     if parsed.is_err() {
         set_aside(&file);
@@ -79,21 +100,10 @@ pub fn set_aside(file: &Path) {
     let _ = std::fs::rename(file, PathBuf::from(aside));
 }
 
-thread_local! {
-    static SAVE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 /// Serializes `value` and writes it to `name` inside `dir` atomically.
 pub fn save_to<T: Serialize>(dir: &Path, name: &str, value: &T) {
-    SAVE_BUF.with(|buf| {
-        let mut buf = buf.borrow_mut();
-        buf.clear();
-        if serde_json::to_writer(&mut *buf, value).is_err() {
-            return;
-        }
-        let _ = std::fs::create_dir_all(dir);
-        let _ = write_atomic(&dir.join(name), &buf);
-    });
+    let Ok(bytes) = serde_json::to_vec(value) else { return };
+    crate::writer::write(&dir.join(name), bytes);
 }
 
 /// Serializes `value` and writes it to `name` atomically.
@@ -105,8 +115,31 @@ pub fn save<T: Serialize>(name: &str, value: &T) {
 /// Writes already-serialized JSON to `name` atomically.
 pub fn save_bytes(name: &str, bytes: &[u8]) {
     let Some(dir) = data_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = write_atomic(&dir.join(name), bytes);
+    crate::writer::write(&dir.join(name), bytes.to_vec());
+}
+
+/// Durable atomic write: unique sibling temp file, synced, then renamed over `path`.
+/// The previous file survives any failure, and the temp file is removed.
+pub fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
+    SYNCS.with(|count| count.set(count.get() + 1));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let temp = PathBuf::from(temp);
+    let result = std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Writes to a sibling temp file, then renames over `path`, so a crash
@@ -167,6 +200,53 @@ mod tests {
         write_atomic(&file, b"two").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"two");
         assert!(!dir.join("a.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-durable-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn durable_write_creates_the_folder_and_leaves_no_temp() {
+        let dir = scratch("ok");
+        let file = dir.join("sub").join("a.json");
+        write_durable(&file, b"one").unwrap();
+        write_durable(&file, b"two").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two");
+        assert_eq!(names(&dir.join("sub")), ["a.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refused_durable_write_reports_the_error_and_removes_its_temp() {
+        let dir = scratch("refused");
+        // A folder where the file should be: the final swap is refused.
+        std::fs::create_dir_all(dir.join("a.json").join("keep")).unwrap();
+        assert!(write_durable(&dir.join("a.json"), b"new").is_err());
+        assert_eq!(names(&dir), ["a.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_crash_before_the_swap_keeps_the_previous_file() {
+        let dir = scratch("crash");
+        let file = dir.join("a.json");
+        write_durable(&file, br#"{"v":1}"#).unwrap();
+        // Process killed mid-write (partial temp) and after the sync but before the rename.
+        std::fs::write(dir.join("a.json.1.0.tmp"), br#"{"v""#).unwrap();
+        std::fs::write(dir.join("a.json.1.1.tmp"), br#"{"v":2}"#).unwrap();
+        assert_eq!(load_from::<serde_json::Value>(&dir, "a.json"), Some(serde_json::json!({"v": 1})));
+        write_durable(&file, br#"{"v":3}"#).unwrap();
+        assert_eq!(load_from::<serde_json::Value>(&dir, "a.json"), Some(serde_json::json!({"v": 3})));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

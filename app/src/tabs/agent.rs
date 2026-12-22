@@ -78,6 +78,17 @@ pub struct AgentInfo {
     pub blocked_popup: Option<String>,
 }
 
+/// The Chromium view that answers "are there cookies?" for the normal profile. A private
+/// view has its own empty cookie store, so it must never answer.
+fn cookie_engine(tabs: &[Tab]) -> Option<&dyn Engine> {
+    tabs.iter().filter(|t| t.persists()).filter_map(|t| t.engine.as_deref()).find(|e| e.kind() == EngineKind::Chromium)
+}
+
+/// The tabs "Parar IA" closes: the agent's own, still in its workspace.
+fn agent_ids(tabs: &[Tab]) -> Vec<u32> {
+    tabs.iter().filter(|t| scope::addressable(&t.workspace, t.agent.is_some())).map(|t| t.id).collect()
+}
+
 impl Tabs {
     /// The tab, only when an agent may address it.
     fn agent_tab(&self, id: u32) -> Option<&Tab> {
@@ -102,11 +113,10 @@ impl Tabs {
         Ok(self.tabs[index].id)
     }
 
-    /// True when any Chromium view of the shared profile holds cookies for
-    /// `url`; `None` when there is no Chromium view to ask.
+    /// Whether the shared profile holds cookies for `url`; `None` when there is
+    /// no normal Chromium view to ask (the gateway then asks the user).
     pub fn has_cookies_for(&self, url: &str) -> Option<bool> {
-        let engine = self.tabs.iter().filter_map(|t| t.engine.as_ref()).find(|e| e.kind() == EngineKind::Chromium)?;
-        Some(!engine.cookies(url).is_empty())
+        Some(!cookie_engine(&self.tabs)?.cookies(url).is_empty())
     }
 
     pub fn agent_infos(&self) -> Vec<AgentInfo> {
@@ -180,6 +190,15 @@ impl Tabs {
         tab.agent.as_mut().is_some_and(AgentTab::resume)
     }
 
+    /// "Parar IA": closes every agent tab. The user's tabs are never touched.
+    pub fn agent_close_all(&mut self, settings: &Settings) -> usize {
+        let ids = agent_ids(&self.tabs);
+        for id in &ids {
+            self.close_tab(*id, settings, false);
+        }
+        ids.len()
+    }
+
     /// Closes an agent tab without putting it on the reopen stack.
     pub fn agent_close(&mut self, id: u32, settings: &Settings) -> bool {
         if self.agent_tab(id).is_none() {
@@ -193,6 +212,32 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tabs::private::tests::{blank, Fake};
+
+    fn with_engine(id: u32, private: bool) -> Tab {
+        let mut tab = blank(id, "https://a.test/", private);
+        tab.engine = Some(Box::new(Fake { url: "https://a.test/", title: "A" }));
+        tab
+    }
+
+    #[test]
+    fn a_private_tab_is_never_asked_about_cookies() {
+        assert!(cookie_engine(&[with_engine(1, true)]).is_none(), "no eligible view: unknown, so the gateway asks");
+        let tabs = [with_engine(1, true), with_engine(2, false)];
+        let chosen = cookie_engine(&tabs).expect("the normal tab answers");
+        assert!(std::ptr::addr_eq(chosen, tabs[1].engine.as_deref().unwrap()));
+    }
+
+    #[test]
+    fn stopping_closes_agent_tabs_and_never_user_tabs() {
+        let user = blank(1, "https://a.test/", false);
+        let mut agent = blank(2, "https://b.test/", false);
+        agent.agent = Some(AgentTab::default());
+        agent.workspace = scope::WORKSPACE.into();
+        let mut moved = blank(3, "https://c.test/", false);
+        moved.agent = Some(AgentTab::default());
+        assert_eq!(agent_ids(&[user, agent, moved]), [2]);
+    }
 
     fn codes(list: &[&str]) -> Vec<String> {
         list.iter().map(|c| c.to_string()).collect()

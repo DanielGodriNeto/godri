@@ -323,11 +323,18 @@ fn copy_default_data(roaming: &Path, dest: &Path) -> io::Result<()> {
     let source = store::resolve_dir(roaming);
     for name in COPY_FILES {
         let file = source.join(name);
-        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
-        if !meta.file_type().is_file() || meta.file_type().is_symlink() {
-            continue;
-        }
-        let bytes = std::fs::read(&file)?;
+        // A save still queued is newer than the disk; taking it from memory never waits.
+        let bytes = match crate::writer::queued(&file) {
+            Some(Some(bytes)) => bytes,
+            Some(None) => continue,
+            None => {
+                let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+                if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+                    continue;
+                }
+                std::fs::read(&file)?
+            }
+        };
         store::write_atomic(&dest.join(name), &bytes)?;
     }
     Ok(())
@@ -844,7 +851,7 @@ pub fn open_profile_process(slug: &str) -> Result<(), String> {
     validate_open_profile_in(&roaming, slug)?;
     let exe = std::env::current_exe().map_err(|_| "Nao encontrei o executavel do Godri.".to_string())?;
     let mut cmd = profile_command(&exe, slug);
-    cmd.spawn().map(|_| ()).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
+    cmd.spawn().map(crate::memory::exclude_from_tree).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
 }
 
 /// Command for a new profile process. The child must not inherit the parent's

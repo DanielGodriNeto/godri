@@ -1404,7 +1404,7 @@ impl Tabs {
     /// Chromium view can run the extraction script, so a Servo tab never waits on a callback.
     pub fn read_for_translation(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
-        if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
+        if !may_translate(tab) {
             return false;
         }
         let Some(engine) = tab.engine.as_ref() else { return false };
@@ -1503,7 +1503,7 @@ impl Tabs {
 
     /// False when the active tab is private or an agent's: nothing chosen in it may be kept.
     pub fn active_persists(&self) -> bool {
-        self.tabs.get(self.active).is_none_or(|t| t.persists() && t.agent.is_none())
+        private::active_tab_persists(self.tabs.get(self.active))
     }
 
     /// Address of the active tab.
@@ -2138,6 +2138,11 @@ fn may_thumbnail(tab: &Tab) -> bool {
 
 /// A page the assistant/translation extractor may read: an http(s) URL in a Chromium view.
 /// Servo has no message channel back from `eval`, so it is never asked.
+/// Whether the text of `tab` may be read to send it to a translation model.
+fn may_translate(tab: &Tab) -> bool {
+    !tab.private && readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind()))
+}
+
 fn readable_page(url: &str, kind: Option<EngineKind>) -> bool {
     let web = url.starts_with("https://") || url.starts_with("http://");
     web && kind == Some(EngineKind::Chromium)
@@ -2604,6 +2609,17 @@ mod tests {
 #[cfg(test)]
 mod grouping_source_tests {
     use super::*;
+
+    #[test]
+    fn the_text_of_a_private_tab_is_never_read_for_translation() {
+        let tab = |private| {
+            let mut t = crate::tabs::private::tests::blank(1, "https://x.example/", private);
+            t.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://x.example/", title: "X" }));
+            t
+        };
+        assert!(!may_translate(&tab(true)));
+        assert!(may_translate(&tab(false)));
+    }
 
     #[test]
     fn closing_an_internal_tab_can_be_undone_like_a_web_tab() {

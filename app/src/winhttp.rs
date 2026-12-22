@@ -5,6 +5,8 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, HSTRING, PCWSTR};
+
+use crate::net_proxy::NetProxy;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
@@ -53,8 +55,52 @@ fn parse_host_port(base: &str) -> Option<(String, u16)> {
     (!host.is_empty() && port > 0).then(|| (host.to_string(), port))
 }
 
-/// The body of `https://host/path` when the answer is 200 and fits, within about one second.
+/// A value opened for one proxy and kept until the proxy is another one.
+struct Reuse<S>(Option<(NetProxy, S)>);
+
+impl<S> Reuse<S> {
+    fn get(&mut self, proxy: &NetProxy, open: impl FnOnce() -> Option<S>) -> Option<&S> {
+        if self.0.as_ref().is_none_or(|(held, _)| held != proxy) {
+            // The old one closes first, so nothing can still go through the old proxy.
+            self.0 = None;
+            self.0 = Some((proxy.clone(), open()?));
+        }
+        self.0.as_ref().map(|(_, value)| value)
+    }
+}
+
+/// A WinHTTP session kept between GETs, so connections can be reused. It stays on one thread.
+pub struct Client(Reuse<Handle>);
+
+impl Default for Client {
+    fn default() -> Self {
+        Self(Reuse(None))
+    }
+}
+
+fn open_session() -> Option<Handle> {
+    // SAFETY: plain WinHTTP calls; the new handle is owned by `Handle`.
+    unsafe {
+        let session = Handle::open(crate::net_proxy::open_winhttp_session(&HSTRING::from("Mozilla/5.0")))?;
+        WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS).ok()?;
+        Some(session)
+    }
+}
+
+impl Client {
+    /// The body of `https://host/path` when the answer is 200 and fits, within about one second.
+    pub fn get(&mut self, host: &str, path: &str) -> Option<Vec<u8>> {
+        let session = self.0.get(&crate::net_proxy::current(), open_session)?;
+        get_on(session, host, path)
+    }
+}
+
+/// One GET with a session of its own.
 pub fn get(host: &str, path: &str) -> Option<Vec<u8>> {
+    Client::default().get(host, path)
+}
+
+fn get_on(session: &Handle, host: &str, path: &str) -> Option<Vec<u8>> {
     let deadline = Instant::now() + TIMEOUT;
     let (connect_host, port, secure) = match bench_http_base() {
         Some((h, p)) => (h, p, false),
@@ -63,8 +109,6 @@ pub fn get(host: &str, path: &str) -> Option<Vec<u8>> {
     let flags = if secure { WINHTTP_FLAG_SECURE } else { windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0) };
     // SAFETY: plain WinHTTP calls on handles owned by `Handle`; every pointer outlives its call.
     unsafe {
-        let session = Handle::open(crate::net_proxy::open_winhttp_session(&HSTRING::from("Mozilla/5.0")))?;
-        WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS).ok()?;
         let connection = Handle::open(WinHttpConnect(session.0, &HSTRING::from(connect_host), port, 0))?;
         let request = Handle::open(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS).to_ne_bytes();
@@ -106,6 +150,38 @@ pub(crate) unsafe fn read_body(request: &Handle, max: usize, deadline: Option<In
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_change_drops_the_session() {
+        struct Session(u32, std::rc::Rc<std::cell::RefCell<Vec<u32>>>);
+        impl Drop for Session {
+            fn drop(&mut self) {
+                self.1.borrow_mut().push(self.0);
+            }
+        }
+        let closed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut opened = 0;
+        let mut reuse = Reuse(None);
+        let mut ask = |proxy: &NetProxy, works: bool| {
+            let closed_before_open = closed.clone();
+            reuse
+                .get(proxy, || {
+                    opened += 1;
+                    if opened == 2 {
+                        assert_eq!(*closed_before_open.borrow(), [1], "the old session closes first");
+                    }
+                    works.then(|| Session(opened, closed.clone()))
+                })
+                .map(|s| s.0)
+        };
+        assert_eq!(ask(&NetProxy::System, true), Some(1));
+        assert_eq!(ask(&NetProxy::System, true), Some(1));
+        assert_eq!(ask(&NetProxy::Direct, true), Some(2));
+        // A failed open keeps nothing, so the old proxy's session cannot come back.
+        assert_eq!(ask(&NetProxy::System, false), None);
+        assert_eq!(*closed.borrow(), [1, 2]);
+        assert_eq!(ask(&NetProxy::System, true), Some(4));
+    }
 
     #[test]
     fn bench_http_base_parses_host_and_port_only() {

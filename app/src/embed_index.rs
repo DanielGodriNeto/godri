@@ -189,7 +189,7 @@ impl EmbedIndex {
 
 pub fn load() -> EmbedIndex {
     let Some(path) = store::path(FILE) else { return EmbedIndex::default() };
-    let Ok(bytes) = std::fs::read(&path) else { return EmbedIndex::default() };
+    let Some(bytes) = store::read_bytes(&path) else { return EmbedIndex::default() };
     match EmbedIndex::decode(&bytes) {
         Some(index) => index,
         None => {
@@ -205,15 +205,12 @@ pub fn save(index: &EmbedIndex) {
 
 pub fn erase() {
     let Some(path) = store::path(FILE) else { return };
-    let mut paths = vec![path.clone()];
-    for suffix in [".tmp", ".corrupt"] {
-        let mut raw = path.as_os_str().to_owned();
-        raw.push(suffix);
-        paths.push(raw.into());
-    }
-    for path in paths {
-        let _ = std::fs::remove_file(path);
-    }
+    let failed = path.clone();
+    crate::writer::delete(&path, move |ok| {
+        if !ok {
+            crate::writer::log_failure(&failed, true);
+        }
+    });
 }
 
 /// Collapses whitespace, drops control characters and bounds the length.

@@ -1,6 +1,9 @@
 //! Native tab strip: logo/workspace buttons, pinned tabs, grouped tab stacks,
 //! normal tabs, group-suggestion dot, new-tab button, drag strip and window controls.
 
+pub mod v4;
+pub mod v4_card;
+
 use crate::icons::{self, Icon};
 use crate::state::{ChromeState, ChromeTab, HitTarget};
 use crate::surface::{Align, Color, Font, Rect, Surface};
@@ -251,7 +254,7 @@ pub fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     }
 }
 
-fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, theme: &Theme) {
+pub fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, theme: &Theme) {
     let x = box_rect.x + (box_rect.w - side) * 0.5;
     let y = box_rect.y + (box_rect.h - side) * 0.5;
     let outer = Rect::new(x, y, side, side);
@@ -292,7 +295,7 @@ fn fill_rounded_top<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
 }
 
 pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome2);
     let l = layout(rect, state, theme);
     let tabs = &state.snap.tabs;
 
@@ -418,15 +421,20 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
     let tl_icon = Rect::new(l.tab_list.x + 4.0, l.tab_list.y + 4.0, (l.tab_list.w - 8.0).max(8.0), (l.tab_list.h - 8.0).max(8.0));
     icons::draw(c, Icon::ChevronDown, tl_icon, theme.text2);
 
+    draw_window_controls(c, [l.win_min, l.win_max, l.win_close], state, theme);
+}
+
+/// Minimize, maximize and close; the v4 shell paints the same ones.
+pub fn draw_window_controls<S: Surface + ?Sized>(c: &S, [min, max, close]: [Rect; 3], state: &ChromeState, theme: &Theme) {
     // Window controls.
     let controls = [
-        (l.win_min, Icon::Minimize, HitTarget::WinMin),
+        (min, Icon::Minimize, HitTarget::WinMin),
         (
-            l.win_max,
+            max,
             if state.snap.maximized { Icon::Restore } else { Icon::Maximize },
             HitTarget::WinMax,
         ),
-        (l.win_close, Icon::Close, HitTarget::WinClose),
+        (close, Icon::Close, HitTarget::WinClose),
     ];
     for (r, icon, target) in controls {
         let hovered = state.hovered == target;
@@ -434,7 +442,11 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             let bg = if target == HitTarget::WinClose { theme.danger } else { theme.bg3 };
             c.fill_rect(r, bg);
         }
-        let color = if hovered { theme.text } else { theme.text2 };
+        let color = match (hovered, target) {
+            (true, HitTarget::WinClose) => theme.on_accent,
+            (true, _) => theme.text,
+            (false, _) => theme.text2,
+        };
         let ir = Rect::new(r.x + (r.w - 18.0) * 0.5, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0);
         icons::draw(c, icon, ir, color);
     }

@@ -23,7 +23,7 @@
   /* ---------- tab element ---------- */
   function favFor(t) {
     if (t.loading) return h("span", { class: "fav load" }, h("span", { class: "spinner" }));
-    return T.favicon.make(t.url, t.title, 16);
+    return T.favicon.make(t.url, t.title, 16, !!t.private);
   }
 
   function createTabNode(t, vertical) {

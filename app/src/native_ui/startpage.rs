@@ -58,6 +58,16 @@ fn dial_cell_w(rect: Rect) -> f64 {
     if narrow { 86.0 } else { 112.0 }
 }
 
+/// Area a hover over `target` changes on the start page.
+pub fn hover_rect(rect: Rect, state: &ChromeState, target: &HitTarget) -> Option<Rect> {
+    let l = layout(rect, state);
+    match target {
+        HitTarget::StartSearch => Some(l.search),
+        HitTarget::SpeedDial(url) => dial_items().iter().zip(l.dial).find(|(i, _)| i.url == *url).map(|(_, r)| r),
+        _ => None,
+    }
+}
+
 fn layout(rect: Rect, _state: &ChromeState) -> Layout {
     let narrow = rect.w < 760.0;
     let pad_x = if narrow { 16.0 } else { 24.0 };
@@ -504,6 +514,20 @@ pub fn hit_test(rect: Rect, state: &ChromeState, _theme: &Theme, x: f64, y: f64)
         }
     }
     HitTarget::None
+}
+
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget};
+    Some(match target.clone() {
+        HitTarget::StartSearch => {
+            let url = super::ChromeState::display_url(&state.snap.active_url).to_owned();
+            state.omnibox.focus_with(&url);
+            NativeAction::FocusOmnibox
+        }
+        HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

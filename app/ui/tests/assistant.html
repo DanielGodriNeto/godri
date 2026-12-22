@@ -114,11 +114,14 @@ T_TEST(async () => {
   /* an agent tab asks for the user's yes before anything is read */
   T.assistant.onAssistant({ req: last().req, status: 'consent', tabs: [{ id: 4, title: 'Agente <b>x</b>' }] });
   assert(!$('b', root), 'consent title is text');
-  assert(root.textContent.includes('Agente <b>x</b>'), 'consent names the tab');
+  assert(root.textContent.includes('O texto desta aba será enviado ao provedor de IA: Agente <b>x</b>. Enviar?'), 'consent says what is sent, to whom, and names the tab');
+  assert(!/da IA|privadas|mesmo assim/.test(root.textContent), 'no claim about whose tab it is');
+  assert($('[data-act=consent-yes]').textContent === 'Enviar', 'plain button');
   const askAgain = sent.length;
   $('[data-act=consent-yes]').click();
   assert(sent.length === askAgain + 1 && last().confirm.join() === '4', 'only the approved ids are confirmed');
-  T.assistant.onAssistant({ req: last().req, status: 'consent', tabs: [{ id: 4, title: 'A' }] });
+  T.assistant.onAssistant({ req: last().req, status: 'consent', tabs: [{ id: 4, title: 'A' }, { id: 5, title: 'B' }] });
+  assert(root.textContent.includes('O texto destas abas será enviado ao provedor de IA: A, B. Enviar?'), 'plural consent');
   const n = sent.length;
   $('[data-act=consent-no]').click();
   assert(sent.length === n && !$('[data-act=consent-yes]', root), 'declining sends nothing');

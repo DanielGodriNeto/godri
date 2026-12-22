@@ -56,8 +56,14 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     Layout { info, profile, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
 }
 
+/// Where the memory number is drawn; `None` when the bar is hidden or too narrow to show it.
+pub fn memory_rect(rect: Rect, state: &ChromeState) -> Option<Rect> {
+    let mem = layout(rect, state).mem;
+    (rect.h > 0.0 && mem.x >= rect.x).then_some(mem)
+}
+
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome);
     c.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1.0), theme.line_strong);
 
     let l = layout(rect, state);
@@ -190,6 +196,17 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
         }
     }
     HitTarget::None
+}
+
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget};
+    Some(match target.clone() {
+        HitTarget::ZoomMinus => NativeAction::Zoom((state.snap.zoom_pct.saturating_sub(10).max(25)) as f64 / 100.0),
+        HitTarget::ZoomPlus => NativeAction::Zoom((state.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
+        HitTarget::ZoomReset => NativeAction::Zoom(1.0),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

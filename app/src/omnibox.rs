@@ -123,8 +123,14 @@ fn matching_items(known: Vec<Known>, text: &str) -> Vec<Item> {
         return Vec::new();
     }
     let mut hits: Vec<Known> = known.into_iter().filter(|k| matches(k, &terms)).collect();
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.url.cmp(b.url)));
-    hits.truncate(MAX_ITEMS);
+    // Top-k: only the rows that are shown get sorted. Addresses are unique, so the order is total
+    // and the result is the same as a full sort.
+    let rank = |a: &Known, b: &Known| b.score.cmp(&a.score).then_with(|| a.url.cmp(b.url));
+    if hits.len() > MAX_ITEMS {
+        hits.select_nth_unstable_by(MAX_ITEMS - 1, rank);
+        hits.truncate(MAX_ITEMS);
+    }
+    hits.sort_unstable_by(rank);
     hits.into_iter().map(into_item).collect()
 }
 
@@ -271,6 +277,32 @@ mod tests {
         let visits: Vec<(String, String, i64)> = (0..20).map(|i| (format!("https://s{i}.com/"), "site".into(), NOW)).collect();
         let refs: Vec<(&str, &str, i64)> = visits.iter().map(|(u, t, n)| (u.as_str(), t.as_str(), *n)).collect();
         assert_eq!(query(&lib_with(&refs), "site", NOW).items.len(), MAX_ITEMS);
+    }
+
+    /// The rows a full sort of every match would give.
+    fn full_sort(lib: &Library, text: &str) -> Vec<Item> {
+        let terms: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let mut hits: Vec<Known> = known_addresses(lib, NOW).into_iter().filter(|k| matches(k, &terms)).collect();
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.url.cmp(b.url)));
+        hits.into_iter().take(MAX_ITEMS).map(into_item).collect()
+    }
+
+    #[test]
+    fn top_k_equals_the_full_sort_with_ties_accents_and_removals() {
+        let mut lib = Library::default();
+        for i in 0..60i64 {
+            // Three ages only, so most scores are tied and the address decides.
+            let age = (i % 3) * 40 * 86_400;
+            lib.record_visit(&format!("https://s{}.example/ação", (i * 37) % 60), "Programação", NOW - age);
+        }
+        for text in ["programação", "PROGRAMAÇÃO", "example", "s1", "s59", "nothing"] {
+            assert_eq!(query(&lib, text, NOW).items, full_sort(&lib, text), "{text}");
+        }
+        while let Some(id) = query(&lib, "example", NOW).items.first().and_then(|i| i.history_id) {
+            lib.history.retain(|h| h.id != id);
+            assert_eq!(query(&lib, "example", NOW).items, full_sort(&lib, "example"), "{} left", lib.history.len());
+        }
+        assert!(lib.history.is_empty());
     }
 
     #[test]
