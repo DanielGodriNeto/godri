@@ -108,7 +108,12 @@ impl UiCommand {
             | C::PwaInstall
             | C::ProfileCreate { .. }
             | C::ProfileOpen { .. }
-            | C::ProfileColorCycle => false,
+            | C::ProfileColorCycle
+            | C::RulesCreate { .. }
+            | C::RulesRemove { .. }
+            | C::RulesToggle { .. }
+            | C::RulesLogRevoke { .. }
+            | C::RulesLogClear => false,
         }
     }
 }
@@ -206,6 +211,11 @@ mod tests {
         r#"{"cmd":"profile_create","name":"Trabalho"}"#,
         r#"{"cmd":"profile_open","slug":"trabalho"}"#,
         r#"{"cmd":"profile_color_cycle"}"#,
+        r#"{"cmd":"rules_create","text":"quando visitar example.com, fechar aba"}"#,
+        r#"{"cmd":"rules_remove","id":1}"#,
+        r#"{"cmd":"rules_toggle","id":1,"enabled":false}"#,
+        r#"{"cmd":"rules_log_revoke","id":1}"#,
+        r#"{"cmd":"rules_log_clear"}"#,
         r#"{"cmd":"navigate","text":"a.test"}"#,
         r#"{"cmd":"new_tab"}"#,
         r#"{"cmd":"new_private_tab"}"#,
