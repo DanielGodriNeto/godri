@@ -26,7 +26,9 @@ use winit::window::{Window, WindowId};
 
 use crate::blocker::{self, Blocker, Load, Notifier};
 use crate::engine::{Bounds, Engine, EngineKind};
+use crate::gesture::ViewRole;
 use crate::https_only::{Upgrader, Verdict};
+use crate::permissions;
 use crate::servo_menu::{self, Do, Entry, Native};
 use crate::site_actions::drops_for_site;
 use crate::site_prefs::SitePrefs;
@@ -246,6 +248,32 @@ struct Delegate {
     /// True after a right-button drag was eaten as a gesture, so Servo's own context menu is
     /// skipped once; cleared on the next right-button press.
     gesture_ate: Cell<bool>,
+    /// Remembered site permissions and the prompts waiting for the user.
+    permissions: permissions::Shared,
+    /// What each live view is asking as; unknown views are treated as agents (always refused).
+    roles: RefCell<HashMap<servo::WebViewId, permissions::Asker>>,
+}
+
+/// Maps a Servo permission feature to one Godri asks about; anything else is denied.
+fn permission_kind(feature: servo::PermissionFeature) -> Option<permissions::Kind> {
+    use permissions::Kind;
+    use servo::PermissionFeature as F;
+    match feature {
+        F::Camera => Some(Kind::Camera),
+        F::Microphone => Some(Kind::Microphone),
+        F::Geolocation => Some(Kind::Geolocation),
+        F::Notifications => Some(Kind::Notifications),
+        _ => None,
+    }
+}
+
+fn asker_of(role: ViewRole) -> permissions::Asker {
+    match role {
+        ViewRole::Tab => permissions::Asker::Tab,
+        ViewRole::Private => permissions::Asker::Private,
+        ViewRole::Panel => permissions::Asker::Panel,
+        ViewRole::Agent => permissions::Asker::Agent,
+    }
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -474,6 +502,7 @@ impl Delegate {
         self.https.release(id);
         self.clear_hover(id);
         self.blocked.borrow_mut().remove(&id);
+        self.roles.borrow_mut().remove(&id);
         self.clear_menu_for(id);
         self.unmark_warm(id);
         self.claimed_warm.borrow_mut().retain(|x| *x != id);
@@ -677,6 +706,54 @@ impl WebViewDelegate for Delegate {
             }
         });
     }
+
+    /// Permission requests go through the same hub as Chromium: ask by default, remember by
+    /// origin, and refuse non-http(s) origins without a prompt.
+    fn request_permission(&self, webview: WebView, request: servo::PermissionRequest) {
+        let id = webview.id();
+        if self.is_warm(id) {
+            request.deny();
+            return;
+        }
+        let Some(kind) = permission_kind(request.feature()) else {
+            request.deny();
+            return;
+        };
+        let who = self.roles.borrow().get(&id).copied().unwrap_or(permissions::Asker::Agent);
+        let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+        let view_id = self.gesture_ids.borrow().get(&id).copied().unwrap_or(0);
+        let resolve: permissions::Resolve = Box::new(move |decision| match decision {
+            permissions::Decision::Allow => request.allow(),
+            permissions::Decision::Block => request.deny(),
+        });
+        let outcome = self.permissions.borrow_mut().request(who, view_id, &url, kind, resolve, std::time::Instant::now());
+        match outcome {
+            permissions::Outcome::Now(decision, resolve) => resolve(decision),
+            permissions::Outcome::Asked(_) => {
+                let _ = self.proxy.send_event(UserEvent::StateChanged);
+            }
+        }
+    }
+
+    /// HTTP authentication opens Godri's own box; credentials are used once and never stored.
+    fn request_authentication(&self, webview: WebView, request: servo::AuthenticationRequest) {
+        let id = webview.id();
+        let who = self.roles.borrow().get(&id).copied().unwrap_or(permissions::Asker::Agent);
+        if self.is_warm(id) || !matches!(who, permissions::Asker::Tab | permissions::Asker::Private) {
+            drop(request);
+            return;
+        }
+        let view_id = self.gesture_ids.borrow().get(&id).copied().unwrap_or(0);
+        let url = request.url().to_string();
+        let for_proxy = request.for_proxy();
+        let resolve: permissions::AuthResolve = Box::new(move |credentials| match credentials {
+            Some((username, password)) => request.authenticate(username, password),
+            None => drop(request),
+        });
+        if self.permissions.borrow_mut().auth_request(view_id, &url, for_proxy, resolve, std::time::Instant::now()).is_some() {
+            let _ = self.proxy.send_event(UserEvent::StateChanged);
+        }
+    }
 }
 
 /// Why the probed page cannot stay in Servo (see `servo_fallback::verdict`); `None` when it
@@ -712,6 +789,7 @@ impl ServoHost {
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
         https_only: Rc<Cell<bool>>,
+        permissions: permissions::Shared,
     ) -> Rc<Self> {
         let parent_handle = parent.window_handle().expect("parent handle").as_raw();
         // SAFETY: the parent window outlives this child; both live in App.
@@ -759,6 +837,8 @@ impl ServoHost {
                 deferred: Rc::new(Deferred::default()),
                 gesture_ids: RefCell::new(HashMap::new()),
                 gesture_ate: Cell::new(false),
+                permissions,
+                roles: RefCell::new(HashMap::new()),
             }),
             active: RefCell::new(None),
             warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
@@ -1149,7 +1229,7 @@ fn json_script(js: &str) -> String {
 
 impl ServoEngine {
     /// `cookies` (Set-Cookie strings) go into Servo's store before the first request.
-    pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String], https_only: Rc<Cell<bool>>) -> Self {
+    pub fn new(host: Rc<ServoHost>, url: &str, cookies: &[String], https_only: Rc<Cell<bool>>, role: ViewRole) -> Self {
         let upgrader = Rc::new(RefCell::new(Upgrader::default()));
         let (target, upgraded) = match servo_verdict(https_only.get(), &mut upgrader.borrow_mut(), url) {
             Verdict::Upgrade(secure) => (secure, true),
@@ -1166,23 +1246,27 @@ impl ServoEngine {
                 store.set_cookie_for_url(url.clone(), cookie, None);
             }
         }
+        let scale = Scale::new(host.window.scale_factor() as f32);
+        let mut claimed_warm = false;
         let view = if let Some(warm) = host.take_warm() {
-            warm.set_hidpi_scale_factor(Scale::new(host.window.scale_factor() as f32));
-            if url.as_str() != "about:blank" {
-                host.delegate.mark_claimed_warm(warm.id());
-                warm.load(url);
-            }
+            warm.set_hidpi_scale_factor(scale);
+            claimed_warm = true;
             warm
         } else {
             WebViewBuilder::new(&host.servo, host.context.clone())
-                .url(url)
-                .hidpi_scale_factor(Scale::new(host.window.scale_factor() as f32))
+                .url(url.clone())
+                .hidpi_scale_factor(scale)
                 .delegate(host.delegate.clone())
                 .build()
         };
         let view_id = crate::gesture::new_view_id();
         host.delegate.gesture_ids.borrow_mut().insert(view.id(), view_id);
+        host.delegate.roles.borrow_mut().insert(view.id(), asker_of(role));
         host.delegate.https.register(view.id(), upgrader.clone());
+        if claimed_warm && url.as_str() != "about:blank" {
+            host.delegate.mark_claimed_warm(view.id());
+            view.load(url);
+        }
         let _ = host.delegate.proxy.send_event(UserEvent::PrewarmServo);
         Self { host, view, https_only, upgrader, view_id }
     }
@@ -1488,6 +1572,19 @@ mod tests {
     }
 
     #[test]
+    fn servo_permission_features_map_only_to_known_kinds_and_others_are_denied() {
+        use crate::permissions::Kind;
+        use servo::PermissionFeature as F;
+        assert_eq!(permission_kind(F::Camera), Some(Kind::Camera));
+        assert_eq!(permission_kind(F::Microphone), Some(Kind::Microphone));
+        assert_eq!(permission_kind(F::Geolocation), Some(Kind::Geolocation));
+        assert_eq!(permission_kind(F::Notifications), Some(Kind::Notifications));
+        for feature in [F::Push, F::Midi, F::Speaker, F::DeviceInfo, F::BackgroundSync, F::Bluetooth, F::PersistentStorage, F::Gamepad] {
+            assert_eq!(permission_kind(feature), None, "{feature:?}");
+        }
+    }
+
+    #[test]
     fn servo_options_keep_the_default_ephemeral_and_use_the_profile_dir_when_named() {
         assert_eq!(servo_opts(None).config_dir, None);
         let dir = std::path::PathBuf::from(r"C:\Users\x\AppData\Local\Godri\profiles\trabalho\servo");
@@ -1535,5 +1632,11 @@ impl Drop for ServoEngine {
         self.host.delegate.gesture_ids.borrow_mut().remove(&self.view.id());
         self.host.clear_active_if(self.view.id());
         self.host.delegate.release_view(self.view.id());
+        let handles = {
+            let mut hub = self.host.delegate.permissions.borrow_mut();
+            hub.auth_drop_view(self.view_id);
+            hub.drop_view(self.view_id)
+        };
+        permissions::deny_all(handles);
     }
 }
