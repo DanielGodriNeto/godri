@@ -150,6 +150,10 @@ pub struct ChromeState {
     pub profile_remove: Option<String>,
     /// State and stored layout of every slice listed in `slices`.
     pub(super) parts: slices::Parts,
+    /// Regions of the last window key: paint, clicks and the page share them.
+    pub(super) layout: layout::Cache,
+    /// Window scale factor, so region edges land on physical pixels.
+    pub(super) scale: f64,
     pub(super) drafts: drafts::Drafts,
     /// The active tab changed under a focused address bar: the window must
     /// cancel the system composition.
@@ -183,6 +187,8 @@ impl Default for ChromeState {
             profile_editing: None,
             profile_remove: None,
             parts: slices::Parts::default(),
+            layout: layout::Cache::default(),
+            scale: 1.0,
             drafts: drafts::Drafts::default(),
             ime_reset: false,
             ime_stale: false,
@@ -256,11 +262,20 @@ impl ChromeState {
         self.apply_snapshot(snap);
     }
 
+    /// The one geometry of the window, computed once per change of its key.
+    pub(super) fn regions(&self, width: f64, height: f64, theme: &Theme) -> layout::Layout {
+        self.layout.get(layout::LayoutKey {
+            width,
+            height,
+            scale: self.scale,
+            compact: theme.compact,
+            drawer_w: sidebar::panel_width(self),
+            ..layout::LayoutKey::default()
+        })
+    }
+
     pub fn sidebar_rect(&self, width: f64, height: f64, theme: &Theme) -> Rect {
-        let top = theme.tabbar_h() + theme.toolbar_h();
-        let bottom = (height - theme.statusbar_h()).max(top + 1.0);
-        let w = (theme.rail_w() + sidebar::panel_width(self)).min(width.max(0.0));
-        Rect::new(0.0, top, w, bottom - top)
+        self.regions(width, height, theme).sidebar()
     }
 
     pub fn update_scroll_bounds(&mut self, width: f64, height: f64, theme: &Theme) {
@@ -273,16 +288,8 @@ impl ChromeState {
     }
 
     pub fn content_bounds(&self, width: f64, height: f64, theme: &Theme) -> Bounds {
-        let panel_w = sidebar::panel_width(self);
-        let left = theme.rail_w() + panel_w;
-        let top = theme.tabbar_h() + theme.toolbar_h();
-        let bottom = (height - theme.statusbar_h()).max(top + 1.0);
-        Bounds {
-            x: left,
-            y: top,
-            width: (width - left).max(1.0),
-            height: (bottom - top).max(1.0),
-        }
+        let page = self.regions(width, height, theme).content;
+        Bounds { x: page.x, y: page.y, width: page.w, height: page.h }
     }
 
     pub fn hit_test(&self, width: f64, height: f64, theme: &Theme, x: f64, y: f64) -> HitTarget {
@@ -296,11 +303,12 @@ impl ChromeState {
         if part != HitTarget::None {
             return part;
         }
-        let tb_r = Rect::new(0.0, 0.0, width, theme.tabbar_h());
+        let regions = self.regions(width, height, theme);
+        let tb_r = regions.titlebar;
         if tb_r.contains(x, y) {
             return tabbar::hit_test(tb_r, self, theme, x, y);
         }
-        let nav_r = Rect::new(0.0, theme.tabbar_h(), width, theme.toolbar_h());
+        let nav_r = regions.toolbar;
         if y >= nav_r.y {
             let hit = toolbar::hit_test(nav_r, self, theme, x, y);
             if hit != HitTarget::None {
@@ -310,12 +318,11 @@ impl ChromeState {
         if nav_r.contains(x, y) {
             return HitTarget::None;
         }
-        let sb_top = (height - theme.statusbar_h()).max(nav_r.bottom());
-        let sb_r = Rect::new(0.0, sb_top, width, theme.statusbar_h());
+        let sb_r = regions.statusbar;
         if sb_r.contains(x, y) {
             return statusbar::hit_test(sb_r, self, theme, x, y);
         }
-        let side_r = self.sidebar_rect(width, height, theme);
+        let side_r = regions.sidebar();
         if side_r.contains(x, y) {
             return sidebar::hit_test(side_r, self, theme, x, y);
         }
