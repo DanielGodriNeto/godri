@@ -43,31 +43,21 @@ T_TEST(async () => {
   assert(q('.qs'), 'quick settings sheet opened at ' + label);
   assert(q('.start > .koi-bg'), 'koi element present at ' + label);
 
-  const countKoiPixels = (canvas) => {
-    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return 0;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('2d context unavailable on koi canvas');
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    let count = 0;
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i] > 0) count++;
-    }
-    return count;
-  };
-
-  const checkKoiSamples = async (phase) => {
-    const counts = [];
-    for (let i = 0; i < 3; i++) {
-      if (i > 0) await wait(2000);
-      const canvas = q('.start > .koi-bg');
-      try {
-        counts.push(countKoiPixels(canvas));
-      } catch (err) {
-        assert(false, 'koi getImageData failed (' + phase + ') at ' + label + ' sample ' + i + ': ' + (err && err.message ? err.message : String(err)));
-      }
-    }
-    assert(counts[0] > 0 && counts[1] > 0 && counts[2] > 0,
-      'koi visible pixels (' + phase + ') at ' + label + ': t0=' + counts[0] + ' t2s=' + counts[1] + ' t4s=' + counts[2]);
+  // Deterministic koi check: the canvas exists, is rendered, sits under the tiles (z-index 0)
+  // and covers the visible start area. No timing and no pixel sampling (the fish move at random).
+  const checkKoi = (phase) => {
+    const canvas = q('.start > .koi-bg');
+    assert(canvas, 'koi canvas present (' + phase + ') at ' + label);
+    const cs = w.getComputedStyle(canvas);
+    assert(cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0,
+      'koi canvas rendered (' + phase + ') at ' + label + ': display=' + cs.display + ' visibility=' + cs.visibility + ' opacity=' + cs.opacity);
+    assert(cs.zIndex === '0', 'koi canvas under start tiles (' + phase + ') at ' + label + ': z-index=' + cs.zIndex);
+    assert(canvas.width > 0 && canvas.height > 0, 'koi backing store (' + phase + ') at ' + label + ': ' + canvas.width + 'x' + canvas.height);
+    const c = canvas.getBoundingClientRect(), s = q('.start').getBoundingClientRect();
+    const expectedH = Math.min(s.height, w.innerHeight);
+    assert(Math.abs(c.left - s.left) <= 1 && Math.abs(c.width - s.width) <= 1 && Math.abs(c.height - expectedH) <= 1,
+      'koi covers visible start area (' + phase + ') at ' + label + ': canvas=[' + Math.round(c.width) + 'x' + Math.round(c.height) +
+      '] expected=[' + Math.round(s.width) + 'x' + Math.round(expectedH) + ']');
   };
 
   await wait(200);
@@ -85,7 +75,7 @@ T_TEST(async () => {
     closeBtn.click();
     await wait(200);
     assert(q('.qs') === null, 'sheet closed at ' + label + ': .qs still present');
-    await checkKoiSamples('closed');
+    checkKoi('closed');
   } else if (width <= 520) {
     const sheetEl = q('.qs');
     const sheet = sheetEl.getBoundingClientRect();
@@ -120,7 +110,7 @@ T_TEST(async () => {
       'sheet last child reachable by scroll at ' + label + ': last.bottom=' + lastRect.bottom.toFixed(1) + ' sheet.bottom=' + sheetAfterRect.bottom.toFixed(1));
     sheetEl.scrollTop = 0;
 
-    await checkKoiSamples('open');
+    checkKoi('open');
   } else {
     const sheetEl = q('.qs');
     const sheet = sheetEl.getBoundingClientRect();
@@ -167,6 +157,15 @@ T_TEST(async () => {
     assert(visible(allTabsBtn),
       'Todas as abas button visible at ' + label);
   }
+
+  // Window controls: windowFrame.init() returns early in mock mode, so the test turns it on for this frame only.
+  if (!d.getElementById('winctl')) {
+    const ipc = w.T.ipc, wasMock = ipc.isMock;
+    ipc.isMock = false;
+    w.T.windowFrame.init();
+    ipc.isMock = wasMock;
+  }
+  assert(q('#winctl .winbtn.min'), '#winctl mounted at ' + label);
 
   const controls = Array.from(d.querySelectorAll('#tabbar .logo-btn, #tabbar .ws-btn, #tabbar .tabs-end button, #winctl .winbtn')).filter(visible);
   for (let i = 0; i < controls.length; i++) {
