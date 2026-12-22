@@ -681,6 +681,7 @@
       R({ label: "Mostrar detalhes técnicos", desc: "Mostra o motor da página (Servo ou Chromium) na barra de endereço e na barra de status, e o uso de memória. Desligado, o Godri escolhe o motor sozinho.", type: "toggle", path: "showTechDetails", kw: "motor engine memória chromium servo técnico" }),
       R({ label: "Gestos do mouse", desc: "Segure o botão direito e arraste. Funciona em abas Chromium e Servo, inclusive dentro de iframes no Chromium.", type: "toggle", path: "gestures", kw: "gesto mouse arrastar gesture" }),
       R({ label: "Gestos de dois botões (rocker)", desc: "Segure um botão e clique no outro: direito + esquerdo volta, esquerdo + direito avança. Funciona em abas Chromium e Servo.", type: "toggle", path: "rocker", kw: "rocker gesto dois botões voltar avançar" }),
+      R({ label: "Navegação espacial por teclado", desc: "Shift+setas move o foco para o link ou campo ao lado, pela posição na página. Funciona em abas Chromium e fica desligada dentro de campos de texto.", type: "toggle", path: "spatialNav", kw: "teclado setas shift navegação espacial links campos" }),
       R({ label: "O que cada gesto faz", desc: "Escolha a ação de cada movimento. Ações iguais em movimentos diferentes são permitidas.", type: "custom", col: true, kw: "gesto mouse arrastar gesture ação voltar avançar recarregar", render: gesturesCtl, paths: ["gestureMap"] }),
     ] },
     { id: "privacidade", title: "Privacidade", icon: "shield", lead: "O que o Godri guarda e o que sai da sua máquina.", rows: [
