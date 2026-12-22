@@ -50,6 +50,7 @@ pub fn snapshot_from_tabs(tabs: &[TabView], maximized: bool, toast: Option<Strin
             s.active_id = Some(t.id);
             s.active_url = t.url.clone();
             s.active_title = t.title.clone();
+            s.active_private = t.private;
             s.workspace = t.workspace.clone();
             s.can_back = t.can_back;
             s.can_forward = t.can_forward;
@@ -365,5 +366,55 @@ impl ChromeState {
             return startpage::hit_test(cr, self, theme, x, y);
         }
         HitTarget::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_tab(id: u32, active: bool, private: bool) -> TabView {
+        TabView {
+            id,
+            url: format!("https://site{id}.example/"),
+            title: format!("Tab {id}"),
+            engine: "servo",
+            active,
+            pinned: false,
+            hibernated: false,
+            loading: false,
+            group: None,
+            group_suggested: false,
+            group_why: Vec::new(),
+            workspace: "Geral".into(),
+            zoom: 1.0,
+            agent: false,
+            private,
+            reader: false,
+            tiled: false,
+            tab_mb: None,
+            hover_url: None,
+            can_back: true,
+            can_forward: false,
+            audible: false,
+            muted: false,
+            blocked: 0,
+            agent_waiting: None,
+            agent_waiting_by: None,
+        }
+    }
+
+    #[test]
+    fn snapshot_marks_active_private_tab() {
+        let tabs = vec![test_tab(1, false, false), test_tab(2, true, true)];
+        let snap = snapshot_from_tabs(&tabs, false, None);
+        assert!(snap.active_private);
+    }
+
+    #[test]
+    fn snapshot_marks_active_normal_tab() {
+        let tabs = vec![test_tab(1, false, true), test_tab(2, true, false)];
+        let snap = snapshot_from_tabs(&tabs, false, None);
+        assert!(!snap.active_private);
     }
 }
