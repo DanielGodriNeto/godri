@@ -113,6 +113,10 @@ impl Browser {
             }
             if snap_changed {
                 native.state.apply_snapshot(snap);
+                if std::mem::take(&mut native.state.ime_reset) {
+                    self.window.set_ime_allowed(false);
+                    self.window.set_ime_allowed(native.state.omnibox.focused);
+                }
             }
             native.state.blocker_mode = blocker_mode;
             native.state.https_only = https_only;
