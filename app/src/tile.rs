@@ -52,6 +52,57 @@ impl Split {
     }
 }
 
+/// Where a dragged tab was dropped over the page area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+impl DropZone {
+    /// Reads the zone names the UI sends.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            "center" => Some(Self::Center),
+            _ => None,
+        }
+    }
+}
+
+/// Tabs in screen order after dropping `tab` on `zone` over the `current` panes.
+/// Left and top put it first, right and bottom last, center in the middle of the
+/// resulting order. A tab already on screen moves instead of repeating. `None`
+/// (nothing changes) for an unknown zone, no pane, repeated current ids, a tab
+/// alone with itself, or a fifth pane.
+pub fn apply(zone: Option<DropZone>, tab: u32, current: &[u32]) -> Option<Vec<u32>> {
+    let zone = zone?;
+    if current.is_empty() || current.len() > MAX_TILES {
+        return None;
+    }
+    if current.iter().enumerate().any(|(i, id)| current[..i].contains(id)) {
+        return None;
+    }
+    let mut ids: Vec<u32> = current.iter().copied().filter(|id| *id != tab).collect();
+    let count = ids.len() + 1;
+    if !(MIN_TILES..=MAX_TILES).contains(&count) {
+        return None;
+    }
+    let at = match zone {
+        DropZone::Left | DropZone::Top => 0,
+        DropZone::Right | DropZone::Bottom => ids.len(),
+        DropZone::Center => count / 2,
+    };
+    ids.insert(at, tab);
+    Some(ids)
+}
+
 /// Where each of `count` tiles goes. Any count other than 2 to 4 returns the
 /// whole area once. A split that does not fit `count` is treated as even.
 pub fn layout(area: Bounds, count: usize, split: &Split) -> Vec<Bounds> {
@@ -279,5 +330,76 @@ mod tests {
         t.set_split(&[0.4, 0.6], 0.5);
         t.set(&[4, 5]);
         assert_eq!(t.split(), &Split::even(2));
+    }
+
+    #[test]
+    fn drop_zone_names_are_exactly_the_five_zones() {
+        assert_eq!(DropZone::from_name("left"), Some(DropZone::Left));
+        assert_eq!(DropZone::from_name("right"), Some(DropZone::Right));
+        assert_eq!(DropZone::from_name("top"), Some(DropZone::Top));
+        assert_eq!(DropZone::from_name("bottom"), Some(DropZone::Bottom));
+        assert_eq!(DropZone::from_name("center"), Some(DropZone::Center));
+        for bad in ["", "LEFT", "centre", "middle", "north", "left ", "0"] {
+            assert_eq!(DropZone::from_name(bad), None, "{bad:?} is not a zone");
+        }
+    }
+
+    #[test]
+    fn dropping_on_a_single_pane_places_the_tab_before_or_after() {
+        let before = apply(Some(DropZone::Left), 20, &[10]);
+        let after = apply(Some(DropZone::Right), 20, &[10]);
+        assert_eq!(before, Some(vec![20, 10]));
+        assert_eq!(after, Some(vec![10, 20]));
+        assert_eq!(apply(Some(DropZone::Top), 20, &[10]), before);
+        assert_eq!(apply(Some(DropZone::Bottom), 20, &[10]), after);
+        assert_eq!(apply(Some(DropZone::Center), 20, &[10]), after);
+    }
+
+    #[test]
+    fn every_zone_orders_two_to_four_panes() {
+        // Two panes become three columns: left/pair, center, right/pair.
+        assert_eq!(apply(Some(DropZone::Left), 3, &[1, 2]), Some(vec![3, 1, 2]));
+        assert_eq!(apply(Some(DropZone::Top), 3, &[1, 2]), Some(vec![3, 1, 2]));
+        assert_eq!(apply(Some(DropZone::Center), 3, &[1, 2]), Some(vec![1, 3, 2]));
+        assert_eq!(apply(Some(DropZone::Right), 3, &[1, 2]), Some(vec![1, 2, 3]));
+        assert_eq!(apply(Some(DropZone::Bottom), 3, &[1, 2]), Some(vec![1, 2, 3]));
+        // Three panes become the 2x2 grid.
+        assert_eq!(apply(Some(DropZone::Left), 4, &[1, 2, 3]), Some(vec![4, 1, 2, 3]));
+        assert_eq!(apply(Some(DropZone::Top), 4, &[1, 2, 3]), Some(vec![4, 1, 2, 3]));
+        assert_eq!(apply(Some(DropZone::Center), 4, &[1, 2, 3]), Some(vec![1, 2, 4, 3]));
+        assert_eq!(apply(Some(DropZone::Right), 4, &[1, 2, 3]), Some(vec![1, 2, 3, 4]));
+        assert_eq!(apply(Some(DropZone::Bottom), 4, &[1, 2, 3]), Some(vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn a_fifth_pane_is_refused_in_every_zone() {
+        for zone in [DropZone::Left, DropZone::Right, DropZone::Top, DropZone::Bottom, DropZone::Center] {
+            assert_eq!(apply(Some(zone), 5, &[1, 2, 3, 4]), None, "{zone:?} must not make five panes");
+        }
+    }
+
+    #[test]
+    fn an_invalid_drop_cancels_and_leaves_the_panes_alone() {
+        assert_eq!(apply(None, 5, &[1, 2]), None);
+        assert_eq!(apply(Some(DropZone::Left), 5, &[]), None);
+        assert_eq!(apply(Some(DropZone::Left), 1, &[1]), None);
+        assert_eq!(apply(Some(DropZone::Left), 9, &[1, 1]), None);
+        assert_eq!(apply(Some(DropZone::Center), 9, &[1, 2, 3, 4, 5]), None);
+        let current = vec![1, 2];
+        assert_eq!(apply(None, 3, &current), None);
+        assert_eq!(current, vec![1, 2]);
+    }
+
+    #[test]
+    fn dropping_a_tiled_tab_moves_it_instead_of_duplicating_it() {
+        assert_eq!(apply(Some(DropZone::Left), 2, &[1, 2, 3]), Some(vec![2, 1, 3]));
+        assert_eq!(apply(Some(DropZone::Right), 1, &[1, 2, 3]), Some(vec![2, 3, 1]));
+        assert_eq!(apply(Some(DropZone::Right), 3, &[1, 2, 3]), Some(vec![1, 2, 3]));
+        assert_eq!(apply(Some(DropZone::Center), 2, &[1, 2, 3, 4]), Some(vec![1, 3, 2, 4]));
+        for zone in [DropZone::Left, DropZone::Right, DropZone::Top, DropZone::Bottom, DropZone::Center] {
+            let ids = apply(Some(zone), 2, &[1, 2]).unwrap();
+            assert_eq!(ids.len(), 2);
+            assert!(ids.contains(&1) && ids.contains(&2));
+        }
     }
 }
