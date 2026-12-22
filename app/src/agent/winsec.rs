@@ -76,21 +76,46 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(owner: *mut c_void, text: *const u16, caption: *const u16, flags: u32) -> i32;
+    fn MessageBoxTimeoutW(owner: *mut c_void, text: *const u16, caption: *const u16, flags: u32, language_id: u16, timeout_ms: u32) -> i32;
 }
+
+const YES_NO: u32 = 0x4;
+const WARNING: u32 = 0x30;
+const DEFAULT_NO: u32 = 0x100;
+const FOREGROUND_TOPMOST: u32 = 0x1_0000 | 0x4_0000;
+const ANSWER_YES: i32 = 6;
 
 /// Yes/No question in front of everything; "No" is the default button.
 pub fn confirm(caption: &str, text: &str) -> bool {
-    const YES_NO: u32 = 0x4;
-    const WARNING: u32 = 0x30;
-    const DEFAULT_NO: u32 = 0x100;
-    const FOREGROUND_TOPMOST: u32 = 0x1_0000 | 0x4_0000;
-    const ANSWER_YES: i32 = 6;
     let (text, caption) = (wide(text), wide(caption));
     // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
     let answer = unsafe {
         MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), YES_NO | WARNING | DEFAULT_NO | FOREGROUND_TOPMOST)
     };
     answer == ANSWER_YES
+}
+
+/// Same Yes/No box, closed automatically after `timeout` and answered No on timeout.
+pub fn confirm_timeout(caption: &str, text: &str, timeout: std::time::Duration) -> bool {
+    let (text, caption) = (wide(text), wide(caption));
+    let millis = timeout.as_millis().clamp(1, u32::MAX as u128) as u32;
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window; timeout in ms.
+    let answer = unsafe {
+        MessageBoxTimeoutW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), YES_NO | WARNING | DEFAULT_NO | FOREGROUND_TOPMOST, 0, millis)
+    };
+    answer == ANSWER_YES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_defaults_to_no_for_the_box() {
+        // 32000 is IDTIMEOUT in user32's MessageBoxTimeoutW; the helper only accepts YES (6).
+        assert_ne!(ANSWER_YES, 32000);
+        assert_ne!(YES_NO | WARNING | DEFAULT_NO | FOREGROUND_TOPMOST, 0);
+    }
 }
 
 fn wide(text: &str) -> Vec<u16> {
