@@ -137,6 +137,15 @@ fn permission_cannot_be_answered_by_accident() {
     }
 }
 
+#[test]
+fn a_request_is_answered_on_release() {
+    for vk in [0x0D, 0x20, 0x1B] {
+        assert!(super::events::answers_on_release(Kind::Permission, vk));
+        assert!(!super::events::answers_on_release(Kind::Menu, vk));
+    }
+    assert!(!super::events::answers_on_release(Kind::Permission, 0x09));
+}
+
 /// Real windows. Never run on the user's desktop: use `stealth-run.ps1 -Desktop`
 /// with `GODRI_LAYER_LIVE=1` and `--ignored`.
 #[test]
