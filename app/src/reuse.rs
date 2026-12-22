@@ -186,16 +186,64 @@ pub(crate) fn erase_at(file: &std::path::Path) {
 
 /// `erase_at`, saying whether every copy is gone (a copy that never existed counts as gone).
 pub(crate) fn erase_at_checked(file: &std::path::Path) -> bool {
+    let mut corrupt = file.as_os_str().to_owned();
+    corrupt.push(".corrupt");
+    let main = gone(file);
+    let aside = gone(std::path::Path::new(&corrupt));
+    remove_tmps(file) && main && aside
+}
+
+fn gone(path: &std::path::Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Removes `<file>.tmp` and every `<file>.*.tmp` a crash left behind. True when none remains.
+pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else { return false };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
     let mut all = true;
-    for suffix in ["", ".corrupt", ".tmp"] {
-        let mut name = file.as_os_str().to_owned();
-        name.push(suffix);
-        match std::fs::remove_file(std::path::PathBuf::from(name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => all = false,
-            _ => {}
+    for entry in entries {
+        let Ok(entry) = entry else {
+            all = false;
+            continue;
+        };
+        let found = entry.file_name();
+        let rest = found.to_str().and_then(|f| f.strip_prefix(name));
+        if rest.is_some_and(|r| r.starts_with('.') && r.ends_with(".tmp")) {
+            all &= gone(&entry.path());
         }
     }
     all
+}
+
+/// Removes the temp files that interrupted saves left in `dir`. Only call while no other
+/// process uses the folder: it would take a temp file that is being written.
+#[allow(dead_code)] // wired by the shutdown work
+pub(crate) fn sweep_tmp(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(is_orphan_tmp) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// `<data file>.tmp` (old builds) or `<data file>.<pid>.<seq>.tmp`.
+fn is_orphan_tmp(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".tmp") else { return false };
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = stem.rsplitn(3, '.');
+    let target = match (parts.next(), parts.next(), parts.next()) {
+        (Some(seq), Some(pid), Some(target)) if number(seq) && number(pid) => target,
+        _ => stem,
+    };
+    [".json", ".jsonl", ".bin"].iter().any(|ext| target.ends_with(ext))
 }
 
 #[cfg(test)]
@@ -370,6 +418,43 @@ mod tests {
         }
         erase_at(&file);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(tag: &str, files: &[&str]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in files {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        dir
+    }
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn erase_removes_orphan_unique_tmp() {
+        let dir = scratch("erase-tmp", &[FILE_NAME, "site-reuse.json.12.0.tmp", "site-reuse.json.99.7.tmp", "other.json", "other.json.1.0.tmp"]);
+        assert!(erase_at_checked(&dir.join(FILE_NAME)));
+        assert_eq!(names(&dir), ["other.json", "other.json.1.0.tmp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sweep_keeps_real_files() {
+        let real = ["history.json", "history.jsonl", "semantic.bin", "site-reuse.json.corrupt", "notes.tmp", "agent.log.1"];
+        let orphans = ["history.json.12.3.tmp", "session.json.tmp", "history.jsonl.tmp", "semantic.bin.4.0.tmp"];
+        let dir = scratch("sweep", &[&real[..], &orphans[..]].concat());
+        std::fs::create_dir_all(dir.join("folder.json.tmp")).unwrap();
+        sweep_tmp(&dir);
+        let mut expected: Vec<String> = real.iter().map(|s| s.to_string()).chain(["folder.json.tmp".to_string()]).collect();
+        expected.sort();
+        assert_eq!(names(&dir), expected);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
