@@ -72,6 +72,10 @@ impl UiCommand {
             | C::BookmarkRemove { .. }
             | C::NoteSave { .. }
             | C::NoteRemove { .. }
+            | C::NoteList
+            | C::NoteCreate { .. }
+            | C::NoteUpdate { .. }
+            | C::NoteDelete { .. }
             | C::ReadingAdd { .. }
             | C::ReadingRemove { .. }
             | C::HistoryClear
@@ -198,6 +202,10 @@ mod tests {
         r#"{"cmd":"session_delete","id":1}"#,
         r#"{"cmd":"note_save","text":"t"}"#,
         r#"{"cmd":"note_remove","id":1}"#,
+        r#"{"cmd":"note_list"}"#,
+        r#"{"cmd":"note_create","title":"t","body":"b"}"#,
+        r#"{"cmd":"note_update","id":1,"title":"t","body":"b"}"#,
+        r#"{"cmd":"note_delete","id":1}"#,
         r#"{"cmd":"tile_save","name":"n"}"#,
         r#"{"cmd":"bookmark_add","url":"https://a.test","title":"a"}"#,
         r#"{"cmd":"bookmark_remove","id":1}"#,
