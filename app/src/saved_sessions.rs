@@ -22,7 +22,7 @@ pub struct NamedSession {
 }
 
 /// What the UI lists for one saved session.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SessionSummary {
     pub id: u64,
     pub name: String,
