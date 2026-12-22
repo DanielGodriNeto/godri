@@ -70,3 +70,52 @@ fn a_narrow_window_has_no_rail_and_reaches_its_panels_through_the_menu() {
         assert!(state.regions(500.0, 700.0, &theme).drawer.w > 0.0);
     }
 }
+
+fn chrome(state: ChromeState) -> NativeChrome {
+    NativeChrome {
+        hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+        px_size: (1200, 800),
+        scale: 1.0,
+        cursor_xy: (0.0, 0.0),
+        modifiers: ModifiersState::empty(),
+        theme: Theme::koi_dark(),
+        state,
+        fonts: Fonts::create(1.0),
+        backbuffer: None,
+        cache: RefCell::new(GdiCache::default()),
+        damage: Damage::default(),
+    }
+}
+
+#[test]
+fn hover_repaints_only_the_previous_and_the_new_target() {
+    let mut native = chrome(state("godri://start"));
+    let at = native.state.regions(1200.0, 800.0, &native.theme);
+    for (r, want) in [(at.win_min, vec![at.win_min]), (at.win_close, vec![at.win_min, at.win_close])] {
+        let (x, y) = mid(r);
+        assert!(native.set_cursor(x, y));
+        let damage = std::mem::take(&mut native.damage);
+        assert!(!damage.full);
+        assert_eq!(damage.rects, want);
+    }
+}
+
+#[test]
+fn no_v4_hover_target_falls_back_to_the_whole_window() {
+    let mut native = chrome(state("godri://start"));
+    native.state.active_panel = Some(PanelKind::History);
+    let at = native.state.regions(1200.0, 800.0, &native.theme);
+    let mut seen = 0;
+    for y in (2..800).step_by(6) {
+        for x in (2..1200).step_by(6) {
+            let target = native.state.hit_test(1200.0, 800.0, &native.theme, x as f64, y as f64);
+            if target == HitTarget::None {
+                continue;
+            }
+            seen += 1;
+            let r = native.dirty_for_target(&target);
+            assert!(r.w < 1200.0 || r.h < at.content.h, "{target:?} repaints {r:?}");
+        }
+    }
+    assert!(seen > 0);
+}
