@@ -76,6 +76,12 @@ Imprimir e salvar PDF (ShowPrintUI, PrintToPdf)"] --> Chromium
 - Menu da página no Servo: `servo_menu.rs` (lógica pura) monta as entradas a partir do `ContextMenu` que o Servo entrega (voltar, avançar, recarregar, links, imagens, editar, selecionar tudo). O texto selecionado vem de um script (o Servo não o informa), então o menu aparece depois da resposta; a entrada de busca é sempre uma URL de busca. A UI só devolve o índice (`page_menu_pick`) e avisa o fechamento (`page_menu_close`); ações do Servo rodam nele (`menu.select`), abrir e copiar rodam no Godri.
 - PDF: `print` abre o diálogo do WebView2; `save_pdf` imprime a aba ativa em `Downloads`. O arquivo é reservado com `create_new` antes (nunca sobrescreve), só o erro "já existe" passa para o nome seguinte, no máximo 1000 tentativas, e nomes reservados do Windows são trocados por `pagina`. Orientação, margens, fundos, papel e cabeçalho e rodapé vêm das opções `pdfOrientation`, `pdfMargins`, `pdfBackgrounds`, `pdfPaper` e `pdfHeaderFooter` (`PdfOptions`), aplicadas por `ICoreWebView2PrintSettings`. Downloads usam o mesmo filtro de nomes reservados.
 
+## Navegação espacial por teclado
+
+- Opção `spatialNav` (desligada por padrão; Configurações > Motores, booleana na importação/exportação). Shift+setas move o foco para o elemento focável mais próximo na direção, escolhido pela geometria de `getBoundingClientRect` (distância no eixo da seta mais o dobro da distância perpendicular ao intervalo do elemento atual). Só reage a eventos confiáveis (`isTrusted`), ignora Ctrl/Alt/Meta e não captura teclas em campos de texto (`input`, `textarea`, `select` e `contenteditable`).
+- O script é um IIFE isolado (`app/ui/js/spatial-nav.js`, embutido em `spatial_nav.rs`): não lê nem envia dados da página (sem mensagens, rede, storage ou cookies) e só usa a posição dos elementos. Entra nas abas do usuário (normais e privadas) em Chromium, nunca em abas da IA ou painéis; `on_page_script` registra em cada navegação enquanto a opção está ligada e o fim da carga reaplica como garantia. Mudar a opção vale na hora nas abas abertas (`Engine::set_spatial_nav`), removendo ou reinstalando o listener.
+- Testes: `app/ui/tests/spatial-nav.html` (grade de amostra, direções, campos de texto, eventos sintéticos, desligar e configuração) e testes Rust em `spatial_nav.rs`/`settings.rs`.
+
 ## Modo IA
 ```mermaid
 flowchart LR
