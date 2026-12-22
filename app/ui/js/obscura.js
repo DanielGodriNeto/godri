@@ -83,6 +83,7 @@
     noticeEl = h("div", null);
     helpEl = h("p", { class: "as-wait", hidden: true });
     taskEl = h("textarea", { class: "field as-input", rows: 3, maxlength: String(MAX_TASK), placeholder: "O que pesquisar? A pesquisa só lê páginas e devolve texto.", "aria-label": "Tarefa de pesquisa" });
+    S.registerTabField(() => { taskEl.value = ""; });
     runBtn = h("button", { class: "btn primary sm", "data-act": "run", onClick: run }, "Pesquisar");
     resultEl = h("div", { class: "rs-result", role: "log", "aria-live": "polite", "aria-label": "Resultado da pesquisa" });
     root = h("div", { class: "as rs" },
