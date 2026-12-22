@@ -1063,7 +1063,11 @@ impl ServoHost {
                 self.modifiers.set(modifiers(m.state()));
                 None
             }
-            WindowEvent::KeyboardInput { event, .. } => self.keyboard(event),
+            WindowEvent::KeyboardInput { event, is_synthetic, .. }
+                if !crate::shortcut_keys::is_phantom_press(event.state, *is_synthetic) =>
+            {
+                self.keyboard(event)
+            }
             _ => None,
         }
     }
