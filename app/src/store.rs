@@ -56,14 +56,29 @@ pub fn path(name: &str) -> Option<PathBuf> {
     Some(data_dir()?.join(name))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `write_durable` calls made by this thread: proof of who pays for the fsync.
+    pub(crate) static SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The current bytes of `file`: a save still in the writer's queue is newer than the disk.
+pub(crate) fn read_bytes(file: &Path) -> Option<Vec<u8>> {
+    match crate::writer::queued(file) {
+        Some(bytes) => bytes,
+        None => std::fs::read(file).ok(),
+    }
+}
+
+/// `read_bytes` as UTF-8.
+pub(crate) fn read_text(file: &Path) -> Option<String> {
+    String::from_utf8(read_bytes(file)?).ok()
+}
+
 /// Reads and parses `name` under `dir`; `None` when missing or corrupt.
 pub fn load_from<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> {
     let file = dir.join(name);
-    // A save still in the writer's queue is newer than the disk.
-    let text = match crate::writer::queued(&file) {
-        Some(bytes) => String::from_utf8(bytes?).ok()?,
-        None => std::fs::read_to_string(&file).ok()?,
-    };
+    let text = read_text(&file)?;
     let parsed = serde_json::from_str(&text);
     if parsed.is_err() {
         set_aside(&file);
@@ -107,6 +122,8 @@ pub fn save_bytes(name: &str, bytes: &[u8]) {
 /// The previous file survives any failure, and the temp file is removed.
 pub fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
+    SYNCS.with(|count| count.set(count.get() + 1));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
