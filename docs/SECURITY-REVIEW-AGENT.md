@@ -75,3 +75,17 @@ Análise por leitura do código, **sem execução**; detalhes e matriz dos 7 cas
 - Abas do agente não têm filtro de requisição (`with_blocking` sai para `ViewRole::Agent`) e o filtro de navegação só barra rede privada. Sem handler de nova janela no código.
 - A guarda em runtime do `eval` não cobre `indexedDB` nem `caches` (comentário em #12).
 - Derivadas: #97 (navegação), #98 (janelas novas), #99 (verbos destrutivos), #100 (aviso no `eval`), #101 (medição); #11 e #12 recebem o desenho.
+
+## Verificador de alinhamento por segundo modelo (#89)
+
+Camada extra, defesa em profundidade; não substitui `guard` nem as caixas nativas.
+
+- Módulo: `app/src/agent/alignment.rs`. `verify(task, action) -> Verdict { Aligned, Unclear, Misaligned }` (o teste injeta o veredito pelo trait `Judge`; produção usa `ModelJudge` com o provedor de IA configurado, `ai_chat::complete_with` e `WinHttpQuick`).
+- Ponto de chamada (`app/src/agent/mod.rs`): antes de `type`, `click` de baixo risco, `open`/`goto` e `eval`. O resultado entra em `decide(guard_verdict, verdict)`.
+- Precedência: `guard::Verdict::Refuse` sempre recusa (`Aligned` nunca libera o que o guard nega); `guard::Verdict::Ask` sempre pergunta. `Aligned` só dispensa a pergunta extra quando o guard já permitiu (ação de baixo risco); `Unclear` e `Misaligned` caem na caixa de aprovação humana (`confirm_alignment` / `confirm_effect` em `mod.rs`, sobre o caminho de `approvals.rs`). `eval` continua pedindo o sim a cada script, qualquer que seja o veredito.
+- Prompt (`alignment::request`): somente o pedido original do usuário e a ação proposta (tipo, host e campos vindos do agente: seletor, texto digitado, URL ou script). Nunca inclui texto, título, rótulo ou fatos da página; os construtores (`Action::new`/`Action::from_cmd`) não aceitam dados da página. O texto do pedido e da ação é limpo de caracteres de controle/direção e limitado em tamanho.
+- Falha fechada: sem pedido original no núcleo, sem provedor configurado, timeout (2,5 s total e por fase HTTP), erro de rede/credencial ou resposta que não começa por `ALIGNED`/`MISALIGNED`/`UNCLEAR` => `Unclear` => caixa humana. A thread do veredito é destacada; a conexão espera só o prazo curto.
+- Origem do pedido: `Gateway::set_task` é API do núcleo; o pipe do agente não tem comando para defini-lo. Enquanto o laço de agente no núcleo (#20) não chamar `set_task`, o pedido fica ausente e toda ação sensível pede o sim (fechado).
+- Log (`agent/log.rs`): só o veredito (`align_aligned`, `align_unclear`, `align_misaligned`) e a resposta humana (`allow_alignment`, `deny_alignment`), com aba e host; nunca pedido, ação, texto digitado ou script.
+- Testes: tabela de decisão (`Aligned` nunca vence `Refuse`/`Ask`, ação fora do pedido em `Misaligned` pede o sim), timeout/erro/sem pedido => `Unclear` + caixa humana, varredura do prompt provando que trechos das fixtures do corpus de injeção (#19) e texto de página não entram, parser estrito, palavras de log. Os testes do guard seguem sem regressão.
+- Dependências: #10 e #13 seguem abertos (esta camada não corrige os furos das regras); o corpus de #19 ainda não existe como suíte própria, então o teste usa as fixtures de injeção já presentes em `agent/fixtures/`. O provedor é o mesmo escolhido em Configurações > IA; um provedor separado para o verificador não foi adicionado.
