@@ -97,6 +97,10 @@ pub enum UiCommand {
     Hibernate { id: u32 },
     /// Unloads every background tab that is safe to unload (see `Tabs::free_memory`).
     FreeMemory,
+    /// Reopens archived tab `index` in its original workspace and group.
+    ArchiveOpen { index: usize },
+    /// Deletes archived tab `index`; open tabs do not change.
+    ArchiveRemove { index: usize },
     SettingsSet { settings: Value },
     BookmarkAdd { url: String, title: String, folder: Option<String> },
     BookmarkRemove { id: u64 },
@@ -254,6 +258,12 @@ impl Model {
             C::SitePref { images, scripts, never_hibernate, reset } => return self.site_pref(images, scripts, never_hibernate, reset.unwrap_or(false)),
             C::Hibernate { id } => return self.hibernate(id),
             C::FreeMemory => return self.free_memory(),
+            C::ArchiveOpen { index } => return self.open_archive(index),
+            C::ArchiveRemove { index } => {
+                if self.archive.remove(index).is_some() {
+                    crate::archive::save(&self.archive);
+                }
+            }
             C::Mute { id, muted } => return self.mute(id, muted),
             C::Tile { ids } => return self.tabs.tile_tabs(&ids, &self.settings).err().map(String::from),
             C::TileResize { cols, row } => {
@@ -597,6 +607,15 @@ impl Model {
         }
     }
 
+    fn open_archive(&mut self, index: usize) -> Option<String> {
+        let Some(tab) = self.archive.remove(index) else {
+            return Some("Aba arquivada não encontrada.".into());
+        };
+        crate::archive::save(&self.archive);
+        self.tabs.open_archived(&tab, &self.settings);
+        None
+    }
+
     fn page_command(&mut self, cmd: UiCommand) {
         use UiCommand as C;
         match cmd {
@@ -669,6 +688,8 @@ impl Model {
             C::HistoryClear => {
                 self.tabs.clear_reuse();
                 crate::obscura::audit::erase();
+                self.archive.clear();
+                crate::archive::erase();
                 lib.clear_history().then_some(Dirty::History)
             }
             C::HistoryRemove { id } => {
@@ -912,6 +933,10 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"session_open","id":3}"#), Some(UiCommand::SessionOpen { id: 3 })));
         assert!(matches!(parse(r#"{"cmd":"session_delete","id":3}"#), Some(UiCommand::SessionDelete { id: 3 })));
         assert!(parse(r#"{"cmd":"session_save"}"#).is_none());
+        assert!(matches!(parse(r#"{"cmd":"archive_open","index":2}"#), Some(UiCommand::ArchiveOpen { index: 2 })));
+        assert!(matches!(parse(r#"{"cmd":"archive_remove","index":0}"#), Some(UiCommand::ArchiveRemove { index: 0 })));
+        assert!(parse(r#"{"cmd":"archive_open"}"#).is_none());
+        assert!(parse(r#"{"cmd":"archive_open","index":-1}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"find","text":"a"}"#), Some(UiCommand::Find { backwards: None, clear: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"find","text":"","clear":true}"#), Some(UiCommand::Find { clear: Some(true), .. })));
     }
