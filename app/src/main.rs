@@ -1888,6 +1888,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if was != now {
                     b.window.set_ime_allowed(now);
                 }
+                if let Some(n) = &b.native {
+                    n.focus_bar(&acts, was);
+                }
                 for act in acts {
                     b.window.request_redraw();
                     if b.handle_native_action(act) {
@@ -2076,7 +2079,10 @@ impl ApplicationHandler<UserEvent> for App {
                     b.window.set_ime_allowed(focused);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == winit::event::ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. }
+                if event.state == winit::event::ElementState::Pressed
+                    && !shortcut_keys::is_phantom_press(event.state, is_synthetic) =>
+            {
                 let mut query: Option<(u64, String)> = None;
                 let mut redraw = false;
                 let mut ime_focus = None;
