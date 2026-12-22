@@ -3,15 +3,16 @@
   const S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
 
-  /* What the core says about the active tab's site: {host, zoom, images, scripts, neverHibernate, scriptsSupported}. */
+  /* What the core says about the active tab's site: {host, zoom, images, scripts, neverHibernate, scriptsSupported, blockLevel}. */
   const site = () => S.get().site || null;
-  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts || !!s.neverHibernate);
+  const BLOCK_LEVELS = [["light", "Bloqueio leve (só rastreadores)"], ["default", "Bloqueio padrão"], ["strict", "Bloqueio estrito (+ scripts de terceiros)"]];
+  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts || !!s.neverHibernate || (!!s.blockLevel && s.blockLevel !== "default"));
   let lastPaintKey = null;
 
   function paint(btn, internal) {
     const s = site();
     const c = custom(s);
-    const key = (internal || !s ? "0" : "1") + "|" + (s ? s.host : "") + "|" + (c ? "1" : "0");
+    const key = (internal || !s ? "0" : "1") + "|" + (s ? s.host : "") + "|" + (s ? s.blockLevel || "default" : "") + "|" + (c ? "1" : "0");
     if (key === lastPaintKey) return;
     lastPaintKey = key;
     btn.style.display = internal || !s ? "none" : "";
@@ -28,6 +29,9 @@
       { header: s.host },
       { label: "Zoom do site: " + pct + "%" + (s.zoom != null ? " (lembrado)" : ""), icon: "zoom", disabled: true },
       { label: "Redefinir zoom (" + Math.round(dz * 100) + "%)", icon: "zoom", disabled: Math.abs((t.zoom || 1) - dz) < 0.005 && s.zoom == null, onClick: () => T.actions.setZoom(dz) },
+      { sep: true },
+      { header: "Bloqueio neste site" },
+      ...BLOCK_LEVELS.map(([v, label]) => ({ label, checked: (s.blockLevel || "default") === v, onClick: () => send("site_pref", { block_level: v }) })),
       { sep: true },
       { label: "Carregar imagens", checked: s.images, onClick: () => send("site_pref", { images: !s.images }) },
       { label: s.scriptsSupported || !s.scripts ? "Executar scripts" : "Executar scripts (só em abas Chromium)", checked: s.scripts, disabled: s.scripts && !s.scriptsSupported, onClick: () => send("site_pref", { scripts: !s.scripts }) },
