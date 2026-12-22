@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Rules settings: list, create form, toggle/remove and execution log with revoke.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('regras');
+  await wait(250);
+  assert(d.querySelector('.rules-ed'), 'rules section rendered');
+
+  S.updateSettings((s) => {
+    s.aiRules = [
+      { id: 1, text: 'quando visitar example.com, fechar aba', enabled: true },
+      { id: 2, text: '<img id="pwn" src=x>', enabled: false },
+    ];
+    s.aiRulesLog = [
+      { id: 9, ruleId: 1, rule: 'quando visitar example.com, fechar aba', at: 1, action: 'fechar aba', kind: 'close_tab', tab: 1, url: 'https://example.com/', title: 'Example', group: null, previousGroup: null, undone: false },
+      { id: 10, ruleId: 1, rule: 'quando visitar example.com, resumir', at: 2, action: 'resumir', kind: 'summarize', tab: 1, url: null, title: null, group: null, previousGroup: null, undone: true },
+    ];
+  });
+  await wait(300);
+  T.settingsPage.render(true);
+  await wait(300);
+  assert(d.querySelectorAll('.rule-item').length === 2, 'two rules listed');
+  assert(d.querySelectorAll('.rule-log-item').length === 2, 'two log entries listed');
+  assert(!d.querySelector('#pwn'), 'rule text is not parsed as HTML');
+  assert(d.querySelectorAll('.rule-revoke').length === 1, 'undone execution has no revoke button');
+  assert(d.querySelector('.rule-log-item[data-undone=true] .rule-log-act').textContent.includes('revogada'), 'undone marked in text');
+
+  const calls = [];
+  T.ipc.send = (cmd, fields) => calls.push({ cmd, fields: fields || {} });
+  const input = d.querySelector('.rule-input');
+  input.value = 'quando for 18:30, resumir';
+  d.querySelector('.rule-add').click();
+  assert(calls.some((c) => c.cmd === 'rules_create' && c.fields.text === 'quando for 18:30, resumir'), 'create sends rules_create');
+  d.querySelector('.rule-toggle').click();
+  assert(calls.some((c) => c.cmd === 'rules_toggle' && c.fields.id === 1 && c.fields.enabled === false), 'toggle sends rules_toggle');
+  d.querySelector('.rule-del').click();
+  assert(calls.some((c) => c.cmd === 'rules_remove' && c.fields.id === 1), 'remove sends rules_remove');
+  d.querySelector('.rule-revoke').click();
+  assert(calls.some((c) => c.cmd === 'rules_log_revoke' && c.fields.id === 9), 'revoke sends rules_log_revoke');
+  d.querySelector('.rule-clear').click();
+  assert(calls.some((c) => c.cmd === 'rules_log_clear'), 'clear sends rules_log_clear');
+});
+</script>
+</body></html>
