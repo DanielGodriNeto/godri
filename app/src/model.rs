@@ -52,6 +52,8 @@ pub struct Model {
     /// Tile layouts the user saved, per workspace.
     pub tile_layouts: TileLayouts,
     pub downloads: Rc<RefCell<Downloads>>,
+    /// Declarative "quando X, faça Y" rules and their execution log.
+    pub rules: crate::rules_engine::Engine,
     /// Per-site preferences, shared with the tabs.
     pub sites: Rc<RefCell<SitePrefs>>,
     /// Remembered site permissions and the prompts waiting for the user.
@@ -89,7 +91,52 @@ impl Model {
         }
         let grouped = self.settings.auto_group() && self.tabs.suggest_groups();
         let automated = self.apply_automations(&refresh.loaded);
-        refresh.changed || grouped || automated
+        let ruled = self.poll_rules();
+        refresh.changed || grouped || automated || ruled
+    }
+
+    /// Evaluates the declarative rules against every tab with the system clock. Every
+    /// execution is logged and persisted; close and move effects are applied. Summaries are
+    /// read-only and stay in the log. Private and agent tabs are skipped by the engine.
+    pub fn poll_rules(&mut self) -> bool {
+        let clock = crate::rules_engine::SystemClock;
+        let snapshots: Vec<crate::rules_engine::TabSnapshot> = self
+            .tabs
+            .view()
+            .into_iter()
+            .map(|t| crate::rules_engine::TabSnapshot {
+                id: t.id,
+                url: t.url,
+                title: t.title,
+                group: t.group,
+                active: t.active,
+                private: t.private,
+                agent: t.agent,
+                hibernated: t.hibernated,
+            })
+            .collect();
+        let effects = self.rules.tick(&clock, &snapshots);
+        let executed = !effects.is_empty();
+        let mut changed = false;
+        for effect in effects {
+            match effect {
+                crate::rules_engine::Effect::CloseTab { tab_id, .. } => {
+                    self.tabs.close(tab_id, &self.settings);
+                    changed = true;
+                }
+                crate::rules_engine::Effect::MoveToGroup { tab_id, group, .. } => {
+                    self.tabs.set_group(tab_id, Some(group));
+                    changed = true;
+                }
+                crate::rules_engine::Effect::Summarize { .. } => {}
+            }
+        }
+        if executed {
+            let log = self.rules.log().to_vec();
+            self.settings.set_ai_rules_log(&log);
+            crate::settings::save(&self.settings);
+        }
+        changed || executed
     }
 
     /// Applies the per-site automations of tabs that just finished loading (once per load).
@@ -134,7 +181,8 @@ impl Model {
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let rules = crate::rules_engine::Engine::from_settings(settings.value());
+        let mut model = Self { tabs, library, settings, rules, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -171,7 +219,8 @@ impl Model {
             self.settings.memory_ceiling_mb(),
             downloading,
         );
-        prompted || unloaded
+        let ruled = self.poll_rules();
+        prompted || unloaded || ruled
     }
 
     /// When the oldest waiting permission prompt expires.
