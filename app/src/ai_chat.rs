@@ -785,4 +785,261 @@ mod tests {
         let result = complete_with(&local("ollama", port), &MemoryStore::default(), &WinHttp, &ask("hi"));
         assert_eq!(result, Err(AiError::Network));
     }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&raw);
+            if let Some(split) = text.find("\r\n\r\n") {
+                let length = text
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                    .unwrap_or(0);
+                if raw.len() >= split + 4 + length {
+                    break;
+                }
+            }
+        }
+        raw
+    }
+
+    /// A local server that writes `chunks` as the SSE/NDJSON body. Returns the port and the
+    /// request it received.
+    fn chunk_server(chunks: Vec<Vec<u8>>, content_type: &str) -> (u16, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        let content_type = content_type.to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let raw = read_request(&mut stream);
+            tx.send(String::from_utf8_lossy(&raw).to_string()).unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            for chunk in chunks {
+                let _ = stream.write_all(&chunk);
+                let _ = stream.flush();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn stream_requests_ask_for_deltas_in_each_provider_format() {
+        let openai = validate("openai", "https://api.example.com", "gpt-x").unwrap();
+        let wire = build_stream_request(&openai, Some(&Secret::new(KEY).unwrap()), &ask("hi")).unwrap();
+        assert_eq!(wire.path, "/v1/chat/completions");
+        let body: Value = serde_json::from_slice(&wire.body).unwrap();
+        assert_eq!((body["stream"].as_bool(), body["model"].as_str()), (Some(true), Some("gpt-x")));
+        assert!(wire.headers.contains(&("Authorization".into(), format!("Bearer {KEY}"))));
+
+        let anthropic = validate("anthropic", "", "claude-x").unwrap();
+        let wire = build_stream_request(&anthropic, Some(&Secret::new(KEY).unwrap()), &ask("hi")).unwrap();
+        assert_eq!(wire.path, "/v1/messages");
+        let body: Value = serde_json::from_slice(&wire.body).unwrap();
+        assert_eq!((body["stream"].as_bool(), body["model"].as_str()), (Some(true), Some("claude-x")));
+
+        let ollama = validate("ollama", "", "llama3").unwrap();
+        let wire = build_stream_request(&ollama, None, &ask("hi")).unwrap();
+        assert_eq!(wire.path, "/api/chat");
+        let body: Value = serde_json::from_slice(&wire.body).unwrap();
+        assert_eq!((body["stream"].as_bool(), body["model"].as_str()), (Some(true), Some("llama3")));
+
+        let plain = validate("openai", "http://127.0.0.1:1234", "m").unwrap();
+        assert_eq!(build_stream_request(&plain, Some(&Secret::new(KEY).unwrap()), &ask("hi")), Err(AiError::KeyNeedsHttps));
+    }
+
+    #[test]
+    fn streams_openai_sse_split_in_line_and_utf8() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Olá \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"mundo\"}}]}\n\ndata: [DONE]\n\n".as_bytes().to_vec();
+        let chunks: Vec<Vec<u8>> = body.chunks(17).map(|c| c.to_vec()).collect();
+        let (port, seen) = chunk_server(chunks, "text/event-stream");
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("openai", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Continue
+        })
+        .unwrap();
+        assert_eq!((end, deltas.concat()), (StreamEnd::Done, "Olá mundo".to_string()));
+        let raw = seen.recv().unwrap();
+        assert!(raw.starts_with("POST /v1/chat/completions"), "{raw}");
+        assert!(raw.contains("\"stream\":true"), "{raw}");
+    }
+
+    #[test]
+    fn streams_anthropic_sse() {
+        let body = concat!(
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Oi\"}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .as_bytes()
+        .to_vec();
+        let (port, seen) = chunk_server(vec![body], "text/event-stream");
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("anthropic", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Continue
+        })
+        .unwrap();
+        assert_eq!((end, deltas), (StreamEnd::Done, vec!["Oi".to_string()]));
+        let raw = seen.recv().unwrap();
+        assert!(raw.starts_with("POST /v1/messages"), "{raw}");
+        assert!(raw.contains("\"stream\":true") && raw.contains("anthropic-version"), "{raw}");
+    }
+
+    #[test]
+    fn streams_ollama_ndjson() {
+        let body = concat!(
+            "{\"message\":{\"content\":\"A\"},\"done\":false}\n",
+            "{\"message\":{\"content\":\"B\"},\"done\":false}\n",
+            "{\"done\":true}\n"
+        )
+        .as_bytes()
+        .to_vec();
+        let (port, seen) = chunk_server(vec![body], "application/x-ndjson");
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("ollama", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Continue
+        })
+        .unwrap();
+        assert_eq!((end, deltas), (StreamEnd::Done, vec!["A".to_string(), "B".to_string()]));
+        let raw = seen.recv().unwrap();
+        assert!(raw.starts_with("POST /api/chat"), "{raw}");
+        assert!(raw.contains("\"stream\":true"), "{raw}");
+    }
+
+    #[test]
+    fn a_giant_stream_line_is_too_big() {
+        let mut line = b"data: ".to_vec();
+        line.extend(std::iter::repeat(b'x').take(70 * 1024));
+        line.extend_from_slice(b"\n\n");
+        let (port, _seen) = chunk_server(vec![line], "text/event-stream");
+        let result = complete_stream_with(&local("lmstudio", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &AtomicBool::new(false), &mut |_| Flow::Continue);
+        assert_eq!(result, Err(AiError::TooBig));
+    }
+
+    #[test]
+    fn cancel_flag_stops_and_closes_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_request(&mut stream);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let chunk = b"data: {\"choices\":[{\"delta\":{\"content\":\"um\"}}]}\n\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(chunk);
+            let _ = stream.flush();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut buf = [0u8; 8];
+            let closed = matches!(stream.read(&mut buf), Ok(0) | Err(_));
+            let _ = closed_tx.send(closed);
+        });
+        let cancel = AtomicBool::new(false);
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("openai", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &cancel, &mut |d| {
+            deltas.push(d.to_string());
+            cancel.store(true, Ordering::SeqCst);
+            Flow::Continue
+        })
+        .unwrap();
+        assert_eq!((end, deltas), (StreamEnd::Stopped, vec!["um".to_string()]));
+        assert!(closed_rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap(), "the connection is closed on cancel");
+    }
+
+    #[test]
+    fn callback_stop_ends_the_stream() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"um\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"dois\"}}]}\n\n".as_bytes().to_vec();
+        let (port, _seen) = chunk_server(vec![body], "text/event-stream");
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("openai", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Stop
+        })
+        .unwrap();
+        assert_eq!((end, deltas), (StreamEnd::Stopped, vec!["um".to_string()]));
+    }
+
+    #[test]
+    fn a_provider_that_does_not_stream_falls_back_to_complete() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let raw = read_request(&mut stream);
+                let _ = tx.send(String::from_utf8_lossy(&raw).to_string());
+                let body = r#"{"choices":[{"message":{"content":"resposta inteira"}}]}"#;
+                let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("openai", port), &MemoryStore::default(), &WinHttp, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Continue
+        })
+        .unwrap();
+        assert_eq!((end, deltas), (StreamEnd::Done, vec!["resposta inteira".to_string()]));
+        let first = rx.recv().unwrap();
+        let second = rx.recv().unwrap();
+        assert!(first.contains("\"stream\":true"), "{first}");
+        assert!(second.contains("\"stream\":false"), "{second}");
+    }
+
+    struct StreamFailing;
+
+    impl Transport for StreamFailing {
+        fn post(&self, _: &ProviderConfig, _: &WireRequest) -> Result<Response, HttpError> {
+            Err(HttpError::Network)
+        }
+
+        fn post_stream(&self, _: &ProviderConfig, _: &WireRequest, _: &AtomicBool, on_chunk: &mut dyn FnMut(&[u8]) -> bool) -> Result<u32, StreamError> {
+            let _ = on_chunk(b"data: {\"choices\":[{\"delta\":{\"content\":\"meio\"}}]}\n\n");
+            Err(StreamError::Network)
+        }
+    }
+
+    #[test]
+    fn an_error_in_the_middle_keeps_the_deltas_already_delivered() {
+        let mut deltas = Vec::new();
+        let result = complete_stream_with(&local("ollama", 9), &MemoryStore::default(), &StreamFailing, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Continue
+        });
+        assert_eq!(result, Err(AiError::Network));
+        assert_eq!(deltas, vec!["meio".to_string()]);
+    }
+
+    struct PlainOnly;
+
+    impl Transport for PlainOnly {
+        fn post(&self, _: &ProviderConfig, _: &WireRequest) -> Result<Response, HttpError> {
+            Ok(Response { status: 200, body: r#"{"choices":[{"message":{"content":"sem stream"}}]}"#.as_bytes().to_vec() })
+        }
+    }
+
+    #[test]
+    fn a_transport_without_streaming_uses_post() {
+        let mut deltas = Vec::new();
+        let end = complete_stream_with(&local("ollama", 9), &MemoryStore::default(), &PlainOnly, &ask("hi"), &AtomicBool::new(false), &mut |d| {
+            deltas.push(d.to_string());
+            Flow::Continue
+        })
+        .unwrap();
+        assert_eq!((end, deltas), (StreamEnd::Done, vec!["sem stream".to_string()]));
+    }
 }
