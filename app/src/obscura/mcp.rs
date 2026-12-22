@@ -84,10 +84,12 @@ impl HttpMcp {
 
     /// A request without the token must be refused. If the helper ignores `OBSCURA_MCP_TOKEN`,
     /// its tools (clicks, scripts, cookies) would be open to every local program.
+    /// A lost connection proves neither case: it stays an error of its own.
     fn require_token(&self) -> Result<(), McpError> {
         let body = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "godri", "version": "0"}}}).to_string();
         match self.post(&body, true, false) {
             Err(McpError::Status(401 | 403)) => Ok(()),
+            Err(McpError::Transport) => Err(McpError::Transport),
             _ => Err(McpError::Unprotected),
         }
     }
@@ -289,6 +291,15 @@ mod tests {
         let fake = FakeObscura::start("", &[]);
         let result = HttpMcp::connect(fake.port(), TOKEN, Duration::from_secs(5), || true);
         assert!(matches!(result, Err(McpError::Unprotected)));
+    }
+
+    #[test]
+    fn a_lost_connection_during_the_token_check_is_a_transport_error() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || drop(listener.accept()));
+        let client = HttpMcp { addr, token: TOKEN.to_string(), session: None, next_id: 1 };
+        assert_eq!(client.require_token(), Err(McpError::Transport));
     }
 
     #[test]
