@@ -19,7 +19,15 @@ pub struct Download {
     pub url: String,
     pub file: String,
     pub state: DownloadState,
+    /// Started in a private tab: kept in memory for the session, never written to disk.
+    #[serde(skip)]
+    pub private: bool,
 }
+
+/// Most entries kept in the list, in memory and on disk. The oldest finished ones go first.
+pub const MAX_LISTED: usize = 500;
+/// First line of the file. A file without it is ignored.
+const HEADER: &str = "godri-downloads 1";
 
 #[derive(Default)]
 pub struct Downloads {
@@ -154,13 +162,39 @@ impl Downloads {
     /// `exists` tells whether a path is already on disk (or claims it).
     /// `None` when no free name exists: the download must be cancelled.
     pub fn start(&mut self, url: &str, dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        self.start_in(url, dir, name, exists, false)
+    }
+
+    /// Same as `start`; `private` marks a download from a private tab, which is never saved.
+    pub fn start_in(
+        &mut self,
+        url: &str,
+        dir: &Path,
+        name: &str,
+        exists: impl Fn(&Path) -> bool,
+        private: bool,
+    ) -> Option<PathBuf> {
         let reserved = |p: &Path| self.items.iter().any(|d| Path::new(&d.file) == p) || exists(p);
         let name = safe_name(name);
         let target = unique_path(dir, &name, reserved)?;
         self.next_id += 1;
         let file = target.to_string_lossy().into_owned();
-        self.items.push(Download { id: self.next_id, url: url.into(), file, state: DownloadState::Running });
+        self.items.push(Download { id: self.next_id, url: url.into(), file, state: DownloadState::Running, private });
+        self.trim();
         Some(target)
+    }
+
+    /// Drops the oldest finished entries while the list is over `MAX_LISTED`.
+    /// Running entries stay, so a live download is never forgotten.
+    fn trim(&mut self) {
+        while self.items.len() > MAX_LISTED {
+            match self.items.iter().position(|d| d.state != DownloadState::Running) {
+                Some(index) => {
+                    self.items.remove(index);
+                }
+                None => break,
+            }
+        }
     }
 
     /// Marks the matching running download as finished. True when one matched.
@@ -176,10 +210,210 @@ impl Downloads {
     }
 }
 
+/// Escapes a field so it fits on one tab-separated line.
+fn escape(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+}
+
+fn unescape(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            '\\' => out.push('\\'),
+            't' => out.push('\t'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// The file bytes for the list. Private downloads are left out. A download that was still
+/// running is saved as failed: it cannot resume after a restart.
+pub fn encode(items: &[Download]) -> Vec<u8> {
+    let saved: Vec<&Download> = items.iter().filter(|d| !d.private).collect();
+    let skip = saved.len().saturating_sub(MAX_LISTED);
+    let mut out = String::new();
+    out.push_str(HEADER);
+    out.push('\n');
+    for d in saved.into_iter().skip(skip) {
+        let state = if d.state == DownloadState::Done { "done" } else { "failed" };
+        out.push_str(&d.id.to_string());
+        out.push('\t');
+        out.push_str(state);
+        out.push('\t');
+        escape(&d.file, &mut out);
+        out.push('\t');
+        escape(&d.url, &mut out);
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+fn parse_line(line: &str) -> Option<Download> {
+    let mut parts = line.split('\t');
+    let (id, state, file, url) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let state = match state {
+        "done" => DownloadState::Done,
+        "failed" => DownloadState::Failed,
+        _ => return None,
+    };
+    Some(Download { id: id.parse().ok()?, url: unescape(url)?, file: unescape(file)?, state, private: false })
+}
+
+/// Reads the list back. A missing header gives an empty list. Bad lines, and a last line
+/// cut short (no newline), are skipped. Never panics on any input.
+pub fn decode(bytes: &[u8]) -> Vec<Download> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text.split_inclusive('\n').filter(|l| l.ends_with('\n')).map(|l| l.trim_end_matches('\n'));
+    if lines.next() != Some(HEADER) {
+        return Vec::new();
+    }
+    let mut items: Vec<Download> = lines.filter_map(parse_line).collect();
+    let skip = items.len().saturating_sub(MAX_LISTED);
+    items.drain(..skip);
+    items
+}
+
+impl Downloads {
+    /// Saves the list to `path` through the shared writer (temp file, then rename).
+    /// Without the writer thread this blocks on disk: call it off the UI thread.
+    pub fn save(&self, path: &Path) -> bool {
+        crate::writer::write(path, encode(&self.items))
+    }
+
+    /// Loads the list from `path`. A missing or unreadable file gives an empty list.
+    /// Blocks on disk: call it off the UI thread, before the window opens.
+    pub fn load(path: &Path) -> Downloads {
+        Downloads::from_saved(std::fs::read(path).map(|bytes| decode(&bytes)).unwrap_or_default())
+    }
+
+    /// The list as it was saved. Ids continue after the largest one, so none is reused.
+    fn from_saved(items: Vec<Download>) -> Downloads {
+        let next_id = items.iter().map(|d| d.id).max().unwrap_or(0);
+        Downloads { items, next_id, ..Default::default() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    const SENTINEL: &str = "PRIVATE-SENTINEL-7f3a";
+
+    fn finished(url: &str, file: &str, ok: bool) -> Downloads {
+        let mut d = Downloads::default();
+        d.start(url, Path::new("D"), file, |_| false).unwrap();
+        d.finish(url, None, ok);
+        d
+    }
+
+    #[test]
+    fn round_trip_keeps_url_file_state_and_id() {
+        let mut d = Downloads::default();
+        d.start("https://a/x\tq\\n?y=1", Path::new("D"), "x y.zip", |_| false).unwrap();
+        d.start("https://b/z\r\nw", Path::new("D"), "z.zip", |_| false).unwrap();
+        d.finish("https://a/x\tq\\n?y=1", None, true);
+        d.finish("https://b/z\r\nw", None, false);
+        let back = Downloads::load_from_bytes_for_test(&encode(&d.items));
+        assert_eq!(back.items.len(), 2);
+        for (got, want) in back.items.iter().zip(d.items.iter()) {
+            assert_eq!((got.id, &got.url, &got.file, got.state), (want.id, &want.url, &want.file, want.state));
+        }
+        assert_eq!(back.next_id, 2);
+    }
+
+    #[test]
+    fn running_download_loads_as_failed() {
+        let mut d = Downloads::default();
+        d.start("https://a/x.zip", Path::new("D"), "x.zip", |_| false).unwrap();
+        let back = Downloads::load_from_bytes_for_test(&encode(&d.items));
+        assert_eq!(back.items[0].state, DownloadState::Failed);
+    }
+
+    #[test]
+    fn private_url_never_reaches_the_file() {
+        let mut d = Downloads::default();
+        let url = format!("https://secret.example/{SENTINEL}");
+        d.start_in(&url, Path::new("D"), "private.zip", |_| false, true).unwrap();
+        d.finish(&url, None, true);
+        d.start("https://public.example/ok.zip", Path::new("D"), "ok.zip", |_| false).unwrap();
+        let bytes = encode(&d.items);
+        assert!(!String::from_utf8_lossy(&bytes).contains(SENTINEL));
+        assert!(!String::from_utf8_lossy(&bytes).contains("private.zip"));
+        assert_eq!(Downloads::load_from_bytes_for_test(&bytes).items.len(), 1);
+        assert!(d.items()[0].private, "still kept in memory for the session");
+    }
+
+    #[test]
+    fn truncated_or_corrupt_input_never_panics() {
+        let d = finished("https://a/x.zip", "x.zip", true);
+        let bytes = encode(&d.items);
+        for cut in 0..=bytes.len() {
+            let _ = decode(&bytes[..cut]);
+        }
+        let mut junk = bytes.clone();
+        junk[bytes.len() / 2] = 0xFF;
+        let _ = decode(&junk);
+        assert!(decode(&bytes[..bytes.len() - 1]).is_empty(), "a cut last line is dropped");
+        assert!(decode(b"no header\n1\tdone\tD\\x\tu\n").is_empty());
+        assert!(decode(b"").is_empty());
+        assert!(decode(b"godri-downloads 1\n1\tdone\tbad\\q\tu\n").is_empty(), "bad escape skipped");
+    }
+
+    #[test]
+    fn list_is_capped_and_keeps_running_entries() {
+        let mut d = Downloads::default();
+        d.start("https://run/x", Path::new("D"), "run.zip", |_| false).unwrap();
+        for i in 0..MAX_LISTED + 20 {
+            d.start(&format!("https://a/{i}"), Path::new("D"), &format!("f{i}.zip"), |_| false).unwrap();
+            d.finish(&format!("https://a/{i}"), None, true);
+        }
+        assert_eq!(d.items().len(), MAX_LISTED);
+        assert!(d.any_running(), "the running entry survives the trim");
+        let back = Downloads::load_from_bytes_for_test(&encode(d.items()));
+        assert_eq!(back.items.len(), MAX_LISTED, "file keeps at most MAX_LISTED");
+    }
+
+    #[test]
+    fn save_and_load_round_trip_in_a_temp_folder() {
+        let dir = std::env::temp_dir().join(format!("godri-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("downloads.v1");
+        let d = finished("https://a/x.zip", "x.zip", true);
+        assert!(d.save(&path));
+        let back = Downloads::load(&path);
+        assert_eq!(back.items().len(), 1);
+        assert_eq!(back.items()[0].url, "https://a/x.zip");
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1, "no temp file left behind");
+        assert!(Downloads::load(&dir.join("missing")).items().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    impl Downloads {
+        fn load_from_bytes_for_test(bytes: &[u8]) -> Downloads {
+            Downloads::from_saved(decode(bytes))
+        }
+    }
 
     fn taken(set: &[&str]) -> impl Fn(&Path) -> bool {
         let set: HashSet<PathBuf> = set.iter().map(PathBuf::from).collect();
