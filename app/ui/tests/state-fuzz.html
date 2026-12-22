@@ -35,7 +35,7 @@ const SEQUENCES = 240;
 const OPS_PER_SEQUENCE = 14;
 const W_NAMES = ["Geral", "Trabalho", "Estudos", "Agentes", "Leitura", "Projeto X", "Outro"];
 const G_NAMES = ["Rust", "Estudos", "Mercado", "Design", "Pesquisa", "Viagens"];
-const PANEL_IDS = ["bookmarks", "downloads", "history", "notes", "reading", "feeds", "window", "assistant", "research", "memory"];
+const PANEL_IDS = ["bookmarks", "downloads", "history", "archive", "notes", "reading", "feeds", "window", "assistant", "research", "memory"];
 const TOOLBAR_IDS = ["shield", "site", "shot", "translate", "reader"];
 const GESTURE_KEYS = ["L", "R", "U", "D", "DR", "DL", "UL", "UR"];
 const GESTURE_ACTIONS = ["none", "back", "forward", "new-tab", "close-tab", "reload"];
@@ -59,6 +59,7 @@ const NUMBER_VALUES = {
   uiZoom: [0.8, 0.9, 1, 1.1, 1.25, 1.5],
   defaultZoom: [0.5, 0.75, 1, 1.25, 1.5, 2, 3],
   hibernateMinutes: [0, 5, 10, 30, 60, 120],
+  archiveMinutes: [0, 60, 360, 1440, 10080],
   memoryCeilingMb: [0, 512, 1024, 2048, 4096, 8192],
   agentMaxTabs: [1, 4, 8, 12, 16],
 };
@@ -162,7 +163,7 @@ function buildModelState(model) {
   syncGroups(model);
   return {
     tabs: clone(model.tabs), closedCount: 0, workspaces: model.workspaces.slice(),
-    groups: clone(model.groups), bookmarks: [], history: [], notes: [], reading: [], downloads: [],
+    groups: clone(model.groups), bookmarks: [], history: [], archive: [], notes: [], reading: [], downloads: [],
     sessions: [], memory: { appMB: 0, liveTabs: model.tabs.length, hibernatedTabs: model.tabs.filter((t) => t.hibernated).length },
     agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [],
     blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null,
