@@ -3,7 +3,7 @@
   const { h, mount } = T.dom, S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
   const PRESETS = [["#e8743b", "Brasa"], ["#d9a441", "Âmbar"], ["#8fb36a", "Musgo"], ["#4fa3a5", "Maré"], ["#6f9fd8", "Céu"], ["#c9788a", "Rosa"], ["#c27a5a", "Argila"]];
-  const PANEL_NAMES = { bookmarks: "Favoritos", downloads: "Downloads", history: "Histórico", notes: "Notas", reading: "Lista de leitura", feeds: "Feeds", assistant: "Assistente", window: "Janela", memory: "Memória" };
+  const PANEL_NAMES = { bookmarks: "Favoritos", downloads: "Downloads", history: "Histórico", archive: "Arquivo", notes: "Notas", reading: "Lista de leitura", feeds: "Feeds", assistant: "Assistente", window: "Janela", memory: "Memória" };
   let root = null, navList, main, search, lastKey = "", query = "";
 
   /* ---------- value plumbing ---------- */
@@ -290,7 +290,7 @@
         b.setAttribute("aria-checked", String(on));
         set("panels", S.PANEL_IDS.filter((p) => (p === id ? on : get("panels").includes(p))));
       });
-      return h("div", { class: "k", style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: ".4375rem 0", borderBottom: "1px solid var(--line)" } }, h("span", { style: { display: "inline-flex", gap: ".625rem", alignItems: "center" } }, T.icon(({ bookmarks: "bookmark", downloads: "download", history: "history", notes: "note", reading: "reading", feeds: "rss", assistant: "sparkle", window: "window", memory: "memory" })[id], 16), PANEL_NAMES[id]), b);
+      return h("div", { class: "k", style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: ".4375rem 0", borderBottom: "1px solid var(--line)" } }, h("span", { style: { display: "inline-flex", gap: ".625rem", alignItems: "center" } }, T.icon(({ bookmarks: "bookmark", downloads: "download", history: "history", archive: "file", notes: "note", reading: "reading", feeds: "rss", assistant: "sparkle", window: "window", memory: "memory" })[id], 16), PANEL_NAMES[id]), b);
     }));
   }
 
@@ -486,7 +486,7 @@
   const CLEAR_KINDS = [
     ["cookies", "Cookies", "Sai de todos os sites e o Godri esquece os logins."],
     ["cache", "Cache", "Arquivos guardados para abrir os sites mais rápido."],
-    ["history", "Histórico do Godri", "Páginas visitadas, o que o Godri aprendeu sobre os sites, o motor escolhido por site, o registro de ações do agente e o histórico do motor. Também apaga a sessão anterior: ao abrir de novo, as abas não voltam."],
+    ["history", "Histórico do Godri", "Páginas visitadas, o Arquivo de abas, o que o Godri aprendeu sobre os sites, o motor escolhido por site, o registro de ações do agente e o histórico do motor. Também apaga a sessão anterior: ao abrir de novo, as abas não voltam."],
     ["siteData", "Armazenamento de sites", "Dados locais dos sites. As preferências da própria interface (temas, fundo, layout) são mantidas."],
     ["permissions", "Permissões de sites", "As escolhas de câmera, microfone e outras. Só são apagadas se você marcar aqui."],
     ["extensions", "Extensões", "Armazenamento local das extensões instaladas. As extensões continuam instaladas."],
@@ -650,12 +650,13 @@
     ] },
     { id: "desempenho", title: "Desempenho", icon: "bolt", lead: "Memória e abas em segundo plano. Abas com som, em download ou com formulário alterado não são descarregadas.", rows: [
       R({ label: "Hibernar abas inativas", desc: "Descarrega o motor depois deste tempo sem uso. 0 = nunca.", kw: "memória hibernação ram", type: "slider", path: "hibernateMinutes", min: 0, max: 120, step: 5, fmt: (v) => (v === 0 ? "Nunca" : v + " min") }),
+      R({ label: "Arquivar abas paradas", desc: "Tira da barra as abas sem uso há este tempo e guarda no Arquivo para reabrir pela busca. Fixadas, com som ou mídia, em download, privadas e da IA nunca são arquivadas. 0 = desligado.", kw: "arquivo arquivar abas paradas guardar", type: "slider", path: "archiveMinutes", min: 0, max: 10080, step: 60, fmt: (v) => (v === 0 ? "Desligado" : v < 120 ? v + " min" : (v / 60) + " h") }),
       R({ label: "Teto de memória", desc: "Quando o Godri e seus processos passam deste valor, a aba parada há mais tempo é descarregada, uma por vez. 0 = sem teto.", type: "slider", path: "memoryCeilingMb", min: 0, max: 8192, step: 256, kw: "memória ram limite teto", fmt: (v) => (v === 0 ? "Sem teto" : (v / 1024).toFixed(v % 1024 ? 2 : 0).replace(/\.?0+$/, "") + " GB") }),
       R({ label: "Liberar memória agora", desc: "Hibernar as abas em segundo plano. Ficam de fora as ativas, fixadas, com som ou com formulário alterado; nada acontece durante um download.", type: "custom", kw: "memória liberar hibernar agora ram", render: () => h("button", { class: "btn", onClick: () => T.panels.hibernateIdle() }, T.icon("moon", 14), "Hibernar abas inativas") }),
     ] },
     { id: "paineis", title: "Painéis", icon: "panel", lead: "O painel lateral e quais atalhos aparecem na barra.", rows: [
       R({ label: "Lado do painel", desc: "A barra de ícones e o painel ficam deste lado.", type: "seg", path: "panelSide", options: [["left", "Esquerda"], ["right", "Direita"]] }),
-      R({ label: "Painéis visíveis", desc: "Escolha o que aparece na barra lateral.", type: "custom", col: true, kw: "favoritos downloads histórico notas leitura janela memória", render: panelsCtl }),
+      R({ label: "Painéis visíveis", desc: "Escolha o que aparece na barra lateral.", type: "custom", col: true, kw: "favoritos downloads histórico arquivo notas leitura janela memória", render: panelsCtl }),
     ] },
     { id: "inicio", title: "Página inicial", icon: "home", lead: "Atalhos, widgets e fundo da página godri://start.", rows: [
       R({ label: "Widget de relógio", type: "toggle", path: "startPage.showClock" }),
@@ -692,7 +693,7 @@
       R({ label: "Só HTTPS", desc: "Abre páginas http:// da web como https://. Endereços locais, redes internas e portas explícitas (como localhost:3000) ficam como estão. Se o site não tiver HTTPS, digite o endereço de novo para abri-lo como http. Vale só para abas Chromium.", type: "toggle", path: "httpsOnly", kw: "https http seguro criptografia upgrade só https" }),
       R({ label: "Limpar ao fechar", desc: "Desligado por padrão. Ao fechar o Godri, apaga o que você marcar. Se o motor não terminar a tempo, a limpeza acontece na próxima abertura, antes de qualquer aba carregar. Não roda se outro Godri estiver aberto no mesmo perfil. Senhas salvas e preenchimento nunca são apagados. Também não são apagados: favoritos, notas, lista de leitura, sessões e layouts salvos, painéis, zoom e ajustes por site e grupos de abas.", type: "custom", col: true, kw: "limpar ao fechar cookies cache apagar sair privacidade", render: clearOnCloseCtl }),
       R({ label: "Permissões dos sites", desc: "Câmera, microfone, localização, notificações e área de transferência. O padrão é perguntar; só aparece aqui o que você pediu para lembrar. Limpar ao fechar só apaga isto se você marcar a opção.", type: "custom", col: true, kw: "permissões permissao camera microfone localizacao notificacoes clipboard revogar sites", render: permissionsCtl }),
-      R({ label: "Histórico de navegação", desc: "Apaga todas as páginas visitadas. Não dá para desfazer.", type: "custom", kw: "limpar clear history", render: privacyCtl }),
+      R({ label: "Histórico de navegação", desc: "Apaga todas as páginas visitadas e o Arquivo de abas. Não dá para desfazer.", type: "custom", kw: "limpar clear history arquivo", render: privacyCtl }),
       R({ label: "Ícones dos sites", desc: "Os favicons vêm do DuckDuckGo (icons.duckduckgo.com), que recebe o domínio de cada site que você abre. O clima, se ativo, envia a cidade ao Open-Meteo.", type: "info" }),
     ] },
     { id: "rede", title: "Rede", icon: "shield", lead: "Como o Godri chega à internet.", rows: [
