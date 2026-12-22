@@ -211,7 +211,7 @@ pub fn registry_path_in(roaming: &Path) -> PathBuf {
 /// vai para `.corrupt`, como os demais arquivos).
 pub fn load_registry_in(roaming: &Path) -> Vec<Profile> {
     let file = registry_path_in(roaming);
-    let Ok(text) = std::fs::read_to_string(&file) else {
+    let Some(text) = store::read_text(&file) else {
         return Vec::new();
     };
     let Ok(mut list) = serde_json::from_str::<Vec<Profile>>(&text) else {
@@ -355,6 +355,10 @@ fn create_profile_locked(
         return Err("Cor de perfil invalida.");
     }
     let mut list = load_registry_in(roaming);
+    // Without the list, the folders of an existing profile could be taken for a new one.
+    if crate::writer::is_sealed(&registry_path_in(roaming)) {
+        return Err("Nao foi possivel ler o registro de perfis.");
+    }
     if list.iter().any(|p| p.slug == slug) {
         return Err("Ja existe um perfil com esse slug.");
     }
@@ -869,6 +873,23 @@ pub fn profile_command(exe: &Path, slug: &str) -> std::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_registry_is_never_overwritten_nor_built_upon() {
+        let (roam, local) = (temp("held-roam"), temp("held-local"));
+        create_profile_in(&roam, &local, "casa", "Casa", DEFAULT_COLOR, 1).unwrap();
+        let file = registry_path_in(&roam);
+        let before = std::fs::read(&file).unwrap();
+        let held = crate::store::hold(&file, 0);
+        assert!(load_registry_in(&roam).is_empty());
+        drop(held);
+        assert!(save_registry_in(&roam, &[]).is_err());
+        assert!(create_profile_in(&roam, &local, "novo", "Novo", DEFAULT_COLOR, 2).is_err());
+        assert!(!data_root_for(&roam, "novo").exists(), "no folder is touched");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&roam);
+        let _ = std::fs::remove_dir_all(&local);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("godri-prof-{name}-{}", std::process::id()));
