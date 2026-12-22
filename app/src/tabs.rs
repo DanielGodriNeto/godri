@@ -1019,6 +1019,38 @@ impl Tabs {
         Ok(())
     }
 
+    /// Visible panes in screen order: the tiled set when the active tab is in it,
+    /// otherwise just the active tab.
+    fn pane_ids(&self) -> Vec<u32> {
+        let members = self.tile_members();
+        if members.contains(&self.active) {
+            return members.into_iter().map(|i| self.tabs[i].id).collect();
+        }
+        self.tabs.get(self.active).map(|t| t.id).into_iter().collect()
+    }
+
+    /// Drops tab `id` on `zone` of the page area: adds or moves it in the visible
+    /// panes (see `tile::apply`). An invalid drop changes nothing.
+    pub fn drop_tile(&mut self, zone: Option<tile::DropZone>, id: u32, settings: &Settings) -> Result<(), &'static str> {
+        let current = self.pane_ids();
+        let ready = current.iter().all(|pane| self.position(*pane).is_some_and(|i| self.tile_ready(&self.tabs[i])));
+        let tab_ready = self.position(id).is_some_and(|i| self.tile_ready(&self.tabs[i]));
+        if !ready || !tab_ready {
+            return Err("Só abas Chromium abertas podem ficar lado a lado.");
+        }
+        let ids = tile::apply(zone, id, &current).ok_or("Não dá para colocar essa aba lado a lado aqui.")?;
+        if !self.tile.set(&ids) {
+            return Err("Escolha de 2 a 4 abas diferentes para o lado a lado.");
+        }
+        if !self.tile.contains(self.tabs[self.active].id) {
+            if let Some(i) = self.position(ids[0]) {
+                self.activate(i, settings);
+            }
+        }
+        self.sync_views();
+        Ok(())
+    }
+
     /// A click gave tab `id`'s view the keyboard: when it is in the tile set on
     /// screen, it becomes the active tab so the address bar follows it. True when
     /// the active tab changed.
