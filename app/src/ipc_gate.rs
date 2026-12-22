@@ -38,6 +38,9 @@ impl UiCommand {
             | C::Stop
             | C::Zoom { .. }
             | C::SitePref { .. }
+            | C::BlockListAddUrl { .. }
+            | C::BlockListAddFile { .. }
+            | C::BlockListRemove { .. }
             | C::Find { .. }
             | C::Reader { .. }
             | C::Mute { .. }
@@ -175,6 +178,9 @@ mod tests {
         r#"{"cmd":"default_browser_open_settings"}"#,
         r#"{"cmd":"settings_set","settings":{}}"#,
         r#"{"cmd":"site_pref","scripts":true}"#,
+        r#"{"cmd":"blocker_list_add_url","url":"https://a.example/list.txt"}"#,
+        r#"{"cmd":"blocker_list_add_file","name":"a.txt","text":"||a.example^"}"#,
+        r#"{"cmd":"blocker_list_remove","id":1}"#,
         r#"{"cmd":"permission_answer","id":1,"allow":true}"#,
         r#"{"cmd":"permission_revoke_all"}"#,
         r#"{"cmd":"obscura_stealth","on":true}"#,
