@@ -11,7 +11,7 @@ Code references use paths relative to the repository root. Vivaldi facts come fr
 | Area | Godri | Vivaldi | Notes |
 |---|---|---|---|
 | Rendering engines | Yes: Chromium (WebView2) and Servo, chosen per site | No: Chromium only | Godri policy: Auto, Chromium or Servo (`app/src/settings.rs:154`, `app/src/router.rs:38`). Vivaldi is better here: one engine, full extension and site support. |
-| Tab bar position | Partial: top, bottom, left, right in settings | Yes: top, bottom, left, right | Settings UI: `app/ui/js/settings.js:721`. Native layout: `app/src/native_ui/layout/v4.rs:40-79`. The Rust side that stores the value was not confirmed. |
+| Tab bar position | Partial: only in the web UI (`--webview-ui`). The default native UI always shows tabs on top | Yes: top, bottom, left, right | Web UI reads `tabPosition`: `app/ui/js/tabs.js:16`, options in `app/ui/js/settings.js:721`. No Rust code stores it. Native layout always uses `TabsPosition::Top` (`app/src/native_ui/layout.rs:70`, `app/src/native_ui/state.rs:270-279`), so the opt-in v4 shell does not apply it either (`layout/v4.rs:39` reads a value that is never set). |
 | Tab stacks | No | Yes: compact, two-level, accordion; stack by host | Groups exist (`app/src/grouping.rs:168`, `app/src/tabs.rs:1785`), but not stacks as Vivaldi defines them. |
 | Workspaces | Yes | Yes: icons, move tab, Ctrl+Shift+number | `app/src/workspace_rules.rs:6`, `:30`; `app/src/native_ui/shell_v4.rs:142`. |
 | Pinned tabs | Yes | Yes | `app/src/tabs.rs:1752` `set_pinned`. |
@@ -26,9 +26,9 @@ Code references use paths relative to the repository root. Vivaldi facts come fr
 | Command palette | Yes: Ctrl+K or F2 | Yes: F2 quick commands | `app/src/shortcut_keys.rs:204-205`. |
 | Mouse gestures | Yes | Yes | `app/src/gesture.rs:46` `default_action`; rocker gesture at `:74`. |
 | Ad and tracker blocking | Yes: lists downloaded at runtime | Yes: Off, Light, Strong, Aggressive per site | `app/src/blocker.rs:218`; lists in `app/src/filter_lists.rs:43-47`. |
-| Passwords | Partial: CSV import; saving and filling use the engine's own vault | Yes: built-in password manager | Import: `app/src/import_browser.rs:345`, stored via `app/src/secret_store.rs:180`. Setting comment in `app/src/settings.rs:275`. No Godri password manager UI was confirmed. Vivaldi details: not verified in the reference. |
+| Passwords | Partial: CSV import to Windows Credential Manager; autofill through the Chromium engine only | Yes: built-in password manager | Autofill: `app/src/chromium_engine.rs:1085` `set_password_autofill`, `app/src/webview2_ext.rs:456`. No Servo password code found. Import: `app/src/import_browser.rs:345` (needs consent), `app/src/secret_store.rs:180`. Whether imported passwords reach the Chromium vault: not verified. No Godri password manager UI found. Vivaldi details: not verified in the reference. |
 | Import from other browsers | Partial: preferences, extensions, passwords (CSV), cookies | Not compared | Browser list: `app/src/import_browser.rs:21-24` (Vivaldi, Chrome, Edge, Brave). Scope per browser not confirmed. |
-| Extensions | Partial: Chrome Web Store install, run in the Chromium engine | Yes | `app/src/ext_install.rs`, `app/src/extensions.rs`; settings `app/ui/js/settings.js:382-388`. Extension behavior on Servo sites: not confirmed. |
+| Extensions | Partial: Chromium engine only (WebView2 profile API) | Yes | Install and run: `app/src/ext_profile.rs:70-77` (`ProfileAddBrowserExtension`), `app/src/extensions.rs:697`, `app/src/ext_install.rs`; settings `app/ui/js/settings.js:382-388`. Servo sites: no extension code found in `app/src/servo_engine.rs` or `app/src/servo_fallback.rs`, so extensions are not available there (search result; not verified at runtime). |
 | Picture in picture | Partial: Chromium only | Not compared | `app/src/pip.rs:30` `refusal`; test at `:160-161` confirms Servo is refused. |
 | Installed web apps (PWA) | Partial: install only | Not compared | `app/src/pwa.rs:380`, `:446`. No list or removal screen; no Start Menu entry (per README). |
 | Downloads | Yes: parallel segmented download | Yes: downloads panel | `app/src/download_accel.rs:787`. |
@@ -64,11 +64,16 @@ Code references use paths relative to the repository root. Vivaldi facts come fr
 - Parallel segmented downloads (`app/src/download_accel.rs`).
 - Source code is public (repository), with no telemetry code confirmed in this draft.
 
+## Modes
+
+- Default: native UI (`app/src/main.rs:381`). Tabs on top only.
+- Optional v4 shell: set `GODRI_UI_V4=1` (`app/src/native_ui/view.rs:24`). Tab position is not applied (see table).
+- Web UI: `--webview-ui` or `GODRI_WEBVIEW_UI`. Tab position is applied here.
+
 ## Open items
 
-- Confirm the Rust side that reads `tabPosition` (`app/ui/js/settings.js:721`).
-- Confirm extension behavior on Servo sites.
-- Confirm Godri password-saving behavior in the Chromium engine.
+- Whether imported passwords reach the Chromium vault: not verified.
+- Runtime behavior of extensions on Servo sites: not verified.
 - Vivaldi: fetch help.vivaldi.com pages again and add the consultation date.
 - Performance: run the measurement and add numbers with method and date.
 
@@ -87,7 +92,7 @@ As referências de código usam caminhos relativos à raiz do repositório. Os f
 | Área | Godri | Vivaldi | Notas |
 |---|---|---|---|
 | Motores de renderização | Sim: Chromium (WebView2) e Servo, escolhidos por site | Não: só Chromium | Política do Godri: Auto, Chromium ou Servo (`app/src/settings.rs:154`, `app/src/router.rs:38`). O Vivaldi é melhor aqui: um motor, suporte completo a extensões e sites. |
-| Posição da barra de abas | Parcial: topo, embaixo, esquerda, direita nas configurações | Sim: topo, embaixo, esquerda, direita | Interface de configurações: `app/ui/js/settings.js:721`. Layout nativo: `app/src/native_ui/layout/v4.rs:40-79`. O trecho Rust que guarda o valor não foi confirmado. |
+| Posição da barra de abas | Parcial: só na interface web (`--webview-ui`). A interface nativa padrão mostra as abas no topo | Sim: topo, embaixo, esquerda, direita | A interface web lê `tabPosition`: `app/ui/js/tabs.js:16`; opções em `app/ui/js/settings.js:721`. Nenhum código Rust guarda o valor. O layout nativo usa sempre `TabsPosition::Top` (`app/src/native_ui/layout.rs:70`, `app/src/native_ui/state.rs:270-279`), então o modo v4 opcional também não aplica (`layout/v4.rs:39` lê um valor que nunca é definido). |
 | Pilhas de abas | Não | Sim: compacta, dois níveis, acordeão; empilhar por host | Há grupos (`app/src/grouping.rs:168`, `app/src/tabs.rs:1785`), mas não pilhas como o Vivaldi define. |
 | Espaços de trabalho | Sim | Sim: ícones, mover aba, Ctrl+Shift+número | `app/src/workspace_rules.rs:6`, `:30`; `app/src/native_ui/shell_v4.rs:142`. |
 | Abas fixadas | Sim | Sim | `app/src/tabs.rs:1752` `set_pinned`. |
@@ -102,9 +107,9 @@ As referências de código usam caminhos relativos à raiz do repositório. Os f
 | Paleta de comandos | Sim: Ctrl+K ou F2 | Sim: F2 comandos rápidos | `app/src/shortcut_keys.rs:204-205`. |
 | Gestos do mouse | Sim | Sim | `app/src/gesture.rs:46` `default_action`; gesto de balanço em `:74`. |
 | Bloqueio de anúncios e rastreadores | Sim: listas baixadas em tempo de execução | Sim: Desligado, Leve, Forte, Agressivo por site | `app/src/blocker.rs:218`; listas em `app/src/filter_lists.rs:43-47`. |
-| Senhas | Parcial: importação CSV; salvar e preencher usam o cofre do motor | Sim: gerenciador de senhas embutido | Importação: `app/src/import_browser.rs:345`, guardada por `app/src/secret_store.rs:180`. Comentário da configuração em `app/src/settings.rs:275`. Não foi confirmada tela de gerenciador de senhas do Godri. Detalhes do Vivaldi: não verificados na referência. |
+| Senhas | Parcial: importação CSV para o Gerenciador de Credenciais do Windows; preenchimento só pelo motor Chromium | Sim: gerenciador de senhas embutido | Preenchimento: `app/src/chromium_engine.rs:1085` `set_password_autofill`, `app/src/webview2_ext.rs:456`. Não há código de senha no Servo. Importação: `app/src/import_browser.rs:345` (exige consentimento), `app/src/secret_store.rs:180`. Se as senhas importadas entram no cofre do Chromium: não verificado. Não há tela de gerenciador de senhas do Godri. Detalhes do Vivaldi: não verificados na referência. |
 | Importar de outros navegadores | Parcial: preferências, extensões, senhas (CSV), cookies | Não comparado | Lista de navegadores: `app/src/import_browser.rs:21-24` (Vivaldi, Chrome, Edge, Brave). Escopo por navegador não confirmado. |
-| Extensões | Parcial: instalação pela Chrome Web Store, roda no motor Chromium | Sim | `app/src/ext_install.rs`, `app/src/extensions.rs`; configurações `app/ui/js/settings.js:382-388`. Comportamento em sites do Servo: não confirmado. |
+| Extensões | Parcial: só no motor Chromium (API de perfil do WebView2) | Sim | Instalar e rodar: `app/src/ext_profile.rs:70-77` (`ProfileAddBrowserExtension`), `app/src/extensions.rs:697`, `app/src/ext_install.rs`; configurações `app/ui/js/settings.js:382-388`. Sites do Servo: não há código de extensão em `app/src/servo_engine.rs` nem em `app/src/servo_fallback.rs`, então não há extensões nesses sites (resultado de busca; não testado em execução). |
 | Imagem em imagem | Parcial: só Chromium | Não comparado | `app/src/pip.rs:30` `refusal`; o teste em `:160-161` confirma que o Servo é recusado. |
 | Apps web instalados (PWA) | Parcial: só instalar | Não comparado | `app/src/pwa.rs:380`, `:446`. Sem lista nem remoção; sem entrada no Menu Iniciar (segundo o README). |
 | Downloads | Sim: download segmentado em paralelo | Sim: painel de downloads | `app/src/download_accel.rs:787`. |
@@ -140,10 +145,15 @@ As referências de código usam caminhos relativos à raiz do repositório. Os f
 - Downloads segmentados em paralelo (`app/src/download_accel.rs`).
 - Código-fonte público no repositório. Não foi confirmado código de telemetria neste rascunho.
 
+## Modos
+
+- Padrão: interface nativa (`app/src/main.rs:381`). Abas só no topo.
+- Modo v4 opcional: defina `GODRI_UI_V4=1` (`app/src/native_ui/view.rs:24`). A posição das abas não é aplicada (ver tabela).
+- Interface web: `--webview-ui` ou `GODRI_WEBVIEW_UI`. A posição das abas é aplicada aqui.
+
 ## Pendências
 
-- Confirmar o trecho Rust que lê `tabPosition` (`app/ui/js/settings.js:721`).
-- Confirmar o comportamento de extensões em sites do Servo.
-- Confirmar o comportamento de salvar senhas no motor Chromium.
+- Se as senhas importadas entram no cofre do Chromium: não verificado.
+- Comportamento real de extensões em sites do Servo: não verificado.
 - Vivaldi: buscar de novo as páginas de help.vivaldi.com e registrar a data da consulta.
 - Desempenho: rodar a medição e registrar números com método e data.
