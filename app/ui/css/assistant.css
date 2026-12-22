@@ -25,6 +25,10 @@
 .as-row,.as-comp .row{display:flex;gap:.375rem}
 .as-row{margin-top:.5rem}
 .as-wait{color:var(--text-3);font-size:.78125rem;padding:.25rem .5rem}
+.as-plan-cmd{display:flex;gap:.375rem;align-items:center;padding:.25rem 0}
+.as-plan-cmd .as-plan-input{flex:1;min-width:0;height:1.75rem;padding:0 .5rem;font-size:.75rem}
+.as-plan-list{margin:0 0 .5rem;padding-left:1.125rem;display:grid;gap:.125rem}
+.as-plan-warn{margin:.25rem 0 0;color:var(--warn);font-size:.75rem}
 .as-comp{position:sticky;bottom:0;display:grid;gap:.375rem;padding:.5rem 0 .25rem;background:var(--bg2)}
 .as-input{height:auto;min-height:2.25rem;max-height:7rem;padding:.4375rem .625rem;resize:none;line-height:1.35}
 .rs-notice{display:grid;gap:.5rem;padding:.5rem .625rem;border:1px dashed var(--line-strong);border-radius:var(--r-md);background:var(--bg1)}
