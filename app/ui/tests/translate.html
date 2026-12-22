@@ -12,12 +12,13 @@ const sent = [];
 const toasts = [];
 const views = [];
 let consentAnswer = true;
+let asked = null;
 let tabs = [{ id: 1, url: "https://a.example.com/", title: "Página A", active: true }];
 T.ipc = { send: (cmd, f) => sent.push({ cmd, ...f }) };
 T.store = { get: () => ({ tabs }), activeTab: () => tabs.find((t) => t.active) };
 T.toast = { show: (t) => toasts.push(t) };
 T.dialog = {
-  confirm: async () => consentAnswer,
+  confirm: async (opts) => { asked = opts; return consentAnswer; },
   open: (title, body) => { views.push({ title, body }); document.getElementById("host").replaceChildren(body); return () => body.remove(); },
 };
 </script>
@@ -72,6 +73,8 @@ T_TEST(async () => {
   T.translate.onTranslate({ req: req3, status: 'consent', tabs: [{ id: 1, title: 'Agente' }] });
   await tick(); await tick();
   assert(last().cmd === 'translate' && last().confirm === true && last().req !== req3, 'a yes sends again with confirm');
+  assert(asked.text === 'O texto desta aba será enviado ao provedor de IA: Agente. Enviar?' && asked.ok === 'Enviar', 'consent says what is sent and to whom: ' + asked.text);
+  assert(!/agente de IA|logado/.test(asked.title + asked.text), 'no claim about who opened the tab');
   T.translate.onTranslate({ req: last().req, status: 'error', message: 'x' });
 
   /* consent: no sends nothing */
