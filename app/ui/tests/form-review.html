@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../css/tokens.css"><link rel="stylesheet" href="../css/base.css"><link rel="stylesheet" href="../css/form-review.css">
+<script src="harness.js"></script></head>
+<body>
+<div id="host" style="width:420px"></div>
+<script src="../js/dom.js"></script>
+<script src="../js/form-review.js"></script>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+T_TEST(async () => {
+  const src = await (await fetch('../js/form-review.js')).text();
+  assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/.test(src), 'no HTML from strings');
+  assert(!/\.click\(|requestSubmit|\.submit\(/.test(src), 'never clicks or submits anything');
+  assert(!/type:\s*["']submit["']/.test(src), 'never renders a submit control');
+
+  const applied = [];
+  const cancelled = [];
+  const proposal = {
+    tabId: 7,
+    fields: [
+      { marker: '0', tag: 'input', type: 'email', autocomplete: 'email', name: 'email', label: 'E-mail', value: 'ana@exemplo.test' },
+      { marker: '1', tag: 'input', type: 'text', name: 'nome', label: 'Nome', value: 'Ana <b>Silva</b>' },
+      { marker: '2', tag: 'input', type: 'password', name: 'password', label: 'Senha', value: 'SEGREDO-NAO-MOSTRAR' },
+      { marker: '3', tag: 'input', type: 'text', autocomplete: 'cc-number', label: 'Cartao', value: '4111-NAO-MOSTRAR' },
+      { marker: '4', tag: 'input', type: 'text', name: 'cpf', label: 'CPF', value: '000-NAO-MOSTRAR' },
+      { marker: '5', tag: 'input', type: 'submit', name: 'enviar', label: 'Enviar', value: '1' },
+      { marker: '6', tag: 'input', type: 'email', autocomplete: 'email', name: 'email2', label: 'E-mail alternativo', value: 'bia@exemplo.test' },
+      { marker: '7', tag: 'input', type: 'text', name: 'cpf', label: 'Documento', value: '999-NAO-MOSTRAR' },
+      { marker: '8', tag: 'button', type: 'button', label: 'Enviar', value: '1' },
+      { marker: '0', tag: 'input', type: 'text', label: 'Duplicado', value: 'dup' },
+    ],
+  };
+
+  const root = T.formReview.build(proposal, { apply: (m) => applied.push(m), cancel: () => cancelled.push(1) });
+  $('#host').append(root);
+
+  const rows = $$('.fr-row', root);
+  assert(rows.length === 3, 'only ordinary fillable fields are listed, got ' + rows.length);
+  assert(!root.textContent.includes('SEGREDO') && !root.textContent.includes('4111') && !root.textContent.includes('000-NAO') && !root.textContent.includes('999-NAO'), 'sensitive values never shown');
+  assert(!root.querySelector('b') && !root.querySelector('img'), 'labels and values render as text only');
+  assert(root.textContent.includes('Ana <b>Silva</b>'), 'value stays literal');
+  assert(root.textContent.includes('ana@exemplo.test') && root.textContent.includes('bia@exemplo.test'), 'plain fields listed');
+  assert(root.textContent.includes('->'), 'field -> value layout');
+
+  const buttons = $$('button', root);
+  assert(buttons.length === 2, 'apply and cancel only');
+  assert(!buttons.some((b) => /enviar|submit/i.test(b.textContent) || b.type === 'submit'), 'no send/submit button');
+  assert($('[data-act=apply]', root) && $('[data-act=cancel]', root), 'actions present');
+
+  const boxes = $$('input[type=checkbox]', root);
+  assert(boxes.length === 3 && boxes.every((b) => b.checked), 'all proposed fields start checked');
+
+  // Deselect one field: apply sends only the chosen markers, never values.
+  boxes.find((b) => b.dataset.marker === '1').click();
+  $('[data-act=apply]', root).click();
+  assert(applied.length === 1, 'apply fires once');
+  assert(applied[0].join(',') === '0,6', 'only chosen markers, got ' + applied[0].join(','));
+  assert(applied[0].every((m) => typeof m === 'string'), 'values are not passed back');
+  $('[data-act=apply]', root).click();
+  assert(applied.length === 1, 'apply cannot fire twice');
+
+  // Cancel calls the handler and never applies.
+  const cancelledRoot = T.formReview.build({ fields: proposal.fields }, { apply: (m) => applied.push(['cancel', ...m]), cancel: () => cancelled.push(2) });
+  $$('input[type=checkbox]', cancelledRoot)[0].click();
+  $('[data-act=cancel]', cancelledRoot).click();
+  assert(cancelled.length === 1 && cancelled[0] === 2, 'cancel reaches the handler');
+  assert(applied.length === 1, 'cancel does not apply');
+
+  // Nothing selected disables apply.
+  const noneRoot = T.formReview.build({ fields: proposal.fields }, { apply: (m) => applied.push(m) });
+  document.body.appendChild(noneRoot);
+  $$('input[type=checkbox]', noneRoot).forEach((b) => b.click());
+  assert($('[data-act=apply]', noneRoot).disabled, 'apply disabled with nothing selected');
+  noneRoot.remove();
+
+  // Empty or all-sensitive proposal shows a note and no buttons.
+  const emptyRoot = T.formReview.build({ fields: proposal.fields.filter((f) => f.type === 'password' || f.type === 'submit') }, {});
+  assert(emptyRoot.querySelectorAll('button').length === 0 && /Nenhum campo/.test(emptyRoot.textContent), 'empty board has no actions');
+  assert(T.formReview.build(null, {}).querySelectorAll('button').length === 0, 'missing proposal is safe');
+
+  // Sensitive classification by type, autocomplete and field names.
+  assert(T.formReview.isSensitive({ type: 'password' }), 'password type');
+  assert(T.formReview.isSensitive({ autocomplete: 'new-password' }), 'password autocomplete');
+  assert(T.formReview.isSensitive({ autocomplete: 'section-a cc-csc' }), 'card autocomplete');
+  assert(T.formReview.isSensitive({ name: 'cpf' }), 'cpf');
+  assert(T.formReview.isSensitive({ label: 'Numero do RG' }), 'rg label');
+  assert(T.formReview.isSensitive({ name: 'cartao' }), 'card name');
+  assert(!T.formReview.isSensitive({ type: 'email', autocomplete: 'email', name: 'email', label: 'E-mail' }), 'email is ordinary');
+  assert(!T.formReview.isSensitive({ name: 'cargo', label: 'Cargo' }), 'unrelated rg substring allowed');
+
+  // Evil label text never becomes markup.
+  window.pwned = 0;
+  const evil = T.formReview.build({ fields: [{ marker: '1', type: 'text', name: 'x', label: '<img src=x onerror="window.pwned=1">', value: 'v' }] }, {});
+  document.body.appendChild(evil);
+  await new Promise((r) => setTimeout(r, 30));
+  assert(!evil.querySelector('img') && window.pwned === 0, 'label is text');
+  evil.remove();
+});
+</script>
+</body></html>
