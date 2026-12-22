@@ -457,6 +457,7 @@
       const url = t && /^https?:\/\//.test(t.url) ? "https://" + U.host(t.url) + "/feed.xml" : null;
       setTimeout(() => window.godri.onFeedCandidates({ feeds: url ? [{ url, title: "Feed de " + U.host(t.url), subscribed: feeds.some((f) => f.url === url) }] : [] }), 30);
     },
+    assistant_stop() {},
     assistant_ask(m) {
       const reply = (r) => setTimeout(() => window.godri.onAssistant(Object.assign({ req: m.req }, r)), 400);
       const tabs = m.ids.map((id) => S.tabs.find((t) => t.id === id)).filter(Boolean);
