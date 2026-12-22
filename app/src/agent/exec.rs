@@ -38,6 +38,8 @@ pub enum Op {
     Quarantine { id: u32 },
     /// Does the shared profile hold cookies for `url`?
     HasCookies { url: String },
+    /// The configured AI provider as JSON (kind, baseUrl, model) or null, for the verifier.
+    AiProvider,
 }
 
 pub struct AgentJob {
@@ -123,6 +125,17 @@ pub fn execute(tabs: &mut Tabs, settings: &mut Settings, job: AgentJob, now: i64
         }
         Op::HasCookies { url } => {
             send(&reply, Response::ok(json!({ "has": tabs.has_cookies_for(&url) })));
+            Effects::default()
+        }
+        Op::AiProvider => {
+            let provider = settings.ai_provider().map(|c| {
+                json!({
+                    "kind": c.kind.id(),
+                    "baseUrl": crate::ai_provider::base_url(&c.endpoint),
+                    "model": c.model,
+                })
+            });
+            send(&reply, Response::ok(json!({ "provider": provider })));
             Effects::default()
         }
         Op::Probe { id, target } => {
