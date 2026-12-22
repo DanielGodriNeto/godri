@@ -125,6 +125,11 @@ fn permission_cannot_be_answered_by_accident() {
         assert!(!swallow_key(Kind::Menu, vk, true, soon));
     }
     assert!(!swallow_key(Kind::Permission, 0x1B, false, soon), "Esc always blocks");
+    for vk in [0x00, 0x08, 0x31, 0x41, 0x59, 0x70] {
+        assert!(swallow_key(Kind::Permission, vk, false, soon), "nothing but Esc during the guard");
+        assert!(!swallow_key(Kind::Permission, vk, false, later));
+        assert!(!swallow_key(Kind::Menu, vk, false, soon));
+    }
     for vk in [0x09, 0x25, 0x26, 0x27, 0x28] {
         assert!(swallow_key(Kind::Permission, vk, false, soon), "the selection stays on Block");
         assert!(!swallow_key(Kind::Permission, vk, true, later));
@@ -174,6 +179,12 @@ fn live_host_dropped_inside_the_owner_procedure() {
 #[ignore]
 fn live_permission_guard_counts_from_the_paint() {
     super::live::guard_from_paint();
+}
+
+#[test]
+#[ignore]
+fn live_permission_rearms_when_activated_from_outside() {
+    super::live::activated_from_outside();
 }
 
 #[test]
