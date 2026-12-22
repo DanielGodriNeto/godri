@@ -40,10 +40,10 @@ fn physical_rect_is_offset_rounded_and_capped() {
 #[test]
 fn order_and_behaviour_per_kind() {
     use Kind::*;
-    let z = [Find, Mesa, TabCard, Popover, Palette, Menu, Toast, Permission, Agent];
+    let z = [Find, Drawer, Mesa, TabStrip, TabCard, Popover, Palette, Menu, Toast, Permission, Agent];
     assert_eq!(Kind::ALL, z);
     assert!(z.windows(2).all(|w| w[0] < w[1]));
-    for k in [TabCard, Toast, Agent] {
+    for k in [TabStrip, TabCard, Toast, Agent] {
         assert!(!k.takes_keyboard() && !k.closes_on_esc() && !k.closes_on_outside(), "{k:?}");
     }
     for k in [Palette, Menu, Popover] {
@@ -151,4 +151,16 @@ fn live_outside_click_closes_the_whole_stack() {
 #[ignore]
 fn live_permission_waits_for_the_user() {
     super::live::permission();
+}
+
+#[test]
+#[ignore]
+fn live_release_needs_its_own_press() {
+    super::live::stale_press();
+}
+
+#[test]
+#[ignore]
+fn live_host_dropped_inside_the_owner_procedure() {
+    super::live::dropped_inside_owner_procedure();
 }
