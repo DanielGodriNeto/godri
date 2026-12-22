@@ -134,6 +134,8 @@ pub trait Engine {
     }
     /// Turns password saving and autofill on or off (Chromium only).
     fn set_password_autofill(&self, _on: bool) {}
+    /// Installs or removes Shift+arrow spatial navigation in the current document, where supported.
+    fn set_spatial_nav(&self, _on: bool) {}
     /// Re-evaluates whether this view needs the network request filter attached (Chromium only).
     fn sync_request_filter(&self) {}
     /// Mutes or unmutes the page. Engines that cannot mute ignore it.
