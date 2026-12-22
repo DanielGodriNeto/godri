@@ -595,7 +595,7 @@ impl Browser {
             let (u, hwnd, env) = build_legacy_ui(&window, &proxy);
             (Some(u), None, hwnd, Some(env))
         };
-        let restore = clear_left_over(ui.as_ref()) && !metrics::cli_driver();
+        let restore = clear_left_over(ui.as_ref(), &proxy) && !metrics::cli_driver();
         let agent_mode = boot_settings.agent_mode();
         let agent = if metrics::cli_driver() { None } else { agent::start(proxy.clone(), agent_mode) };
         let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, boot_settings);
@@ -1654,15 +1654,39 @@ impl Browser {
     }
 }
 
+/// The settings to start with; None when the user chose not to start. Unreadable ones may have
+/// named a proxy, so nothing connects before the user agrees to go without it.
+fn boot_settings() -> Option<settings::Settings> {
+    let Some(dir) = store::data_dir() else { return Some(Default::default()) };
+    let (loaded, lost) = settings::load_checked(&dir);
+    if lost {
+        let question = "Não consegui ler suas configurações.\n\nO Godri vai abrir só com HTTPS, com o bloqueador ligado e sem salvar senhas. Se você usava um proxy, ele NÃO está valendo.\n\nAbrir mesmo assim, sem o proxy?";
+        if !agent::winsec::confirm("Godri", question) {
+            return None;
+        }
+        settings::keep_restrictive(&dir, &loaded);
+    }
+    Some(loaded)
+}
+
 /// Finishes a "clear on close" a previous run left unfinished, before any tab exists. Returns
 /// whether the last session may be restored: false only when the clear did not finish in time
 /// (the marker stays, and the next start tries again), so no old page loads with data that was
 /// meant to be gone.
-fn clear_left_over(ui: Option<&wry::WebView>) -> bool {
+fn clear_left_over(ui: Option<&wry::WebView>, proxy: &EventLoopProxy<UserEvent>) -> bool {
     use clear_on_close::{at_start_in, engine_kinds, erase_files, mark_done_in, marker_path, StartAction, WAIT_AT_START};
     let Some(marker) = marker_path() else { return true };
     match at_start_in(&marker, instance::is_first()) {
-        _ => true,
+        StartAction::Normal | StartAction::Wait => true,
+        StartAction::Unknown => {
+            // Nothing is erased on a guess; the old session is kept out of the next save's way.
+            if let Some(dir) = store::data_dir() {
+                store::set_aside(&dir.join(session::FILE));
+            }
+            let message = "Não consegui ler o pedido de limpeza ao fechar. Não restaurei a sessão anterior (guardei uma cópia) e não apaguei nada.";
+            let _ = proxy.send_event(UserEvent::SaveFailed(message.into()));
+            false
+        }
         StartAction::ClearFirst(plan) => {
             if (engine_kinds(&plan) != 0 || plan.extensions) && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
                 return false;
@@ -2249,7 +2273,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "crypto provider already installed")?;
-    let boot_settings = settings::load();
+    let Some(boot_settings) = boot_settings() else { return Ok(()) };
     net_proxy::init(boot_settings.net_proxy());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     startup_trace::mark("event loop built");
