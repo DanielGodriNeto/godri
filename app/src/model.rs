@@ -294,6 +294,12 @@ impl Model {
     pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
         self.with_state(|state| cache.diff(state))
     }
+
+    /// The link under the mouse in the active tab, for the light `onHover` update.
+    /// Reads the active engine's cached text only; never builds a `State` snapshot.
+    pub fn hover_url(&self) -> Option<String> {
+        self.tabs.active_hover_url()
+    }
 }
 
 /// Applies one engine page event to the history; true when history changed.
