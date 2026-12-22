@@ -167,6 +167,8 @@ pub enum UserEvent {
     StateChanged,
     /// Servo crashed or showed nothing; the reason is user-facing text.
     ServoFailed(servo::WebViewId, &'static str),
+    /// Servo may be broken on the page; offer Chromium, never switch on our own.
+    ServoSuggest(servo::WebViewId, &'static str),
     Ui(UiBody),
     /// A mouse button went down while popups are open over the page.
     PopupPress,
@@ -1662,7 +1664,8 @@ impl Browser {
         self.feeds_tick();
         let app_mb = memory::app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
-        if self.model.tick() || memory_changed {
+        let suggested = self.model.tabs.suggest_stalled(Instant::now());
+        if self.model.tick() || memory_changed || suggested {
             self.last_app_mb = app_mb;
             self.push_state();
         }
@@ -1688,6 +1691,9 @@ impl Browser {
             merge(at);
         }
         if let Some(at) = self.model.tabs.thumb_deadline() {
+            merge(at);
+        }
+        if let Some(at) = self.model.tabs.stall_deadline() {
             merge(at);
         }
         if let Some(at) = self.model.next_permission_deadline() {
@@ -1902,6 +1908,11 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
                     b.toast(&message);
+                }
+            }
+            UserEvent::ServoSuggest(id, reason) => {
+                if b.model.tabs.suggest_engine(id, reason) {
+                    b.push_state();
                 }
             }
             UserEvent::Ui(UiBody(body, from_ui)) => {
