@@ -6,6 +6,8 @@ Godri also ships an optional AI layer: a BYOM assistant (API keys kept in the Wi
 
 > **Status: playtest build.** The browser works and is usable for everyday browsing, but it is an in-progress project with known limits. See [Status and limits](#status-and-limits).
 
+Comparison with Vivaldi (draft, performance not yet measured): [docs/COMPARISON.md](docs/COMPARISON.md).
+
 ## Screenshots
 
 <p align="center">
