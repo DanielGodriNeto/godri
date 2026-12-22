@@ -196,7 +196,7 @@ fn fail(shared: &Shared, path: &Path, erase: bool) {
 
 fn report(path: &Path, erase: bool) {
     #[cfg(not(test))]
-    crate::writer::log_failure(path, erase);
+    crate::writer::report_lost(path, erase);
     #[cfg(test)]
     REPORTED.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), erase));
 }
@@ -307,11 +307,11 @@ fn compact_files(dir: &Path, entries: &[HistoryEntry]) -> std::io::Result<()> {
 }
 
 fn clear_files(dir: &Path) -> std::io::Result<()> {
-    // A temp file left by a crash mid-snapshot holds URLs too.
-    let orphans = crate::reuse::remove_tmps(&dir.join(FILE));
+    // Set-aside and temp copies hold URLs too.
+    let copies = [FILE, JOURNAL].iter().fold(true, |all, name| crate::reuse::remove_copies(&dir.join(name)) && all);
     store::write_durable(&dir.join(FILE), b"[]")?;
     clear_journal(dir)?;
-    if orphans { Ok(()) } else { Err(std::io::Error::other("temp file not erased")) }
+    if copies { Ok(()) } else { Err(std::io::Error::other("copy not erased")) }
 }
 
 /// Journal state owned by the model: pending line count and the last compaction.
@@ -767,6 +767,25 @@ mod tests {
         drop(release);
         waiter.join().unwrap();
         assert!(!dir.join(JOURNAL).exists(), "the queued visit was not written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_history_also_erases_every_set_aside_and_temp_copy() {
+        let dir = temp_dir("clear-copies");
+        let names: Vec<String> = [FILE, JOURNAL]
+            .iter()
+            .flat_map(|name| [".corrupt", ".corrupt.1", ".corrupt.12", ".tmp", ".7.0.tmp"].map(|end| format!("{name}{end}")))
+            .collect();
+        for name in &names {
+            std::fs::write(dir.join(name), "https://a.com/").unwrap();
+        }
+        let mut journal = Journal::open(dir.clone());
+        journal.clear();
+        journal.sync();
+        let left: Vec<&String> = names.iter().filter(|name| dir.join(name).exists()).collect();
+        assert!(left.is_empty(), "{left:?}");
+        drop(journal);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
