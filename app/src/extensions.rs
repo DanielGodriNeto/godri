@@ -10,14 +10,23 @@
 use serde::Deserialize;
 use winit::event_loop::EventLoopProxy;
 
+#[cfg(feature = "extensions")]
 use crate::ext_install::{self, Prepared};
+#[cfg(feature = "extensions")]
 use crate::ext_profile::{self, Installed};
 use crate::UserEvent;
 
 /// Turns extension support on in a view's environment options.
 pub fn enable(builder: wry::WebViewBuilder) -> wry::WebViewBuilder {
-    use wry::WebViewBuilderExtWindows;
-    builder.with_browser_extensions_enabled(true)
+    #[cfg(feature = "extensions")]
+    {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_browser_extensions_enabled(true)
+    }
+    #[cfg(not(feature = "extensions"))]
+    {
+        builder
+    }
 }
 
 /// Messages from the Extensions settings page.
@@ -39,11 +48,13 @@ impl ExtCommand {
     }
 }
 
+#[cfg(feature = "extensions")]
 fn say(proxy: &EventLoopProxy<UserEvent>, message: &str) {
     let _ = proxy.send_event(UserEvent::ExtMessage(message.to_string()));
 }
 
 /// Asks WebView2 for the installed list; it comes back as `UserEvent::ExtList`.
+#[cfg(feature = "extensions")]
 pub fn refresh(ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>) {
     let proxy = proxy.clone();
     ext_profile::list(ui, move |list| {
@@ -52,11 +63,13 @@ pub fn refresh(ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>) {
 }
 
 /// The script that hands the list to the settings page.
+#[cfg(feature = "extensions")]
 pub fn list_script(list: &[Installed]) -> String {
     let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
     format!("window.godri && window.godri.onExtensions && window.godri.onExtensions({json})")
 }
 
+#[cfg(feature = "extensions")]
 fn install_from_store(text: &str, proxy: &EventLoopProxy<UserEvent>) {
     let Some(id) = ext_install::parse_input(text) else { return say(proxy, ext_install::InstallError::BadId.message()) };
     say(proxy, "Baixando e conferindo a extensão...");
@@ -66,6 +79,7 @@ fn install_from_store(text: &str, proxy: &EventLoopProxy<UserEvent>) {
     });
 }
 
+#[cfg(feature = "extensions")]
 fn pick_folder(proxy: &EventLoopProxy<UserEvent>) {
     let proxy = proxy.clone();
     crate::folder_picker::pick(move |folder| {
@@ -75,11 +89,13 @@ fn pick_folder(proxy: &EventLoopProxy<UserEvent>) {
     });
 }
 
+#[cfg(feature = "extensions")]
 fn after(proxy: &EventLoopProxy<UserEvent>, ok: bool, done: &'static str, failed: &'static str) {
     say(proxy, if ok { done } else { failed });
     let _ = proxy.send_event(UserEvent::ExtRefresh);
 }
 
+#[cfg(feature = "extensions")]
 fn set_enabled(ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>, id: &str, enabled: bool) {
     let again = proxy.clone();
     if !ext_profile::set_enabled(ui, id, enabled, move |ok| after(&again, ok, "Extensão atualizada.", "Não consegui mudar a extensão.")) {
@@ -87,6 +103,7 @@ fn set_enabled(ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>, id: &str, e
     }
 }
 
+#[cfg(feature = "extensions")]
 fn remove(ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>, id: &str) {
     let (again, id_owned) = (proxy.clone(), id.to_string());
     let started = ext_profile::remove(ui, id, move |ok| {
@@ -102,17 +119,26 @@ fn remove(ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>, id: &str) {
 
 /// Runs a command from the settings page. Ids are checked before they go anywhere.
 pub fn handle(command: ExtCommand, ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>) {
-    match command {
-        ExtCommand::ExtList => refresh(ui, proxy),
-        ExtCommand::ExtInstall { text } => install_from_store(&text, proxy),
-        ExtCommand::ExtInstallFolder => pick_folder(proxy),
-        ExtCommand::ExtSet { id, enabled } if crate::crx::is_extension_id(&id) => set_enabled(ui, proxy, &id, enabled),
-        ExtCommand::ExtRemove { id } if crate::crx::is_extension_id(&id) => remove(ui, proxy, &id),
-        ExtCommand::ExtSet { .. } | ExtCommand::ExtRemove { .. } => {}
+    #[cfg(feature = "extensions")]
+    {
+        match command {
+            ExtCommand::ExtList => refresh(ui, proxy),
+            ExtCommand::ExtInstall { text } => install_from_store(&text, proxy),
+            ExtCommand::ExtInstallFolder => pick_folder(proxy),
+            ExtCommand::ExtSet { id, enabled } if crate::crx::is_extension_id(&id) => set_enabled(ui, proxy, &id, enabled),
+            ExtCommand::ExtRemove { id } if crate::crx::is_extension_id(&id) => remove(ui, proxy, &id),
+            ExtCommand::ExtSet { .. } | ExtCommand::ExtRemove { .. } => {}
+        }
+    }
+    #[cfg(not(feature = "extensions"))]
+    {
+        let _ = (command, ui);
+        let _ = proxy.send_event(UserEvent::ExtMessage("Extensões indisponíveis neste build.".into()));
     }
 }
 
 /// A package is ready (or failed): show what it may do, and install only on "yes".
+#[cfg(feature = "extensions")]
 pub fn prepared(result: Result<Prepared, ext_install::InstallError>, ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>) {
     let prepared = match result {
         Ok(prepared) => prepared,
@@ -136,6 +162,7 @@ pub fn prepared(result: Result<Prepared, ext_install::InstallError>, ui: &wry::W
 }
 
 /// The user picked an unpacked folder: read it and ask, like a downloaded package.
+#[cfg(feature = "extensions")]
 pub fn folder_picked(folder: &std::path::Path, ui: &wry::WebView, proxy: &EventLoopProxy<UserEvent>) {
     prepared(ext_install::prepare_folder(folder), ui, proxy);
 }
@@ -152,6 +179,7 @@ mod tests {
         assert!(ExtCommand::parse("nope").is_none());
     }
 
+    #[cfg(feature = "extensions")]
     #[test]
     fn the_list_script_carries_json() {
         let script = list_script(&[Installed { id: "x".into(), name: "A\"B".into(), enabled: true }]);
