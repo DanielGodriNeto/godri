@@ -88,6 +88,7 @@
     if (panels) out.panels = panels;
     const keys = shortcutMap(source.shortcuts);
     if (keys) out.shortcuts = keys;
+    if (isObject(source.uiState) && T.uiState) out.uiState = U.clone(T.uiState.sanitize(source.uiState));
     return out;
   }
 
@@ -108,5 +109,5 @@
     return count ? { settings, count } : { error: "Nenhuma configuração permitida no texto." };
   }
 
-  T.settingsIO = { exportText, parse, allowed: () => Object.keys(SCHEMA).concat(["panels", "shortcuts"]) };
+  T.settingsIO = { exportText, parse, allowed: () => Object.keys(SCHEMA).concat(["panels", "shortcuts", "uiState"]) };
 })((window.T = window.T || {}));
