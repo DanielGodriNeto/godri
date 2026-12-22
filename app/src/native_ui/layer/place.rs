@@ -10,7 +10,11 @@ pub const MAX_PX: (i32, i32) = (4096, 2304);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Find,
+    /// Floating drawer: over the page, without resizing it.
+    Drawer,
     Mesa,
+    /// Revealed tab strip: hover only, so the page keeps the keyboard.
+    TabStrip,
     TabCard,
     Popover,
     Palette,
@@ -24,9 +28,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Find,
+        Kind::Drawer,
         Kind::Mesa,
+        Kind::TabStrip,
         Kind::TabCard,
         Kind::Popover,
         Kind::Palette,
@@ -38,7 +44,7 @@ impl Kind {
 
     /// The others never take focus (`WS_EX_NOACTIVATE`); they still receive clicks.
     pub fn takes_keyboard(self) -> bool {
-        !matches!(self, Kind::TabCard | Kind::Toast | Kind::Agent)
+        !matches!(self, Kind::TabStrip | Kind::TabCard | Kind::Toast | Kind::Agent)
     }
 
     /// A permission request can arrive while the user types: it takes the keyboard
@@ -109,8 +115,6 @@ pub(super) fn dirty_px(r: Rect, scale: f64) -> (i32, i32, i32, i32) {
 pub(super) fn dismiss_on_deactivate(kind: Kind, activated: Option<Kind>) -> bool {
     kind.closes_on_outside() && !activated.is_some_and(|other| other >= kind)
 }
-
-/// After an outside click the focus stays where the user put it.
 
 pub(super) fn owner_shows(visible: bool, minimized: bool) -> bool {
     visible && !minimized
