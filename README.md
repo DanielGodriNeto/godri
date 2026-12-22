@@ -29,7 +29,7 @@ The native UI is the default and does not expose everything yet. Items marked *w
 - **AI and agents**: assistant panel (chat is web UI only; the native panel is an empty placeholder), provider configuration (OpenAI-compatible and local endpoints; entering keys needs `--webview-ui`), AI guard that always confirms sensitive actions such as passwords, payments and CAPTCHAs, Obscura stealth mode with consent (checks DNS resolution and final URL/redirects on the Godri side before showing content), and an agent CLI for scripted/agent-driven browsing under the "Agentes" workspace.
 - **Native sidebar**: Feeds and AI side panels rewritten in Rust, showing real data or an honest empty state.
 - **Ad and tracker blocking**: filter lists are downloaded at runtime over HTTPS and refreshed weekly; no list is bundled in the repository.
-- **Other**: Start Page with speed dials/widgets, settings (search is web UI only), themes and accent colors (the light theme is web UI only; the native UI ships dark themes), native taskbar Jump List, `--new-tab`, `--new-window`, `--private`.
+- **Other**: Start Page with speed dials/widgets, settings (search is web UI only), themes (including the light Washi theme) and accent colors, native taskbar Jump List, `--new-tab`, `--new-window`, `--private`.
 
 ## Install from the release zip
 
