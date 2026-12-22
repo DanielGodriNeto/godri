@@ -39,40 +39,8 @@ impl ChromeState {
     }
 
     pub fn on_winit_key(&mut self, logical: &Key, physical: PhysicalKey, text: Option<&str>, mods: ModifiersState) -> NativeAction {
-        if self.open_menu.is_some() {
-            match logical {
-                Key::Named(NamedKey::Escape) => {
-                    self.open_menu = None;
-                    self.menu_selected = None;
-                    return NativeAction::Redraw;
-                }
-                Key::Named(NamedKey::ArrowDown) => {
-                    self.menu_selected = self
-                        .open_menu
-                        .as_ref()
-                        .and_then(|m| menus::step_selection(m, self.menu_selected, 1));
-                    return NativeAction::Redraw;
-                }
-                Key::Named(NamedKey::ArrowUp) => {
-                    self.menu_selected = self
-                        .open_menu
-                        .as_ref()
-                        .and_then(|m| menus::step_selection(m, self.menu_selected, -1));
-                    return NativeAction::Redraw;
-                }
-                Key::Named(NamedKey::Enter) => {
-                    let act = self
-                        .open_menu
-                        .as_ref()
-                        .zip(self.menu_selected)
-                        .map(|(m, idx)| menus::activate(m, idx))
-                        .unwrap_or(NativeAction::Redraw);
-                    self.open_menu = None;
-                    self.menu_selected = None;
-                    return act;
-                }
-                _ => {}
-            }
+        if let Some(act) = menus::on_key(self, logical) {
+            return act;
         }
         self.parts.mark_stale();
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
@@ -86,52 +54,8 @@ impl ChromeState {
                 return act;
             }
         }
-        if self.profile_remove.is_some() && matches!(logical, Key::Named(NamedKey::Escape)) {
-            self.profile_remove = None;
-            return NativeAction::Redraw;
-        }
-        if self.profile_name.focused {
-            match logical {
-                Key::Named(NamedKey::Enter) => {
-                    let name = self.profile_name.text.trim().to_string();
-                    self.profile_name.blur_with("");
-                    if let Some(slug) = self.profile_editing.take() {
-                        return NativeAction::RenameProfile(slug, name);
-                    }
-                    return NativeAction::CreateProfile(name);
-                }
-                Key::Named(NamedKey::Escape) => {
-                    self.profile_name.blur_with("");
-                    self.profile_editing = None;
-                    self.profile_remove = None;
-                    return NativeAction::Redraw;
-                }
-                Key::Named(NamedKey::Backspace) => {
-                    self.profile_name.backspace();
-                    return NativeAction::Redraw;
-                }
-                Key::Named(key @ (NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Home | NamedKey::End)) => {
-                    let shift = mods.shift_key();
-                    match key {
-                        NamedKey::ArrowLeft => self.profile_name.move_left(shift),
-                        NamedKey::ArrowRight => self.profile_name.move_right(shift),
-                        NamedKey::Home => self.profile_name.home(shift),
-                        _ => self.profile_name.end(shift),
-                    }
-                    return NativeAction::Redraw;
-                }
-                Key::Named(NamedKey::Space) => {
-                    self.profile_name.push_str(" ");
-                    return NativeAction::Redraw;
-                }
-                _ => {
-                    if let Some(t) = text.filter(|t| !t.chars().any(|c| c.is_control())) {
-                        self.profile_name.push_str(t);
-                        return NativeAction::Redraw;
-                    }
-                    return NativeAction::None;
-                }
-            }
+        if let Some(act) = profiles::on_key(self, logical, text, shift) {
+            return act;
         }
         if ctrl || alt || matches!(logical, Key::Named(NamedKey::F4 | NamedKey::F5 | NamedKey::F6)) {
             if self.omnibox.focused && ctrl {
@@ -172,30 +96,9 @@ impl ChromeState {
             }
         }
         if !self.omnibox.focused {
-            if self.active_panel.is_some() && !ctrl && !alt {
-                let step = match logical {
-                    Key::Named(NamedKey::ArrowUp) => Some(-sidebar::ROW_H),
-                    Key::Named(NamedKey::ArrowDown) => Some(sidebar::ROW_H),
-                    Key::Named(NamedKey::PageUp) => Some(-sidebar::ROW_H * 6.0),
-                    Key::Named(NamedKey::PageDown) => Some(sidebar::ROW_H * 6.0),
-                    _ => None,
-                };
-                let before = self.panel_scroll.offset;
-                match logical {
-                    Key::Named(NamedKey::Home) => {
-                        self.panel_scroll.scroll_by(-self.panel_scroll.offset);
-                    }
-                    Key::Named(NamedKey::End) => {
-                        self.panel_scroll.scroll_by(self.panel_scroll.max_scroll);
-                    }
-                    _ => {
-                        if let Some(delta) = step {
-                            self.panel_scroll.scroll_by(delta);
-                        }
-                    }
-                }
-                if (self.panel_scroll.offset - before).abs() > 0.001 {
-                    return NativeAction::Redraw;
+            if !ctrl && !alt {
+                if let Some(act) = sidebar::on_key(self, logical) {
+                    return act;
                 }
             }
             return NativeAction::None;
@@ -267,9 +170,8 @@ impl ChromeState {
         if let Some(act) = (!text.is_empty()).then(|| slices::on_text(self, text)).flatten() {
             return act;
         }
-        if self.profile_name.focused && !text.is_empty() {
-            self.profile_name.push_str(text);
-            return NativeAction::Redraw;
+        if let Some(act) = profiles::on_text(self, text) {
+            return act;
         }
         if !self.omnibox.focused {
             return NativeAction::None;
