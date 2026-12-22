@@ -254,7 +254,7 @@ pub fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     }
 }
 
-fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, theme: &Theme) {
+pub fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, theme: &Theme) {
     let x = box_rect.x + (box_rect.w - side) * 0.5;
     let y = box_rect.y + (box_rect.h - side) * 0.5;
     let outer = Rect::new(x, y, side, side);
@@ -421,15 +421,20 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
     let tl_icon = Rect::new(l.tab_list.x + 4.0, l.tab_list.y + 4.0, (l.tab_list.w - 8.0).max(8.0), (l.tab_list.h - 8.0).max(8.0));
     icons::draw(c, Icon::ChevronDown, tl_icon, theme.text2);
 
+    draw_window_controls(c, [l.win_min, l.win_max, l.win_close], state, theme);
+}
+
+/// Minimize, maximize and close; the v4 shell paints the same ones.
+pub fn draw_window_controls<S: Surface + ?Sized>(c: &S, [min, max, close]: [Rect; 3], state: &ChromeState, theme: &Theme) {
     // Window controls.
     let controls = [
-        (l.win_min, Icon::Minimize, HitTarget::WinMin),
+        (min, Icon::Minimize, HitTarget::WinMin),
         (
-            l.win_max,
+            max,
             if state.snap.maximized { Icon::Restore } else { Icon::Maximize },
             HitTarget::WinMax,
         ),
-        (l.win_close, Icon::Close, HitTarget::WinClose),
+        (close, Icon::Close, HitTarget::WinClose),
     ];
     for (r, icon, target) in controls {
         let hovered = state.hovered == target;
