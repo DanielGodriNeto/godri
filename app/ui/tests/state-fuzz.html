@@ -407,23 +407,24 @@ T_TEST(async () => {
           ok(S.settings() !== old, tag + ": updateSettings replaces settings object");
           checkInvariants(tag + " updateSettings", {});
         } else if (pick < 54) {
-          // UI state patches and persistence.
+          // UI state patches and persistence (sent to the core via IPC).
+          const lastUiSet = (key) => [...sent].reverse().find((m) => m.cmd === "ui_state_set" && m.fields && m.fields.key === key);
           const which = rng.int(4), bSub = subCalls;
           if (which === 0) {
             const panel = rng.bool(25) ? null : rng.pick(PANEL_IDS);
             S.setUi({ panel }, "panel");
             ok(S.ui.panel === panel, tag + ": panel set");
-            ok(JSON.parse(w.localStorage.getItem("tandem.panel")) === panel, tag + ": panel persisted");
+            ok(lastUiSet("panel").fields.value === panel && T.uiState.get("panel") === panel, tag + ": panel persisted");
           } else if (which === 1) {
             const width = 240 + rng.int(241);
             S.setUi({ panelW: width }, "panelW");
             ok(S.ui.panelW === width, tag + ": panelW set");
-            ok(JSON.parse(w.localStorage.getItem("tandem.panelW")) === width, tag + ": panelW persisted");
+            ok(lastUiSet("panelW").fields.value === width && T.uiState.get("panelW") === width, tag + ": panelW persisted");
           } else if (which === 2) {
             const val = rng.bool();
             S.setUi({ suggestDismissed: val }, "suggestDismissed");
             ok(S.ui.suggestDismissed === val, tag + ": suggestDismissed set");
-            ok(JSON.parse(w.localStorage.getItem("tandem.suggestDismissed")) === val, tag + ": suggestDismissed persisted");
+            ok(lastUiSet("suggestDismissed").fields.value === val && T.uiState.get("suggestDismissed") === val, tag + ": suggestDismissed persisted");
           } else {
             const cat = rng.pick(["geral", "aparencia", "abas", "inicio"]);
             S.setUi({ settingsCat: cat });
@@ -434,8 +435,9 @@ T_TEST(async () => {
           const name = rng.pick(G_NAMES), before = S.ui.collapsed.has(name), bSub = subCalls;
           S.toggleCollapsed(name);
           ok(S.ui.collapsed.has(name) === !before, tag + ": toggleCollapsed flips membership");
-          const savedCollapsed = JSON.parse(w.localStorage.getItem("tandem.collapsed"));
-          ok(Array.isArray(savedCollapsed) && savedCollapsed.includes(name) === !before, tag + ": collapsed persisted");
+          const savedCollapsed = T.uiState.get("collapsed", []);
+          const lastCollapsed = [...sent].reverse().find((m) => m.cmd === "ui_state_set" && m.fields && m.fields.key === "collapsed");
+          ok(Array.isArray(savedCollapsed) && savedCollapsed.includes(name) === !before && lastCollapsed && lastCollapsed.fields.value.includes(name) === !before, tag + ": collapsed persisted");
           ok(subCalls === bSub, tag + ": toggleCollapsed does not notify subscribers");
         } else if (pick < 76) {
           const urls = [
@@ -630,31 +632,25 @@ T_TEST(async () => {
     ok(settingsRoot && settingsRoot.querySelectorAll(".set-cat").length === T.settingsPage.categories().length, "settings categories render count");
   }
 
-  // Persisted state loaded from corrupt storage must still boot and expose only valid data.
+  // UI state loaded from corrupt core data must still boot and expose only valid data.
   {
-    const keys = ["collapsed", "typed"];
-    const old = keys.map((k) => w.localStorage.getItem("tandem." + k));
-    try {
-      w.localStorage.setItem("tandem.collapsed", JSON.stringify({ broken: true }));
-      w.localStorage.setItem("tandem.typed", '{"constructor":"bad","__proto__":5,"ok":2,"neg":-1,"str":"7"}');
-      const frame = d.createElement("iframe");
-      frame.style.display = "none";
-      const utilUrl = new URL("../js/util.js", location.href).href;
-      const stateUrl = new URL("../js/state.js", location.href).href;
-      frame.srcdoc = '<!DOCTYPE html><body><script>window.T={ipc:{send(){}}};<\/script><script src="' + utilUrl + '"><\/script><script src="' + stateUrl + '"><\/script></body>';
-      const loaded = new Promise((resolve) => { frame.addEventListener("load", () => resolve(true)); });
-      d.body.appendChild(frame);
-      await loaded;
-      await wait(30);
-      const fw = frame.contentWindow;
-      ok(fw && fw.T && fw.T.store, "corrupt persisted state still boots");
-      ok(fw.T.store.ui.collapsed instanceof fw.Set && fw.T.store.ui.collapsed.size === 0, "corrupt collapsed storage falls back to empty Set");
-      ok(fw.T.store.ui.typed["ok"] === 2 && fw.T.store.ui.typed["constructor"] === undefined && fw.T.store.typedCount("https://constructor/") === 0, "corrupt typed storage is filtered and prototype-free");
-      ok(fw.T.store.typedCount("https://ok/") === 2 && fw.T.store.typedCount("https://str/") === 0, "typed storage keeps only positive integer counts");
-      frame.remove();
-    } finally {
-      keys.forEach((k, i) => { if (old[i] === null) w.localStorage.removeItem("tandem." + k); else w.localStorage.setItem("tandem." + k, old[i]); });
-    }
+    const frame = d.createElement("iframe");
+    frame.style.display = "none";
+    const utilUrl = new URL("../js/util.js", location.href).href;
+    const uiStateUrl = new URL("../js/ui-state.js", location.href).href;
+    const stateUrl = new URL("../js/state.js", location.href).href;
+    frame.srcdoc = '<!DOCTYPE html><body><script>window.T={ipc:{send(){}}};<\/script><script src="' + utilUrl + '"><\/script><script src="' + uiStateUrl + '"><\/script><script src="' + stateUrl + '"><\/script></body>';
+    const loaded = new Promise((resolve) => { frame.addEventListener("load", () => resolve(true)); });
+    d.body.appendChild(frame);
+    await loaded;
+    await wait(30);
+    const fw = frame.contentWindow;
+    ok(fw && fw.T && fw.T.store, "corrupt persisted state still boots");
+    fw.T.store.setState({ settings: { uiState: { version: 1, collapsed: { broken: true }, typed: { constructor: "bad", __proto__: 5, ok: 2, neg: -1, str: "7" } } } });
+    ok(fw.T.store.ui.collapsed instanceof fw.Set && fw.T.store.ui.collapsed.size === 0, "corrupt collapsed state falls back to empty Set");
+    ok(fw.T.store.ui.typed["ok"] === 2 && fw.T.store.ui.typed["constructor"] === undefined && fw.T.store.typedCount("https://constructor/") === 0, "corrupt typed state is filtered and prototype-free");
+    ok(fw.T.store.typedCount("https://ok/") === 2 && fw.T.store.typedCount("https://str/") === 0, "typed state keeps only positive integer counts");
+    frame.remove();
   }
 
   ok(SEQUENCES >= 200, "at least 200 random sequences");
