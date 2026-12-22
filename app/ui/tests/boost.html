@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:780px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Boosts (#82): site menu entry, panel, live preview, CSS refusal, zap, chip removal, one-click remove,
+// Servo warning, private/agent refusal.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + (ms || 5000);
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch (e) {} await wait(30); }
+  throw new Error('timeout: ' + label);
+}
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument;
+  await until(() => w.T && w.T.actions && w.T.store && w.T.boost && w.T.mock && w.godri && w.godri.onState, 8000, 'app boot');
+  await wait(300);
+  const T = w.T, S = T.store;
+  const replies = [];
+  const origOnBoost = w.godri.onBoost;
+  w.godri.onBoost = function (r) { replies.push(r); return origOnBoost && origOnBoost.call(w.godri, r); };
+  const lastReply = () => replies[replies.length - 1];
+  const style = () => d.getElementById('mock-boost-style');
+  const panel = () => d.querySelector('.boost-panel');
+  const input = (sel) => panel().querySelector(sel);
+
+  // Active mock tab 3 is Chromium github.com.
+  assert(S.activeTab().id === 3 && S.activeTab().engine === 'chromium', 'starts on chromium tab');
+
+  // The site menu has the Boost entry and opens the panel for the active host.
+  T.siteActions.menu(d.querySelector('.site-btn') || d.body);
+  await wait(80);
+  const boostItem = Array.from(d.querySelectorAll('#overlay-root .menu .mi')).find((n) => n.textContent.indexOf('Boost deste site') >= 0);
+  assert(boostItem, 'site menu lists Boost');
+  boostItem.click();
+  await until(() => panel(), 3000, 'boost panel opens');
+  assert(panel().querySelector('h3').textContent === 'Boost de github.com', 'panel title shows host');
+  assert(!panel().querySelector('.boost-warn'), 'chromium tab has no Servo warning');
+  assert(panel().querySelector('.boost-zap') && !panel().querySelector('.boost-zap').disabled, 'zap available on Chromium');
+
+  // Live preview: typing CSS sends boost_set and applies a style sheet to the page.
+  const css = input('.boost-css');
+  css.value = 'main { color: rgb(1, 2, 3); } #xbanner { display: none; }';
+  css.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await until(() => style() && style().textContent.indexOf('rgb(1, 2, 3)') >= 0, 3000, 'live CSS preview');
+  assert(lastReply().status === 'ok' && lastReply().boost.css.indexOf('rgb(1, 2, 3)') >= 0, 'boost_set saved CSS');
+  await until(() => S.get().site && S.get().site.boost === true, 2000, 'state marks boost active');
+
+  // Dangerous CSS is refused by the core (mock mirrors boosts.rs); the page and the saved Boost survive.
+  css.value = '@import url(https://evil.example/x.css);';
+  css.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await until(() => lastReply() && lastReply().status === 'error', 3000, 'CSS refusal reply');
+  assert(lastReply().message.indexOf('@import') >= 0, 'refusal explains the rule: ' + lastReply().message);
+  assert(panel().querySelector('.boost-msg.err').textContent.length > 0, 'panel shows the refusal');
+  assert(style().textContent.indexOf('@import') < 0, 'forbidden CSS never reaches the page');
+  assert(d.body && d.querySelector('.boost-panel'), 'page does not break after refusal');
+  css.value = 'main { color: rgb(1, 2, 3); } #xbanner { display: none; }';
+  css.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await until(() => lastReply() && lastReply().status === 'ok', 3000, 'valid CSS accepted again');
+
+  // Font, dark mode and tint each reach the generated sheet.
+  const font = input('.boost-font');
+  font.value = 'Inter, Arial';
+  font.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await until(() => style().textContent.indexOf('font-family:Inter, Arial!important') >= 0, 3000, 'font applied');
+  const checks = panel().querySelectorAll('.boost-row input[type=checkbox]');
+  const tintOn = checks[0], dark = checks[1];
+  dark.click();
+  await until(() => style().textContent.indexOf('color-scheme:dark') >= 0, 3000, 'dark mode applied');
+  tintOn.click();
+  await until(() => !input('input[type=color]').disabled, 2000, 'tint color enabled');
+  const color = input('input[type=color]');
+  color.value = '#3366cc';
+  color.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await until(() => style().textContent.indexOf('hsl(') >= 0, 3000, 'tint applied');
+
+  // Zap: the mock page pick adds the stable selector, shown as a removable chip.
+  panel().querySelector('.boost-zap').click();
+  await until(() => style().textContent.indexOf('#ad{display:none!important}') >= 0, 4000, 'zap selector applied');
+  assert(Array.from(panel().querySelectorAll('.boost-chip code')).some((n) => n.textContent === '#ad'), 'zapped selector listed');
+  input('.boost-chip button').click();
+  await until(() => style().textContent.indexOf('#ad{display:none!important}') < 0, 3000, 'chip removes selector');
+
+  // An invalid selector is dropped by the core, never written into the sheet or breaking the page.
+  const cur = lastReply().boost;
+  const beforeInvalid = replies.length;
+  T.ipc.send('boost_set', { boost: Object.assign({}, cur, { zapped: ['a{', '#ok'] }) });
+  await until(() => replies.length > beforeInvalid && lastReply().status === 'ok', 3000, 'invalid selector reply');
+  assert(lastReply().boost.zapped.length === 1 && lastReply().boost.zapped[0] === '#ok', 'invalid selector dropped');
+  assert(style().textContent.indexOf('#ok{display:none!important}') >= 0 && style().textContent.indexOf('a{') < 0, 'invalid selector not in CSS');
+  assert(panel(), 'panel still alive with invalid selector');
+
+  // One-click remove: clears the sheet, resets fields and state.
+  panel().querySelector('.boost-remove').click();
+  await until(() => !style(), 3000, 'remove clears style sheet');
+  await until(() => lastReply().boost && !lastReply().boost.css && !lastReply().boost.dark && lastReply().boost.zapped.length === 0, 3000, 'remove clears boost');
+  assert(!input('.boost-font').value && !input('.boost-css').value, 'remove resets panel fields');
+  await until(() => S.get().site && S.get().site.boost === false, 2000, 'state clears boost flag');
+
+  // Servo tab: panel still opens (saved for Chromium) with the "só Chromium" warning and zap disabled.
+  T.boost.close();
+  T.actions.selectTab(1);
+  await until(() => S.activeTab() && S.activeTab().id === 1, 3000, 'servo tab active');
+  T.boost.open();
+  await until(() => panel(), 3000, 'panel opens on Servo');
+  assert(panel().querySelector('h3').textContent === 'Boost de rust-lang.org', 'servo host in title');
+  assert(panel().querySelector('.boost-warn') && panel().querySelector('.boost-zap').disabled, 'Servo warning and disabled zap');
+  T.boost.close();
+
+  // Agent tab is refused without opening the panel.
+  T.actions.selectTab(18);
+  await until(() => S.activeTab() && S.activeTab().id === 18, 3000, 'agent tab active');
+  T.boost.open();
+  await until(() => lastReply() && lastReply().status === 'error', 3000, 'agent refusal');
+  assert(lastReply().message.indexOf('agente') >= 0, 'agent refusal message: ' + lastReply().message);
+  assert(!panel(), 'no panel on agent tab');
+
+  // Private tab is refused too.
+  T.ipc.send('new_private_tab', { url: 'https://example.com/' });
+  await until(() => S.activeTab() && S.activeTab().private === true, 3000, 'private tab active');
+  T.boost.open();
+  await until(() => lastReply() && lastReply().status === 'error' && lastReply().message.indexOf('privada') >= 0, 3000, 'private refusal');
+  assert(!panel(), 'no panel on private tab');
+});
+</script>
+</body></html>
