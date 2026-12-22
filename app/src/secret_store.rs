@@ -219,6 +219,16 @@ mod tests {
     }
 
     #[test]
+    fn secret_zeroes_its_buffer_on_drop() {
+        let secret = Secret::new("sk-zero-on-drop-0123456789").unwrap();
+        let (ptr, len) = (secret.expose().as_ptr(), secret.expose().len());
+        drop(secret);
+        // SAFETY: the freed allocation is read right after `Drop`, before any reuse.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(bytes.iter().all(|&b| b == 0), "secret bytes survived drop: {bytes:?}");
+    }
+
+    #[test]
     fn hint_shows_only_the_last_four_of_a_long_key() {
         assert_eq!(Secret::new("sk-live-abcdef123456").unwrap().hint(), "••••3456");
         assert_eq!(Secret::new("short").unwrap().hint(), "••••");
