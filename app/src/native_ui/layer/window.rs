@@ -277,7 +277,9 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         WM_CHAR => {
             let c = decode_utf16(&mut shared.inner.borrow_mut().slots[kind as usize].high_surrogate, wparam.0 as u16);
             let repeat = lparam.0 & (1 << 30) != 0;
-            let swallowed = c == Some(' ') && swallow_key(kind, 0x20, repeat, age(shared, kind));
+            // Only Space matters among characters once the guard is over.
+            let vk = if c == Some(' ') { 0x20 } else { 0 };
+            let swallowed = swallow_key(kind, vk, repeat, age(shared, kind));
             if let Some(c) = c.filter(|c| !c.is_control() && !swallowed) {
                 emit(shared, h, Event::Char(c));
             }
