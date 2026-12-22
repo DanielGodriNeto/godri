@@ -1,6 +1,7 @@
 //! State shared by the host and its window procedures, and what changes it.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use godri_chrome::{Rect, Surface};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -35,6 +36,8 @@ pub(super) struct Open<P> {
     pub(super) content: P,
     /// Physical size last applied.
     pub(super) px: (i32, i32),
+    /// When it last appeared on screen, or got new content.
+    pub(super) since: Instant,
 }
 
 pub(super) struct Slot<P> {
@@ -44,12 +47,14 @@ pub(super) struct Slot<P> {
     /// Focus owner before this layer took it.
     pub(super) saved_focus: HWND,
     pub(super) tracking: bool,
+    /// A button press reached the content and its release has not.
+    pub(super) pressed: bool,
     pub(super) high_surrogate: Option<u16>,
 }
 
 impl<P> Open<P> {
     pub(super) fn new(place: Place, size: (f64, f64), content: P) -> Self {
-        Self { place, size, content, px: (0, 0) }
+        Self { place, size, content, px: (0, 0), since: Instant::now() }
     }
 }
 
@@ -61,6 +66,7 @@ impl<P> Slot<P> {
             buffer: None,
             saved_focus: HWND::default(),
             tracking: false,
+            pressed: false,
             high_surrogate: None,
         }
     }
@@ -100,7 +106,7 @@ pub(super) fn close<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) -> 
         let owner = inner.owner;
         let slot = &mut inner.slots[h.kind as usize];
         let Some(hwnd) = slot.hwnd else { return false };
-        (slot.tracking, slot.high_surrogate) = (false, None);
+        (slot.tracking, slot.pressed, slot.high_surrogate) = (false, false, None);
         (hwnd, slot.saved_focus, owner, focus == hwnd, slot.open.take(), slot.buffer.take())
     };
     drop((content, buffer));
@@ -208,6 +214,9 @@ pub(super) fn sync<P: Paint>(shared: &Shared<P>) {
                 .unwrap_or(HWND_TOP);
             let _ = SetWindowPos(hwnd, Some(after), x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             if !IsWindowVisible(hwnd).as_bool() {
+                if let Some(open) = shared.inner.borrow_mut().slots[kind as usize].open.as_mut() {
+                    open.since = Instant::now();
+                }
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
             if resized {
