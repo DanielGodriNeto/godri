@@ -85,6 +85,7 @@ impl Settings {
     }
 
     /// Valid MCP servers from `mcpServers`, in order.
+    #[cfg(feature = "ai")]
     pub fn mcp_servers(&self) -> Vec<crate::ai_mcp::McpServer> {
         crate::ai_mcp::from_settings(&self.0)
     }
