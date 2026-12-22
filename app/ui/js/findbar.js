@@ -30,6 +30,7 @@
 
   function build() {
     input = h("input", { class: "fb-input", spellcheck: false, autocomplete: "off", "aria-label": "Localizar na página", placeholder: "Localizar na página" });
+    S.registerTabField(() => { input.value = ""; count = null; setLabel(); });
     label = h("span", { class: "fb-count", "aria-live": "polite" });
     input.addEventListener("input", () => { count = null; setLabel(); clearTimeout(timer); timer = setTimeout(() => run(false), 120); });
     input.addEventListener("keydown", (e) => {
