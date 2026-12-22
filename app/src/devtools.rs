@@ -15,7 +15,7 @@ fn args_for(value: Option<&str>, proxy_arg: Option<&str>) -> String {
 /// arguments the native-UI path creates its shared environment with.
 pub fn apply(builder: wry::WebViewBuilder) -> wry::WebViewBuilder {
     use wry::WebViewBuilderExtWindows;
-    let proxy = crate::net_proxy::current().chromium_arg();
+    let proxy = crate::net_proxy::current().chromium_launch_args();
     builder.with_additional_browser_args(&args_for(std::env::var("GODRI_DEVTOOLS_PORT").ok().as_deref(), proxy.as_deref()))
 }
 
