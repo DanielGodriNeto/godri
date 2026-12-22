@@ -8,7 +8,6 @@
   function fileMenu(A, t, internal) {
     return [
       { label: "Nova aba", icon: "plus", kbd: "Ctrl+T", onClick: () => A.newTab() },
-      { label: "Nova aba privada", icon: "lock", kbd: "Ctrl+Shift+N", onClick: () => A.newPrivateTab() },
       { label: "Fechar aba", icon: "close", kbd: "Ctrl+W", disabled: !t, onClick: () => A.run("close-tab") },
       { label: "Reabrir aba fechada", icon: "undo", kbd: "Ctrl+Shift+T", disabled: !S.get().closedCount, onClick: () => A.run("reopen") },
       { sep: true },
