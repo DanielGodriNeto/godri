@@ -219,3 +219,5 @@ fn classic(key: LayoutKey) -> Layout {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v4_tests;
