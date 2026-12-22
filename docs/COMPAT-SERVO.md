@@ -41,6 +41,12 @@ Medido em 2026-12-10 com `scripts/compat.ps1`. Cada página abre uma vez no Serv
 - Sem erros de console do Servo.
 - Nenhuma página testada exige login.
 
+## Boosts (#82)
+
+Boosts por site (matiz, fonte, modo escuro, elementos escondidos e CSS próprio) funcionam **só no Chromium na v1**. O CSS é sanitizado no núcleo (`boosts.rs`: sem `@import`, `url()`, `expression`, esquemas remotos, `</style>` nem `\`, limite de 16 KiB), persistido em `%APPDATA%\Godri\boosts.json` e injetado antes do documento via `AddScriptToExecuteOnDocumentCreated` (folha construída no documento). Abas privadas e do agente ignoram Boosts; o painel as recusa.
+
+O Servo não tem folha de estilo do usuário ligada por página na API atual usada pelo Godri, então não injeta o Boost. O painel abre numa aba Servo com o aviso "Servo: o Boost é salvo, mas só é aplicado em abas Chromium na v1" e o modo zap fica desabilitado; `boost_zap_start` responde com recusa. O Boost fica salvo para quando o mesmo host abrir no Chromium.
+
 ## Rodar de novo
 
 ```
