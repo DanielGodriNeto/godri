@@ -478,6 +478,51 @@
     return h("div", { class: "list-ed" }, rows, h("div", { class: "ed" }, input, h("button", { class: "btn", onClick: add }, T.icon("plus", 14), "Adicionar")));
   }
 
+  let blockListMsg = null;
+  function setBlockerList(res) {
+    if (!res || typeof res !== "object") return;
+    blockListMsg = { ok: !!res.ok, message: String(res.message || "") };
+    if (blockListMsg.message) T.toast.show(blockListMsg.message);
+    if (root) update(true);
+  }
+
+  /* The user's own filter lists: show them, import by HTTPS URL or local file, remove. Data only. */
+  function listsCtl() {
+    const lists = (S.get().blocker && S.get().blocker.lists) || [];
+    const rows = lists.length ? lists.map((l) => h("div", { class: "ed", "data-list": l.id },
+      h("span", null, h("b", null, l.name), " ", h("span", { class: "mono-note" }, l.source === "url" ? "URL" : "arquivo")),
+      h("span", { class: "mono" }, l.rules + " regras"),
+      h("button", { class: "ibtn", title: "Remover lista", "aria-label": "Remover lista " + l.name, onClick: () => send("blocker_list_remove", { id: l.id }) }, T.icon("trash", 14)))) : [h("div", { class: "mono-note" }, "Nenhuma lista personalizada.")];
+    const url = h("input", { class: "field mono", placeholder: "https://exemplo.com/lista.txt", "aria-label": "URL da lista", spellcheck: false });
+    const importUrl = () => {
+      const u = url.value.trim();
+      if (!u) return T.toast.show("Digite o endereço de uma lista em HTTPS.");
+      blockListMsg = null;
+      send("blocker_list_add_url", { url: u });
+    };
+    url.addEventListener("keydown", (e) => { if (e.key === "Enter") importUrl(); });
+    const file = h("input", { type: "file", accept: ".txt,text/plain", "aria-label": "Arquivo de lista personalizada", style: { display: "none" } });
+    file.addEventListener("change", () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      blockListMsg = null;
+      if (f.size > 5 * 1024 * 1024) {
+        blockListMsg = { ok: false, message: "Lista inválida: o arquivo passa de 5 MiB." };
+        update(true);
+        return;
+      }
+      const r = new FileReader();
+      r.onload = () => send("blocker_list_add_file", { name: f.name, text: String(r.result || "") });
+      r.onerror = () => { blockListMsg = { ok: false, message: "Não consegui ler o arquivo escolhido." }; update(true); };
+      r.readAsText(f);
+      file.value = "";
+    });
+    const msg = blockListMsg ? h("p", { class: "ai-note", role: "status", "data-act": "blocker-list-msg", style: { color: blockListMsg.ok ? "var(--text-3)" : "var(--danger)" } }, blockListMsg.message) : null;
+    return h("div", { class: "list-ed" }, rows,
+      h("div", { class: "ed" }, url, h("button", { class: "btn", onClick: importUrl }, T.icon("plus", 14), "Importar URL"), h("button", { class: "btn", onClick: () => file.click() }, "Escolher arquivo")),
+      file, msg || h("span", { class: "mono-note" }, "Formato Adblock, até 5 MiB e 20 mil regras. Nada da lista é executado."));
+  }
+
   function privacyCtl() {
     return h("button", { class: "btn danger", onClick: () => T.panels.clearHistory() }, T.icon("trash", 14), "Limpar histórico…");
   }
@@ -684,9 +729,10 @@
       R({ label: "O que cada gesto faz", desc: "Escolha a ação de cada movimento. Ações iguais em movimentos diferentes são permitidas.", type: "custom", col: true, kw: "gesto mouse arrastar gesture ação voltar avançar recarregar", render: gesturesCtl, paths: ["gestureMap"] }),
     ] },
     { id: "privacidade", title: "Privacidade", icon: "shield", lead: "O que o Godri guarda e o que sai da sua máquina.", rows: [
-      R({ label: "Bloqueador de anúncios e rastreadores", desc: "Bloqueia pedidos de rede por listas públicas (EasyList e EasyPrivacy), em abas Chromium e Servo. Ao ligar, o Godri baixa as listas por HTTPS e as atualiza toda semana. Em abas Chromium, o modo com anúncios também esconde os espaços vazios que sobram.", type: "seg", path: "adblock", kw: "anuncios ads rastreadores trackers bloqueador adblock privacidade", options: [["off", "Desligado"], ["trackers", "Só rastreadores"], ["ads", "Rastreadores e anúncios"]] }),
+      R({ label: "Bloqueador de anúncios e rastreadores", desc: "Bloqueia pedidos de rede por listas públicas (EasyList e EasyPrivacy), em abas Chromium e Servo. Ao ligar, o Godri baixa as listas por HTTPS e as atualiza toda semana. Em abas Chromium, o modo com anúncios também esconde os espaços vazios que sobram. Cada site pode ter nível leve, padrão ou estrito no menu de ações do site (estrito também bloqueia scripts de terceiros).", type: "seg", path: "adblock", kw: "anuncios ads rastreadores trackers bloqueador adblock privacidade nível site leve estrito", options: [["off", "Desligado"], ["trackers", "Só rastreadores"], ["ads", "Rastreadores e anúncios"]] }),
       R({ label: "Listas e créditos", desc: "EasyList e EasyPrivacy (easylist.to; GPL-3 ou CC BY-SA 3.0). No modo com anúncios, também uBlock filters e Quick fixes, de Raymond Hill e colaboradores (uBlock Origin, github.com/uBlockOrigin/uAssets; GPL-3.0). As listas são baixadas por HTTPS e não vêm dentro do Godri. Só as listas do uBlock podem injetar scriptlets nas páginas, e quem as roda é código próprio do Godri.", type: "info", kw: "listas créditos licença gpl ublock easylist scriptlet" }),
       R({ label: "Sites sem bloqueio", desc: "O bloqueador fica desligado nestes sites e nos subdomínios deles.", type: "custom", col: true, kw: "exceção site liberar permitir adblock", render: allowCtl }),
+      R({ label: "Listas personalizadas", desc: "Importe uma lista de bloqueio própria por URL HTTPS (baixada com o cliente fixado do Godri) ou por arquivo .txt. Formato de filtros Adblock, até 5 MiB e 20 mil regras; nada da lista é executado. Lista inválida mostra a linha com problema.", type: "custom", col: true, kw: "lista personalizada importar url arquivo bloqueio filtro adblock", render: listsCtl }),
       R({ label: "Ícones dos sites", desc: "Busca o ícone de cada site no DuckDuckGo. Desligado, mostra a inicial e nada sai da sua máquina.", type: "toggle", path: "remoteFavicons", kw: "favicon icone" }),
       R({ label: "Salvar e preencher senhas", desc: "O Chromium oferece salvar a senha ao entrar num site e preenche depois. As senhas ficam neste computador, cifradas pelo Windows; o Godri não as lê nem as envia. Só abas Chromium suas: abas da IA e painéis nunca preenchem.", type: "toggle", path: "passwords", kw: "senha password autofill preencher salvar login" }),
       R({ label: "Só HTTPS", desc: "Abre páginas http:// da web como https://. Endereços locais, redes internas e portas explícitas (como localhost:3000) ficam como estão. Se o site não tiver HTTPS, digite o endereço de novo para abri-lo como http. Vale só para abas Chromium.", type: "toggle", path: "httpsOnly", kw: "https http seguro criptografia upgrade só https" }),
@@ -826,5 +872,5 @@
 
   function goto(cat) { S.ui.settingsCat = cat; query = ""; if (search) search.value = ""; update(true); }
 
-  T.settingsPage = { setExtensions, setDefaultBrowser, setImport, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
+  T.settingsPage = { setExtensions, setDefaultBrowser, setImport, setBlockerList, build, update, render: (force) => update(force), goto, categories: () => CATS.map((c) => ({ id: c.id, title: c.title, icon: c.icon })) };
 })((window.T = window.T || {}));
