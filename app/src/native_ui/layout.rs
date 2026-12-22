@@ -103,6 +103,12 @@ pub struct Layout {
     pub foot: Rect,
     /// Page area (a child HWND, so GDI paint under it is hidden).
     pub content: Rect,
+    /// Band reserved over the page (`inset_top`): find bar, permission, warnings.
+    pub banner: Rect,
+    /// Tabs off: window-edge strip that reveals them; the page gives it up.
+    pub edge: Rect,
+    /// Tabs off: where the revealed tabs float, over the page (their own window).
+    pub tabs_reveal: Rect,
     pub statusbar: Rect,
     pub tabs_menu_x: f64,
 }
@@ -128,6 +134,9 @@ impl Layout {
             mesa: f(self.mesa),
             foot: f(self.foot),
             content: f(self.content),
+            banner: f(self.banner),
+            edge: f(self.edge),
+            tabs_reveal: f(self.tabs_reveal),
             statusbar: f(self.statusbar),
             tabs_menu_x: self.tabs_menu_x,
         }
@@ -167,10 +176,7 @@ impl Cache {
 pub fn compute(key: LayoutKey) -> Layout {
     let tabs_menu_x = (key.width - TABS_MENU_FROM_RIGHT).max(MENU_MIN_X);
     let layout = if key.fullscreen {
-        Layout {
-            content: Rect::new(0.0, 0.0, key.width.max(1.0), key.height.max(1.0)),
-            ..Layout::default()
-        }
+        fullscreen(key)
     } else {
         match key.shell {
             Shell::Classic => classic(key),
@@ -178,6 +184,19 @@ pub fn compute(key: LayoutKey) -> Layout {
         }
     };
     Layout { tabs_menu_x, ..layout }.map(|r| snap(r, key.scale))
+}
+
+/// Only the page, plus what must stay visible: the reserved band and the agent footer.
+fn fullscreen(key: LayoutKey) -> Layout {
+    let (w, h) = (key.width.max(1.0), key.height.max(1.0));
+    let inset = key.inset_top.min(h).max(0.0);
+    let foot_h = key.foot_h.min(h - inset).max(0.0);
+    Layout {
+        banner: Rect::new(0.0, 0.0, w, inset),
+        content: Rect::new(0.0, inset, w, h - inset - foot_h),
+        foot: Rect::new(0.0, h - foot_h, w, foot_h),
+        ..Layout::default()
+    }
 }
 
 fn classic(key: LayoutKey) -> Layout {
@@ -213,6 +232,7 @@ fn classic(key: LayoutKey) -> Layout {
             (bottom - top - key.inset_top).max(1.0),
         ),
         statusbar: Rect::new(0.0, status_top, width, status_h),
+        banner: Rect::new(left, top, (width - left).max(1.0), key.inset_top),
         ..Layout::default()
     }
 }

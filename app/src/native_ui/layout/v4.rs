@@ -9,6 +9,8 @@ const ROW_H: f64 = 38.0;
 const ROW_H_COMPACT: f64 = 34.0;
 const RAIL_W: f64 = 40.0;
 const VTABS_COLLAPSED_W: f64 = 48.0;
+/// With tabs off, this strip at the window edge reveals them.
+const EDGE_W: f64 = 6.0;
 const WIN_BUTTON_W: f64 = 36.0;
 /// One button plus the strip padding, so the close target reaches the corner.
 const WIN_CLOSE_W: f64 = 42.0;
@@ -49,17 +51,18 @@ pub(super) fn compute(key: LayoutKey) -> Layout {
     let body_h = body_bottom - body_top;
 
     let rail_w = if xs { 0.0 } else { RAIL_W };
+    let collapsed = (S_FROM..L_FROM).contains(&w);
+    let wanted = if collapsed { key.vtabs_w.min(VTABS_COLLAPSED_W) } else { key.vtabs_w };
+    let side_w = wanted.min(w - rail_w).max(0.0);
     let vtabs_w = match position {
-        TabsPosition::Left | TabsPosition::Right => {
-            let collapsed = (S_FROM..L_FROM).contains(&w);
-            let wanted = if collapsed { key.vtabs_w.min(VTABS_COLLAPSED_W) } else { key.vtabs_w };
-            wanted.min(w - rail_w).max(0.0)
-        }
+        TabsPosition::Left | TabsPosition::Right => side_w,
         _ => 0.0,
     };
+    let off = position == TabsPosition::Off;
+    let edge_w = if off { EDGE_W.min(w - rail_w).max(0.0) } else { 0.0 };
 
     // Width shared by the page, a docked drawer and a pushing Mesa.
-    let free = (w - rail_w - vtabs_w).max(0.0);
+    let free = (w - rail_w - vtabs_w - edge_w).max(0.0);
     let docked = key.drawer_w > 0.0
         && w >= XL_FROM
         && free - key.drawer_w - DRAWER_MARGIN >= MIN_PAGE_W;
@@ -67,7 +70,7 @@ pub(super) fn compute(key: LayoutKey) -> Layout {
     let fit = key.mesa_push_w.min(free - drawer_flow - MIN_PAGE_W);
     let push = if key.mesa_open && w >= L_FROM && fit >= MIN_PUSH_W { fit } else { 0.0 };
 
-    let left = if position == TabsPosition::Left { vtabs_w } else { 0.0 };
+    let left = if position == TabsPosition::Left { vtabs_w } else { edge_w };
     let center = Rect::new(left, body_top, free - drawer_flow - push, body_h);
 
     let tabs = match position {
@@ -83,7 +86,7 @@ pub(super) fn compute(key: LayoutKey) -> Layout {
     let drawer = if key.drawer_w <= 0.0 {
         Rect::default()
     } else if docked {
-        let x = center.right() + push;
+        let x = center.right();
         Rect::new(x, body_top + DRAWER_MARGIN, key.drawer_w, body_h - 2.0 * DRAWER_MARGIN)
     } else {
         // Floating over the page, from under the strip to above the status bar.
@@ -97,7 +100,7 @@ pub(super) fn compute(key: LayoutKey) -> Layout {
     let mesa = if !key.mesa_open {
         Rect::default()
     } else if push > 0.0 {
-        Rect::new(center.right(), body_top, push, body_h)
+        Rect::new(center.right() + drawer_flow, body_top, push, body_h)
     } else {
         let right = center.right() - MESA_MARGIN;
         let widest = center.x + MESA_MARGIN;
@@ -129,6 +132,9 @@ pub(super) fn compute(key: LayoutKey) -> Layout {
         mesa,
         foot,
         content,
+        banner: Rect::new(center.x, center.y, center.w, inset),
+        edge: if off { Rect::new(0.0, body_top, edge_w, body_h) } else { Rect::default() },
+        tabs_reveal: if off { Rect::new(0.0, body_top, side_w, body_h) } else { Rect::default() },
         statusbar: Rect::new(0.0, status_top, w, status_h),
         tabs_menu_x: 0.0,
     };
