@@ -180,10 +180,12 @@ impl Writer {
                     slot.attempts = 0;
                     slot.retry_at = None;
                 } else {
+                    // Set since this step took it: an erase was asked for meanwhile.
+                    let asked_to_erase = slot.erase;
                     slot.erase |= erased.is_err();
-                    // A newer request wins. Otherwise the bytes go again: they failed, or
-                    // the retried erase would take them.
-                    if slot.seq == seq {
+                    // A newer write or erase wins; a removal of copies does not. Otherwise the
+                    // bytes go again: they failed, or the retried erase would take them.
+                    if slot.seq == seq || slot.write.is_none() && !asked_to_erase {
                         slot.write = write;
                     }
                     slot.attempts = slot.attempts.saturating_add(1);
@@ -1019,5 +1021,36 @@ mod tests {
         drain(&fake.writer, Instant::now());
         assert!(!copy.exists() && file.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_removal_during_a_failing_save_keeps_the_bytes_unless_erased() {
+        // While the first write of each file is failing, something else is asked of it.
+        for erase_first in [false, true] {
+            let dir = temp_dir(if erase_first { "tidy-erased" } else { "tidy-failing" });
+            let file = dir.join("session.json");
+            let slot: Arc<OnceLock<Arc<Writer>>> = Arc::default();
+            let (theirs, first) = (slot.clone(), AtomicBool::new(true));
+            let writer = Arc::new(Writer::new(Box::new(move |path, bytes| {
+                if !first.swap(false, Ordering::SeqCst) {
+                    return disk(path, bytes);
+                }
+                let writer = theirs.get().unwrap();
+                if erase_first {
+                    writer.delete(path, Box::new(|_| {}));
+                }
+                writer.delete_copies(path, Box::new(|_| {}));
+                Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+            })));
+            assert!(slot.set(writer.clone()).is_ok());
+            writer.queue(Box::new(|_, _| {}));
+            assert!(writer.write(&file, b"now".to_vec()));
+            let start = Instant::now();
+            drain(&writer, start);
+            drain(&writer, start + RETRY_MAX);
+            assert!(!writer.pending(&file));
+            assert_eq!(std::fs::read(&file).ok(), (!erase_first).then(|| b"now".to_vec()), "{erase_first}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
