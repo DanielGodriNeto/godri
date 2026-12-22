@@ -1893,7 +1893,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::PageChanged => {
-                if b.model.refresh(unix_now()) {
+                let changed = b.model.refresh(unix_now());
+                if let Some(agent) = &b.model.agent {
+                    agent.wake_waiters();
+                }
+                if changed {
                     b.push_state();
                 }
             }
