@@ -95,6 +95,12 @@ impl Browser {
                 })
                 .collect();
 
+            let permission_prompt = self
+                .model
+                .tabs
+                .active_view_id()
+                .and_then(|view| self.model.permissions.borrow().current_prompt_for(view).cloned());
+
             let snap_changed = snap != native.state.snap;
             let profile = self.model.profile.clone();
             let profiles = self.model.profiles.clone();
@@ -107,7 +113,8 @@ impl Browser {
                 || native.state.agent_mode != agent_mode
                 || native.state.mods != mods
                 || native.state.profile != profile
-                || native.state.profiles != profiles;
+                || native.state.profiles != profiles
+                || native.state.permission_prompt != permission_prompt;
             if !snap_changed && !state_changed {
                 return;
             }
@@ -128,6 +135,7 @@ impl Browser {
             native.state.mods = mods;
             native.state.profile = profile;
             native.state.profiles = profiles;
+            native.state.permission_prompt = permission_prompt;
             native.refresh_panel_scroll();
             native.invalidate_full();
             if self.startup.first_paint_done {
@@ -167,6 +175,20 @@ impl Browser {
         let cmd = match act {
             // The menu resolves `TogglePanel` itself.
             A::None | A::TogglePanel(_) => return false,
+            A::FocusPermission => {
+                if let Some(n) = &self.native {
+                    n.focus_permission();
+                }
+                return false;
+            }
+            A::PermissionAnswer { id, allow, remember } => {
+                let answer = UiCommand::PermissionAnswer { id, allow, remember: Some(remember) };
+                if let Some(message) = self.model.dispatch(answer, unix_now()) {
+                    self.native_toast = Some(message);
+                }
+                self.push_state();
+                return false;
+            }
             A::Redraw => {
                 if let Some(n) = &mut self.native {
                     if !n.has_damage() {
