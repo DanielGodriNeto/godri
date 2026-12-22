@@ -27,6 +27,7 @@ pub struct ServoSlot {
     blocker: Arc<Blocker>,
     sites: Rc<RefCell<SitePrefs>>,
     https_only: Rc<Cell<bool>>,
+    permissions: crate::permissions::Shared,
 }
 
 impl ServoSlot {
@@ -36,8 +37,9 @@ impl ServoSlot {
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
         https_only: Rc<Cell<bool>>,
+        permissions: crate::permissions::Shared,
     ) -> Self {
-        Self { host: OnceCell::new(), window, proxy, blocker, sites, https_only }
+        Self { host: OnceCell::new(), window, proxy, blocker, sites, https_only, permissions }
     }
 
     /// The host if it was already built.
@@ -68,7 +70,7 @@ impl ServoSlot {
             return Some(host.clone());
         }
         let _span = crate::startup_trace::span("ServoSlot::ensure(new)");
-        let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone(), self.https_only.clone()))?;
+        let host = event_scope::with(|el| ServoHost::new(el, &self.window, bounds, self.proxy.clone(), self.blocker.clone(), self.sites.clone(), self.https_only.clone(), self.permissions.clone()))?;
         host.window.set_visible(false);
         let _ = self.host.set(host.clone());
         Some(host)
@@ -181,7 +183,7 @@ impl EngineFactory {
     pub fn create(&self, kind: EngineKind, url: &str, cookies: &[String], role: ViewRole) -> wry::Result<Box<dyn Engine>> {
         match kind {
             EngineKind::Servo => match self.servo.ensure(self.bounds.get()) {
-                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone()))),
+                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone(), role))),
                 // No event callback to build Servo in: the page opens in Chromium instead.
                 None => self.create(EngineKind::Chromium, url, cookies, role),
             },
