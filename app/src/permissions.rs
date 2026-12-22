@@ -57,8 +57,10 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineRequest {
     Ask(Kind),
-    /// A known type Godri leaves to the engine: set no state (autoplay, sensors, files, fonts,
-    /// MIDI, window management). Not for agent tabs, where every access request is denied; the
+    /// Autoplay reaches no data and no device, so iframes follow the engine too.
+    Autoplay,
+    /// A known type Godri leaves to the engine: set no state (sensors, files, fonts, MIDI,
+    /// window management). Not for agent tabs, where every access request is denied; the
     /// caller decides that.
     EngineDefault,
     /// Deny, and tell the user (`Hub::note_unknown`).
@@ -74,7 +76,8 @@ pub fn classify(raw: i32) -> EngineRequest {
         4 => EngineRequest::Ask(Kind::Notifications),
         6 => EngineRequest::Ask(Kind::Clipboard),
         7 => EngineRequest::Ask(Kind::MultipleDownloads),
-        5 | 8..=12 => EngineRequest::EngineDefault,
+        9 => EngineRequest::Autoplay,
+        5 | 8 | 10..=12 => EngineRequest::EngineDefault,
         _ => EngineRequest::Unknown,
     }
 }
@@ -359,6 +362,43 @@ pub enum Asker {
     Private,
 }
 
+/// What the engine layer does with a request, before the hub is consulted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Take it to the hub.
+    Ask(Kind),
+    /// Set no state: the engine decides.
+    FollowEngine,
+    Deny,
+}
+
+/// An agent tab is denied everything; nobody gets a type Godri does not know.
+///
+/// `from_frame`: the request came from any iframe. WebView2 then reports the top page's URL, not
+/// the frame's, so what is remembered for the page would reach the frame: it is denied instead,
+/// except autoplay.
+pub fn rule(who: Asker, request: EngineRequest, from_frame: bool) -> Action {
+    match (who, request) {
+        (Asker::Agent, _) | (_, EngineRequest::Unknown) => Action::Deny,
+        (_, EngineRequest::Autoplay) => Action::FollowEngine,
+        _ if from_frame => Action::Deny,
+        (_, EngineRequest::Ask(kind)) => Action::Ask(kind),
+        (_, EngineRequest::EngineDefault) => Action::FollowEngine,
+    }
+}
+
+/// Multiple downloads asked by a frame reach only the page's handler, with nothing that tells
+/// them from the page's own: on a page that has had a frame they count as the frame's.
+pub fn may_be_a_frame(request: EngineRequest, page_had_frame: bool) -> bool {
+    page_had_frame && request == EngineRequest::Ask(Kind::MultipleDownloads)
+}
+
+/// Whether the engine may save this answer in its profile. If not, the caller turns saving off,
+/// and denies the request when that fails. What is asked is remembered by the hub only.
+pub fn engine_may_save(who: Asker, action: Action) -> bool {
+    matches!(who, Asker::Tab | Asker::Panel) && action == Action::FollowEngine
+}
+
 /// What `Hub::request` decided.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome<T> {
@@ -376,11 +416,13 @@ pub struct Hub<T> {
     file: Option<PathBuf>,
     /// Views that had a request of an unknown type denied, until the UI reads it.
     unknown: BTreeSet<u64>,
+    /// Views where a frame's request was denied, until the UI reads it.
+    blocked_frames: BTreeSet<u64>,
 }
 
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
-        Self { store, pending: Pending::default(), file, unknown: BTreeSet::new() }
+        Self { store, pending: Pending::default(), file, unknown: BTreeSet::new(), blocked_frames: BTreeSet::new() }
     }
 
     /// Loads the store from the Godri data folder.
@@ -394,12 +436,6 @@ impl<T> Hub<T> {
         if let Some(file) = &self.file {
             save_to(file, &self.store);
         }
-    }
-
-    /// Like `request_from` for the page itself (no frame). To be removed once the engine passes
-    /// the page URL.
-    pub fn request(&mut self, who: Asker, view_id: u64, requesting_url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
-        self.request_from(who, view_id, requesting_url, requesting_url, kind, handle, now)
     }
 
     /// `requesting_url` asks for `kind` inside the page at `top_url`. Nothing is granted without a
@@ -462,6 +498,16 @@ impl<T> Hub<T> {
         self.unknown.insert(view_id);
     }
 
+    /// A frame's request was denied in `view_id`.
+    pub fn note_frame_blocked(&mut self, view_id: u64) {
+        self.blocked_frames.insert(view_id);
+    }
+
+    /// True once after `note_frame_blocked`: the UI shows the block.
+    pub fn take_frame_blocked(&mut self, view_id: u64) -> bool {
+        self.blocked_frames.remove(&view_id)
+    }
+
     /// True once after `note_unknown`: the UI warns the user.
     pub fn take_unknown(&mut self, view_id: u64) -> bool {
         self.unknown.remove(&view_id)
@@ -480,6 +526,7 @@ impl<T> Hub<T> {
     /// A view went away or left the page: the handles of its prompts, to deny.
     pub fn drop_view(&mut self, view_id: u64) -> Vec<T> {
         self.unknown.remove(&view_id);
+        self.blocked_frames.remove(&view_id);
         self.pending.take_where(|(id, _)| *id == view_id).into_iter().map(|(_, (_, h))| h).collect()
     }
 
@@ -532,9 +579,29 @@ pub fn deny_all(handles: Vec<Resolve>) {
     }
 }
 
+/// The main frame is leaving its page: denies what the view was still asking. True if something
+/// was waiting, so the caller refreshes the UI.
+pub fn leave_page(hub: &Shared, view_id: u64) -> bool {
+    let Ok(mut hub_ref) = hub.try_borrow_mut() else {
+        return false;
+    };
+    let waiting = hub_ref.drop_view(view_id);
+    drop(hub_ref);
+    let pending = !waiting.is_empty();
+    deny_all(waiting);
+    pending
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<T> Hub<T> {
+        /// The page itself asking (no frame).
+        fn request(&mut self, who: Asker, view_id: u64, url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
+            self.request_from(who, view_id, url, url, kind, handle, now)
+        }
+    }
 
     fn temp_file(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("godri-perm-{tag}-{}", std::process::id()));
@@ -953,13 +1020,13 @@ mod tests {
         for raw in [
             COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
             COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
-            COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
             COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
             COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
             COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
         ] {
             assert_eq!(classify(raw.0), EngineRequest::EngineDefault, "{raw:?}");
         }
+        assert_eq!(classify(COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY.0), EngineRequest::Autoplay);
         for raw in [COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION.0, 13, 99, -1] {
             assert_eq!(classify(raw), EngineRequest::Unknown, "{raw}");
         }
@@ -984,5 +1051,113 @@ mod tests {
         hub.note_unknown(1);
         hub.drop_view(1);
         assert!(!hub.take_unknown(1));
+    }
+
+    /// Every `COREWEBVIEW2_PERMISSION_KIND` (0..=12) and one value that does not exist yet.
+    fn every_request() -> impl Iterator<Item = EngineRequest> {
+        (0..=12).chain([99]).map(classify)
+    }
+
+    #[test]
+    fn an_agent_is_denied_every_type() {
+        for request in every_request() {
+            assert_eq!(rule(Asker::Agent, request, false), Action::Deny, "{request:?}");
+        }
+        assert_eq!(rule(Asker::Agent, EngineRequest::EngineDefault, false), Action::Deny);
+        assert_eq!(rule(Asker::Agent, EngineRequest::Unknown, false), Action::Deny);
+    }
+
+    #[test]
+    fn people_are_asked_follow_the_engine_or_are_denied_the_unknown() {
+        for who in [Asker::Tab, Asker::Panel, Asker::Private] {
+            assert_eq!(rule(who, EngineRequest::Ask(Kind::Camera), false), Action::Ask(Kind::Camera));
+            assert_eq!(rule(who, EngineRequest::EngineDefault, false), Action::FollowEngine);
+            assert_eq!(rule(who, EngineRequest::Unknown, false), Action::Deny);
+        }
+    }
+
+    #[test]
+    fn a_private_or_agent_tab_never_saves_in_the_engine_profile() {
+        for who in [Asker::Private, Asker::Agent] {
+            for request in every_request() {
+                assert!(!engine_may_save(who, rule(who, request, false)), "{who:?} {request:?}");
+            }
+            assert!(!engine_may_save(who, Action::FollowEngine));
+        }
+    }
+
+    #[test]
+    fn the_engine_profile_saves_only_what_godri_leaves_to_it() {
+        for who in [Asker::Tab, Asker::Panel] {
+            assert!(engine_may_save(who, Action::FollowEngine));
+            assert!(!engine_may_save(who, Action::Ask(Kind::Camera)));
+            assert!(!engine_may_save(who, Action::Deny));
+        }
+    }
+
+    /// WebView2 reports the top page's URL for a frame's request, so the frame cannot be told apart
+    /// by origin: it gets nothing, and nothing remembered for the page reaches it.
+    #[test]
+    fn a_request_from_a_frame_is_denied_and_never_saved() {
+        for who in [Asker::Tab, Asker::Panel, Asker::Agent, Asker::Private] {
+            for request in every_request().filter(|r| *r != EngineRequest::Autoplay) {
+                let action = rule(who, request, true);
+                assert_eq!(action, Action::Deny, "{who:?} {request:?}");
+                assert!(!engine_may_save(who, action));
+            }
+        }
+    }
+
+    /// Autoplay gives no access to data or devices: a frame keeps the engine's default.
+    #[test]
+    fn multiple_downloads_on_a_page_with_frames_count_as_a_frame_request() {
+        let downloads = EngineRequest::Ask(Kind::MultipleDownloads);
+        assert!(may_be_a_frame(downloads, true));
+        assert!(!may_be_a_frame(downloads, false), "a page without frames keeps its answer");
+        for other in [EngineRequest::Ask(Kind::Camera), EngineRequest::Autoplay, EngineRequest::EngineDefault, EngineRequest::Unknown] {
+            assert!(!may_be_a_frame(other, true), "{other:?} from a frame has its own event");
+        }
+        assert_eq!(rule(Asker::Tab, downloads, may_be_a_frame(downloads, true)), Action::Deny);
+    }
+
+    #[test]
+    fn autoplay_follows_the_engine_even_in_a_frame_but_not_for_agents() {
+        for from_frame in [false, true] {
+            for who in [Asker::Tab, Asker::Panel, Asker::Private] {
+                assert_eq!(rule(who, classify(9), from_frame), Action::FollowEngine);
+            }
+            assert_eq!(rule(Asker::Agent, classify(9), from_frame), Action::Deny);
+        }
+    }
+
+    #[test]
+    fn leaving_a_page_denies_what_that_view_asked_and_nothing_else() {
+        use std::{cell::RefCell, rc::Rc};
+        let hub: Shared = Rc::new(RefCell::new(Hub::new(Permissions::default(), None)));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        for view in [1, 2] {
+            let log = seen.clone();
+            let resolve: Resolve = Box::new(move |decision| log.borrow_mut().push((view, decision)));
+            let outcome = hub.borrow_mut().request_from(Asker::Tab, view, TOP, TOP, Kind::Camera, resolve, Instant::now());
+            assert!(matches!(outcome, Outcome::Asked(_)));
+        }
+        assert!(leave_page(&hub, 1));
+        assert_eq!(*seen.borrow(), [(1, Decision::Block)]);
+        assert!(hub.borrow().current_prompt_for(1).is_none());
+        assert!(hub.borrow().current_prompt_for(2).is_some());
+        assert!(!leave_page(&hub, 1));
+    }
+
+    #[test]
+    fn a_blocked_frame_is_reported_once_and_forgotten_with_the_view() {
+        let (mut hub, _) = hub("frame-note");
+        hub.note_frame_blocked(1);
+        assert!(!hub.take_frame_blocked(2));
+        assert!(!hub.take_unknown(1));
+        assert!(hub.take_frame_blocked(1));
+        assert!(!hub.take_frame_blocked(1));
+        hub.note_frame_blocked(1);
+        hub.drop_view(1);
+        assert!(!hub.take_frame_blocked(1));
     }
 }
