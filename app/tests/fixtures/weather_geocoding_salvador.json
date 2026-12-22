@@ -1,0 +1,21 @@
+{
+  "results": [
+    {
+      "id": 3450554,
+      "name": "Salvador",
+      "latitude": -12.9711,
+      "longitude": -38.5108,
+      "elevation": 8.0,
+      "feature_code": "PPLA",
+      "country_code": "BR",
+      "admin1_id": 3458110,
+      "timezone": "America/Bahia",
+      "population": 2711840,
+      "postcodes": ["40000-000"],
+      "country_id": 3469034,
+      "country": "Brazil",
+      "admin1": "Bahia"
+    }
+  ],
+  "generationtime_ms": 0.7324
+}
