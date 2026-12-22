@@ -272,6 +272,11 @@ impl Settings {
         crate::blocker::Mode::parse(self.0.get("adblock").and_then(Value::as_str).unwrap_or("off"))
     }
 
+    /// Default image mode: `load` (default), `third-party` or `all`.
+    pub fn images_mode(&self) -> crate::blocker::ImageMode {
+        crate::blocker::ImageMode::parse(self.0.get("images").and_then(Value::as_str).unwrap_or("load"))
+    }
+
     /// Hosts where blocking is off (each also covers its subdomains): valid
     /// lowercase host names only, at most `MAX_ADBLOCK_ALLOW`.
     pub fn adblock_allow(&self) -> std::collections::HashSet<String> {
@@ -383,6 +388,17 @@ mod tests {
         assert_eq!(settings(json!({"adblock": "ads"})).adblock_mode(), Mode::Ads);
         assert_eq!(settings(json!({"adblock": "trackers"})).adblock_mode(), Mode::Trackers);
         assert_eq!(settings(json!({"adblock": 7})).adblock_mode(), Mode::Off);
+    }
+
+    #[test]
+    fn images_default_to_load_and_read_the_global_mode() {
+        use crate::blocker::ImageMode;
+        assert_eq!(Settings::default().images_mode(), ImageMode::Load);
+        assert_eq!(settings(json!({"images": "load"})).images_mode(), ImageMode::Load);
+        assert_eq!(settings(json!({"images": "third-party"})).images_mode(), ImageMode::ThirdParty);
+        assert_eq!(settings(json!({"images": "all"})).images_mode(), ImageMode::All);
+        assert_eq!(settings(json!({"images": "nope"})).images_mode(), ImageMode::Load);
+        assert_eq!(settings(json!({"images": 7})).images_mode(), ImageMode::Load);
     }
 
     #[test]
