@@ -506,6 +506,20 @@ pub fn hit_test(rect: Rect, state: &ChromeState, _theme: &Theme, x: f64, y: f64)
     HitTarget::None
 }
 
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget};
+    Some(match target.clone() {
+        HitTarget::StartSearch => {
+            let url = super::ChromeState::display_url(&state.snap.active_url).to_owned();
+            state.omnibox.focus_with(&url);
+            NativeAction::FocusOmnibox
+        }
+        HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
