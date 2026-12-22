@@ -31,9 +31,10 @@ pub fn panel_side(at: &Layout, theme: &Theme) -> Rect {
     Rect::new(d.x - theme.rail_w(), d.y, theme.rail_w() + d.w, d.h)
 }
 
-fn rail_side(at: &Layout, theme: &Theme) -> Rect {
+/// `None` below 640 px, where the layout gives the rail no width.
+fn rail_side(at: &Layout, theme: &Theme) -> Option<Rect> {
     let r = at.rail;
-    Rect::new(r.x + (r.w - theme.rail_w()) / 2.0, r.y, theme.rail_w(), r.h)
+    (r.w > 0.0).then(|| Rect::new(r.x + (r.w - theme.rail_w()) / 2.0, r.y, theme.rail_w(), r.h))
 }
 
 fn suggestions(state: &ChromeState, at: &Layout, theme: &Theme) -> Option<Rect> {
@@ -64,8 +65,8 @@ pub fn hit_test(state: &ChromeState, at: &Layout, theme: &Theme, x: f64, y: f64)
     if at.tabs.contains(x, y) {
         return tabs::hit_test(&tabs::layout(at.tabs, state, theme), x, y);
     }
-    if at.rail.contains(x, y) {
-        return sidebar::hit_test(rail_side(at, theme), state, theme, x, y);
+    if let Some(side) = rail_side(at, theme).filter(|_| at.rail.contains(x, y)) {
+        return sidebar::hit_test(side, state, theme, x, y);
     }
     if at.statusbar.contains(x, y) {
         return statusbar::hit_test(at.statusbar, state, theme, x, y);
@@ -83,7 +84,9 @@ pub fn draw(c: &canvas::Canvas<'_>, state: &ChromeState, at: &Layout, theme: &Th
     }
     tabbar::draw_window_controls(c, [at.win_min, at.win_max, at.win_close], state, theme);
     tabs::draw(c, &tabs::layout(at.tabs, state, theme), state, theme);
-    sidebar::draw_rail(c, rail_side(at, theme), state, theme);
+    if let Some(side) = rail_side(at, theme) {
+        sidebar::draw_rail(c, side, state, theme);
+    }
     statusbar::draw(c, at.statusbar, state, theme);
     if at.drawer.w > 0.0 {
         let side = panel_side(at, theme);
