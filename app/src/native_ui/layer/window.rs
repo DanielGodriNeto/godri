@@ -28,6 +28,18 @@ const WM_APP_OUTSIDE: u32 = WM_APP + 0x14;
 const WM_APP_RESTACK: u32 = WM_APP + 0x15;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+/// A permission request the user returns to from elsewhere waits out its guard again.
+/// Activation coming from the owner or another layer changes nothing.
+fn rearm_if_from_outside<P>(shared: &Shared<P>, from: HWND) {
+    let ours = {
+        let inner = shared.inner.borrow();
+        from == inner.owner || inner.slots.iter().any(|s| s.hwnd == Some(from))
+    };
+    if !ours {
+        rearm_permission(shared);
+    }
+}
+
 pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
     hwnd: HWND,
     msg: u32,
@@ -48,11 +60,7 @@ pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
         WM_ACTIVATEAPP if wparam.0 != 0 => rearm_permission(shared),
         // Back from a dialog of this app. Focus returning from a layer does not count.
         WM_ACTIVATE if wparam.0 & 0xFFFF != WA_INACTIVE as usize => {
-            let from = HWND(lparam.0 as *mut c_void);
-            let ours = shared.inner.borrow().slots.iter().any(|s| s.hwnd == Some(from));
-            if !ours {
-                rearm_permission(shared);
-            }
+            rearm_if_from_outside(shared, HWND(lparam.0 as *mut c_void));
         }
         WM_DPICHANGED if shared.inner.borrow().owner_alive => {
             let old = {
@@ -181,6 +189,7 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         }
         // Activation raises a window over higher layers; put the order back afterwards.
         WM_ACTIVATE => {
+            rearm_if_from_outside(shared, HWND(lparam.0 as *mut c_void));
             let _ = PostMessageW(Some(hwnd), WM_APP_RESTACK, WPARAM(0), LPARAM(0));
             return default();
         }
@@ -268,7 +277,9 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         WM_CHAR => {
             let c = decode_utf16(&mut shared.inner.borrow_mut().slots[kind as usize].high_surrogate, wparam.0 as u16);
             let repeat = lparam.0 & (1 << 30) != 0;
-            let swallowed = c == Some(' ') && swallow_key(kind, 0x20, repeat, age(shared, kind));
+            // Only Space matters among characters once the guard is over.
+            let vk = if c == Some(' ') { 0x20 } else { 0 };
+            let swallowed = swallow_key(kind, vk, repeat, age(shared, kind));
             if let Some(c) = c.filter(|c| !c.is_control() && !swallowed) {
                 emit(shared, h, Event::Char(c));
             }

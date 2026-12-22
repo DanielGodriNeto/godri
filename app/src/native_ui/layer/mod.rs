@@ -10,7 +10,7 @@
 //!
 //! Decisions (placement, order, focus, damage) are pure functions; Win32 is a shell.
 
-// Not wired into the app yet.
+// Only the menu is wired so far (M01d); the other kinds have no caller yet.
 #![allow(dead_code)]
 
 mod events;
@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 pub use events::{Button, Event, Handle, Reason};
 pub use godri_chrome::{Rect, Surface};
-#[allow(unused_imports)] // MAX_PX has no reader until the layer is wired.
+#[allow(unused_imports)] // MAX_PX has no reader yet.
 pub use place::{Kind, Place, MAX_PX};
 pub use state::Paint;
 
@@ -158,9 +158,10 @@ impl<P: Paint> LayerHost<P> {
     }
 
     /// Whole-layer opacity, for fades driven by the caller's clock. A tick that arrives
-    /// after the layer closed is ignored.
+    /// after the layer closed is ignored, and a permission request is never faded: it
+    /// must not be answerable while unseen.
     pub fn set_alpha(&self, h: Handle, alpha: u8) -> bool {
-        let Some(hwnd) = self.hwnd(h) else { return false };
+        let Some(hwnd) = self.hwnd(h).filter(|_| h.kind != Kind::Permission) else { return false };
         // SAFETY: live layered window.
         unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA).is_ok() }
     }

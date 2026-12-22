@@ -84,6 +84,7 @@ fn chrome(state: ChromeState) -> NativeChrome {
         backbuffer: None,
         cache: RefCell::new(GdiCache::default()),
         damage: Damage::default(),
+        floating: None,
     }
 }
 

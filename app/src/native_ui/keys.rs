@@ -4,7 +4,7 @@ use super::*;
 
 impl ChromeState {
     pub fn on_shortcut(&mut self, press: &KeyPress) -> NativeAction {
-        if let Some(d) = press.key.chars().next().filter(|_| press.ctrl && press.key.len() == 1) {
+        if let Some(d) = press.key.chars().next().filter(|_| press.ctrl && !press.alt && press.key.len() == 1) {
             if let Some(num) = d.to_digit(10) {
                 if num >= 1 {
                     return NativeAction::SelectIndex((num - 1) as usize);

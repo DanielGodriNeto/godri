@@ -3,6 +3,7 @@
 
 pub mod canvas;
 mod drafts;
+mod floating;
 pub mod koi;
 pub mod layer;
 #[allow(dead_code)]
@@ -82,6 +83,8 @@ pub struct NativeChrome {
     backbuffer: Option<GdiBackbuffer>,
     cache: RefCell<GdiCache>,
     damage: Damage,
+    /// K14 layers, attached only in V4.
+    floating: Option<floating::Floating>,
 }
 
 impl Drop for NativeChrome {

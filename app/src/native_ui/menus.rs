@@ -1,4 +1,6 @@
-use super::canvas::{Align, Canvas, Rect};
+use godri_chrome::{Font, Surface};
+
+use super::canvas::{Align, Rect};
 use super::theme::Theme;
 use super::{ChromeState, HitTarget, NativeAction};
 
@@ -204,7 +206,8 @@ pub fn entry_rect(menu: &OpenMenu, idx: usize) -> Option<Rect> {
     None
 }
 
-pub fn draw(c: &Canvas<'_>, menu: &OpenMenu, state: &ChromeState, theme: &Theme) {
+/// `hot` marks the highlighted rows (pointer or keyboard).
+pub fn draw<S: Surface>(c: &S, menu: &OpenMenu, hot: impl Fn(usize) -> bool, theme: &Theme) {
     c.round_rect(menu.rect, RADIUS, theme.menu_bg, Some(theme.line_strong));
 
     // Subtle top accent header.
@@ -221,9 +224,7 @@ pub fn draw(c: &Canvas<'_>, menu: &OpenMenu, state: &ChromeState, theme: &Theme)
             continue;
         }
         let row = Rect::new(menu.rect.x + PAD_X, y, (menu.rect.w - PAD_X * 2.0).max(0.0), ROW_H);
-        let hovered =
-            state.hovered == HitTarget::MenuItem(i) || state.menu_selected == Some(i);
-        if hovered {
+        if hot(i) {
             c.round_rect(row, 4.0, theme.menu_hover, None);
         }
 
@@ -233,11 +234,11 @@ pub fn draw(c: &Canvas<'_>, menu: &OpenMenu, state: &ChromeState, theme: &Theme)
         let label_w = (inner_w - if entry.shortcut.is_empty() { 0.0 } else { shortcut_w }).max(0.0);
 
         let label_rect = Rect::new(inner_x, row.y, label_w, row.h);
-        c.text(c.fonts.ui, &entry.label, label_rect, theme.text, Align::Left);
+        c.text(Font::Ui, &entry.label, label_rect, theme.text, Align::Left);
 
         if !entry.shortcut.is_empty() {
             let shortcut_rect = Rect::new(row.right() - 10.0 - shortcut_w, row.y, shortcut_w, row.h);
-            c.text(c.fonts.small, entry.shortcut, shortcut_rect, theme.text3, Align::Right);
+            c.text(Font::Small, entry.shortcut, shortcut_rect, theme.text3, Align::Right);
         }
         y += ROW_H;
     }
