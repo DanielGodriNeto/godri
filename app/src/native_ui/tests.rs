@@ -36,6 +36,7 @@ fn resize_with_same_size_and_scale_does_not_invalidate() {
         backbuffer: None,
         cache: RefCell::new(GdiCache::default()),
         damage: Damage::default(),
+        floating: None,
     };
     // Repeated Resized events with the same physical size/scale must not
     // mark the whole frame dirty (startup repaint twice regression).
