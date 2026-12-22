@@ -658,6 +658,7 @@ impl WebViewDelegate for Delegate {
         }
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
+            webview.evaluate_javascript(crate::servo_fallback::ERROR_HOOK_SCRIPT, |_| {});
             run_scriptlets(&webview, &self.blocker);
             hide_elements(&webview, &self.blocker, true, &self.deferred);
         }
@@ -672,18 +673,42 @@ impl WebViewDelegate for Delegate {
         let proxy = self.proxy.clone();
         let id = webview.id();
         webview.evaluate_javascript(crate::servo_fallback::PROBE_SCRIPT, move |result| {
-            if let Some(reason) = failure_of(&result) {
-                let _ = proxy.send_event(UserEvent::ServoFailed(id, reason));
+            match page_outcome(&result) {
+                PageOutcome::Failed(reason) => {
+                    let _ = proxy.send_event(UserEvent::ServoFailed(id, reason));
+                }
+                PageOutcome::Suggest(reason) => {
+                    let _ = proxy.send_event(UserEvent::ServoSuggest(id, reason));
+                }
+                PageOutcome::Fine => {}
             }
         });
     }
 }
 
-/// Why the probed page cannot stay in Servo (see `servo_fallback::verdict`); `None` when it
-/// looks fine or the probe gave no usable answer.
-fn failure_of(result: &Result<JSValue, servo::JavaScriptEvaluationError>) -> Option<&'static str> {
-    let Ok(JSValue::String(json)) = result else { return None };
-    crate::servo_fallback::parse(json).and_then(|probe| crate::servo_fallback::verdict(&probe))
+/// What the load-complete probe decided for the page.
+#[derive(Debug, PartialEq, Eq)]
+enum PageOutcome {
+    /// Looks usable in Servo.
+    Fine,
+    /// Definite failure: move the tab to Chromium (see `servo_fallback::verdict`).
+    Failed(&'static str),
+    /// Soft signal: offer Chromium without switching (see `servo_fallback::suggestion`).
+    Suggest(&'static str),
+}
+
+/// Reads the probe's JSON and decides whether the page stays, moves or is only offered Chromium.
+/// A garbage or missing answer leaves the page alone.
+fn page_outcome(result: &Result<JSValue, servo::JavaScriptEvaluationError>) -> PageOutcome {
+    let Ok(JSValue::String(json)) = result else { return PageOutcome::Fine };
+    let Some(probe) = crate::servo_fallback::parse(json) else { return PageOutcome::Fine };
+    if let Some(reason) = crate::servo_fallback::verdict(&probe) {
+        return PageOutcome::Failed(reason);
+    }
+    match crate::servo_fallback::suggestion(&probe) {
+        Some(reason) => PageOutcome::Suggest(reason),
+        None => PageOutcome::Fine,
+    }
 }
 
 pub struct ServoHost {
@@ -1369,6 +1394,27 @@ mod tests {
         assert_eq!(names_of(&Ok(JSValue::Number(1.0))), None);
         assert_eq!(names_of(&Ok(JSValue::String("not json".into()))), None);
         assert_eq!(names_of(&Err(servo::JavaScriptEvaluationError::WebViewNotReady)), None);
+    }
+
+    #[test]
+    fn the_probe_moves_clear_failures_and_only_suggests_soft_ones() {
+        let json = |s: &str| Ok(JSValue::String(s.to_string()));
+        assert_eq!(
+            page_outcome(&json(r#"{"visible":0,"mse_videos":0,"has_mse":true,"text":""}"#)),
+            PageOutcome::Failed("abriu em branco")
+        );
+        assert_eq!(
+            page_outcome(&json(
+                r#"{"visible":30,"mse_videos":0,"has_mse":true,"text":"Carregando","script_errors":1}"#
+            )),
+            PageOutcome::Suggest("teve erro de script")
+        );
+        assert_eq!(
+            page_outcome(&json(r#"{"visible":120,"mse_videos":0,"has_mse":true,"text":"Example Domain"}"#)),
+            PageOutcome::Fine
+        );
+        assert_eq!(page_outcome(&Ok(JSValue::Number(1.0))), PageOutcome::Fine);
+        assert_eq!(page_outcome(&Err(servo::JavaScriptEvaluationError::WebViewNotReady)), PageOutcome::Fine);
     }
 
     #[test]
