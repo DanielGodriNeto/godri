@@ -339,6 +339,36 @@ pub fn load() -> Settings {
     store::load::<Value>(FILE).and_then(Settings::from_value).unwrap_or_default()
 }
 
+/// What a session runs with when the settings cannot be understood.
+fn restrictive() -> Settings {
+    Settings(serde_json::json!({"httpsOnly": true, "adblock": "ads", "passwords": false}))
+}
+
+/// The settings in `dir`. True: a file is there but cannot be understood, so these are the
+/// restrictive ones. The file is not touched.
+pub fn load_checked(dir: &std::path::Path) -> (Settings, bool) {
+    let file = dir.join(FILE);
+    let parsed = match store::read_bytes(&file) {
+        Some(bytes) => serde_json::from_slice(&bytes).ok().and_then(Settings::from_value),
+        None if !crate::writer::is_sealed(&file) => Some(Settings::default()),
+        None => None,
+    };
+    parsed.map_or_else(|| (restrictive(), true), |settings| (settings, false))
+}
+
+/// Keeps the restrictive settings for the next starts, once the user accepted them. The old
+/// file is set aside; one that could not be read stays as it is.
+pub fn keep_restrictive(dir: &std::path::Path, settings: &Settings) {
+    let file = dir.join(FILE);
+    if crate::writer::is_sealed(&file) {
+        return;
+    }
+    store::set_aside(&file);
+    if let Ok(bytes) = serde_json::to_vec(settings.value()) {
+        let _ = store::write_atomic(&file, &bytes);
+    }
+}
+
 pub fn save(settings: &Settings) {
     store::save(FILE, settings.value());
 }
@@ -589,5 +619,56 @@ mod tests {
         assert!(Settings::from_value(json!([1])).is_none());
         let s = settings(json!({"theme": "dark", "startPage": {"city": "x"}}));
         assert_eq!(s.value()["startPage"]["city"], "x");
+    }
+
+    fn settings_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-settings-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn restrictive(settings: &Settings) -> bool {
+        settings.https_only() && settings.adblock_mode() == crate::blocker::Mode::Ads && !settings.passwords()
+    }
+
+    #[test]
+    fn missing_settings_are_the_defaults() {
+        let dir = settings_dir("absent");
+        let (settings, lost) = load_checked(&dir);
+        assert!(!lost && !settings.https_only() && settings.passwords());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_settings_are_restrictive_and_stay_so_once_accepted() {
+        for (tag, bytes) in [("broken", &b"{oops"[..]), ("array", b"[1]"), ("binary", &[0xff, 0xfe])] {
+            let dir = settings_dir(tag);
+            let file = dir.join(FILE);
+            std::fs::write(&file, bytes).unwrap();
+            let (settings, lost) = load_checked(&dir);
+            assert!(lost && restrictive(&settings), "{tag}");
+            // Refusing the question leaves the file, so the next start asks again.
+            assert_eq!(std::fs::read(&file).unwrap(), bytes, "{tag}");
+            keep_restrictive(&dir, &settings);
+            assert_eq!(std::fs::read(dir.join("settings.json.corrupt")).unwrap(), bytes, "{tag}");
+            let (again, lost) = load_checked(&dir);
+            assert!(!lost && restrictive(&again), "{tag}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn unreadable_settings_are_restrictive_and_untouched() {
+        let dir = settings_dir("locked");
+        let file = dir.join(FILE);
+        std::fs::write(&file, "{}").unwrap();
+        let held = store::hold(&file, 0);
+        let (settings, lost) = load_checked(&dir);
+        drop(held);
+        assert!(lost && restrictive(&settings));
+        keep_restrictive(&dir, &settings);
+        assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
