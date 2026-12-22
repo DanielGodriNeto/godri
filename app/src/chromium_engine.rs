@@ -26,6 +26,7 @@ use crate::engine::{Bounds, Engine, EngineKind};
 use crate::https_only::{Upgrader, Verdict};
 use crate::gesture::ViewRole;
 use crate::site_prefs::SitePrefs;
+use crate::boosts::Boosts;
 use crate::UserEvent;
 
 pub fn to_rect(b: Bounds) -> wry::Rect {
@@ -184,11 +185,11 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
 /// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
 /// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
 #[allow(clippy::too_many_arguments)]
-fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> Option<Rc<crate::webview2_ext::RequestFilter>> {
+fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>, sites: Rc<RefCell<SitePrefs>>, boosts: Rc<RefCell<Boosts>>, info: Rc<RefCell<PageInfo>>, guard: Rc<PageGuard>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>, view_id: u64) -> Option<Rc<crate::webview2_ext::RequestFilter>> {
     if !role.is_user_tab() {
         return None;
     }
-    let notifier = Notifier::new(proxy);
+    let notifier = Notifier::new(proxy.clone());
     let (req_blocker, req_sites, req_on) = (blocker.clone(), sites.clone(), active.clone());
     let (decide_blocker, decide_sites, decide_guard) = (blocker.clone(), sites.clone(), guard.clone());
     let requests = crate::webview2_ext::on_requests(
@@ -244,6 +245,24 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
         move || scr_on.get() && scriptlets_active.mode() == crate::blocker::Mode::Ads && scriptlets_active.ready(),
         move |uri| scriptlets.scriptlet_js(uri),
     );
+    if role == ViewRole::Tab {
+        let boost_list = boosts;
+        crate::webview2_ext::on_page_script(
+            view,
+            || true,
+            move |uri| {
+                let css = {
+                    let store = boost_list.borrow();
+                    store.for_url(uri).map(crate::boosts::Boost::stylesheet).unwrap_or_default()
+                };
+                (!css.is_empty()).then(|| crate::cosmetic::inject_script(crate::boosts::BOOST_SLOT, &css))
+            },
+        );
+        let pick_proxy = proxy.clone();
+        crate::webview2_ext::on_boost_pick(view, move |uri, selector| {
+            let _ = pick_proxy.send_event(UserEvent::BoostPick(view_id, uri, selector));
+        });
+    }
     requests
 }
 
@@ -454,6 +473,7 @@ impl ChromiumEngine {
         downloads: Rc<RefCell<Downloads>>,
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
+        boosts: Rc<RefCell<Boosts>>,
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
@@ -471,6 +491,7 @@ impl ChromiumEngine {
             ViewRole::Tab,
             blocker,
             sites,
+            boosts,
             autofill,
             https_only,
             permissions,
@@ -526,6 +547,7 @@ impl ChromiumEngine {
         role: ViewRole,
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
+        boosts: Rc<RefCell<Boosts>>,
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
@@ -543,6 +565,7 @@ impl ChromiumEngine {
             role,
             blocker,
             sites,
+            boosts,
             autofill,
             https_only,
             permissions,
@@ -563,6 +586,7 @@ impl ChromiumEngine {
         role: ViewRole,
         blocker: Arc<Blocker>,
         sites: Rc<RefCell<SitePrefs>>,
+        boosts: Rc<RefCell<Boosts>>,
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
@@ -726,7 +750,7 @@ impl ChromiumEngine {
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
-        let request_filter = with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
+        let request_filter = with_blocking(&view, role, blocker, sites, boosts, info.clone(), guard.clone(), guard_proxy, active.clone(), view_id);
         for raw in cookies {
             if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
                 let _ = view.set_cookie(&cookie);
