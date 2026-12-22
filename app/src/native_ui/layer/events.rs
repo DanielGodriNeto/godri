@@ -98,14 +98,10 @@ pub(super) fn too_soon(kind: Kind, age: Duration) -> bool {
     kind == Kind::Permission && age < GUARD
 }
 
-/// Keys a permission request ignores: Enter and Space too early or held from before,
-/// Tab and the arrows too early, so the selection stays on "Block".
+/// Keys a permission request ignores: all but Esc while too early, and Enter and Space
+/// held from before.
 pub(super) fn swallow_key(kind: Kind, vk: u16, repeat: bool, age: Duration) -> bool {
-    match vk {
-        0x0D | 0x20 => too_soon(kind, age) || (repeat && kind == Kind::Permission),
-        0x09 | 0x25..=0x28 => too_soon(kind, age),
-        _ => false,
-    }
+    vk != 0x1B && (too_soon(kind, age) || (repeat && kind == Kind::Permission && matches!(vk, 0x0D | 0x20)))
 }
 
 pub(super) fn restore_focus(reason: Reason, had_focus: bool) -> bool {
