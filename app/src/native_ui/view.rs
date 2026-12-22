@@ -41,6 +41,7 @@ impl NativeChrome {
     }
 
     pub fn invalidate_full(&mut self) {
+        self.state.parts.mark_stale();
         self.damage.mark_full();
     }
 
@@ -72,6 +73,7 @@ impl NativeChrome {
             self.fonts = Fonts::create(scale);
             self.cache.borrow_mut().clear();
         }
+        self.state.parts.mark_stale();
         self.damage.mark_full();
         true
     }
@@ -106,8 +108,7 @@ impl NativeChrome {
                     Rect::new(0.0, 0.0, w, h)
                 }
             }
-            // Slice parts get their damage from the slice dispatch; until then repaint all.
-            HitTarget::Part(..) => Rect::new(0.0, 0.0, w, h),
+            HitTarget::Part(..) => self.state.parts.rect_of(target).unwrap_or(Rect::new(0.0, 0.0, w, h)),
             HitTarget::None => Rect::default(),
         }
     }
@@ -279,6 +280,7 @@ impl NativeChrome {
         let px_h = self.px_size.1.max(1) as i32;
         let (lw, lh) = self.logical_size();
         self.state.update_scroll_bounds(lw, lh, &self.theme);
+        slices::relayout(&mut self.state, lw, lh, &self.theme);
         let mut dmg = std::mem::take(&mut self.damage);
         if !dmg.has_damage() {
             if canvas::present_cached(self.hwnd, px_w, px_h, &self.backbuffer) {
@@ -326,6 +328,7 @@ impl NativeChrome {
                 if !content_only {
                     statusbar::draw(c, sb_r, state, theme);
                 }
+                slices::draw(c, state, theme);
                 toolbar::draw_suggestions(c, nav_r, state, theme);
                 if let Some(menu) = &state.open_menu {
                     menus::draw(c, menu, state, theme);
