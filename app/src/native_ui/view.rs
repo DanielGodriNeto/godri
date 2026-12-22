@@ -28,6 +28,7 @@ impl NativeChrome {
             backbuffer: None,
             cache: RefCell::new(GdiCache::default()),
             damage,
+            floating: None,
         })
     }
 
@@ -192,6 +193,10 @@ impl NativeChrome {
     }
 
     pub fn mouse_button(&mut self, button: MouseButton, state: ElementState) -> NativeAction {
+        if state == ElementState::Pressed && self.layer_press(button) {
+            self.damage.mark_full();
+            return NativeAction::Redraw;
+        }
         let (w, h) = self.logical_size();
         let omni_click = button == MouseButton::Left
             && state == ElementState::Pressed
@@ -361,6 +366,7 @@ impl NativeChrome {
         }
         let theme = &self.theme;
         let state = &self.state;
+        let layered = self.floating.is_some();
         // Animation frames only damage the page area: skip repainting the chrome around it.
         let cb0 = state.content_bounds(lw, lh, theme);
         let content_only = !dmg.full
@@ -408,8 +414,10 @@ impl NativeChrome {
                 } else {
                     toolbar::draw_suggestions(c, nav_r, state, theme);
                 }
-                if let Some(menu) = &state.open_menu {
-                    menus::draw(c, menu, state, theme);
+                // With layers (V4) the menu is painted on its own window.
+                if let Some(menu) = state.open_menu.as_ref().filter(|_| !layered) {
+                    let hot = |i| state.hovered == HitTarget::MenuItem(i) || state.menu_selected == Some(i);
+                    menus::draw(c, menu, hot, theme);
                 }
             },
         );
