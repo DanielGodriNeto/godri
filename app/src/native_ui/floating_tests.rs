@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -463,19 +463,44 @@ fn minimized_window_hides_ask_and_restore_keeps_pending_until_answer_or_expire()
     assert_eq!(hub.current_prompt_for(1), Some(&prompt));
     assert!(calls.borrow().is_empty());
 
-    // Restored: the card opens with Block selected and the decision stays pending.
-    let mut asking = Asking::default();
-    assert_eq!(asking.sync(state.permission_prompt.as_ref().filter(|_| false), ask_room(), &theme, &ask_measure), Change::Keep);
-    assert_eq!(asking.sync(state.permission_prompt.as_ref(), ask_room(), &theme, &ask_measure), Change::Open);
-    assert_eq!(asking.card.as_ref().unwrap().selected, Target::Block);
+    // Still minimized on the next turn: no measure, no layer, nothing answered.
+    let measured = Cell::new(0_u32);
+    let counting = |s: &str| {
+        measured.set(measured.get() + 1);
+        ask_measure(s)
+    };
+    floating.sync_ask(&state, &theme, true, ask_room(), 80.0, &counting);
+    assert_eq!(measured.get(), 0, "a minimized request is not measured");
     assert!(calls.borrow().is_empty());
 
     // If it expires unanswered, it is denied, never granted.
     deny_all(hub.expire(t0 + ASK_TTL));
     assert_eq!(*calls.borrow(), vec![Decision::Block]);
     assert_eq!(hub.current_prompt_for(1), None);
-    assert_eq!(asking.sync(hub.current_prompt_for(1), ask_room(), &theme, &ask_measure), Change::Close);
-    assert!(asking.card.is_none());
+    floating.sync_ask(&ChromeState { shell: Shell::V4, ..ChromeState::default() }, &theme, false, ask_room(), 80.0, &counting);
+    assert!(floating.asking.card.is_none(), "an expired request leaves no card");
+    assert_eq!(*calls.borrow(), vec![Decision::Block], "resolved once");
+}
+
+#[test]
+fn no_text_is_measured_and_no_dc_is_needed_without_a_request() {
+    let theme = Theme::koi_dark();
+    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    let idle = ChromeState { shell: Shell::V4, ..ChromeState::default() };
+    let shown = ChromeState { shell: Shell::V4, permission_prompt: Some(ask_prompt(7, "https://a.example")), ..ChromeState::default() };
+
+    assert!(!Floating::measures_ask(&idle, false), "no request, no measure");
+    assert!(!Floating::measures_ask(&shown, true), "a minimized request is not measured");
+    assert!(Floating::measures_ask(&shown, false));
+
+    let measured = Cell::new(0_u32);
+    let counting = |s: &str| {
+        measured.set(measured.get() + 1);
+        ask_measure(s)
+    };
+    floating.sync_ask(&idle, &theme, false, ask_room(), 0.0, &counting);
+    assert_eq!(measured.get(), 0, "zero measures without a request");
+    assert!(floating.ask.is_none());
 }
 
 #[test]
