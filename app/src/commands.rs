@@ -38,9 +38,16 @@ pub enum UiCommand {
     Reload,
     Stop,
     Zoom { level: f64 },
-    /// Page actions for the site of the active tab: whether it may load images, run scripts
-    /// or never hibernate (absent leaves it as it is); `reset` forgets everything the site remembers.
-    SitePref { images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: Option<bool> },
+    /// Page actions for the site of the active tab: whether it may load images, run scripts,
+    /// never hibernate or its blocking level (absent leaves it as it is); `reset` forgets
+    /// everything the site remembers.
+    SitePref { images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, block_level: Option<String>, reset: Option<bool> },
+    /// Downloads a user filter list over HTTPS (`pinned_get`) and stores it. Silent; answer is `onBlockerList`.
+    BlockListAddUrl { url: String },
+    /// Validates and stores a user filter list sent by the UI (local file). Silent; answer is `onBlockerList`.
+    BlockListAddFile { name: Option<String>, text: String },
+    /// Removes a stored user filter list. Silent; answer is `onBlockerList`.
+    BlockListRemove { id: u32 },
     /// Find in page: `clear` drops the selection; `backwards` goes to the previous match.
     Find { text: String, backwards: Option<bool>, clear: Option<bool> },
     /// Reader view of the active tab: `on` true shows the article, false leaves; absent toggles.
@@ -242,6 +249,8 @@ impl Model {
             C::McpTest { .. } => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
+            // The blocker list commands live in `Browser` (worker + UI reply).
+            C::BlockListAddUrl { .. } | C::BlockListAddFile { .. } | C::BlockListRemove { .. } => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
             C::PermissionRevoke { origin, kind } => self.revoke_permission(&origin, kind.as_deref()),
             C::PermissionRevokeAll => {
@@ -251,7 +260,7 @@ impl Model {
                 let bounds = Bounds { x, y, width: width.max(1.0), height: height.max(1.0) };
                 self.tabs.set_layout(bounds);
             }
-            C::SitePref { images, scripts, never_hibernate, reset } => return self.site_pref(images, scripts, never_hibernate, reset.unwrap_or(false)),
+            C::SitePref { images, scripts, never_hibernate, block_level, reset } => return self.site_pref(images, scripts, never_hibernate, block_level.as_deref(), reset.unwrap_or(false)),
             C::Hibernate { id } => return self.hibernate(id),
             C::FreeMemory => return self.free_memory(),
             C::Mute { id, muted } => return self.mute(id, muted),
@@ -857,9 +866,15 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"capture"}"#), Some(UiCommand::Capture { area: None, full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","area":true}"#), Some(UiCommand::Capture { area: Some(true), full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","full":true,"copy":true}"#), Some(UiCommand::Capture { area: None, full: Some(true), copy: Some(true) })));
-        assert!(matches!(parse(r#"{"cmd":"site_pref","images":false}"#), Some(UiCommand::SitePref { images: Some(false), scripts: None, never_hibernate: None, reset: None })));
+        assert!(matches!(parse(r#"{"cmd":"site_pref","images":false}"#), Some(UiCommand::SitePref { images: Some(false), scripts: None, never_hibernate: None, block_level: None, reset: None })));
         assert!(matches!(parse(r#"{"cmd":"site_pref","never_hibernate":true}"#), Some(UiCommand::SitePref { never_hibernate: Some(true), .. })));
         assert!(matches!(parse(r#"{"cmd":"site_pref","reset":true}"#), Some(UiCommand::SitePref { reset: Some(true), .. })));
+        assert!(matches!(parse(r#"{"cmd":"site_pref","block_level":"strict"}"#), Some(UiCommand::SitePref { block_level: Some(ref l), .. }) if l == "strict"));
+        assert!(matches!(parse(r#"{"cmd":"blocker_list_add_url","url":"https://a.example/list.txt"}"#), Some(UiCommand::BlockListAddUrl { .. })));
+        assert!(matches!(parse(r#"{"cmd":"blocker_list_add_file","name":"a.txt","text":"||a.example^"}"#), Some(UiCommand::BlockListAddFile { name: Some(_), .. })));
+        assert!(matches!(parse(r#"{"cmd":"blocker_list_remove","id":3}"#), Some(UiCommand::BlockListRemove { id: 3 })));
+        assert!(parse(r#"{"cmd":"blocker_list_add_url"}"#).is_none());
+        assert!(parse(r#"{"cmd":"blocker_list_remove"}"#).is_none());
         assert!(parse(r#"{"cmd":"site_pref","images":"no"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"print"}"#), Some(UiCommand::Print)));
         assert!(matches!(parse(r#"{"cmd":"save_pdf"}"#), Some(UiCommand::SavePdf)));
