@@ -12,8 +12,9 @@ T_TEST(async () => {
   await wait(1500);
   const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
   const sent = [];
+  const all = [];
   const realSend = T.ipc.send;
-  T.ipc.send = (cmd, fields) => { if (cmd === 'suggest_query') sent.push(fields); realSend(cmd, fields); };
+  T.ipc.send = (cmd, fields) => { all.push({ cmd, fields }); if (cmd === 'suggest_query') sent.push(fields); realSend(cmd, fields); };
   const S2 = { ...S.settings() };
   S.updateSettings((s) => { s.remoteFavicons = true; s.searchSuggest = true; });
   await wait(50);
@@ -25,6 +26,8 @@ T_TEST(async () => {
   assert(priv.querySelector('img') === null && priv.style.background, 'private favicon falls back to the letter tile');
   const pub = T.favicon.make('https://public.example/', 'Public', 16, false);
   assert(imgs(pub).some((s) => s.includes('icons.duckduckgo.com')), 'normal tab still uses the icon service when on');
+  const unmarked = T.favicon.make('https://secret-bank.example/login', 'Login', 16);
+  assert(imgs(unmarked).length === 0, 'missing privacy flag fails closed (letter tile): ' + imgs(unmarked));
 
   // 2. Suggest: text typed in a private tab is never sent.
   T.actions.newPrivateTab();
@@ -52,6 +55,65 @@ T_TEST(async () => {
   T.actions.selectTab(ptab.id);
   await wait(400);
   assert(sent.length === 0, 'pending query dropped on tab switch: ' + JSON.stringify(sent));
+
+  // 4. Private text must never leave, whatever the bar does afterwards. omnibox_query is the local core, so it is not a leak.
+  const leaked = (word) => all.filter((x) => x.cmd !== 'omnibox_query' && JSON.stringify(x.fields).includes(word));
+  const typeText = async (text, ms) => {
+    input.value = input.value + text;
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new w.InputEvent('input', { inputType: 'insertText', bubbles: true }));
+    await wait(ms || 400);
+  };
+  const normalId = ntab.id;
+
+  // 4a. Private text stays in the field, the tab switches, the field keeps focus, then the user types and presses Enter.
+  all.length = 0; sent.length = 0;
+  T.actions.newPrivateTab();
+  await wait(150);
+  T.addressbar.focus();
+  input.value = '';
+  await typeText('segredo', 400);
+  assert(leaked('segredo').length === 0, 'private typing sends nothing: ' + JSON.stringify(leaked('segredo')));
+  T.actions.selectTab(normalId);
+  await wait(60);
+  T.addressbar.render(); // headless rAF is throttled; the app repaints on the next frame
+  if (d.activeElement === input) assert(input.value !== 'segredo', 'switch replaces the private text in the focused field: ' + input.value);
+  await typeText('x', 400);
+  assert(leaked('segredo').length === 0, 'typing after switch sends no private text: ' + JSON.stringify(leaked('segredo')));
+  input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await wait(150);
+  assert(leaked('segredo').length === 0, 'Enter after switch does not open the private text');
+
+  // 4b. The private tab is closed during the edit.
+  all.length = 0; sent.length = 0;
+  T.actions.newPrivateTab();
+  await wait(150);
+  const closingId = S.activeTab().id;
+  T.addressbar.focus();
+  input.value = '';
+  await typeText('segredo2', 400);
+  T.actions.closeTab(closingId);
+  await wait(150);
+  T.addressbar.render();
+  await typeText('y', 400);
+  assert(leaked('segredo2').length === 0, 'closing the private tab mid-edit sends nothing: ' + JSON.stringify(leaked('segredo2')));
+
+  // 4c. Pasted private text, then a switch to a normal tab.
+  all.length = 0; sent.length = 0;
+  T.actions.newPrivateTab();
+  await wait(150);
+  T.addressbar.focus();
+  input.value = '';
+  input.value = 'colado';
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent(new w.InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }));
+  await wait(400);
+  assert(leaked('colado').length === 0, 'pasted private text sends nothing: ' + JSON.stringify(leaked('colado')));
+  T.actions.selectTab(normalId);
+  await wait(60);
+  T.addressbar.render(); // headless rAF is throttled; the app repaints on the next frame
+  await typeText('z', 400);
+  assert(leaked('colado').length === 0, 'pasted private text stays unsent after a switch');
 
   S.updateSettings((s) => { s.remoteFavicons = S2.remoteFavicons; s.searchSuggest = S2.searchSuggest; });
 });
