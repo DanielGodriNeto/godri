@@ -40,6 +40,7 @@ impl ChromeState {
             return NativeAction::None;
         }
         let target = self.hit_test(w, h, theme, x, y);
+        self.parts.mark_stale();
         if button == MouseButton::Middle {
             return match target {
                 HitTarget::Tab(id) => NativeAction::CloseTab(id),
@@ -85,6 +86,10 @@ impl ChromeState {
             let active = Self::display_url(&self.snap.active_url).to_string();
             self.omnibox.blur_with(&active);
             self.suggestions.clear();
+        }
+
+        if let Some(act) = slices::on_click(self, &target) {
+            return act;
         }
 
         match target {
