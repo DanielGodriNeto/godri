@@ -155,13 +155,13 @@
       list(q) {
         const items = S.get().downloads.filter((d) => pass(q, U.baseName(d.file), d.url));
         if (!items.length) return empty("download", q ? "Nada encontrado" : "Sua lista de downloads está vazia", q ? "Tente outro termo." : "Assim que você baixar algo, aparece aqui.");
-        const tag = { done: ["ok", "OK"], running: ["run", "BAIXANDO"], failed: ["fail", "FALHOU"] };
+        const tag = { done: ["ok", "OK"], running: ["run", "BAIXANDO"], failed: ["fail", "FALHOU"], cancelled: ["fail", "CANCELADO"] };
         return items.map((d) => li({
           key: "dl:" + d.id,
           lead: T.icon("file", 16), title: U.baseName(d.file), sub: U.host(d.url) || d.url, tip: d.file,
           tag: h("span", { class: "tag " + tag[d.state][0] }, tag[d.state][1]),
           onClick: () => send("download_open", { id: d.id }),
-          acts: [act("folder", "Mostrar na pasta", () => send("download_open", { id: d.id }))],
+          acts: [act("folder", "Mostrar na pasta", () => send("download_open", { id: d.id })), d.cancelable ? act("close", "Cancelar download", () => send("download_cancel", { id: d.id })) : null].filter(Boolean),
         }));
       },
     },
