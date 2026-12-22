@@ -168,7 +168,7 @@ fn engine_color(label: &str, theme: &Theme) -> Color {
 
 pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
     let l = layout(rect, state, theme);
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome);
     // Bottom 1px hairline separator.
     c.fill_rect(Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0), theme.line_strong);
 
