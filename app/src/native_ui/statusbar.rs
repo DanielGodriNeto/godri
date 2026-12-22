@@ -56,6 +56,12 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     Layout { info, profile, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
 }
 
+/// Where the memory number is drawn; `None` when the bar is hidden or too narrow to show it.
+pub fn memory_rect(rect: Rect, state: &ChromeState) -> Option<Rect> {
+    let mem = layout(rect, state).mem;
+    (rect.h > 0.0 && mem.x >= rect.x).then_some(mem)
+}
+
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     c.fill_rect(rect, theme.chrome);
     c.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1.0), theme.line_strong);

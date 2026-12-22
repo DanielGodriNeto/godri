@@ -53,6 +53,32 @@ impl NativeChrome {
         self.damage.add(r);
     }
 
+    /// The v4 memory number on screen. `None` in the Classic shell or when it is not drawn.
+    pub fn memory_area(&self) -> Option<Rect> {
+        if self.state.shell != layout::Shell::V4 {
+            return None;
+        }
+        let (w, h) = self.logical_size();
+        statusbar::memory_rect(self.state.regions(w, h, &self.theme).statusbar, &self.state)
+    }
+
+    /// The number the status bar shows: v4 counts Godri and its child processes once a sample
+    /// exists (`tree_mb` is 0 before that); Classic keeps the app process.
+    pub fn memory_label_mb(&self, tree_mb: u64, app_mb: u64) -> u64 {
+        if self.state.shell == layout::Shell::V4 && tree_mb > 0 { tree_mb } else { app_mb }
+    }
+
+    /// Takes a new tree sample, damaging only its number. False when nothing needs repainting.
+    pub fn set_memory_mb(&mut self, mb: u64) -> bool {
+        let Some(area) = self.memory_area() else { return false };
+        if self.state.snap.memory_mb == mb {
+            return false;
+        }
+        self.state.snap.memory_mb = mb;
+        self.damage.add(area);
+        true
+    }
+
     pub fn has_damage(&self) -> bool {
         self.damage.has_damage()
     }
@@ -60,6 +86,11 @@ impl NativeChrome {
     pub fn refresh_panel_scroll(&mut self) {
         let (w, h) = self.logical_size();
         self.state.update_scroll_bounds(w, h, &self.theme);
+    }
+
+    /// True when `px_w` x `px_h` brings a minimized (empty) window back.
+    pub fn restores(&self, px_w: u32, px_h: u32) -> bool {
+        (self.px_size.0 == 0 || self.px_size.1 == 0) && px_w > 0 && px_h > 0
     }
 
     /// Applies a new physical size/scale. False when neither changed (repeated Resized events),

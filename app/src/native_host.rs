@@ -54,7 +54,7 @@ impl Browser {
                 .map(|r| (r.title.clone(), r.url.clone()))
                 .collect();
             snap.feeds = self.feeds.sidebar_rows();
-            snap.memory_mb = memory::app_megabytes();
+            snap.memory_mb = native.memory_label_mb(memory::display_tree_megabytes(), memory::app_megabytes());
             snap.workspaces = self.model.tabs.workspaces().to_vec();
 
             let v = self.model.settings.value();

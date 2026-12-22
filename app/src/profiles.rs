@@ -868,7 +868,7 @@ pub fn open_profile_process(slug: &str) -> Result<(), String> {
     validate_open_profile_in(&roaming, slug)?;
     let exe = std::env::current_exe().map_err(|_| "Nao encontrei o executavel do Godri.".to_string())?;
     let mut cmd = profile_command(&exe, slug);
-    cmd.spawn().map(|_| ()).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
+    cmd.spawn().map(crate::memory::exclude_from_tree).map_err(|_| "Nao foi possivel abrir o perfil.".to_string())
 }
 
 /// Command for a new profile process. The child must not inherit the parent's
