@@ -211,6 +211,7 @@
     queueMicrotask(() => window.godri && window.godri.onState(snap));
   }
   let mockExtensions = [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", enabled: true }];
+  let mockPlan = null, mockUndo = null;
   const toast = (t) => setTimeout(() => window.godri && window.godri.onToast(t), 0);
 
   let feeds = [], feedItems = [], nextFeed = 1;
@@ -457,6 +458,40 @@
       const url = t && /^https?:\/\//.test(t.url) ? "https://" + U.host(t.url) + "/feed.xml" : null;
       setTimeout(() => window.godri.onFeedCandidates({ feeds: url ? [{ url, title: "Feed de " + U.host(t.url), subscribed: feeds.some((f) => f.url === url) }] : [] }), 30);
     },
+    assistant_tabs_plan(m) {
+      const reply = (r) => setTimeout(() => window.godri.onAssistantPlan(Object.assign({ req: m.req }, r)), 120);
+      if (!S.ai || !S.ai.configured) return reply({ status: "error", message: "Nenhum modelo de IA está configurado.", action: "open_settings" });
+      const ws = (T.store && T.store.ui && T.store.ui.workspace) || "Geral";
+      const ids = S.tabs.filter((t) => !t.agent && !t.private && (t.workspace || "Geral") === ws).slice(0, 80).map((t) => t.id);
+      mockPlan = { req: m.req, ops: ids.length >= 2 ? [{ op: "group", ids: ids.slice(0, 2), arg: "Plano (simulado)" }] : [] };
+      reply({ status: "plan", ops: mockPlan.ops, cloud: S.ai.kind === "openai" || S.ai.kind === "anthropic" });
+    },
+    assistant_tabs_apply(m) {
+      const reply = (r) => setTimeout(() => window.godri.onAssistantPlan(Object.assign({ req: m.req }, r)), 60);
+      if (!mockPlan || mockPlan.req !== m.req) return reply({ status: "error", message: "O plano expirou. Gere um novo plano." });
+      const closes = new Set(mockPlan.ops.filter((o) => o.op === "close").flatMap((o) => o.ids || []));
+      if (closes.size > 10 && !m.confirm) return reply({ status: "confirm", count: closes.size });
+      mockUndo = { req: m.req, tabs: S.tabs.map((t) => Object.assign({}, t)) };
+      for (const o of mockPlan.ops) {
+        for (const id of o.ids || []) {
+          const t = find(id);
+          if (!t) continue;
+          if (o.op === "group") { t.group = o.arg || null; t.groupSuggested = false; t.groupWhy = []; }
+          else if (o.op === "move_workspace") t.workspace = o.arg;
+          else if (o.op === "pin") t.pinned = o.arg === "true";
+          else if (o.op === "close") S.tabs = S.tabs.filter((x) => x.id !== id);
+        }
+      }
+      mockPlan = null;
+      reply({ status: "applied" });
+    },
+    assistant_tabs_undo(m) {
+      const reply = (r) => setTimeout(() => window.godri.onAssistantPlan(Object.assign({ req: m.req }, r)), 60);
+      if (!mockUndo || mockUndo.req !== m.req) return reply({ status: "error", message: "Não há nada para desfazer." });
+      S.tabs = mockUndo.tabs;
+      mockUndo = null;
+      reply({ status: "undone" });
+    },
     assistant_ask(m) {
       const reply = (r) => setTimeout(() => window.godri.onAssistant(Object.assign({ req: m.req }, r)), 400);
       const tabs = m.ids.map((id) => S.tabs.find((t) => t.id === id)).filter(Boolean);
@@ -543,7 +578,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "assistant_tabs_plan", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
