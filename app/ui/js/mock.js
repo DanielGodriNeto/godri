@@ -210,7 +210,7 @@
     const snap = JSON.parse(JSON.stringify(S));
     queueMicrotask(() => window.godri && window.godri.onState(snap));
   }
-  let mockExtensions = [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", enabled: true }];
+  let mockExtensions = [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", enabled: true, engine: "chromium" }];
   const toast = (t) => setTimeout(() => window.godri && window.godri.onToast(t), 0);
 
   let feeds = [], feedItems = [], nextFeed = 1;
@@ -229,7 +229,7 @@
       T.toast.show(t && t.engine === "chromium" ? "PDF salvo em Downloads: " + (t.title || "pagina") + ".pdf" : "Imprimir só funciona em abas Chromium abertas. Troque o motor da aba.");
     },
     ext_list() { setTimeout(() => window.godri.onExtensions(mockExtensions), 0); },
-    ext_set(m) { const e = mockExtensions.find((x) => x.id === m.id); if (e) e.enabled = m.enabled; toast("Extensão atualizada."); },
+    ext_set(m) { const e = mockExtensions.find((x) => x.id === m.id); if (e) e.enabled = m.enabled; toast("Extensão atualizada."); this.ext_list(); },
     ext_remove(m) { mockExtensions = mockExtensions.filter((x) => x.id !== m.id); toast("Extensão removida."); this.ext_list(); },
     ext_install() { toast("Instalação de extensões só funciona no app."); },
     ext_install_folder() { toast("Instalação de extensões só funciona no app."); },
