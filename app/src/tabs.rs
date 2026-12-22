@@ -1494,6 +1494,11 @@ impl Tabs {
         self.tabs.get(self.active).map(|t| t.url.as_str())
     }
 
+    /// The link under the mouse in the active tab, for the light hover update.
+    pub fn active_hover_url(&self) -> Option<String> {
+        active_hover(&self.tabs, self.active)
+    }
+
     /// Engine of the active tab; `None` for internal pages and hibernated tabs.
     pub fn active_engine(&self) -> Option<EngineKind> {
         self.tabs.get(self.active)?.engine.as_ref().map(|e| e.kind())
@@ -1788,6 +1793,7 @@ impl Tabs {
 
     pub fn view(&self) -> Vec<TabView> {
         let tiled = self.tiled_ids();
+        let hover = active_hover(&self.tabs, self.active);
         self.tabs
             .iter()
             .enumerate()
@@ -1809,7 +1815,7 @@ impl Tabs {
                 private: t.private,
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
-                hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),
+                hover_url: (i == self.active).then(|| hover.clone()).flatten(),
                 can_back: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_back()),
                 can_forward: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_forward()),
                 audible: t.engine.as_ref().is_some_and(|e| e.audible()),
@@ -1940,6 +1946,12 @@ impl Tabs {
             tab.group_locked = saved.group_locked;
         }
     }
+}
+
+/// The link under the mouse of the active tab: asks only that engine's cached hover,
+/// never a snapshot or COM query, so the light hover path stays cheap.
+fn active_hover(tabs: &[Tab], active: usize) -> Option<String> {
+    tabs.get(active)?.engine.as_ref()?.hover_url()
 }
 
 /// True while a tab still waits for its first engine (web tab opened hibernated).
@@ -2414,6 +2426,74 @@ mod tests {
         assert!(needs_engine(&private), "a lazy private web tab still needs its Chromium engine on click");
         private.engine = Some(Box::new(crate::tabs::private::tests::Fake { url: "https://secret.example/", title: "Secret" }));
         assert!(!needs_engine(&private));
+    }
+
+    #[test]
+    fn hover_read_only_asks_the_active_engine_for_the_link() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct HoverSpy {
+            hover_calls: Rc<Cell<u32>>,
+            heavy_calls: Rc<Cell<u32>>,
+        }
+        impl Engine for HoverSpy {
+            fn kind(&self) -> EngineKind {
+                EngineKind::Chromium
+            }
+            fn load(&self, _: &str) {}
+            fn back(&self) {}
+            fn forward(&self) {}
+            fn reload(&self) {}
+            fn stop(&self) {}
+            fn set_zoom(&self, _: f64) {}
+            fn loading(&self) -> bool {
+                self.heavy_calls.set(self.heavy_calls.get() + 1);
+                false
+            }
+            fn set_visible(&self, _: bool) {}
+            fn set_bounds(&self, _: Bounds) {}
+            fn snapshot(&self) -> (Option<String>, Option<String>) {
+                self.heavy_calls.set(self.heavy_calls.get() + 1);
+                (None, None)
+            }
+            fn cookies(&self, _: &str) -> Vec<String> {
+                Vec::new()
+            }
+            fn hover_url(&self) -> Option<String> {
+                self.hover_calls.set(self.hover_calls.get() + 1);
+                Some("https://a.example/link".into())
+            }
+            fn can_go_back(&self) -> bool {
+                self.heavy_calls.set(self.heavy_calls.get() + 1);
+                false
+            }
+            fn can_go_forward(&self) -> bool {
+                self.heavy_calls.set(self.heavy_calls.get() + 1);
+                false
+            }
+            fn audible(&self) -> bool {
+                self.heavy_calls.set(self.heavy_calls.get() + 1);
+                false
+            }
+            fn muted(&self) -> bool {
+                self.heavy_calls.set(self.heavy_calls.get() + 1);
+                false
+            }
+        }
+
+        let hover_calls = Rc::new(Cell::new(0));
+        let heavy_calls = Rc::new(Cell::new(0));
+        let mut live = crate::tabs::private::tests::blank(1, "https://a.example/", false);
+        live.engine = Some(Box::new(HoverSpy { hover_calls: hover_calls.clone(), heavy_calls: heavy_calls.clone() }));
+        let background = crate::tabs::private::tests::blank(2, "https://b.example/", false);
+        let tabs = vec![live, background];
+
+        assert_eq!(active_hover(&tabs, 0).as_deref(), Some("https://a.example/link"));
+        assert_eq!(hover_calls.get(), 1, "hover read asks the active engine once");
+        assert_eq!(heavy_calls.get(), 0, "hover read never runs snapshot/can_go_*/audible/muted");
+        assert_eq!(active_hover(&tabs, 9), None, "no active tab is no hover");
+        assert_eq!(hover_calls.get(), 1);
     }
 
     struct Scrolled {
