@@ -96,6 +96,10 @@ fn apply(history: &mut VecDeque<HistoryEntry>, op: Op) {
     }
 }
 
+/// Failures reported by tests, instead of the real data folder's `app.log`.
+#[cfg(test)]
+static REPORTED: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+
 /// What the writer thread and the event loop share.
 #[derive(Default)]
 struct Shared {
@@ -171,10 +175,24 @@ impl Drop for Writer {
     }
 }
 
+/// Records a failed write and logs it: appends and snapshots once per failing episode,
+/// an erase that failed every time, since what it should have removed is still there.
+fn fail(shared: &Shared, path: &Path, erase: bool) {
+    if !shared.failed.swap(true, Ordering::SeqCst) || erase {
+        #[cfg(not(test))]
+        crate::writer::log_failure(path, erase);
+        #[cfg(test)]
+        REPORTED.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), erase));
+    }
+}
+
 fn run_writer(dir: &Path, rx: &Receiver<Msg>, shared: &Shared) {
     ensure_trailing_newline(&dir.join(JOURNAL));
-    let failed = |result: std::io::Result<()>| {
-        shared.failed.store(result.is_err(), Ordering::SeqCst);
+    let snapshot = |result: std::io::Result<()>, erase: bool| {
+        match &result {
+            Ok(()) => shared.failed.store(false, Ordering::SeqCst),
+            Err(_) => fail(shared, &dir.join(FILE), erase),
+        }
         result.is_ok()
     };
     while let Ok(first) = rx.recv() {
@@ -190,36 +208,36 @@ fn run_writer(dir: &Path, rx: &Receiver<Msg>, shared: &Shared) {
                 match msg {
                     Msg::Op(op) => {
                         if append_op(dir, &mut journal, &op).is_err() {
-                            shared.failed.store(true, Ordering::SeqCst);
+                            fail(shared, &dir.join(JOURNAL), false);
                             journal = None;
                         }
                     }
                     Msg::Compact(entries) => {
-                        sync_journal(journal.take(), shared);
-                        failed(compact_files(dir, &entries));
+                        sync_journal(dir, journal.take(), shared);
+                        snapshot(compact_files(dir, &entries), false);
                     }
                     Msg::Clear(done) => {
-                        sync_journal(journal.take(), shared);
-                        let ok = failed(clear_files(dir));
+                        sync_journal(dir, journal.take(), shared);
+                        let ok = snapshot(clear_files(dir), true);
                         if let Some(done) = done {
                             done(ok);
                         }
                     }
                     Msg::Flush(done) => {
-                        sync_journal(journal.take(), shared);
+                        sync_journal(dir, journal.take(), shared);
                         done(!shared.failed.load(Ordering::SeqCst));
                     }
                 }
             }
             next = rx.try_recv().ok();
         }
-        sync_journal(journal, shared);
+        sync_journal(dir, journal, shared);
     }
 }
 
-fn sync_journal(journal: Option<fs::File>, shared: &Shared) {
+fn sync_journal(dir: &Path, journal: Option<fs::File>, shared: &Shared) {
     if journal.is_some_and(|file| file.sync_data().is_err()) {
-        shared.failed.store(true, Ordering::SeqCst);
+        fail(shared, &dir.join(JOURNAL), false);
     }
 }
 
@@ -608,6 +626,35 @@ mod tests {
         assert!(flushed(&mut journal));
         assert!(!journal.pending());
         assert_eq!(lines(&dir.join(JOURNAL)), 0);
+        journal.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failing_journal_is_reported_once_per_episode() {
+        let dir = temp_dir("report");
+        let (journal_path, snapshot) = (dir.join(JOURNAL), dir.join(FILE));
+        let reports = || -> Vec<(PathBuf, bool)> {
+            REPORTED.lock().unwrap().iter().filter(|(path, _)| path.starts_with(&dir)).cloned().collect()
+        };
+        let mut journal = Journal::open(dir.clone());
+        let visit = |id| Op::Visit { entry: entry(id, "https://a.example/", "A", 10) };
+        // A folder where the journal should be: no append can work.
+        std::fs::create_dir_all(journal_path.join("keep")).unwrap();
+        journal.record(visit(1));
+        assert!(!flushed(&mut journal));
+        journal.record(visit(2));
+        assert!(!flushed(&mut journal));
+        assert_eq!(reports(), vec![(journal_path.clone(), false)], "once, not per attempt");
+        std::fs::remove_dir_all(&journal_path).unwrap();
+        journal.compact(&VecDeque::new());
+        assert!(flushed(&mut journal));
+        // A new failure after the recovery is news again; a failed clear is an erase.
+        std::fs::remove_file(&snapshot).unwrap();
+        std::fs::create_dir_all(snapshot.join("keep")).unwrap();
+        journal.clear();
+        assert!(!flushed(&mut journal));
+        assert_eq!(reports(), vec![(journal_path, false), (snapshot.clone(), true)]);
         journal.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
