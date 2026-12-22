@@ -13,7 +13,7 @@
     if (full || ch.tabs || ch.site || ch.bookmarks || ch.blocker || ch.settings) T.addressbar.render();
     if (full || S.ui.panel || S.get().webPanel != null || ch.webPanels || ch.webPanel || ch.settings) T.panels.render();
     if (full || ch.tabs || ch.memory || ch.site || ch.settings) T.statusbar.render();
-    if (full || ch.tabs || ch.agent || ch.permissionPrompt) T.agentbar.render();
+    if (full || ch.tabs || ch.agent || ch.permissionPrompt || ch.authPrompt) T.agentbar.render();
     if (full || T.findbar.isOpen() || ch.tabs) T.findbar.render();
     if (full || ch.tabs || ch.settings) T.content.render();
     if (full || ch.tile || ch.tabs) T.tiling.render();
