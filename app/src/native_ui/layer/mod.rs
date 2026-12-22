@@ -200,6 +200,21 @@ impl<P: Paint> LayerHost<P> {
         std::mem::take(&mut self.shared.inner.borrow_mut().events)
     }
 
+    #[cfg(test)]
+    pub(super) fn fake_handle(&self, kind: Kind) -> Handle {
+        self.shared.inner.borrow_mut().generations.open(kind)
+    }
+
+    #[cfg(test)]
+    pub(super) fn push_test_event(&self, h: Handle, event: Event) {
+        self.shared.inner.borrow_mut().events.push((h, event));
+    }
+
+    #[cfg(test)]
+    pub(super) fn layer_hwnd(&self, h: Handle) -> Option<HWND> {
+        self.hwnd(h)
+    }
+
     fn hwnd(&self, h: Handle) -> Option<HWND> {
         let inner = self.shared.inner.borrow();
         inner.generations.is_current(h).then(|| inner.slots[h.kind as usize].hwnd)?
