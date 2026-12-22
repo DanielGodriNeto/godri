@@ -66,7 +66,7 @@ impl Theme {
             select_bg: rgb(0x2c, 0x45, 0x7d),
             chrome: rgb(0x20, 0x20, 0x20),
             chrome2: rgb(0x20, 0x20, 0x20),
-            on_accent: rgb(0xe6, 0xe6, 0xe6),
+            on_accent: rgb(0xff, 0xff, 0xff),
             agent: rgb(0x8f, 0xb3, 0x6a),
             compact: false,
             contrast: false,
@@ -97,7 +97,7 @@ impl Theme {
             select_bg: rgb(0x52, 0x2d, 0x1c),
             chrome: rgb(0x12, 0x0f, 0x0c),
             chrome2: rgb(0x12, 0x0f, 0x0c),
-            on_accent: rgb(0xec, 0xe4, 0xd8),
+            on_accent: rgb(0xff, 0xff, 0xff),
             agent: rgb(0x8f, 0xb3, 0x6a),
             compact: false,
             contrast: false,
@@ -129,7 +129,7 @@ impl Theme {
             select_bg: rgb(0x3a, 0x2a, 0x20),
             chrome: rgb(0x0e, 0x14, 0x18),
             chrome2: rgb(0x0e, 0x14, 0x18),
-            on_accent: rgb(0xed, 0xe8, 0xdf),
+            on_accent: rgb(0xff, 0xff, 0xff),
             agent: rgb(0x8f, 0xb3, 0x6a),
             compact: false,
             contrast: false,
@@ -148,6 +148,7 @@ impl Theme {
             line_strong: rgb(0x3d, 0x47, 0x59),
             text: rgb(0xe8, 0xe3, 0xd8),
             text2: rgb(0xa9, 0xad, 0xb6),
+            // Kept over the mockup mute (#7D8492): more contrast on the surfaces.
             text3: rgb(0x8a, 0x91, 0xa0),
             accent: rgb(0xeb, 0x58, 0x45),
             servo: rgb(0xeb, 0x58, 0x45),
@@ -223,9 +224,6 @@ impl Theme {
             self.chrome2 = self.bg0;
             self.contrast = true;
             return self;
-        }
-        if self.on_accent == self.text {
-            self.on_accent = rgb(0xff, 0xff, 0xff);
         }
         self.bg0 = rgb(0x00, 0x00, 0x00);
         self.bg1 = rgb(0x0a, 0x0a, 0x0a);
@@ -351,15 +349,10 @@ mod tests {
 
     #[test]
     fn close_glyph_is_readable_on_danger_in_every_theme() {
-        // Old themes keep their look; their plain close glyph is below 3:1 (see report).
-        for base in [Theme::vivaldi_dark(), Theme::warm_dark(), Theme::koi_dark()] {
-            let t = base.high_contrast();
-            assert!(contrast(t.on_accent, t.danger) >= 3.0);
-        }
-        for t in [Theme::sumi_dark(), Theme::washi_light()] {
-            for t in [t, t.high_contrast()] {
+        for base in [Theme::vivaldi_dark(), Theme::warm_dark(), Theme::koi_dark(), Theme::sumi_dark(), Theme::washi_light()] {
+            for t in [base, base.high_contrast()] {
                 let ratio = contrast(t.on_accent, t.danger);
-                assert!(ratio >= 3.0, "on_accent on danger hc={}: {ratio:.3}", t.contrast);
+                assert!(ratio >= 3.0, "on_accent on danger {}: {ratio:.3}", t.contrast);
             }
         }
     }
@@ -384,7 +377,7 @@ mod tests {
         assert_eq!(t.warn, parse_hex("#d9a441").unwrap());
         assert_eq!(t.danger, parse_hex("#e0604f").unwrap());
         // Legacy themes keep the glyph color they had on the close hover.
-        assert_eq!(t.on_accent, t.text);
+        assert_eq!(t.on_accent, parse_hex("#ffffff").unwrap());
         assert_eq!(t.agent, t.ok);
         assert_eq!(t.menu_bg, parse_hex("#19242b").unwrap());
         assert_eq!(t.menu_hover, parse_hex("#223039").unwrap());
