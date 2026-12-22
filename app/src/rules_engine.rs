@@ -370,3 +370,364 @@ fn parse_action(raw: &str) -> Result<Action, Error> {
     Err(Error::UnknownAction)
 }
 
+pub fn rules_from_settings(settings: &Value) -> Vec<Rule> {
+    let Some(list) = settings.get(KEY_RULES).and_then(Value::as_array) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    for item in list {
+        if out.len() >= MAX_RULES {
+            break;
+        }
+        let Some(object) = item.as_object() else { continue };
+        let Some(id) = object.get("id").and_then(Value::as_u64).filter(|id| *id > 0) else { continue };
+        if !ids.insert(id) {
+            continue;
+        }
+        let Some(text) = object.get("text").and_then(Value::as_str) else { continue };
+        let Ok((trigger, action)) = parse_rule_text(text) else { continue };
+        let enabled = object.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        out.push(Rule { id, text: clean_text(text), trigger, action, enabled });
+    }
+    out
+}
+
+pub fn log_from_settings(settings: &Value) -> Vec<LogEntry> {
+    let Some(list) = settings.get(KEY_LOG).and_then(Value::as_array) else { return Vec::new() };
+    let mut out: Vec<LogEntry> = Vec::new();
+    for item in list {
+        let Ok(entry) = serde_json::from_value::<LogEntry>(item.clone()) else { continue };
+        if entry.id == 0 || entry.rule_id == 0 {
+            continue;
+        }
+        out.push(entry);
+        if out.len() > MAX_LOG {
+            out.remove(0);
+        }
+    }
+    out
+}
+
+pub fn rules_to_value(rules: &[Rule]) -> Value {
+    Value::Array(
+        rules
+            .iter()
+            .take(MAX_RULES)
+            .map(|r| serde_json::json!({"id": r.id, "text": r.text, "enabled": r.enabled}))
+            .collect(),
+    )
+}
+
+pub fn log_to_value(log: &[LogEntry]) -> Value {
+    let start = log.len().saturating_sub(MAX_LOG);
+    serde_json::to_value(&log[start..]).unwrap_or_else(|_| Value::Array(Vec::new()))
+}
+
+fn eligible(tab: &TabSnapshot) -> bool {
+    !tab.private && !tab.agent && host_matches("*", &tab.url)
+}
+
+fn host_matches(pattern: &str, url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else { return false };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if pattern == "*" {
+        return true;
+    }
+    match pattern.strip_prefix("*.") {
+        Some(base) => host == base || host.ends_with(&format!(".{base}")),
+        None => host == pattern,
+    }
+}
+
+impl Engine {
+    pub fn from_settings(settings: &Value) -> Self {
+        let rules = rules_from_settings(settings);
+        let log = log_from_settings(settings);
+        let max_rule = rules.iter().map(|r| r.id).max().unwrap_or(0);
+        let max_log = log.iter().map(|e| e.id).max().unwrap_or(0);
+        Self {
+            rules,
+            log,
+            next_rule_id: max_rule.saturating_add(1).max(1),
+            next_log_id: max_log.saturating_add(1).max(1),
+            seeded: false,
+            seen: std::collections::BTreeMap::new(),
+            fired_tab: std::collections::BTreeSet::new(),
+            fired_time: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
+    }
+
+    pub fn rules_value(&self) -> Value {
+        rules_to_value(&self.rules)
+    }
+
+    pub fn log_value(&self) -> Value {
+        log_to_value(&self.log)
+    }
+
+    pub fn create(&mut self, text: &str) -> Result<Rule, Error> {
+        if self.rules.len() >= MAX_RULES {
+            return Err(Error::TooManyRules);
+        }
+        let (trigger, action) = parse_rule_text(text)?;
+        let rule = Rule { id: self.next_rule_id, text: clean_text(text), trigger, action, enabled: true };
+        self.next_rule_id = self.next_rule_id.saturating_add(1).max(1);
+        self.rules.push(rule.clone());
+        Ok(rule)
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let Some(pos) = self.rules.iter().position(|r| r.id == id) else { return false };
+        self.rules.remove(pos);
+        self.fired_tab.retain(|(rule_id, _)| *rule_id != id);
+        self.fired_time.remove(&id);
+        true
+    }
+
+    pub fn set_enabled(&mut self, id: u64, enabled: bool) -> bool {
+        let Some(rule) = self.rules.iter_mut().find(|r| r.id == id) else { return false };
+        rule.enabled = enabled;
+        true
+    }
+
+    pub fn tick(&mut self, clock: &dyn Clock, tabs: &[TabSnapshot]) -> Vec<Effect> {
+        let now = clock.now_seconds();
+        let (hour, minute) = clock.local_time();
+        let previously_seeded = self.seeded;
+        let mut present = std::collections::BTreeSet::new();
+        let mut site_events: Vec<(u32, String)> = Vec::new();
+        for tab in tabs {
+            present.insert(tab.id);
+            match self.seen.get_mut(&tab.id) {
+                Some(seen) => {
+                    if seen.url != tab.url {
+                        seen.url = tab.url.clone();
+                        if previously_seeded {
+                            site_events.push((tab.id, tab.url.clone()));
+                        }
+                    }
+                }
+                None => {
+                    self.seen.insert(tab.id, Seen { at: now, url: tab.url.clone() });
+                    if previously_seeded {
+                        site_events.push((tab.id, tab.url.clone()));
+                    }
+                }
+            }
+        }
+        self.seen.retain(|id, _| present.contains(id));
+        self.fired_tab.retain(|(_, id)| present.contains(id));
+        self.seeded = true;
+
+        let rules = self.rules.clone();
+        let mut effects = Vec::new();
+        for rule in &rules {
+            if !rule.enabled {
+                continue;
+            }
+            match &rule.trigger {
+                Trigger::SiteVisited { host } => {
+                    for (tab_id, url) in &site_events {
+                        if !host_matches(host, url) {
+                            continue;
+                        }
+                        let Some(tab) = tabs.iter().find(|t| t.id == *tab_id && eligible(t)) else { continue };
+                        self.execute(rule, tab, now, &mut effects);
+                    }
+                }
+                Trigger::TabOpen { minutes } => {
+                    for tab in tabs.iter().filter(|t| eligible(t)) {
+                        let Some(seen) = self.seen.get(&tab.id) else { continue };
+                        let age = now.saturating_sub(seen.at);
+                        if age >= i64::from(*minutes) * 60 && self.fired_tab.insert((rule.id, tab.id)) {
+                            self.execute(rule, tab, now, &mut effects);
+                        }
+                    }
+                }
+                Trigger::TimeOfDay { hour: target_hour, minute: target_minute } => {
+                    if (hour, minute) != (*target_hour, *target_minute) {
+                        continue;
+                    }
+                    if self.fired_time.get(&rule.id).is_some_and(|last| now.saturating_sub(*last) < 23 * 3600) {
+                        continue;
+                    }
+                    let Some(tab) = tabs.iter().find(|t| t.active && eligible(t)) else { continue };
+                    self.fired_time.insert(rule.id, now);
+                    self.execute(rule, tab, now, &mut effects);
+                }
+            }
+        }
+        effects
+    }
+
+    fn execute(&mut self, rule: &Rule, tab: &TabSnapshot, at: i64, effects: &mut Vec<Effect>) {
+        let (label, kind, group, effect) = match &rule.action {
+            Action::CloseTab => (
+                "fechar aba".to_string(),
+                "close_tab",
+                None,
+                Effect::CloseTab { tab_id: tab.id, url: tab.url.clone(), title: tab.title.clone() },
+            ),
+            Action::MoveToGroup { group } => (
+                format!("mover para pilha {group}"),
+                "move_to_group",
+                Some(group.clone()),
+                Effect::MoveToGroup { tab_id: tab.id, group: group.clone(), previous: tab.group.clone() },
+            ),
+            Action::Summarize => (
+                "resumir".to_string(),
+                "summarize",
+                None,
+                Effect::Summarize { tab_id: tab.id, url: tab.url.clone(), title: tab.title.clone() },
+            ),
+        };
+        let id = self.next_log_id;
+        self.next_log_id = self.next_log_id.saturating_add(1).max(1);
+        self.log.push(LogEntry {
+            id,
+            rule_id: rule.id,
+            rule: rule.text.clone(),
+            at,
+            action: label,
+            kind: kind.to_string(),
+            tab: Some(tab.id),
+            url: Some(tab.url.clone()),
+            title: Some(tab.title.clone()),
+            group,
+            previous_group: tab.group.clone(),
+            undone: false,
+        });
+        if self.log.len() > MAX_LOG {
+            let excess = self.log.len() - MAX_LOG;
+            self.log.drain(0..excess);
+        }
+        effects.push(effect);
+    }
+
+    pub fn revoke_log(&mut self, log_id: u64) -> Result<Undo, Error> {
+        let entry = self.log.iter_mut().find(|e| e.id == log_id).ok_or(Error::LogNotFound)?;
+        if entry.undone {
+            return Err(Error::AlreadyRevoked);
+        }
+        entry.undone = true;
+        Ok(match entry.kind.as_str() {
+            "close_tab" => Undo::Reopen {
+                url: entry.url.clone().unwrap_or_default(),
+                title: entry.title.clone().unwrap_or_default(),
+            },
+            "move_to_group" => Undo::RestoreGroup { tab_id: entry.tab.unwrap_or(0), group: entry.previous_group.clone() },
+            _ => Undo::Nothing,
+        })
+    }
+
+    pub fn clear_log(&mut self) {
+        self.log.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct FakeClock {
+        now: i64,
+        hm: (u8, u8),
+    }
+
+    impl FakeClock {
+        fn at(now: i64, hour: u8, minute: u8) -> Self {
+            Self { now, hm: (hour, minute) }
+        }
+        fn advance(&mut self, secs: i64) {
+            self.now += secs;
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now_seconds(&self) -> i64 {
+            self.now
+        }
+        fn local_time(&self) -> (u8, u8) {
+            self.hm
+        }
+    }
+
+    fn tab(id: u32, url: &str) -> TabSnapshot {
+        TabSnapshot {
+            id,
+            url: url.into(),
+            title: format!("Tab {id}"),
+            group: None,
+            active: id == 1,
+            private: false,
+            agent: false,
+            hibernated: false,
+        }
+    }
+
+    fn engine_with(text: &str) -> (Engine, Rule) {
+        let mut engine = Engine::default();
+        let rule = engine.create(text).expect("valid rule");
+        (engine, rule)
+    }
+
+    #[test]
+    fn risky_actions_are_refused_at_creation() {
+        let mut engine = Engine::default();
+        for text in [
+            "quando visitar example.com, clicar em comprar",
+            "quando visitar example.com, clique no botão",
+            "quando visitar example.com, digitar senha",
+            "quando visitar example.com, preencher o formulário",
+            "quando visitar example.com, enviar o formulário",
+            "quando visitar example.com, executar script",
+            "quando visitar example.com, baixar o arquivo",
+            "quando visitar example.com, apertar o botão",
+            "quando visitar example.com, navegar para outro site",
+            "quando visitar example.com, fechar aba e clicar",
+        ] {
+            assert_eq!(engine.create(text), Err(Error::RiskyAction), "{text}");
+        }
+        assert!(engine.rules().is_empty());
+        for text in [
+            "quando visitar example.com, fechar aba",
+            "quando visitar example.com, mover para pilha Trabalho",
+            "quando visitar example.com, resumir",
+        ] {
+            assert!(engine.create(text).is_ok(), "{text}");
+        }
+        assert_eq!(engine.rules().len(), 3);
+    }
+
+    #[test]
+    fn invalid_rules_are_refused() {
+        let mut engine = Engine::default();
+        assert_eq!(engine.create("   "), Err(Error::Empty));
+        assert_eq!(engine.create("quando visitar example.com"), Err(Error::BadFormat));
+        assert_eq!(engine.create(&"x".repeat(MAX_RULE_TEXT + 1)), Err(Error::TooLong));
+        assert_eq!(engine.create("quando dançar, fechar aba"), Err(Error::BadTrigger));
+        assert_eq!(engine.create("quando aba aberta há 0 min, fechar aba"), Err(Error::BadMinutes));
+        assert_eq!(engine.create("quando aba aberta há 99999 min, fechar aba"), Err(Error::BadMinutes));
+        assert_eq!(engine.create("quando for 25:00, fechar aba"), Err(Error::BadTime));
+        assert_eq!(engine.create("quando for 12:60, fechar aba"), Err(Error::BadTime));
+        assert_eq!(engine.create("quando visitar http://example.com, fechar aba"), Err(Error::BadHost));
+        assert_eq!(engine.create("quando visitar bad host, fechar aba"), Err(Error::BadHost));
+        assert_eq!(engine.create("quando visitar example.com, dançar"), Err(Error::UnknownAction));
+        assert_eq!(engine.create("quando visitar example.com, mover para pilha"), Err(Error::BadGroup));
+        assert_eq!(engine.create(&format!("quando visitar example.com, mover para pilha {}", "x".repeat(MAX_GROUP_CHARS + 1))), Err(Error::BadGroup));
+        assert_eq!(engine.create("quando visitar example.com, mover para pilha a\u{7}b"), Err(Error::BadFormat));
+        assert!(engine.rules().is_empty());
+    }
+
