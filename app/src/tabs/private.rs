@@ -11,6 +11,11 @@ impl Tab {
     }
 }
 
+/// Whether what happens in the active tab may be kept or sent out. No tab means no.
+pub(super) fn active_tab_persists(tab: Option<&Tab>) -> bool {
+    tab.is_some_and(|t| t.persists() && t.agent.is_none())
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -92,6 +97,26 @@ pub(super) mod tests {
         refresh_tab(&mut tab, &mut out);
         assert!(out.events.is_empty());
         assert!(out.changed && tab.url == "https://secret.test/page" && tab.title == "Secret");
+    }
+
+    #[test]
+    fn only_an_active_normal_tab_persists() {
+        assert!(active_tab_persists(Some(&blank(1, "https://a.test/", false))));
+        assert!(!active_tab_persists(Some(&blank(2, "https://secret.test/", true))));
+        let mut agent = blank(3, "https://agent.test/", false);
+        agent.agent = Some(AgentTab::default());
+        assert!(!active_tab_persists(Some(&agent)));
+        assert!(!active_tab_persists(None));
+    }
+
+    /// `Model::refresh` writes history and embeddings only from these events.
+    #[test]
+    fn an_agent_tab_reports_nothing_to_history_or_embeddings() {
+        let mut tab = browsing(false);
+        tab.agent = Some(AgentTab::default());
+        let mut out = Refresh::default();
+        refresh_tab(&mut tab, &mut out);
+        assert!(out.events.is_empty());
     }
 
     #[test]
