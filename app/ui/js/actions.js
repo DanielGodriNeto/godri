@@ -8,9 +8,9 @@
     S.ui.pendingWs = S.ui.workspace;
     send("new_tab", url ? { url } : {});
   }
-  function newPrivateTab(url) {
-    S.ui.pendingWs = S.ui.workspace;
-    send("new_private_tab", url ? { url } : {});
+  /* The legacy UI has no private tabs: the request is refused here and never sent. */
+  function newPrivateTab() {
+    if (T.toast) T.toast.show("Aba privada só na interface nova. Troque em Configurações.");
   }
   const selectTab = (id) => send("select", { id });
   function closeTab(id) {
@@ -34,7 +34,7 @@
     const custom = !T.util.isInternal(t) && !T.util.looksLikeUrl(t) ? T.util.customSearchUrl(S.settings(), t) : null;
     const target = custom || text;
     const cur = S.activeTab();
-    if (inNewTab) return cur && cur.private ? newPrivateTab(target) : newTab(target);
+    if (inNewTab) return cur && cur.private ? newPrivateTab() : newTab(target);
     send("navigate", { text: target, tab: cur ? cur.id : null });
   }
 
@@ -193,7 +193,6 @@
 
   const A = [
     { id: "new-tab", label: "Nova aba", icon: "plus", kbd: "Ctrl+T", run: () => newTab() },
-    { id: "new-private-tab", label: "Nova aba privada", icon: "lock", kbd: "Ctrl+Shift+N", run: newPrivateTab },
     { id: "close-duplicates", label: "Fechar abas duplicadas", icon: "close", run: closeDuplicates },
     { id: "close-tab", label: "Fechar aba", icon: "close", kbd: "Ctrl+W", run: () => { const t = active(); if (t) closeTab(t.id); } },
     { id: "reopen", label: "Reabrir aba fechada", icon: "undo", kbd: "Ctrl+Shift+T", run: () => send("reopen_closed") },
