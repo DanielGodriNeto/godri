@@ -41,6 +41,16 @@ T_TEST(async () => {
   const sheet = q('.qs');
   assert(sheet, 'gear opens the quick settings sheet');
   assert(sheet.getBoundingClientRect().right >= rr.right - 2, 'sheet sits on the right edge');
+  for (const width of [1280, 375]) {
+    f.style.width = width + 'px';
+    await wait(200);
+    const page = q('.start').getBoundingClientRect(), box = q('.qs').getBoundingClientRect();
+    assert(Math.abs(box.right - page.right) <= 2 && box.left >= page.left - 2 && box.width >= 200,
+      'sheet sits on the right edge at ' + width + ': ' + [box.left, box.right, box.width, page.left, page.right].map(Math.round));
+    assert(q('.start > .koi-bg'), 'koi stays behind the open sheet at ' + width);
+  }
+  f.style.width = '';
+  await wait(200);
   const toggles = Array.from(sheet.querySelectorAll('.toggle'));
   const searchToggle = toggles.find((b) => b.getAttribute('aria-label') === 'Mostrar a busca');
   assert(searchToggle, 'toggle to show the search box');

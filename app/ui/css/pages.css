@@ -7,7 +7,7 @@
 .start[data-bg=koi]{background:var(--bg1)}
 .start[data-bg=koi] .wg,.start[data-bg=koi] .st-search{background:color-mix(in srgb,var(--bg2) 68%,transparent)}
 .start>.koi-bg{position:absolute;inset:0;z-index:0;pointer-events:none}
-.start[data-bg=koi]>*:not(.koi-bg):not(.st-gear){position:relative;z-index:1}
+.start[data-bg=koi]>*:not(.koi-bg):not(.st-gear):not(.qs-slot){position:relative;z-index:1}
 .bg-sw[data-bg=koi]{background:linear-gradient(115deg,#0b1d2a 55%,#e8412c)}
 .start.has-img{background-color:var(--bg1);background-image:linear-gradient(color-mix(in srgb,var(--bg1) 55%,transparent),color-mix(in srgb,var(--bg1) 55%,transparent)),var(--start-img);background-size:cover;background-position:center}
 .st-gear{position:absolute;top:1rem;right:1rem;color:var(--text-2)}
