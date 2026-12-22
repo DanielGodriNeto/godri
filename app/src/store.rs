@@ -59,7 +59,11 @@ pub fn path(name: &str) -> Option<PathBuf> {
 /// Reads and parses `name` under `dir`; `None` when missing or corrupt.
 pub fn load_from<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> {
     let file = dir.join(name);
-    let text = std::fs::read_to_string(&file).ok()?;
+    // A save still in the writer's queue is newer than the disk.
+    let text = match crate::writer::queued(&file) {
+        Some(bytes) => String::from_utf8(bytes?).ok()?,
+        None => std::fs::read_to_string(&file).ok()?,
+    };
     let parsed = serde_json::from_str(&text);
     if parsed.is_err() {
         set_aside(&file);
@@ -81,21 +85,10 @@ pub fn set_aside(file: &Path) {
     let _ = std::fs::rename(file, PathBuf::from(aside));
 }
 
-thread_local! {
-    static SAVE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 /// Serializes `value` and writes it to `name` inside `dir` atomically.
 pub fn save_to<T: Serialize>(dir: &Path, name: &str, value: &T) {
-    SAVE_BUF.with(|buf| {
-        let mut buf = buf.borrow_mut();
-        buf.clear();
-        if serde_json::to_writer(&mut *buf, value).is_err() {
-            return;
-        }
-        let _ = std::fs::create_dir_all(dir);
-        let _ = write_atomic(&dir.join(name), &buf);
-    });
+    let Ok(bytes) = serde_json::to_vec(value) else { return };
+    crate::writer::write(&dir.join(name), bytes);
 }
 
 /// Serializes `value` and writes it to `name` atomically.
@@ -107,8 +100,7 @@ pub fn save<T: Serialize>(name: &str, value: &T) {
 /// Writes already-serialized JSON to `name` atomically.
 pub fn save_bytes(name: &str, bytes: &[u8]) {
     let Some(dir) = data_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = write_atomic(&dir.join(name), bytes);
+    crate::writer::write(&dir.join(name), bytes.to_vec());
 }
 
 /// Durable atomic write: unique sibling temp file, synced, then renamed over `path`.
