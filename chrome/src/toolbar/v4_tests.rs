@@ -31,6 +31,7 @@ struct Rec {
     texts: RefCell<Vec<String>>,
     icons: RefCell<Vec<Icon>>,
     fills: RefCell<Vec<(Rect, Color)>>,
+    boxes: RefCell<Vec<(String, Rect)>>,
 }
 
 impl Surface for Rec {
@@ -38,7 +39,8 @@ impl Surface for Rec {
         self.fills.borrow_mut().push((r, color));
     }
     fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
-    fn text(&self, _: Font, text: &str, _: Rect, _: Color, _: Align) {
+    fn text(&self, _: Font, text: &str, r: Rect, _: Color, _: Align) {
+        self.boxes.borrow_mut().push((text.to_string(), r));
         self.texts.borrow_mut().push(text.to_string());
     }
     fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
@@ -169,4 +171,31 @@ fn disabled_navigation_takes_no_click() {
     let l = layout(bar(1000.0), &s, &Theme::sumi_dark());
     let back = item(&l, HitTarget::Back).expect("back").rect;
     assert_eq!(hit_test(&l, back.x + 5.0, back.y + 5.0), HitTarget::None);
+}
+
+#[test]
+fn the_bold_domain_is_always_the_real_host() {
+    for (url, host) in [
+        ("https://banco.com@evil.example/login", "evil.example"),
+        ("https://banco.com:443@a@evil.example", "evil.example"),
+        ("https://evil.example?next=@banco.com", "evil.example"),
+        ("https://evil.example#@banco.com", "evil.example"),
+        ("data:text/html,https://banco.com", "data:text"),
+    ] {
+        let l = layout(bar(1000.0), &state(url, Security::Secure), &Theme::sumi_dark());
+        assert_eq!(l.domain, host, "{url}");
+    }
+    // A long host keeps its end in sight, even with the widest security label.
+    let host = "banco.com.br.conta.segura.atendimento.cliente.evil.example";
+    let s = state(&format!("https://{host}/a"), Security::CertError);
+    for window in [390.0, 640.0, 1000.0] {
+        let l = layout(bar(window), &s, &Theme::sumi_dark());
+        assert!(l.address.w >= 40.0, "{window}");
+        let rec = paint(&s, window);
+        let boxes = rec.boxes.borrow();
+        let drawn = boxes.iter().find(|(t, _)| t == host).expect("host").1;
+        let fits = drawn.w <= l.address.w + 0.01;
+        assert!(fits || (drawn.right() - l.address.right()).abs() < 0.01, "{window} {drawn:?}");
+        assert!(drawn.right() <= l.address.right() + 0.01, "{window} {drawn:?}");
+    }
 }
