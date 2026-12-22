@@ -38,7 +38,8 @@
 
   async function askConsent(res, w) {
     const names = (Array.isArray(res.tabs) ? res.tabs : []).map((t) => String(t.title || "esta aba"));
-    const yes = await T.dialog.confirm({ title: "Enviar esta aba ao modelo?", text: "\"" + names.join("\", \"") + "\" foi aberta por um agente de IA e pode mostrar contas em que você está logado. Enviar o texto dela ao modelo para traduzir?", ok: "Enviar e traduzir" });
+    const of = names.length > 1 ? "destas abas" : "desta aba";
+    const yes = await T.dialog.confirm({ title: "Enviar ao provedor de IA?", text: "O texto " + of + " será enviado ao provedor de IA: " + names.join(", ") + ". Enviar?", ok: "Enviar" });
     if (yes) send(w.id, w.lang, true); else { settle(); T.toast.show("Nada foi enviado ao modelo."); }
   }
 
