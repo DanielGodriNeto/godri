@@ -25,7 +25,7 @@
     const shot = T.thumbs.get(t);
     return h("div", { class: "cyc-i" + (i === idx ? " hot" : "") + (shot ? " has-shot" : ""), role: "option", "aria-selected": String(i === idx) },
       shot ? h("img", { class: "cyc-img", src: shot, alt: "" }) : null,
-      T.favicon.make(t.url, t.title, 16), h("span", { class: "cyc-t ellipsis" }, t.title || t.url), h("span", { class: "cyc-s ellipsis" }, sub));
+      T.favicon.make(t.url, t.title, 16, !!t.private), h("span", { class: "cyc-t ellipsis" }, t.title || t.url), h("span", { class: "cyc-s ellipsis" }, sub));
   }
 
   function paint() {

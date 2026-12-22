@@ -24,6 +24,7 @@ mod blocker_lists;
 mod capture;
 mod chromium_engine;
 mod clear_on_close;
+mod closing;
 mod clear_run;
 mod clipboard;
 mod closed;
@@ -75,6 +76,7 @@ mod list_rules;
 mod memory;
 mod metrics;
 mod migrate;
+mod native_host;
 mod native_ui;
 mod omnibox;
 mod model;
@@ -131,7 +133,9 @@ mod tile;
 mod tile_layouts;
 mod webpanels;
 mod webview2_ext;
+mod webview2_permissions;
 mod winhttp;
+mod writer;
 mod zip_check;
 
 #[cfg(test)]
@@ -174,6 +178,8 @@ pub enum UserEvent {
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
+    /// The file writer could not save a file; user-facing text.
+    SaveFailed(String),
     /// Servo crashed or showed nothing; the reason is user-facing text.
     ServoFailed(servo::WebViewId, &'static str),
     Ui(UiBody),
@@ -345,6 +351,11 @@ mod zorder {
         fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     }
 
+    pub fn window_hwnd(window: &Window) -> Option<isize> {
+        let RawWindowHandle::Win32(h) = window.window_handle().ok()?.as_raw() else { return None };
+        Some(h.hwnd.get())
+    }
+
     /// First WebView2 host created under `window`: the UI layer.
     pub fn first_webview(window: &Window) -> Option<isize> {
         let RawWindowHandle::Win32(h) = window.window_handle().ok()?.as_raw() else { return None };
@@ -419,9 +430,6 @@ struct Browser {
     saved_session: String,
     /// Last session fingerprint serialized, to skip serialization when unchanged.
     saved_session_hash: Option<u64>,
-    /// Background writer for `session.json`: the event loop never waits on disk.
-    session_writer: Option<std::sync::mpsc::Sender<String>>,
-    session_thread: Option<std::thread::JoinHandle<()>>,
     /// The exit-time clear began: the session is never written again.
     exiting: bool,
     /// Rate limit for gesture-opened tabs.
@@ -456,12 +464,19 @@ struct Browser {
     proxy: EventLoopProxy<UserEvent>,
 }
 
+/// The last saves. Every way out ends here, including an event loop error.
 impl Drop for Browser {
     fn drop(&mut self) {
-        self.model.tabs.save_reuse();
-        self.session_writer.take();
-        if let Some(handle) = self.session_thread.take() {
-            let _ = handle.join();
+        instance::announce_closing();
+        self.window.set_visible(false);
+        if !self.exiting {
+            self.save_session();
+            self.model.tabs.save_reuse();
+        }
+        let model = &mut self.model;
+        let report = closing::finish(closing::CLOSE_LIMIT, |limit| model.finish_history(limit), writer::barrier);
+        if let Some(dir) = store::data_dir() {
+            closing::record(&dir, report);
         }
     }
 }
@@ -493,7 +508,8 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
     }
 
     fn erase_files(&mut self) -> bool {
-        clear_on_close::erase_files(&self.plan)
+        // Queued saves and erases land first, or they would undo the clear.
+        closing::erase_after_drain(|| writer::barrier(closing::CLOSE_LIMIT), || clear_on_close::erase_files(&self.plan))
     }
 }
 
@@ -594,19 +610,11 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
             koi_deadline: Instant::now(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        browser.session_writer = Some(tx);
-        browser.session_thread = Some(std::thread::spawn(move || {
-            while let Ok(mut json) = rx.recv() {
-                while let Ok(next) = rx.try_recv() {
-                    json = next;
-                }
-                let _span = crate::startup_trace::span("session_writer::save");
-                crate::session::save_json(&json);
-            }
-        }));
+        if let Some(hwnd) = zorder::window_hwnd(&browser.window) {
+            closing::watch_end_session(hwnd, browser.model.history_flusher());
+        }
         browser.lower_ui();
         browser.sync_native();
         if let Some(native) = &mut browser.native {
@@ -861,6 +869,8 @@ impl Browser {
         let plan = self.model.settings.clear_on_close();
         if plan.as_ref().is_none_or(|p| !p.history) {
             self.model.flush_history();
+            // `Drop` saves nothing once the clear began.
+            self.model.tabs.save_reuse();
         }
         let Some(plan) = plan else { return };
         let Some(marker) = marker_path() else { return };
@@ -871,6 +881,14 @@ impl Browser {
             self.model.discard_history();
         }
         run_exit_in(&marker, &plan, &mut ExitClear { browser: self, plan });
+    }
+
+    /// The user closed the app: the window goes at once, the saving finishes behind it.
+    fn request_close(&mut self, event_loop: &ActiveEventLoop) {
+        instance::announce_closing();
+        self.window.set_visible(false);
+        self.clear_before_exit();
+        event_loop.exit();
     }
 
     /// Writes the open tabs to disk when they differ from the last write. Never after the exit
@@ -886,349 +904,10 @@ impl Browser {
         let session = self.model.tabs.session();
         let Ok(json) = serde_json::to_string(&session) else { return };
         if json != self.saved_session {
-            if let Some(writer) = &self.session_writer {
-                let _ = writer.send(json.clone());
-            } else {
-                crate::session::save_json(&json);
-            }
+            crate::session::save_json(&json);
             self.saved_session = json;
         }
         self.saved_session_hash = Some(hash);
-    }
-
-    fn sync_native(&mut self) {
-        self.ensure_feeds_loaded();
-        if let Some(native) = &mut self.native {
-            let views = self.model.tabs.view();
-            let mut snap = native_ui::snapshot_from_tabs(
-                &views,
-                self.window.is_maximized(),
-                self.native_toast.clone(),
-            );
-            snap.bookmarks = self
-                .model
-                .library
-                .bookmarks
-                .iter()
-                .take(30)
-                .map(|b| (b.title.clone(), b.url.clone()))
-                .collect();
-            snap.history = self
-                .model
-                .library
-                .history
-                .iter()
-                .take(30)
-                .map(|h| (h.title.clone(), h.url.clone()))
-                .collect();
-            snap.downloads = self
-                .model
-                .downloads
-                .borrow()
-                .items()
-                .iter()
-                .take(30)
-                .map(|d| (d.file.clone(), format!("{:?}", d.state)))
-                .collect();
-            snap.notes = self
-                .model
-                .library
-                .notes
-                .iter()
-                .take(30)
-                .map(|n| (n.text.clone(), n.url.clone().unwrap_or_default()))
-                .collect();
-            snap.reading = self
-                .model
-                .library
-                .reading
-                .iter()
-                .take(30)
-                .map(|r| (r.title.clone(), r.url.clone()))
-                .collect();
-            snap.feeds = self.feeds.sidebar_rows();
-            snap.memory_mb = memory::app_megabytes();
-            snap.workspaces = self.model.tabs.workspaces().to_vec();
-
-            let v = self.model.settings.value();
-            let blocker_mode = match self.model.settings.adblock_mode() {
-                crate::blocker::Mode::Ads => "ads",
-                crate::blocker::Mode::Trackers => "trackers",
-                crate::blocker::Mode::Off => "off",
-            };
-            let https_only = self.model.settings.https_only();
-            let clear_on_close = self.model.settings.clear_on_close().is_some();
-            let proxy_mode = match v.get("proxyMode").and_then(|x| x.as_str()) {
-                Some("none") => 1,
-                _ => 0,
-            };
-            let parallel_downloads = v
-                .get("parallelDownloads")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(true);
-            let ai_provider = match v
-                .get("aiProvider")
-                .and_then(|p| p.get("kind"))
-                .and_then(|k| k.as_str())
-            {
-                Some("openai") => 1,
-                Some("anthropic") => 2,
-                Some("ollama") => 3,
-                Some("lmstudio") => 4,
-                _ => 0,
-            };
-            let agent_mode = self.model.settings.agent_mode();
-            let mods: Vec<bool> = native_ui::settings::MOD_NAMES
-                .iter()
-                .map(|name| {
-                    v.get("visualMods")
-                        .and_then(|m| m.get(*name))
-                        .and_then(|b| b.as_bool())
-                        .unwrap_or(false)
-                })
-                .collect();
-
-            let snap_changed = snap != native.state.snap;
-            let profile = self.model.profile.clone();
-            let profiles = self.model.profiles.clone();
-            let state_changed = native.state.blocker_mode != blocker_mode
-                || native.state.https_only != https_only
-                || native.state.clear_on_close != clear_on_close
-                || native.state.proxy_mode != proxy_mode
-                || native.state.parallel_downloads != parallel_downloads
-                || native.state.ai_provider != ai_provider
-                || native.state.agent_mode != agent_mode
-                || native.state.mods != mods
-                || native.state.profile != profile
-                || native.state.profiles != profiles;
-            if !snap_changed && !state_changed {
-                return;
-            }
-            if snap_changed {
-                native.state.apply_snapshot(snap);
-            }
-            native.state.blocker_mode = blocker_mode;
-            native.state.https_only = https_only;
-            native.state.clear_on_close = clear_on_close;
-            native.state.proxy_mode = proxy_mode;
-            native.state.parallel_downloads = parallel_downloads;
-            native.state.ai_provider = ai_provider;
-            native.state.agent_mode = agent_mode;
-            native.state.mods = mods;
-            native.state.profile = profile;
-            native.state.profiles = profiles;
-            native.refresh_panel_scroll();
-            native.invalidate_full();
-            if self.startup.first_paint_done {
-                self.window.request_redraw();
-            }
-        }
-    }
-
-    fn apply_native_setting(&mut self, idx: usize) {
-        let Some(edit) = self
-            .native
-            .as_ref()
-            .and_then(|n| native_ui::settings::edit_at(&n.state, &n.theme, idx))
-        else {
-            return;
-        };
-        let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
-        obj.insert(edit.key.to_string(), edit.value);
-        let toast = self.model.dispatch(
-            UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
-            unix_now(),
-        );
-        if let Some(native) = &mut self.native {
-            native.theme = native_ui::theme::from_settings(&self.model.settings);
-            native.refresh_panel_scroll();
-            native.invalidate_full();
-            self.window.request_redraw();
-        }
-        if let Some(message) = toast {
-            self.native_toast = Some(message);
-        }
-        self.push_state();
-    }
-
-    fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
-        use native_ui::NativeAction as A;
-        let cmd = match act {
-            A::None => return false,
-            A::Redraw => {
-                if let Some(n) = &mut self.native {
-                    if !n.has_damage() {
-                        n.invalidate_full();
-                    }
-                }
-                self.window.request_redraw();
-                return false;
-            }
-            A::FocusOmnibox => {
-                self.window.set_ime_allowed(true);
-                if self.model.settings.engine_policy() != crate::settings::EnginePolicy::Servo {
-                    self.model.tabs.request_chromium_prewarm();
-                } else if self.model.tabs.needs_servo_prewarm() {
-                    let _ = self.proxy.send_event(UserEvent::PrewarmServo);
-                }
-                if let Some(n) = &mut self.native {
-                    n.invalidate_omnibox();
-                }
-                self.window.request_redraw();
-                return false;
-            }
-            A::ToggleSetting(idx) => {
-                self.apply_native_setting(idx);
-                return false;
-            }
-            A::OpenProfile(slug) => {
-                let toast = self.model.dispatch(UiCommand::ProfileOpen { slug }, unix_now());
-                if toast.is_some() {
-                    self.native_toast = toast;
-                }
-                self.sync_native();
-                if self.native.is_some() {
-                    if self.native_toast.is_some() {
-                        self.window.request_redraw();
-                    }
-                } else {
-                    self.push_state_only();
-                }
-                return false;
-            }
-            A::CreateProfile(name) => {
-                let copy_default = self.native.as_ref().is_some_and(|n| n.state.profile_copy);
-                let toast = self.model.dispatch(UiCommand::ProfileCreate { name: Some(name), copy_default }, unix_now());
-                self.native_toast = toast;
-                if let Some(n) = &mut self.native {
-                    n.state.profile_name.blur_with("");
-                    n.state.profile_editing = None;
-                }
-                self.sync_native();
-                self.push_state_only();
-                self.window.request_redraw();
-                return false;
-            }
-            A::RenameProfile(slug, name) => {
-                let toast = self.model.dispatch(UiCommand::ProfileRename { slug, name }, unix_now());
-                self.native_toast = toast;
-                if let Some(n) = &mut self.native {
-                    n.state.profile_name.blur_with("");
-                    n.state.profile_editing = None;
-                }
-                self.sync_native();
-                self.push_state_only();
-                self.window.request_redraw();
-                return false;
-            }
-            A::RemoveProfile(slug) => {
-                let toast = self.model.dispatch(UiCommand::ProfileRemove { slug }, unix_now());
-                self.native_toast = toast;
-                if let Some(n) = &mut self.native {
-                    n.state.profile_remove = None;
-                }
-                self.sync_native();
-                self.push_state_only();
-                self.window.request_redraw();
-                return false;
-            }
-            A::CycleProfileColor => {
-                let toast = self.model.dispatch(UiCommand::ProfileColorCycle, unix_now());
-                self.native_toast = toast;
-                self.sync_native();
-                self.push_state_only();
-                self.window.request_redraw();
-                return false;
-            }
-            A::OpenPanelUrl(text) => UiCommand::Navigate { text },
-            A::CycleBlocker => {
-                let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
-                let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("off") {
-                    "ads" => "trackers",
-                    "trackers" => "off",
-                    _ => "ads",
-                };
-                obj.insert("adblock".into(), serde_json::json!(next));
-                let toast = self.model.dispatch(
-                    UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
-                    unix_now(),
-                );
-                if let Some(message) = toast {
-                    self.native_toast = Some(message);
-                }
-                self.push_state();
-                return false;
-            }
-            A::PinTab(id, pinned) => UiCommand::Pin { id, pinned },
-            A::SetGroup(id, group) => UiCommand::SetGroup { id, group },
-            A::SwitchWorkspace(ws) => {
-                let views = self.model.tabs.view();
-                let Some(tab) = views.iter().find(|t| t.workspace == ws) else { return false };
-                UiCommand::Select { id: tab.id }
-            }
-            A::LayoutChanged => {
-                if let Some(n) = &mut self.native {
-                    let bounds = n.content_bounds();
-                    self.model.tabs.set_layout(bounds);
-                    n.refresh_panel_scroll();
-                    n.invalidate_full();
-                }
-                self.window.request_redraw();
-                return false;
-            }
-            A::WinMin => {
-                self.window.set_minimized(true);
-                return false;
-            }
-            A::WinMax | A::ToggleMaximize => {
-                self.window.set_maximized(!self.window.is_maximized());
-                self.sync_native();
-                return false;
-            }
-            A::WinClose => return true,
-            A::DragWindow => {
-                let _ = self.window.drag_window();
-                return false;
-            }
-            A::SelectTab(id) => UiCommand::Select { id },
-            A::CloseTab(id) => UiCommand::Close { id },
-            A::NewTab(url) => UiCommand::NewTab { url },
-            A::Navigate(text) => UiCommand::Navigate { text },
-            A::Back => UiCommand::Back,
-            A::Forward => UiCommand::Forward,
-            A::Reload => UiCommand::Reload,
-            A::SwapEngine => UiCommand::Swap,
-            A::Zoom(level) => UiCommand::Zoom { level },
-            A::SelectIndex(idx) => {
-                let Some(id) = self.model.tabs.view().get(idx).map(|t| t.id) else { return false };
-                UiCommand::Select { id }
-            }
-            A::CycleTab(next) => {
-                let views = self.model.tabs.view();
-                if views.len() < 2 {
-                    return false;
-                }
-                let cur = views.iter().position(|t| t.active).unwrap_or(0);
-                let idx = if next { (cur + 1) % views.len() } else { (cur + views.len() - 1) % views.len() };
-                UiCommand::Select { id: views[idx].id }
-            }
-        };
-        let name = cmd.metric_name();
-        metrics::action_begin(name);
-        let skip_push = matches!(cmd, UiCommand::Print);
-        self.native_toast = self.model.dispatch(cmd, unix_now());
-        if skip_push && self.native_toast.is_some() {
-            self.push_state_only();
-        } else {
-            self.push_state();
-        }
-        if metrics::enabled() && self.native.is_some() {
-            self.start_measure_wait();
-        } else {
-            metrics::action_end();
-            self.schedule_measure_next();
-        }
-        false
     }
 
     fn push_state(&mut self) {
@@ -2122,6 +1801,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
+            UserEvent::SaveFailed(message) => b.toast(&message),
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
@@ -2134,8 +1814,7 @@ impl ApplicationHandler<UserEvent> for App {
                     crate::secret_store::zero_string(&mut body);
                 }
                 if exit {
-                    b.clear_before_exit();
-                    event_loop.exit();
+                    b.request_close(event_loop);
                 }
             }
             UserEvent::PopupPress => b.popup_press(),
@@ -2272,8 +1951,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                b.clear_before_exit();
-                event_loop.exit();
+                b.request_close(event_loop);
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => b.on_resize(),
             WindowEvent::RedrawRequested => {
@@ -2297,6 +1975,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(native) = &mut b.native {
+                    if native.cursor_left() {
+                        b.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let mut ime_focus = None;
                 if let Some(native) = &mut b.native {
@@ -2307,8 +1992,7 @@ impl ApplicationHandler<UserEvent> for App {
                         ime_focus = Some(now);
                     }
                     if b.handle_native_action(act) {
-                        b.clear_before_exit();
-                        event_loop.exit();
+                        b.request_close(event_loop);
                     }
                 }
                 if let Some(focused) = ime_focus {
@@ -2371,8 +2055,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.model.suggest(&text, seq);
                 }
                 if b.handle_native_action(act) {
-                    b.clear_before_exit();
-                    event_loop.exit();
+                    b.request_close(event_loop);
                 }
             }
             WindowEvent::Ime(ime) => {
@@ -2427,7 +2110,10 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             act
                         }
-                        winit::event::Ime::Enabled => native_ui::NativeAction::None,
+                        winit::event::Ime::Enabled => {
+                            native.state.on_ime_enabled();
+                            native_ui::NativeAction::None
+                        }
                     }
                 } else {
                     native_ui::NativeAction::None
@@ -2439,8 +2125,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.model.suggest(&text, seq);
                 }
                 if b.handle_native_action(act) {
-                    b.clear_before_exit();
-                    event_loop.exit();
+                    b.request_close(event_loop);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -2556,6 +2241,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     startup_trace::begin();
     metrics::action_begin("startup");
+    // A previous instance may still be saving: reading now would load stale data.
+    if !instance::wait_for_closing(Duration::from_secs(20)) {
+        eprintln!("previous instance is still saving");
+    }
     migrate::run_at_startup();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -2564,6 +2253,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     net_proxy::init(boot_settings.net_proxy());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     startup_trace::mark("event loop built");
+    let notices = event_loop.create_proxy();
+    closing::start_writer(move |message| {
+        let _ = notices.send_event(UserEvent::SaveFailed(message));
+    });
     let mut app = App::Initial { proxy: event_loop.create_proxy(), settings: boot_settings };
     let result = event_loop.run_app(&mut app);
     metrics::finish();

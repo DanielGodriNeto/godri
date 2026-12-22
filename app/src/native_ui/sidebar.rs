@@ -160,6 +160,12 @@ fn panel_rows(state: &ChromeState, kind: PanelKind) -> Vec<(&str, &str)> {
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    draw_rail(c, rect, state, theme);
+    draw_panel(c, rect, state, theme);
+}
+
+/// Icon rail at the left edge of `rect`.
+pub fn draw_rail(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let rail = Rect::new(rect.x, rect.y, theme.rail_w(), rect.h);
     c.fill_rect(rail, theme.bg2);
 
@@ -173,7 +179,10 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         super::icons::draw(c, super::icons::Icon::from_panel(kind), r, color);
     }
     c.fill_rect(Rect::new(rect.x + theme.rail_w() - 1.0, rect.y, 1.0, rect.h), theme.line_strong);
+}
 
+/// Open panel, one rail width right of `rect.x`.
+pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let Some(panel) = panel_rect(rect, state, theme) else {
         return;
     };
@@ -268,6 +277,49 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
         }
     }
     HitTarget::None
+}
+
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget};
+    Some(match target.clone() {
+        HitTarget::RailToggle(kind) => {
+            state.active_panel = if state.active_panel == Some(kind) { None } else { Some(kind) };
+            state.panel_scroll = super::ScrollState::default();
+            state.open_menu = None;
+            NativeAction::LayoutChanged
+        }
+        HitTarget::PanelClose => {
+            state.active_panel = None;
+            state.panel_scroll = super::ScrollState::default();
+            NativeAction::LayoutChanged
+        }
+        HitTarget::PanelItem(idx) if state.active_panel != Some(super::PanelKind::Settings) => {
+            match panel_item_url(state, idx) {
+                Some(url) => NativeAction::OpenPanelUrl(url),
+                None => NativeAction::Redraw,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Scrolls the open panel with the keyboard. `None` when nothing moved.
+pub(super) fn on_key(state: &mut super::ChromeState, key: &winit::keyboard::Key) -> Option<super::NativeAction> {
+    use winit::keyboard::{Key, NamedKey};
+    state.active_panel?;
+    let before = state.panel_scroll.offset;
+    let delta = match key {
+        Key::Named(NamedKey::ArrowUp) => -ROW_H,
+        Key::Named(NamedKey::ArrowDown) => ROW_H,
+        Key::Named(NamedKey::PageUp) => -ROW_H * 6.0,
+        Key::Named(NamedKey::PageDown) => ROW_H * 6.0,
+        Key::Named(NamedKey::Home) => -before,
+        Key::Named(NamedKey::End) => state.panel_scroll.max_scroll,
+        _ => return None,
+    };
+    state.panel_scroll.scroll_by(delta);
+    ((state.panel_scroll.offset - before).abs() > 0.001).then_some(super::NativeAction::Redraw)
 }
 
 #[cfg(test)]

@@ -7,13 +7,15 @@ use std::sync::{mpsc, Arc};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2_3,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2_3, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
 };
 use webview2_com::{
-    wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    take_pwstr, wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    DownloadStartingEventHandler,
     TrySuspendCompletedHandler,
 };
-use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::EventLoopProxy;
@@ -73,7 +75,7 @@ fn with_downloads(
     builder
         .with_download_started_handler(move |url, path| {
             let mut name = path.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
-            if for_agent && !crate::agent::confirm_download(&url, &name) {
+            if for_agent {
                 return false;
             }
             let mut dir = started.borrow().dir(path);
@@ -106,6 +108,35 @@ fn with_downloads(
             }
             let _ = proxy.send_event(UserEvent::StateChanged);
         })
+}
+
+/// Gives each download started on `view` a way to be cancelled. Registered after wry's own
+/// handler, so the target path is already the one `Downloads` claimed.
+fn with_cancel(view: &wry::WebView, downloads: Rc<RefCell<Downloads>>) -> windows::core::Result<()> {
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut path = PWSTR::null();
+        // SAFETY: the event arguments are alive during the callback; `take_pwstr` frees the string.
+        let (operation, path) = unsafe {
+            args.ResultFilePath(&mut path)?;
+            (args.DownloadOperation()?, take_pwstr(path))
+        };
+        let stop = move || {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            // SAFETY: plain calls on a live operation, on the UI thread.
+            unsafe {
+                operation.State(&mut state).is_ok()
+                    && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                    && operation.Cancel().is_ok()
+            }
+        };
+        downloads.borrow_mut().set_canceller(Path::new(&path), Box::new(stop));
+        Ok(())
+    }));
+    let core: ICoreWebView2_4 = view.webview().cast()?;
+    let mut token = Default::default();
+    // SAFETY: the view is alive; it keeps the handler until it is destroyed.
+    unsafe { core.add_DownloadStarting(&handler, &mut token) }
 }
 
 /// Injects the gesture script and listens for its messages. Only normal tabs
@@ -179,9 +210,13 @@ fn popup_target(role: ViewRole, active: bool, url: &str) -> Option<String> {
 
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
 /// with "only HTTPS" on hand an `http://` address back to the core as its `https://` twin.
-fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> impl Fn(String) -> bool + 'static {
+fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>, permissions: crate::permissions::Shared) -> impl Fn(String) -> bool + 'static {
     let upgrader = RefCell::new(Upgrader::default());
     move |next| {
+        // What the page being left was still asking is denied.
+        if crate::permissions::leave_page(&permissions, view_id) {
+            let _ = proxy.send_event(UserEvent::StateChanged);
+        }
         if !active.get() {
             return true;
         }
@@ -612,12 +647,12 @@ impl ChromiumEngine {
         if let Some(env) = env.cloned().or_else(|| shared_environment(None)) {
             builder = builder.with_environment(env);
         }
-        let builder = with_downloads(crate::extensions::enable(builder), downloads, proxy.clone(), for_agent, window_hwnd(window));
+        let builder = with_downloads(crate::extensions::enable(builder), downloads.clone(), proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let pending_scroll = Rc::new(Cell::new(None));
         let load_scroll = pending_scroll.clone();
-        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone(), permissions.clone());
         let popup_proxy = proxy.clone();
         let popup_active = active.clone();
         let builder = builder.with_new_window_req_handler(move |url, _features| {
@@ -684,6 +719,8 @@ impl ChromiumEngine {
         drop(build_span);
         let view = Rc::new(view);
         let _ = view_slot.set(view.clone());
+        // Without it the download still works; it just reports that it cannot be cancelled.
+        let _ = with_cancel(&view, downloads);
         {
             let mut page = info.borrow_mut();
             let (back, forward) = crate::webview2_ext::history_flags(&view);
@@ -708,15 +745,37 @@ impl ChromiumEngine {
             ViewRole::Agent => crate::permissions::Asker::Agent,
         };
         let (hub, perm_proxy) = (permissions.clone(), guard_proxy.clone());
-        crate::webview2_ext::on_permission(&view, move |uri, kind, resolve| {
-            let outcome = hub.borrow_mut().request(asker, view_id, uri, kind, resolve, std::time::Instant::now());
-            match outcome {
-                crate::permissions::Outcome::Now(decision, resolve) => resolve(decision),
-                crate::permissions::Outcome::Asked(_) => {
-                    let _ = perm_proxy.send_event(UserEvent::StateChanged);
+        let refused_hub = hub.clone();
+        let refused_proxy = perm_proxy.clone();
+        let watched = crate::webview2_permissions::on_permission(
+            &view,
+            asker,
+            move |uri, top, kind, resolve| {
+                // A hub already borrowed drops `resolve` unanswered: the request stays denied.
+                let Ok(mut open_hub) = hub.try_borrow_mut() else { return };
+                let outcome = open_hub.request_from(asker, view_id, uri, top, kind, resolve, std::time::Instant::now());
+                drop(open_hub);
+                match outcome {
+                    crate::permissions::Outcome::Now(decision, resolve) => resolve(decision),
+                    crate::permissions::Outcome::Asked(_) => {
+                        let _ = perm_proxy.send_event(UserEvent::StateChanged);
+                    }
                 }
-            }
-        });
+            },
+            move |why| {
+                let Ok(mut open_hub) = refused_hub.try_borrow_mut() else { return };
+                match why {
+                    crate::webview2_permissions::Refused::Unknown => open_hub.note_unknown(view_id),
+                    crate::webview2_permissions::Refused::Frame => open_hub.note_frame_blocked(view_id),
+                }
+                drop(open_hub);
+                let _ = refused_proxy.send_event(UserEvent::StateChanged);
+            },
+        );
+        if !watched {
+            // Without a handler the engine would answer by itself: do not use this view.
+            return Err(wry::Error::UnsupportedWindowHandle);
+        }
         let (audio_info, audio_view, audio_proxy) = (info.clone(), Rc::downgrade(&view), proxy.clone());
         crate::webview2_ext::on_audio_change(&view, move || {
             let audible = audio_view.upgrade().is_some_and(|v| crate::webview2_ext::playing_audio(&v));

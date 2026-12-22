@@ -68,6 +68,10 @@ impl ImagePolicy {
     }
 }
 
+/// The single switch for the AI agent mode. v1 ships without the Stop button and
+/// the indicator, so it stays off; turn on when the UI has them.
+pub const AGENT_MODE_AVAILABLE: bool = false;
+
 #[derive(Clone, Debug)]
 pub struct Settings(Value);
 
@@ -305,9 +309,10 @@ impl Settings {
         self.0.get("semanticHistory").and_then(Value::as_bool).unwrap_or(false)
     }
 
-    /// AI agent mode is opt-in: off unless the user turned it on in Settings.
+    /// AI agent mode is opt-in, and off for everyone while `AGENT_MODE_AVAILABLE`
+    /// is false: a saved "on" is ignored, not erased.
     pub fn agent_mode(&self) -> bool {
-        self.0.get("agentMode").and_then(Value::as_bool).unwrap_or(false)
+        AGENT_MODE_AVAILABLE && self.0.get("agentMode").and_then(Value::as_bool).unwrap_or(false)
     }
 
     /// Ad and tracker blocking level: `off` (default), `trackers` or `ads`.
@@ -565,7 +570,10 @@ mod tests {
     fn agent_mode_is_off_unless_the_user_turned_it_on() {
         assert!(!Settings::default().agent_mode());
         assert!(!settings(json!({"agentMode": "yes"})).agent_mode());
-        assert!(settings(json!({"agentMode": true})).agent_mode());
+        // v1 has no agent mode: a saved "on" reads as off and the value is kept.
+        let saved = settings(json!({"agentMode": true}));
+        assert!(!saved.agent_mode());
+        assert_eq!(saved.0.get("agentMode"), Some(&json!(true)));
     }
 
     #[test]

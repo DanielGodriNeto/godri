@@ -170,9 +170,43 @@ impl Koi {
     }
 }
 
+/// True when the koi should advance: the start page is on screen, the window is shown,
+/// not minimized, and the lake area has cells. Menus and focus do not pause it.
+pub fn koi_should_run(is_home: bool, window_visible: bool, minimized: bool, cols: usize, rows: usize) -> bool {
+    is_home && window_visible && !minimized && cols > 0 && rows > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn koi_runs_on_visible_start_page_with_area() {
+        assert!(koi_should_run(true, true, false, 120, 40));
+    }
+
+    #[test]
+    fn koi_pauses_when_hidden_minimized_or_not_on_start_page() {
+        assert!(!koi_should_run(true, false, false, 120, 40), "hidden window");
+        assert!(!koi_should_run(true, true, true, 120, 40), "minimized window");
+        assert!(!koi_should_run(false, true, false, 120, 40), "other page");
+    }
+
+    #[test]
+    fn koi_pauses_on_zero_width_or_height_without_panic() {
+        assert!(!koi_should_run(true, true, false, 0, 40));
+        assert!(!koi_should_run(true, true, false, 120, 0));
+        let mut k = Koi::default();
+        k.resize(0, 40);
+        k.resize(120, 0);
+        k.step(1.0 / 30.0);
+    }
+
+    #[test]
+    fn menu_and_lost_focus_are_not_pause_reasons() {
+        // The rule takes no menu or focus input: an open menu or a lost focus leaves the koi running.
+        assert!(koi_should_run(true, true, false, 120, 40));
+    }
 
     fn lake() -> Koi {
         let mut k = Koi::default();

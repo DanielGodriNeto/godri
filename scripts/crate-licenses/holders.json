@@ -1,0 +1,47 @@
+{
+  "crates": {
+    "webview2-com 0.39.1": {
+      "copyright": ["Copyright (c) 2021 Bill Avery"],
+      "source": "https://raw.githubusercontent.com/wravery/webview2-rs/main/LICENSE"
+    },
+    "webview2-com-macros 0.8.1": {
+      "copyright": ["Copyright (c) 2021 Bill Avery"],
+      "source": "https://raw.githubusercontent.com/wravery/webview2-rs/main/LICENSE"
+    },
+    "webview2-com-sys 0.39.1": {
+      "copyright": ["Copyright (c) 2021 Bill Avery"],
+      "source": "https://raw.githubusercontent.com/wravery/webview2-rs/main/LICENSE"
+    },
+    "taffy 0.15.1": {
+      "copyright": ["Copyright (c) 2018 Visly Inc.", "Copyright (c) 2026 Taffy Authors"],
+      "source": "https://raw.githubusercontent.com/DioxusLabs/taffy/main/LICENSE"
+    },
+    "void 1.0.2": {
+      "copyright": ["Copyright (c) 2015 The rust-void Developers"],
+      "source": "https://github.com/reem/rust-void/blob/master/LICENSE-MIT"
+    },
+    "wuff 0.2.10": {
+      "copyright": ["Copyright (c) 2013-2017 by the WOFF2 Authors.", "Copyright (c) 2025 by Nico Burns."],
+      "source": "https://raw.githubusercontent.com/nicoburns/wuff/main/LICENSE"
+    },
+    "wuff-capi 0.2.0": {
+      "copyright": ["Copyright (c) 2013-2017 by the WOFF2 Authors.", "Copyright (c) 2025 by Nico Burns."],
+      "source": "https://raw.githubusercontent.com/nicoburns/wuff/main/LICENSE"
+    },
+    "seahash 4.1.0": {
+      "copyright": ["Copyright (c) ticki, Tom Almeida"],
+      "source": "manifest authors (not a published line)",
+      "note": "AUTHORS FALLBACK: no published copyright line was read; gitlab.redox-os.org refused access (HTTP 403)"
+    },
+    "servo-script-bindings 0.8.0": {
+      "copyright": ["Copyright (C) 2001-2017 David M. Beazley (Dabeaz LLC)"],
+      "source": "BSD text of the bundled third_party/ply/ply/lex.py inside the crate; the servo repository directory has no license file"
+    }
+  },
+  "extra": [
+    {
+      "applies": "Microsoft WebView2 SDK 1.0.3800.47, WebView2LoaderStatic.lib linked into godri.exe through webview2-com-sys 0.39.1",
+      "file": "WebView2-SDK.txt"
+    }
+  ]
+}

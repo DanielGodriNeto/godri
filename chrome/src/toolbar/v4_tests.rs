@@ -1,0 +1,201 @@
+use std::cell::RefCell;
+
+use super::*;
+use crate::contract::Security;
+use crate::icons::Icon;
+use crate::state::ChromeState;
+use crate::surface::{Align, Color, Font, Rect, Surface};
+use crate::theme::Theme;
+
+/// Window width minus the window controls, which are outside the toolbar rect.
+fn bar(window: f64) -> Rect {
+    Rect::new(0.0, 0.0, window - CONTROLS_W, 40.0)
+}
+
+fn state(url: &str, security: Security) -> ChromeState {
+    let mut s = ChromeState::default();
+    s.snap.active_url = url.to_string();
+    s.snap.engine_label = "Servo";
+    s.snap.zoom_pct = 100;
+    s.snap.can_back = true;
+    s.snap.ui.security = security;
+    s
+}
+
+fn item(l: &L, target: HitTarget) -> Option<&Item> {
+    items(l).iter().find(|i| i.target == target)
+}
+
+#[derive(Default)]
+struct Rec {
+    texts: RefCell<Vec<String>>,
+    icons: RefCell<Vec<Icon>>,
+    fills: RefCell<Vec<(Rect, Color)>>,
+    boxes: RefCell<Vec<(String, Rect)>>,
+}
+
+impl Surface for Rec {
+    fn fill_rect(&self, r: Rect, color: Color) {
+        self.fills.borrow_mut().push((r, color));
+    }
+    fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
+    fn text(&self, _: Font, text: &str, r: Rect, _: Color, _: Align) {
+        self.boxes.borrow_mut().push((text.to_string(), r));
+        self.texts.borrow_mut().push(text.to_string());
+    }
+    fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+    fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
+    fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+    fn draw_icon(&self, icon: Icon, _: Rect, _: Color) {
+        self.icons.borrow_mut().push(icon);
+    }
+}
+
+fn paint(s: &ChromeState, window: f64) -> Rec {
+    let rec = Rec::default();
+    let theme = Theme::sumi_dark();
+    let l = layout(bar(window), s, &theme);
+    draw(&rec, &l, s, &theme);
+    rec
+}
+
+#[test]
+fn controls_stay_inside_and_never_cross() {
+    for window in [390.0, 640.0, 1000.0, 1440.0] {
+        for security in [Security::Secure, Security::Insecure, Security::CertError] {
+            let mut s = state("https://example.com/a", security);
+            s.snap.loading = true;
+            s.snap.zoom_pct = 125;
+            let l = layout(bar(window), &s, &Theme::sumi_dark());
+            // The omnibox contains the padlock and zoom pill, so it is checked apart.
+            let outer: Vec<&Item> = items(&l)
+                .iter()
+                .filter(|i| !matches!(i.target, HitTarget::SiteActions | HitTarget::ZoomReset))
+                .collect();
+            for (n, a) in outer.iter().enumerate() {
+                assert!(a.rect.x >= 0.0 && a.rect.right() <= bar(window).right(), "{window} {a:?}");
+                assert!(a.rect.y >= 0.0 && a.rect.bottom() <= 40.0, "{window} {a:?}");
+                for b in &outer[n + 1..] {
+                    assert!(a.rect.right() <= b.rect.x || b.rect.right() <= a.rect.x, "{window} {a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_control_answers_its_own_hit_test() {
+    let mut s = state("http://example.com", Security::Insecure);
+    s.snap.can_forward = true;
+    s.snap.zoom_pct = 150;
+    let l = layout(bar(1000.0), &s, &Theme::sumi_dark());
+    for target in [
+        HitTarget::LogoMenu,
+        HitTarget::Back,
+        HitTarget::Forward,
+        HitTarget::Reload,
+        HitTarget::SiteActions,
+        HitTarget::ZoomReset,
+        HitTarget::SwapEngine,
+        HitTarget::BlockerShield,
+    ] {
+        let r = item(&l, target.clone()).unwrap_or_else(|| panic!("missing {target:?}")).rect;
+        assert_eq!(hit_test(&l, r.x + r.w / 2.0, r.y + r.h / 2.0), target);
+    }
+}
+
+#[test]
+fn stop_is_visible_at_390_only_while_loading() {
+    let mut s = state("https://example.com", Security::Secure);
+    assert!(item(&layout(bar(390.0), &s, &Theme::sumi_dark()), HitTarget::Reload).is_none());
+    s.snap.loading = true;
+    let l = layout(bar(390.0), &s, &Theme::sumi_dark());
+    let stop = item(&l, HitTarget::Reload).expect("stop button").rect;
+    assert!(stop.x >= 0.0 && stop.right() <= bar(390.0).right());
+    assert_eq!(item_name(&l, &s, HitTarget::Reload), "Parar");
+    assert!(paint(&s, 390.0).icons.borrow().contains(&Icon::Close));
+}
+
+#[test]
+fn shield_shows_the_snapshot_count() {
+    for n in [0u32, 7] {
+        let mut s = state("https://example.com", Security::Secure);
+        s.snap.blocked = n;
+        assert!(paint(&s, 1000.0).texts.borrow().contains(&n.to_string()), "{n}");
+        let l = layout(bar(1000.0), &s, &Theme::sumi_dark());
+        assert!(item_name(&l, &s, HitTarget::BlockerShield).contains(&n.to_string()));
+    }
+}
+
+#[test]
+fn loading_and_unconfirmed_pages_never_draw_a_lock() {
+    let mut loading = state("https://example.com", Security::Secure);
+    loading.snap.loading = true;
+    let unknown = state("https://example.com", Security::Unknown);
+    for s in [loading, unknown] {
+        assert!(!paint(&s, 1000.0).icons.borrow().contains(&Icon::Lock));
+    }
+    let secure = state("https://example.com", Security::Secure);
+    assert!(paint(&secure, 1000.0).icons.borrow().contains(&Icon::Lock));
+}
+
+#[test]
+fn insecure_and_cert_error_say_so_and_draw_the_line() {
+    let theme = Theme::sumi_dark();
+    for (security, label, color) in [
+        (Security::Insecure, "Não seguro", theme.warn),
+        (Security::CertError, "Certificado inválido", theme.danger),
+    ] {
+        let rec = paint(&state("http://example.com", security), 1000.0);
+        assert!(rec.texts.borrow().iter().any(|t| t == label), "{label}");
+        assert!(rec.fills.borrow().iter().any(|(r, c)| r.h == 2.0 && *c == color), "{label}");
+        assert!(!rec.icons.borrow().contains(&Icon::Lock));
+    }
+}
+
+#[test]
+fn address_is_split_into_domain_and_path() {
+    let s = state("https://example.com/docs/a", Security::Secure);
+    let wide = paint(&s, 1000.0);
+    assert!(wide.texts.borrow().iter().any(|t| t == "example.com"));
+    assert!(wide.texts.borrow().iter().any(|t| t == "/docs/a"));
+    assert!(!paint(&s, 640.0).texts.borrow().iter().any(|t| t == "/docs/a"));
+}
+
+#[test]
+fn disabled_navigation_takes_no_click() {
+    let mut s = state("https://example.com", Security::Secure);
+    s.snap.can_back = false;
+    let l = layout(bar(1000.0), &s, &Theme::sumi_dark());
+    let back = item(&l, HitTarget::Back).expect("back").rect;
+    assert_eq!(hit_test(&l, back.x + 5.0, back.y + 5.0), HitTarget::None);
+}
+
+#[test]
+fn the_bold_domain_is_always_the_real_host() {
+    for (url, host) in [
+        ("https://banco.com@evil.example/login", "evil.example"),
+        ("https://banco.com:443@a@evil.example", "evil.example"),
+        ("https://evil.example?next=@banco.com", "evil.example"),
+        ("https://evil.example#@banco.com", "evil.example"),
+        ("data:text/html,https://banco.com", "data:text"),
+    ] {
+        let l = layout(bar(1000.0), &state(url, Security::Secure), &Theme::sumi_dark());
+        assert_eq!(l.domain, host, "{url}");
+    }
+    // A long host keeps its end in sight, even with the widest security label.
+    let host = "banco.com.br.conta.segura.atendimento.cliente.evil.example";
+    let s = state(&format!("https://{host}/a"), Security::CertError);
+    for window in [390.0, 640.0, 1000.0] {
+        let l = layout(bar(window), &s, &Theme::sumi_dark());
+        assert!(l.address.w >= 40.0, "{window}");
+        let rec = paint(&s, window);
+        let boxes = rec.boxes.borrow();
+        let drawn = boxes.iter().find(|(t, _)| t == host).expect("host").1;
+        let fits = drawn.w <= l.address.w + 0.01;
+        assert!(fits || (drawn.right() - l.address.right()).abs() < 0.01, "{window} {drawn:?}");
+        assert!(drawn.right() <= l.address.right() + 0.01, "{window} {drawn:?}");
+    }
+}

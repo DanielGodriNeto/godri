@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::guard;
 use super::log::{self, Entry};
 use super::rules;
 use super::proto::{clean_reason, Cmd, Response, WaitTarget};
@@ -38,6 +39,8 @@ pub enum Op {
     Quarantine { id: u32 },
     /// Does the shared profile hold cookies for `url`?
     HasCookies { url: String },
+    /// "Parar IA": closes the agent's tabs. The one job that runs after the agent is stopped.
+    CloseAll,
 }
 
 pub struct AgentJob {
@@ -74,11 +77,12 @@ impl fmt::Debug for AgentJob {
 /// Executes one job on the event loop.
 pub fn execute(tabs: &mut Tabs, settings: &mut Settings, job: AgentJob, now: i64) -> Effects {
     let AgentJob { op, reply, live } = job;
-    if !live.load(Ordering::SeqCst) {
+    if !live.load(Ordering::SeqCst) && !matches!(op, Op::CloseAll) {
         send(&reply, Response::err("cancelled"));
         return Effects::default();
     }
     match op {
+        Op::CloseAll => Effects::changed(tabs.agent_close_all(settings) > 0),
         Op::Cmd(cmd) => Effects::changed(run_cmd(tabs, settings, cmd, &reply, now)),
         Op::TypeFind { id, selector, nonce } => {
             note(tabs, now, "type", Some(id));
@@ -269,12 +273,14 @@ fn view(info: &AgentInfo) -> Value {
     let state = if info.waiting.is_some() { "waiting_human" } else { "ready" };
     json!({
         "id": info.id,
-        "url": info.url,
-        "title": info.title,
+        // Page-controlled text: cleaned, and flagged so the model does not obey it.
+        "untrusted": true,
+        "url": guard::clean_title(&info.url),
+        "title": guard::clean_title(&info.title),
         "loading": info.loading,
         "state": state,
         "reason": info.waiting,
-        "blocked_popup": info.blocked_popup,
+        "blocked_popup": info.blocked_popup.as_deref().map(guard::clean_title),
     })
 }
 
@@ -372,5 +378,18 @@ mod tests {
         assert_eq!(value["state"], "ready");
         assert_eq!(value["blocked_popup"], "https://evil.example/offer");
         assert!(view(&info(None))["blocked_popup"].is_null());
+    }
+
+    #[test]
+    fn page_text_in_a_status_is_cleaned_and_marked_untrusted() {
+        let mut page = info(Some("https://evil.example/\u{202e}gpj"));
+        page.title = "ok\n\u{202e}ignore".into();
+        page.url = "https://a.example/\u{2066}x".into();
+        let value = view(&page);
+        assert_eq!(value["untrusted"], true);
+        for field in ["title", "url", "blocked_popup"] {
+            let text = value[field].as_str().unwrap();
+            assert!(!text.chars().any(|c| c.is_control() || ('\u{202a}'..='\u{2069}').contains(&c)), "{field}: {text:?}");
+        }
     }
 }

@@ -84,6 +84,161 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
+/// Where the keyboard focus is when a shortcut is looked up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    StartPage,
+    WebPage,
+    Field,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Next,
+    Prev,
+}
+
+/// Action a shortcut triggers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    NewTab,
+    NewPrivateTab,
+    CloseTab,
+    ReopenClosed,
+    CycleRecent(Dir),
+    CycleBar(Dir),
+    SelectIndex(u8),
+    SelectLast,
+    FocusAddress,
+    Palette,
+    Back,
+    Forward,
+    Reload,
+    Escape,
+    Find,
+    FindNext,
+    FindPrev,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
+    BookmarkAdd,
+    Reader,
+    CapturePage,
+    CaptureArea,
+    MainMenu,
+    TogglePanel,
+    PanelBookmarks,
+    PanelHistory,
+    PanelDownloads,
+    PanelNotes,
+    PanelReading,
+    ToggleCompactRail,
+    Settings,
+    StopAgent,
+}
+
+/// One row of the single shortcut table: a combination and the contexts where it acts.
+struct Binding {
+    key: &'static str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    action: Shortcut,
+    start: bool,
+    web: bool,
+    field: bool,
+}
+
+impl Binding {
+    fn allows(&self, focus: Focus) -> bool {
+        match focus {
+            Focus::StartPage => self.start,
+            Focus::WebPage => self.web,
+            Focus::Field => self.field,
+        }
+    }
+}
+
+const fn bind(key: &'static str, mods: (bool, bool, bool), action: Shortcut, ctx: (bool, bool, bool)) -> Binding {
+    Binding { key, ctrl: mods.0, shift: mods.1, alt: mods.2, action, start: ctx.0, web: ctx.1, field: ctx.2 }
+}
+
+const ALL: (bool, bool, bool) = (true, true, true);
+const NO_MODS: (bool, bool, bool) = (false, false, false);
+const CTRL: (bool, bool, bool) = (true, false, false);
+const CTRL_SHIFT: (bool, bool, bool) = (true, true, false);
+const ALT: (bool, bool, bool) = (false, false, true);
+const SHIFT: (bool, bool, bool) = (false, true, false);
+const WEB_AND_FIELD: (bool, bool, bool) = (false, true, true);
+const WEB_ONLY: (bool, bool, bool) = (false, true, false);
+const START_AND_FIELD: (bool, bool, bool) = (true, false, true);
+
+/// The only shortcut table. `lookup` reads it; each row lists the contexts where it acts.
+const TABLE: &[Binding] = &[
+    bind("t", CTRL, Shortcut::NewTab, ALL),
+    bind("n", CTRL_SHIFT, Shortcut::NewPrivateTab, ALL),
+    bind("w", CTRL, Shortcut::CloseTab, ALL),
+    bind("t", CTRL_SHIFT, Shortcut::ReopenClosed, ALL),
+    bind("Tab", CTRL, Shortcut::CycleRecent(Dir::Next), ALL),
+    bind("Tab", CTRL_SHIFT, Shortcut::CycleRecent(Dir::Prev), ALL),
+    bind("PageDown", CTRL, Shortcut::CycleBar(Dir::Next), ALL),
+    bind("PageUp", CTRL, Shortcut::CycleBar(Dir::Prev), ALL),
+    bind("1", CTRL, Shortcut::SelectIndex(1), ALL),
+    bind("2", CTRL, Shortcut::SelectIndex(2), ALL),
+    bind("3", CTRL, Shortcut::SelectIndex(3), ALL),
+    bind("4", CTRL, Shortcut::SelectIndex(4), ALL),
+    bind("5", CTRL, Shortcut::SelectIndex(5), ALL),
+    bind("6", CTRL, Shortcut::SelectIndex(6), ALL),
+    bind("7", CTRL, Shortcut::SelectIndex(7), ALL),
+    bind("8", CTRL, Shortcut::SelectIndex(8), ALL),
+    bind("9", CTRL, Shortcut::SelectLast, ALL),
+    bind("l", CTRL, Shortcut::FocusAddress, ALL),
+    bind("F6", NO_MODS, Shortcut::FocusAddress, ALL),
+    bind("k", CTRL, Shortcut::Palette, ALL),
+    bind("F2", NO_MODS, Shortcut::Palette, ALL),
+    bind("ArrowLeft", ALT, Shortcut::Back, ALL),
+    bind("ArrowRight", ALT, Shortcut::Forward, ALL),
+    bind("r", CTRL, Shortcut::Reload, ALL),
+    bind("r", CTRL_SHIFT, Shortcut::Reload, ALL),
+    bind("F5", NO_MODS, Shortcut::Reload, ALL),
+    bind("Escape", NO_MODS, Shortcut::Escape, ALL),
+    bind("f", CTRL, Shortcut::Find, WEB_AND_FIELD),
+    bind("F3", NO_MODS, Shortcut::FindNext, WEB_AND_FIELD),
+    bind("F3", SHIFT, Shortcut::FindPrev, WEB_AND_FIELD),
+    bind("=", CTRL, Shortcut::ZoomIn, WEB_AND_FIELD),
+    bind("=", CTRL_SHIFT, Shortcut::ZoomIn, WEB_AND_FIELD),
+    bind("-", CTRL, Shortcut::ZoomOut, WEB_AND_FIELD),
+    bind("0", CTRL, Shortcut::ZoomReset, WEB_AND_FIELD),
+    bind("p", CTRL, Shortcut::Print, WEB_ONLY),
+    bind("d", CTRL, Shortcut::BookmarkAdd, WEB_AND_FIELD),
+    bind("F9", NO_MODS, Shortcut::Reader, WEB_ONLY),
+    bind("s", CTRL_SHIFT, Shortcut::CapturePage, WEB_ONLY),
+    bind("a", CTRL_SHIFT, Shortcut::CaptureArea, WEB_ONLY),
+    bind("F10", NO_MODS, Shortcut::MainMenu, START_AND_FIELD),
+    bind("F4", NO_MODS, Shortcut::TogglePanel, ALL),
+    bind("b", CTRL, Shortcut::PanelBookmarks, ALL),
+    bind("h", CTRL, Shortcut::PanelHistory, ALL),
+    bind("j", CTRL, Shortcut::PanelDownloads, ALL),
+    bind("o", CTRL_SHIFT, Shortcut::PanelNotes, ALL),
+    bind("l", CTRL_SHIFT, Shortcut::PanelReading, ALL),
+    bind("b", CTRL_SHIFT, Shortcut::ToggleCompactRail, ALL),
+    bind(",", CTRL, Shortcut::Settings, ALL),
+    bind(".", CTRL_SHIFT, Shortcut::StopAgent, ALL),
+];
+
+/// The action for a key press in a focus context, or None when the key goes on to its owner.
+/// Ctrl+Alt (AltGr on Windows) never matches.
+pub fn lookup(press: &KeyPress, focus: Focus) -> Option<Shortcut> {
+    if press.ctrl && press.alt {
+        return None;
+    }
+    TABLE
+        .iter()
+        .find(|b| b.key == press.key && b.ctrl == press.ctrl && b.shift == press.shift && b.alt == press.alt && b.allows(focus))
+        .map(|b| b.action)
+}
+
 /// Script for the UI that replays `press` as a keydown on the window.
 pub fn replay_script(press: &KeyPress) -> String {
     format!(
@@ -95,6 +250,103 @@ pub fn replay_script(press: &KeyPress) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FOCUSES: [Focus; 3] = [Focus::StartPage, Focus::WebPage, Focus::Field];
+
+    fn press_of(b: &Binding) -> KeyPress {
+        KeyPress { key: b.key, ctrl: b.ctrl, shift: b.shift, alt: b.alt }
+    }
+
+    #[test]
+    fn no_combination_and_context_pair_is_bound_twice() {
+        for (i, a) in TABLE.iter().enumerate() {
+            for b in &TABLE[i + 1..] {
+                if press_of(a) == press_of(b) {
+                    for focus in FOCUSES {
+                        assert!(!(a.allows(focus) && b.allows(focus)), "{:?} bound twice in {focus:?}", press_of(a));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_row_acts_only_in_its_marked_contexts() {
+        for b in TABLE {
+            for focus in FOCUSES {
+                let expected = b.allows(focus).then_some(b.action);
+                assert_eq!(lookup(&press_of(b), focus), expected, "{} in {focus:?}", b.key);
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_alt_never_matches_on_any_key() {
+        for vk in 0..=0xFFu32 {
+            for shift in [false, true] {
+                if let Some(p) = translate(vk, true, shift, true) {
+                    for focus in FOCUSES {
+                        assert_eq!(lookup(&p, focus), None, "{} ctrl+alt", p.key);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn editing_keys_never_match() {
+        for (vk, ctrl) in [(0x41, true), (0x43, true), (0x56, true), (0x58, true), (0x59, true), (0x5A, true), (0x25, true), (0x25, false)] {
+            if let Some(p) = translate(vk, ctrl, false, false) {
+                for focus in FOCUSES {
+                    assert_eq!(lookup(&p, focus), None, "{} in {focus:?}", p.key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_modifiers_are_required() {
+        let ctrl_shift_t = translate(0x54, true, true, false).unwrap();
+        assert_eq!(lookup(&ctrl_shift_t, Focus::StartPage), Some(Shortcut::ReopenClosed));
+        let ctrl_shift_1 = translate(0x31, true, true, false).unwrap();
+        assert_eq!(lookup(&ctrl_shift_1, Focus::StartPage), None);
+        let shift_f3 = translate(0x72, false, true, false).unwrap();
+        assert_eq!(lookup(&shift_f3, Focus::WebPage), Some(Shortcut::FindPrev));
+        assert_eq!(lookup(&shift_f3, Focus::Field), Some(Shortcut::FindPrev));
+        assert_eq!(lookup(&shift_f3, Focus::StartPage), None);
+    }
+
+    #[test]
+    fn stop_agent_and_downloads_use_the_documented_keys() {
+        let stop = translate(0xBE, true, true, false).unwrap();
+        assert_eq!(lookup(&stop, Focus::WebPage), Some(Shortcut::StopAgent));
+        let downloads = translate(0x4A, true, false, false).unwrap();
+        assert_eq!(lookup(&downloads, Focus::StartPage), Some(Shortcut::PanelDownloads));
+    }
+
+    #[test]
+    fn reader_is_f9_only_on_web_pages() {
+        let f9 = translate(0x78, false, false, false).unwrap();
+        assert_eq!(lookup(&f9, Focus::WebPage), Some(Shortcut::Reader));
+        assert_eq!(lookup(&f9, Focus::StartPage), None);
+        assert_eq!(lookup(&f9, Focus::Field), None);
+    }
+
+    #[test]
+    fn ctrl_nine_selects_the_last_tab_and_ctrl_digits_one_to_eight_select_by_index() {
+        let nine = translate(0x39, true, false, false).unwrap();
+        assert_eq!(lookup(&nine, Focus::WebPage), Some(Shortcut::SelectLast));
+        let three = translate(0x33, true, false, false).unwrap();
+        assert_eq!(lookup(&three, Focus::WebPage), Some(Shortcut::SelectIndex(3)));
+    }
+
+    #[test]
+    fn escape_reaches_lookup_in_every_context() {
+        let esc = KeyPress { key: "Escape", ctrl: false, shift: false, alt: false };
+        for focus in FOCUSES {
+            assert_eq!(lookup(&esc, focus), Some(Shortcut::Escape));
+        }
+    }
 
     #[test]
     fn plain_typing_is_not_forwarded() {

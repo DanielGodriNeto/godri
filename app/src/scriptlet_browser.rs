@@ -32,6 +32,9 @@ pub fn run_page(name: &str, rules: &str, url: &str, body: &str) -> Option<String
     let page = dir.join("page.html");
     std::fs::write(&page, format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>{script}</script></head><body>{body}</body></html>")).ok()?;
     let out_file = dir.join("dom.html");
+    // One Chrome at a time: many cold headless starts in parallel miss `LIMIT` on a loaded machine.
+    static ONE_CHROME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_CHROME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut child = Command::new(chrome)
         .arg("--headless=new")
         .arg("--disable-gpu")
