@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::agent::rules as scope;
+use crate::assistant;
 use crate::closed::{ClosedStack, ClosedTab};
 use crate::engine::{Bounds, Engine, EngineKind};
 use crate::factory::EngineFactory;
@@ -1365,6 +1366,57 @@ impl Tabs {
         Some(AssistantTab { id, title: tab.title.clone(), agent: tab.agent.is_some(), private: tab.private, readable })
     }
 
+    /// Tabs of the active workspace the tab-command planner may see: private and agent tabs
+    /// never are, and at most `assistant::MAX_PLAN_TABS` go to the model.
+    pub fn plan_tabs(&self) -> Vec<assistant::PlanTab> {
+        plan_tabs_from(&self.tabs, self.active)
+    }
+
+    /// Captures what a tab plan could change, so "Desfazer" restores it in the same session.
+    pub fn snapshot(&self) -> TabsSnapshot {
+        snapshot_of(&self.tabs, self.active, &self.workspaces, &self.model, &self.closed)
+    }
+
+    /// Puts the tabs back as they were when `snap` was taken: restores the organization fields
+    /// of tabs that still exist, reopens closed ones at their old positions, and restores the
+    /// workspaces, the grouping model and the reopen stack.
+    pub fn restore_snapshot(&mut self, snap: &TabsSnapshot, settings: &Settings) {
+        let mut reopened: Vec<(u32, u32)> = Vec::new();
+        for (idx, old) in snap.tabs.iter().enumerate() {
+            if self.tabs.iter().any(|t| t.id == old.id) {
+                continue;
+            }
+            let hibernated = !is_internal(&old.url);
+            self.push_tab(old.url.clone(), old.title.clone(), old.workspace.clone(), hibernated);
+            let new_id = self.next_id.saturating_sub(1);
+            reopened.push((old.id, new_id));
+            if let Some(tab) = self.tabs.last_mut() {
+                tab.pinned = old.pinned;
+                tab.group = old.group.clone();
+                tab.group_suggested = old.group_suggested;
+                tab.group_locked = old.group_locked;
+            }
+            let pos = idx.min(self.tabs.len().saturating_sub(1));
+            let moved = self.tabs.pop().expect("just pushed");
+            self.tabs.insert(pos, moved);
+        }
+        restore_fields(&mut self.tabs, snap);
+        self.workspaces = snap.workspaces.clone();
+        self.model = snap.model.clone();
+        grouping::save(&self.model);
+        self.closed = snap.closed.clone();
+        let active_id = snap.active_id.map(|id| reopened.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new));
+        match active_id.and_then(|id| self.position(id)) {
+            Some(pos) if pos != self.active => self.activate(pos, settings),
+            Some(_) => {}
+            None if self.active >= self.tabs.len() => {
+                self.active = self.tabs.len().saturating_sub(1);
+            }
+            None => {}
+        }
+        self.sync_views();
+    }
+
     /// Asks tab `id` for its text for the assistant. The answer reaches the event loop later as
     /// `UserEvent::AssistantPage`. False when the tab cannot be read now.
     pub fn read_for_assistant(&self, req: u64, id: u32) -> bool {
@@ -2095,6 +2147,86 @@ fn note_switch_between(reuse: &mut Reuse, from: Option<&Tab>, back: Option<&Tab>
     }
 }
 
+/// A tab's organization fields, kept for "Desfazer" of an applied tab plan.
+#[derive(Clone, PartialEq, Eq)]
+struct TabMemory {
+    id: u32,
+    url: String,
+    title: String,
+    pinned: bool,
+    group: Option<String>,
+    group_suggested: bool,
+    group_locked: bool,
+    workspace: String,
+}
+
+/// What a tab plan may change, captured before applying so "Desfazer" restores it.
+#[derive(Clone)]
+pub struct TabsSnapshot {
+    tabs: Vec<TabMemory>,
+    active_id: Option<u32>,
+    workspaces: Vec<String>,
+    model: GroupModel,
+    closed: ClosedStack,
+}
+
+fn snapshot_of(tabs: &[Tab], active: usize, workspaces: &[String], model: &GroupModel, closed: &ClosedStack) -> TabsSnapshot {
+    TabsSnapshot {
+        tabs: tabs
+            .iter()
+            .map(|t| TabMemory {
+                id: t.id,
+                url: t.url.clone(),
+                title: t.title.clone(),
+                pinned: t.pinned,
+                group: t.group.clone(),
+                group_suggested: t.group_suggested,
+                group_locked: t.group_locked,
+                workspace: t.workspace.clone(),
+            })
+            .collect(),
+        active_id: tabs.get(active).map(|t| t.id),
+        workspaces: workspaces.to_vec(),
+        model: model.clone(),
+        closed: closed.clone(),
+    }
+}
+
+/// Restores the saved fields of the tabs that still exist; returns the ids of snapshot tabs
+/// that are gone (closed by the plan) so the caller can reopen them.
+fn restore_fields(tabs: &mut [Tab], snap: &TabsSnapshot) -> Vec<u32> {
+    for tab in tabs.iter_mut() {
+        if let Some(old) = snap.tabs.iter().find(|t| t.id == tab.id) {
+            tab.pinned = old.pinned;
+            tab.group = old.group.clone();
+            tab.group_suggested = old.group_suggested;
+            tab.group_locked = old.group_locked;
+            tab.workspace = old.workspace.clone();
+        }
+    }
+    snap.tabs.iter().filter(|old| !tabs.iter().any(|t| t.id == old.id)).map(|old| old.id).collect()
+}
+
+/// Tabs the tab-command planner sees for the active workspace: no private or agent tabs,
+/// capped at `assistant::MAX_PLAN_TABS`, with id, title and host only.
+fn plan_tabs_from(tabs: &[Tab], active: usize) -> Vec<assistant::PlanTab> {
+    let workspace = tabs
+        .get(active)
+        .filter(|t| t.workspace != scope::WORKSPACE)
+        .map_or(DEFAULT_WORKSPACE, |t| t.workspace.as_str());
+    tabs.iter()
+        .filter(|t| t.agent.is_none() && !t.private && t.workspace == workspace)
+        .take(assistant::MAX_PLAN_TABS)
+        .map(|t| assistant::PlanTab {
+            id: t.id,
+            title: t.title.clone(),
+            host: assistant::host_of(&t.url),
+            group: t.group.clone(),
+            workspace: t.workspace.clone(),
+        })
+        .collect()
+}
+
 /// The tabs to save: agent tabs and private tabs never are. `active` is an index into `tabs`; if
 /// that tab is not saved, the first saved tab is the active one.
 fn session_of(tabs: &[Tab], active: usize, workspaces: &[String]) -> Session {
@@ -2513,6 +2645,65 @@ mod tests {
         assert!(!readable_page("https://site.test/a", None));
         assert!(!readable_page("godri://settings", Some(EngineKind::Chromium)));
         assert!(!readable_page("about:blank", Some(EngineKind::Chromium)));
+    }
+
+    #[test]
+    fn plan_tabs_cover_the_active_workspace_only_without_private_or_agent_tabs() {
+        use crate::tabs::private::tests::blank;
+        let mut tabs = vec![
+            blank(1, "https://a.test/x?q=1", false),
+            blank(2, "https://b.test/", false),
+            blank(3, "https://c.test/", true),
+            blank(4, "https://d.test/", false),
+            blank(5, "godri://start", false),
+        ];
+        tabs[0].title = "Aba A".into();
+        tabs[1].title = "B".into();
+        tabs[2].title = "Privada".into();
+        tabs[3].title = "Outro espaco".into();
+        tabs[3].workspace = "Trabalho".into();
+        tabs[3].agent = Some(AgentTab::default());
+        tabs[4].title = "Nova aba".into();
+        let out = plan_tabs_from(&tabs, 0);
+        assert_eq!(out.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2, 5]);
+        assert_eq!(out[0].title, "Aba A");
+        assert_eq!(out[0].host, "a.test", "host only, no path or query");
+        assert_eq!(out[2].host, "", "internal page has no host");
+        let many: Vec<Tab> = (1..=90).map(|i| blank(i, "https://x.test/", false)).collect();
+        assert_eq!(plan_tabs_from(&many, 0).len(), assistant::MAX_PLAN_TABS);
+        assert_eq!(assistant::MAX_PLAN_TABS, 80);
+    }
+
+    #[test]
+    fn snapshot_captures_and_restores_tab_organization() {
+        use crate::tabs::private::tests::blank;
+        let mut tabs = vec![blank(1, "https://a.test/", false), blank(2, "https://b.test/", false)];
+        tabs[0].pinned = true;
+        tabs[0].group = Some("Viagem".into());
+        tabs[0].group_suggested = true;
+        tabs[1].workspace = "Trabalho".into();
+        let mut model = GroupModel::with_seeds();
+        model.learn("https://a.test/", "A", "Viagem");
+        let before_model = model.to_json();
+        let workspaces = vec!["Geral".to_string(), "Trabalho".to_string()];
+        let mut closed = ClosedStack::default();
+        closed.push(ClosedTab { url: "https://old.test/".into(), title: "Old".into() });
+        let snap = snapshot_of(&tabs, 0, &workspaces, &model, &closed);
+        assert_eq!(snap.active_id, Some(1));
+        assert_eq!(snap.closed.len(), 1);
+        // simulate an applied plan: change group, pin, workspace and close tab 2
+        tabs[0].group = Some("Outro".into());
+        tabs[0].group_suggested = false;
+        tabs[0].pinned = false;
+        tabs[1].workspace = "Outro".into();
+        tabs.pop();
+        let missing = restore_fields(&mut tabs, &snap);
+        assert_eq!(missing, vec![2], "closed tab is reported to be reopened");
+        assert!(tabs[0].pinned);
+        assert_eq!(tabs[0].group.as_deref(), Some("Viagem"));
+        assert!(tabs[0].group_suggested);
+        assert_eq!(snap.model.to_json(), before_model, "grouping model is part of the snapshot");
+        assert_eq!(snap.workspaces, workspaces);
     }
 }
 
