@@ -359,6 +359,31 @@ pub enum Asker {
     Private,
 }
 
+/// What the engine layer does with a request, before the hub is consulted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Take it to the hub.
+    Ask(Kind),
+    /// Set no state: the engine decides.
+    FollowEngine,
+    Deny,
+}
+
+/// An agent tab is denied everything; nobody gets a type Godri does not know.
+pub fn rule(who: Asker, request: EngineRequest) -> Action {
+    match (who, request) {
+        (Asker::Agent, _) | (_, EngineRequest::Unknown) => Action::Deny,
+        (_, EngineRequest::Ask(kind)) => Action::Ask(kind),
+        (_, EngineRequest::EngineDefault) => Action::FollowEngine,
+    }
+}
+
+/// Whether the engine may save this answer in its profile. If not, the caller turns saving off,
+/// and denies the request when that fails. What is asked is remembered by the hub only.
+pub fn engine_may_save(who: Asker, action: Action) -> bool {
+    matches!(who, Asker::Tab | Asker::Panel) && action == Action::FollowEngine
+}
+
 /// What `Hub::request` decided.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome<T> {
@@ -984,5 +1009,47 @@ mod tests {
         hub.note_unknown(1);
         hub.drop_view(1);
         assert!(!hub.take_unknown(1));
+    }
+
+    /// Every `COREWEBVIEW2_PERMISSION_KIND` (0..=12) and one value that does not exist yet.
+    fn every_request() -> impl Iterator<Item = EngineRequest> {
+        (0..=12).chain([99]).map(classify)
+    }
+
+    #[test]
+    fn an_agent_is_denied_every_type() {
+        for request in every_request() {
+            assert_eq!(rule(Asker::Agent, request), Action::Deny, "{request:?}");
+        }
+        assert_eq!(rule(Asker::Agent, EngineRequest::EngineDefault), Action::Deny);
+        assert_eq!(rule(Asker::Agent, EngineRequest::Unknown), Action::Deny);
+    }
+
+    #[test]
+    fn people_are_asked_follow_the_engine_or_are_denied_the_unknown() {
+        for who in [Asker::Tab, Asker::Panel, Asker::Private] {
+            assert_eq!(rule(who, EngineRequest::Ask(Kind::Camera)), Action::Ask(Kind::Camera));
+            assert_eq!(rule(who, EngineRequest::EngineDefault), Action::FollowEngine);
+            assert_eq!(rule(who, EngineRequest::Unknown), Action::Deny);
+        }
+    }
+
+    #[test]
+    fn a_private_or_agent_tab_never_saves_in_the_engine_profile() {
+        for who in [Asker::Private, Asker::Agent] {
+            for request in every_request() {
+                assert!(!engine_may_save(who, rule(who, request)), "{who:?} {request:?}");
+            }
+            assert!(!engine_may_save(who, Action::FollowEngine));
+        }
+    }
+
+    #[test]
+    fn the_engine_profile_saves_only_what_godri_leaves_to_it() {
+        for who in [Asker::Tab, Asker::Panel] {
+            assert!(engine_may_save(who, Action::FollowEngine));
+            assert!(!engine_may_save(who, Action::Ask(Kind::Camera)));
+            assert!(!engine_may_save(who, Action::Deny));
+        }
     }
 }
