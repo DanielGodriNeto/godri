@@ -19,6 +19,8 @@ mod keys;
 mod view;
 #[allow(dead_code)]
 mod palette;
+#[allow(dead_code)]
+mod findbar;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
