@@ -88,6 +88,24 @@ T_TEST(async () => {
   pwaItem.click();
   assert(sent.length === n1 + 1 && sent[sent.length - 1].cmd === 'pwa_install', 'site menu sends pwa_install');
   T.menus.close();
+
+  // Site menu offers the three image modes and sends the chosen one.
+  T.actions.selectTab(3);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 3, 3000, 'chromium tab for images');
+  T.siteActions.menu(d.querySelector('.site-btn') || d.body);
+  await wait(80);
+  const imageItems = Array.from(d.querySelectorAll('#overlay-root .menu .mi'));
+  const imageLabels = imageItems.map((n) => n.textContent.trim());
+  assert(imageLabels.some((t) => t.indexOf('Carregar imagens') >= 0), 'site menu lists load images: ' + imageLabels.join('|'));
+  assert(imageLabels.some((t) => t.indexOf('Bloquear imagens de terceiros') >= 0), 'site menu lists block third-party images');
+  assert(imageLabels.some((t) => t.indexOf('Bloquear todas as imagens') >= 0), 'site menu lists block all images');
+  const third = imageItems.find((n) => n.textContent.indexOf('Bloquear imagens de terceiros') >= 0);
+  const n2 = sent.length;
+  third.click();
+  assert(sent.length === n2 + 1 && sent[sent.length - 1].cmd === 'site_pref' && sent[sent.length - 1].fields.images === 'third-party', 'site menu sends images mode');
+  T.menus.close();
+  await until(() => T.store.get().site && T.store.get().site.images === 'third-party', 3000, 'mock applies third-party images');
+  assert(T.store.get().site.imagesOverride === 'third-party' && T.store.get().site.imagesDefault === 'load', 'mock exposes image override and default');
 });
 </script>
 </body></html>
