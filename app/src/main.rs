@@ -1794,6 +1794,7 @@ fn build_model(
     let sites = Rc::new(RefCell::new(site_prefs::load()));
     let permissions: permissions::Shared = Rc::new(RefCell::new(permissions::Hub::open()));
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
+    sites.borrow_mut().set_default_images(settings.images_mode());
     startup_trace::mark("build_model: start");
     let https_only = Rc::new(Cell::new(settings.https_only()));
     let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone());
