@@ -604,10 +604,6 @@ impl<T> Hub<T> {
         self.pending.drain().into_iter().map(|(_, (_, h))| h).collect()
     }
 
-    pub fn current_prompt(&self) -> Option<&Prompt> {
-        self.pending.first()
-    }
-
     pub fn entries(&self) -> Vec<Entry> {
         self.store.entries()
     }
@@ -688,6 +684,11 @@ mod tests {
     }
 
     impl<T> Hub<T> {
+        /// The oldest waiting prompt, of any view.
+        fn current_prompt(&self) -> Option<&Prompt> {
+            self.pending.first()
+        }
+
         /// The page itself asking (no frame).
         fn request(&mut self, who: Asker, view_id: u64, url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
             self.request_from(who, view_id, url, url, kind, handle, now)
