@@ -109,6 +109,7 @@ mod session;
 mod site_actions;
 mod site_prefs;
 mod settings;
+mod settings_io;
 mod sha256;
 mod shortcut_keys;
 mod state;
@@ -1575,8 +1576,26 @@ impl Browser {
         ));
     }
 
+    /// Replies to `settings_import_legacy` only after settings.json was written, so the
+    /// UI drops the old localStorage keys just when the new copy is safe on disk.
+    fn settings_legacy_reply(&self, ui_state: Option<&serde_json::Value>) {
+        let Some(ui) = &self.ui else { return };
+        let json = match ui_state {
+            Some(state) => serde_json::json!({ "ok": true, "uiState": state }).to_string(),
+            None => serde_json::json!({ "ok": false }).to_string(),
+        };
+        let _ = ui.evaluate_script(&format!(
+            "window.godri && window.godri.onSettingsLegacy && window.godri.onSettingsLegacy({json})"
+        ));
+    }
+
     fn on_model_command(&mut self, body: &str) {
         let Some(cmd) = UiCommand::parse(body) else { return };
+        if let UiCommand::SettingsImportLegacy { data } = &cmd {
+            let saved = self.model.import_legacy_ui_state(data);
+            self.settings_legacy_reply(saved.as_ref());
+            return;
+        }
         if matches!(cmd, UiCommand::Ready) {
             self.state_cache.reset();
             self.on_first_paint();
