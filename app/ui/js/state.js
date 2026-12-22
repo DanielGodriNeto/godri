@@ -23,7 +23,38 @@
   const store = (() => { try { return window.localStorage; } catch (e) { return null; } })();
   /* The "tandem." key prefix is the product's old name, kept so saved UI preferences survive the rename. */
   const saved = (k, d) => { try { return JSON.parse(store.getItem("tandem." + k)) ?? d; } catch (e) { return d; } };
-  const persist = (k, v) => { try { store.setItem("tandem." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
+
+  /* PRIVACY, the one write point. While a private tab is active, only these raw keys (plain preferences) may be
+     written or removed. Anything typed in a private tab (typed hosts, drafts, queries) stays out of storage. */
+  const PRIVATE_WRITABLE = new Set(["tandem.panel", "tandem.panelW", "tandem.collapsed", "tandem.suggestDismissed",
+    "tandem.mods.v1", "godri.reader", "godri.startBg", "godri.themes", "godri.themes.active"]);
+  const activeIsPrivate = () => { const a = state.tabs.find((t) => t.active); return !!(a && a.private); };
+  const canWrite = (rawKey) => !activeIsPrivate() || PRIVATE_WRITABLE.has(rawKey);
+  function writeStorage(rawKey, value) {
+    if (!canWrite(rawKey)) return false;
+    try { store.setItem(rawKey, value); return true; } catch (e) { return false; /* storage unavailable */ }
+  }
+  function removeStorage(rawKey) {
+    if (!canWrite(rawKey)) return false;
+    try { store.removeItem(rawKey); return true; } catch (e) { return false; }
+  }
+  const persist = (k, v) => writeStorage("tandem." + k, JSON.stringify(v));
+
+  /* PRIVACY, the one clear point. Each field tied to a tab registers a clear function here. When the active tab id
+     changes, every clear runs synchronously, before any later state reaches the field. */
+  const tabFields = [];
+  const registerTabField = (clear) => { tabFields.push(clear); };
+  let lastActiveId = null, haveActive = false;
+  function emit(changed) {
+    const a = state.tabs.find((t) => t.active) || null;
+    const id = a ? a.id : null;
+    if (!haveActive || id !== lastActiveId) {
+      haveActive = true;
+      lastActiveId = id;
+      tabFields.forEach((clear) => clear(a));
+    }
+    subs.forEach((fn) => fn(state, changed));
+  }
   const savedTyped = (() => {
     const raw = saved("typed", {}), out = Object.create(null);
     if (raw && typeof raw === "object" && !Array.isArray(raw)) Object.keys(raw).forEach((k) => { if (Number.isInteger(raw[k]) && raw[k] > 0) out[k] = raw[k]; });
@@ -93,7 +124,7 @@
     state = s;
     hasState = true;
     reconcileWorkspace();
-    subs.forEach((fn) => fn(state, null));
+    emit(null);
   }
 
   function patchState(raw) {
@@ -118,7 +149,7 @@
     }
     state = next;
     reconcileWorkspace();
-    subs.forEach((fn) => fn(state, changed));
+    emit(changed);
   }
 
   function optimisticClose(id) {
@@ -146,7 +177,7 @@
     const closedCount = (state.closedCount || 0) + 1;
     state = Object.assign({}, state, { tabs: nextTabs, closedCount });
     reconcileWorkspace();
-    subs.forEach((fn) => fn(state, { tabs: nextTabs, closedCount }));
+    emit({ tabs: nextTabs, closedCount });
     return true;
   }
 
@@ -170,6 +201,7 @@
   /* How often each site was opened from the address bar; ranks suggestions. Kept on this device only. */
   const TYPED_MAX = 200;
   function bumpTyped(url) {
+    if (activeIsPrivate()) return;
     const host = U.host(url);
     if (!host) return;
     ui.typed[host] = (ui.typed[host] || 0) + 1;
@@ -185,6 +217,7 @@
     settings: () => state.settings,
     subscribe: (fn) => { subs.add(fn); },
     setState, patchState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
+    writeStorage, removeStorage, activeIsPrivate, registerTabField,
     allWorkspaces, defaultWs, tabWs, activeTab, wsTabs, groupInfo,
   };
 })((window.T = window.T || {}));
