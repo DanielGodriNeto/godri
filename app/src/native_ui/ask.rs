@@ -183,7 +183,6 @@ pub(super) enum Outcome {
     Answer { id: u64, allow: bool, remember: bool },
     /// F6: the keyboard goes back to the window.
     Leave,
-    CloseWindow,
 }
 
 #[derive(Debug, PartialEq)]
@@ -250,7 +249,6 @@ impl Asking {
                 0x25 | 0x26 => card.step(false),
                 0x27 | 0x28 => card.step(true),
                 0x0D | 0x20 => card.activate(card.selected),
-                0x73 if alt => Outcome::CloseWindow,
                 0x75 => Outcome::Leave,
                 _ => Outcome::Nothing,
             },

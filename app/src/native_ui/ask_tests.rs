@@ -62,7 +62,9 @@ fn block_is_selected_and_the_keyboard_reaches_everything() {
     a.event(Some(&p), key(0x09, false));
     assert_eq!(a.card.as_ref().unwrap().selected, Target::Remember);
     assert_eq!(a.event(Some(&p), key(0x75, false)), Outcome::Leave);
-    assert_eq!(a.event(Some(&p), Event::Key { vk: 0x73, ctrl: false, shift: false, alt: true }), Outcome::CloseWindow);
+    // Alt+F4 under a request neither closes the browser nor answers it.
+    assert_eq!(a.event(Some(&p), Event::Key { vk: 0x73, ctrl: false, shift: false, alt: true }), Outcome::Nothing);
+    assert!(a.card.is_some(), "the card stays open after Alt+F4");
     assert_eq!(a.event(Some(&p), key(0x41, false)), Outcome::Nothing);
     assert_eq!(a.event(Some(&p), Event::Char(' ')), Outcome::Nothing);
 }

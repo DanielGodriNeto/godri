@@ -302,7 +302,6 @@ impl Floating {
                 let _ = unsafe { SetFocus(Some(self.owner)) };
                 None
             }
-            Outcome::CloseWindow => Some(NativeAction::WinClose),
         }
     }
 
