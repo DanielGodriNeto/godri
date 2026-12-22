@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::hint::black_box;
 use std::time::Instant;
 
-use crate::blocker::{build_engine, hiding_css, Blocker, Kind, Lists, Load, Mode, PageGuard};
+use crate::blocker::{build_engine, hiding_css, Blocker, ImageMode, Kind, Lists, Load, Mode, PageGuard};
 use crate::cosmetic::{inject_script, parse_collected};
 use crate::engine::EngineKind;
 use crate::https_only::Upgrader;
@@ -169,15 +169,15 @@ fn run_hot_path_benchmarks() {
     let mut pop_sites = SitePrefs::default();
     for i in 0..50 {
         pop_sites.update(&format!("site{i}.example.com"), |p| {
-            p.no_images = i % 3 == 0;
+            p.images = (i % 3 == 0).then_some(ImageMode::All);
             p.no_scripts = i % 4 == 0;
         });
     }
     bench_ns("site_actions::drops_for_site(empty_prefs)", 2_000, 100, |_| {
-        black_box(drops_for_site(&empty_sites, Some(black_box(page)), Load::Resource(Kind::Image)));
+        black_box(drops_for_site(&empty_sites, Some(black_box(page)), black_box("https://i.ytimg.com/x/hq.jpg"), Load::Resource(Kind::Image)));
     });
     bench_ns("site_actions::drops_for_site(50_sites, miss)", 2_000, 100, |_| {
-        black_box(drops_for_site(&pop_sites, Some(black_box(page)), Load::Resource(Kind::Image)));
+        black_box(drops_for_site(&pop_sites, Some(black_box(page)), black_box("https://i.ytimg.com/x/hq.jpg"), Load::Resource(Kind::Image)));
     });
 
     let mut upgrader = Upgrader::default();
