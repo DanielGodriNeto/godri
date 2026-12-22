@@ -283,9 +283,10 @@ fn tune_preferences(preferences: &mut servo::Preferences) {
 /// Servo's preferences: tuned defaults, plus the network proxy of this run when the settings
 /// chose one (Servo's own default reads the proxy variables, which "system" keeps).
 ///
-/// Known limit: Servo's proxy connector tunnels every request with `CONNECT`, and for a plain
-/// `http://` address without a port it asks for port 443. A manual proxy therefore works for
-/// https pages only; http pages need Chromium.
+/// Known limits (Servo 0.8, issue #36 still open): its proxy connector only speaks HTTP
+/// `CONNECT` (no SOCKS), and it tunnels every request with `CONNECT`, asking for port 443 on a
+/// plain `http://` address without a port. A manual proxy therefore works for https pages only;
+/// http pages and SOCKS proxies need Chromium.
 /// Servo's global options: named profiles keep cookies, local storage and caches
 /// under their own `servo/` folder; the default profile stays in memory (no config dir).
 fn servo_opts(config_dir: Option<PathBuf>) -> servo::Opts {
