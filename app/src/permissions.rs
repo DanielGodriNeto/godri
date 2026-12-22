@@ -387,6 +387,12 @@ pub fn rule(who: Asker, request: EngineRequest, from_frame: bool) -> Action {
     }
 }
 
+/// Multiple downloads asked by a frame reach only the page's handler, with nothing that tells
+/// them from the page's own: on a page that has had a frame they count as the frame's.
+pub fn may_be_a_frame(request: EngineRequest, page_had_frame: bool) -> bool {
+    page_had_frame && request == EngineRequest::Ask(Kind::MultipleDownloads)
+}
+
 /// Whether the engine may save this answer in its profile. If not, the caller turns saving off,
 /// and denies the request when that fails. What is asked is remembered by the hub only.
 pub fn engine_may_save(who: Asker, action: Action) -> bool {
@@ -1102,6 +1108,17 @@ mod tests {
     }
 
     /// Autoplay gives no access to data or devices: a frame keeps the engine's default.
+    #[test]
+    fn multiple_downloads_on_a_page_with_frames_count_as_a_frame_request() {
+        let downloads = EngineRequest::Ask(Kind::MultipleDownloads);
+        assert!(may_be_a_frame(downloads, true));
+        assert!(!may_be_a_frame(downloads, false), "a page without frames keeps its answer");
+        for other in [EngineRequest::Ask(Kind::Camera), EngineRequest::Autoplay, EngineRequest::EngineDefault, EngineRequest::Unknown] {
+            assert!(!may_be_a_frame(other, true), "{other:?} from a frame has its own event");
+        }
+        assert_eq!(rule(Asker::Tab, downloads, may_be_a_frame(downloads, true)), Action::Deny);
+    }
+
     #[test]
     fn autoplay_follows_the_engine_even_in_a_frame_but_not_for_agents() {
         for from_frame in [false, true] {
