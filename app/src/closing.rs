@@ -73,10 +73,21 @@ pub fn erase_after_drain(drain: impl FnOnce() -> bool, erase: impl FnOnce() -> b
     erase() && drained
 }
 
+/// What the user reads when a file was protected because it could not be read.
+fn unreadable_notice(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("Não consegui ler {name}. Não vou alterar esse arquivo até o Godri reiniciar.")
+}
+
 /// Starts the file writer. `notify` runs on its thread and must only post: one call per file.
 pub fn start_writer(notify: impl Fn(String) + Send + Sync + 'static) -> bool {
     let seen = Mutex::default();
     crate::writer::init(move |path, error| {
+        if crate::writer::is_unreadable(error) {
+            crate::writer::log_unreadable(path);
+            notify(unreadable_notice(path));
+            return;
+        }
         let erase = crate::writer::is_erase(error);
         crate::writer::log_failure(path, erase);
         if first_time(&seen, path, erase) {
