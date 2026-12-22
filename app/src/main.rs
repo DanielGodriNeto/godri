@@ -29,6 +29,7 @@ mod commands;
 mod crx;
 mod event_scope;
 mod crx_sig;
+mod cookie_banners;
 mod cookie_transfer;
 mod cosmetic;
 mod download_dir;
@@ -1793,6 +1794,7 @@ fn build_model(
     let bounds = window_bounds(window);
     let sites = Rc::new(RefCell::new(site_prefs::load()));
     let permissions: permissions::Shared = Rc::new(RefCell::new(permissions::Hub::open()));
+    sites.borrow_mut().set_hide_cookie_notices_default(settings.hide_cookie_notices());
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
     startup_trace::mark("build_model: start");
     let https_only = Rc::new(Cell::new(settings.https_only()));
