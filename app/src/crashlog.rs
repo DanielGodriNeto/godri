@@ -13,11 +13,15 @@ const MAX_BYTES: u64 = 32 * 1024;
 /// Longest record line kept on disk.
 const MAX_LINE: usize = 256;
 
-/// Keeps the crate-relative path (`src/...`) and reduces everything else
-/// (dependencies, absolute paths with the user name) to the file name.
+/// Keeps the crate-relative path (`app/src/...`, `chrome/src/...`, `src/...`)
+/// and reduces everything else (dependencies, absolute paths with the user
+/// name) to the file name.
 fn short_file(file: &str) -> String {
     let normalized = file.replace('\\', "/");
-    if normalized.starts_with("src/") {
+    if ["app/src/", "chrome/src/", "src/"]
+        .iter()
+        .any(|p| normalized.starts_with(p))
+    {
         normalized
     } else {
         normalized
@@ -35,7 +39,11 @@ pub fn format_record(file: &str, line: u32, col: u32, version: &str, unix_secs: 
         short_file(file)
     );
     if out.len() > MAX_LINE {
-        out.truncate(MAX_LINE - 1);
+        let mut end = MAX_LINE - 1;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
         out.push('\n');
     }
     out
@@ -110,6 +118,22 @@ mod tests {
     }
 
     #[test]
+    fn workspace_windows_path_keeps_crate_relative_part() {
+        let line = format_record(r"app\src\native_ui\mod.rs", 9, 2, "0.1.0", 5);
+        assert_eq!(line, "5 v0.1.0 app/src/native_ui/mod.rs:9:2\n");
+        let chrome = format_record(r"chrome\src\tabs.rs", 1, 1, "0.1.0", 5);
+        assert_eq!(chrome, "5 v0.1.0 chrome/src/tabs.rs:1:1\n");
+    }
+
+    #[test]
+    fn long_non_ascii_name_truncates_on_char_boundary() {
+        let long = format!("src/{}.rs", "é".repeat(300));
+        let line = format_record(&long, 1, 1, "0.1.0", 5);
+        assert!(line.len() <= MAX_LINE);
+        assert!(line.ends_with('\n'));
+    }
+
+    #[test]
     fn record_line_is_capped() {
         let long = "a".repeat(1000);
         let line = format_record(&long, 1, 1, "0.1.0", 5);
@@ -143,7 +167,7 @@ mod tests {
         assert!(!text.contains("secret.example"), "{text}");
         assert!(!text.contains("token"), "{text}");
         assert!(!text.contains("abc123"), "{text}");
-        assert!(text.contains(" crashlog.rs:"), "{text}");
+        assert!(text.contains(" app/src/crashlog.rs:"), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 }
