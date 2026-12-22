@@ -53,6 +53,32 @@ impl NativeChrome {
         self.damage.add(r);
     }
 
+    /// The v4 memory number on screen. `None` in the Classic shell or when it is not drawn.
+    pub fn memory_area(&self) -> Option<Rect> {
+        if self.state.shell != layout::Shell::V4 {
+            return None;
+        }
+        let (w, h) = self.logical_size();
+        statusbar::memory_rect(self.state.regions(w, h, &self.theme).statusbar, &self.state)
+    }
+
+    /// The number the status bar shows: v4 counts Godri and its child processes once a sample
+    /// exists (`tree_mb` is 0 before that); Classic keeps the app process.
+    pub fn memory_label_mb(&self, tree_mb: u64, app_mb: u64) -> u64 {
+        if self.state.shell == layout::Shell::V4 && tree_mb > 0 { tree_mb } else { app_mb }
+    }
+
+    /// Takes a new tree sample, damaging only its number. False when nothing needs repainting.
+    pub fn set_memory_mb(&mut self, mb: u64) -> bool {
+        let Some(area) = self.memory_area() else { return false };
+        if self.state.snap.memory_mb == mb {
+            return false;
+        }
+        self.state.snap.memory_mb = mb;
+        self.damage.add(area);
+        true
+    }
+
     pub fn has_damage(&self) -> bool {
         self.damage.has_damage()
     }
