@@ -858,7 +858,7 @@ pub fn resize_direction(name: &str) -> Option<ResizeDirection> {
 }
 
 /// Shown when a private tab is requested while the legacy UI (no private tabs) is active.
-pub const PRIVATE_REFUSED: &str = "Aba privada só na interface nova. Troque em Configurações.";
+pub const PRIVATE_REFUSED: &str = "Aba privada não está disponível nesta interface.";
 
 const UNPRINTABLE: &str = "Imprimir só funciona em abas Chromium abertas. Troque o motor da aba.";
 
@@ -1120,6 +1120,6 @@ mod owns_tab_tests {
         let commands = include_str!("commands.rs");
         assert!(commands.contains("C::NewPrivateTab { url } => return self.new_private_tab(url),"));
         assert!(commands.contains("if self.tabs.open_private(target, &self.settings) {"));
-        assert_eq!(PRIVATE_REFUSED, "Aba privada só na interface nova. Troque em Configurações.");
+        assert_eq!(PRIVATE_REFUSED, "Aba privada não está disponível nesta interface.");
     }
 }
