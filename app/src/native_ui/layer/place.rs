@@ -5,6 +5,7 @@ use godri_chrome::Rect;
 /// Largest layer, in physical pixels: bounds every backbuffer (about 37 MB).
 pub const MAX_PX: (i32, i32) = (4096, 2304);
 
+/// No submenu kind: the menus of the v4 mockup are flat.
 /// One window per kind. Declaration order is stacking order, bottom first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -15,6 +16,8 @@ pub enum Kind {
     Palette,
     Menu,
     Toast,
+    /// Content starts with "Block" selected. Enter, Space and clicks are ignored for
+    /// 500 ms after it shows; Esc blocks. A new request is a new `open`, not `update`.
     Permission,
     /// Agent indicator: always on top so "Parar IA" stays reachable.
     Agent,
@@ -36,6 +39,12 @@ impl Kind {
     /// The others never take focus (`WS_EX_NOACTIVATE`); they still receive clicks.
     pub fn takes_keyboard(self) -> bool {
         !matches!(self, Kind::TabCard | Kind::Toast | Kind::Agent)
+    }
+
+    /// A permission request can arrive while the user types: it takes the keyboard
+    /// only on a click or [`super::LayerHost::focus`].
+    pub fn takes_focus_on_open(self) -> bool {
+        self.takes_keyboard() && self != Kind::Permission
     }
 
     pub fn closes_on_esc(self) -> bool {
@@ -98,7 +107,7 @@ pub(super) fn dirty_px(r: Rect, scale: f64) -> (i32, i32, i32, i32) {
 }
 
 pub(super) fn dismiss_on_deactivate(kind: Kind, activated: Option<Kind>) -> bool {
-    kind.closes_on_outside() && !activated.is_some_and(|other| other > kind)
+    kind.closes_on_outside() && !activated.is_some_and(|other| other >= kind)
 }
 
 /// After an outside click the focus stays where the user put it.
