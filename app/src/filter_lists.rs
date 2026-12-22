@@ -140,7 +140,13 @@ fn modified(source: Source) -> Option<SystemTime> {
 
 /// Cached lists plus the bundled fallback, for the lists `mode` needs.
 pub fn load_cached() -> Lists {
-    Lists { ads: cached(ADS), privacy: cached(PRIVACY), ubo: [UBO, UBO_QUICK].into_iter().filter_map(cached).collect(), fallback: FALLBACK.to_string() }
+    Lists {
+        ads: cached(ADS),
+        privacy: cached(PRIVACY),
+        ubo: [UBO, UBO_QUICK].into_iter().filter_map(cached).collect(),
+        user: crate::user_lists::load().texts(),
+        fallback: FALLBACK.to_string(),
+    }
 }
 
 /// Largest engine cache read into memory (a real one is a few MB); a bigger file is deleted unread.
@@ -161,6 +167,9 @@ pub fn cache_key(mode: Mode) -> u64 {
         let meta = store::path(&format!("filters/{}", source.file)).and_then(|p| std::fs::metadata(p).ok());
         let stamp = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
         (source.file, meta.map(|m| m.len()), stamp).hash(&mut hasher);
+    }
+    for text in crate::user_lists::load().texts() {
+        text.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -424,7 +433,7 @@ mod tests {
         let started = Instant::now();
         let dir = std::path::PathBuf::from(std::env::var_os("GODRI_BENCH_LISTS").expect("set GODRI_BENCH_LISTS"));
         let read = |s: Source| std::fs::read_to_string(dir.join(s.file)).unwrap();
-        let lists = Lists { ads: Some(read(ADS)), privacy: Some(read(PRIVACY)), ubo: vec![read(UBO), read(UBO_QUICK)], fallback: String::new() };
+        let lists = Lists { ads: Some(read(ADS)), privacy: Some(read(PRIVACY)), ubo: vec![read(UBO), read(UBO_QUICK)], user: Vec::new(), fallback: String::new() };
         let engine = blocker::build_engine(Mode::Ads, &lists).unwrap();
         let compile = started.elapsed();
         write_engine_cache(&file, 1, Mode::Ads, &engine);
