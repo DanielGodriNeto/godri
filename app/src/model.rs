@@ -255,6 +255,7 @@ impl Model {
         let hub = self.permissions.borrow();
         let state = State {
             permission_prompt: hub.current_prompt(),
+            engine_suggestion: self.tabs.engine_suggestion(),
             permissions: hub.entries(),
             tabs: self.tabs.view(),
             closed_count: self.tabs.closed_count(),
