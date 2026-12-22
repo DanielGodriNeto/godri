@@ -29,6 +29,8 @@ mod notes;
 mod feeds;
 #[allow(dead_code)]
 mod firstrun;
+#[allow(dead_code)]
+mod reader;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
