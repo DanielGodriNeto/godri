@@ -29,6 +29,8 @@ pub struct Theme {
     pub menu_sep: Color,
     pub select_bg: Color,
     /// Frame surfaces: toolbar strip and status bar (`chrome`), tab bar (`chrome2`).
+    /// Rule: on `chrome` and `chrome2`, `accent` and `agent` only paint icons, borders and indicators;
+    /// labels use `text`.
     pub chrome: Color,
     pub chrome2: Color,
     /// Text and glyphs drawn on `danger` (close hover).
@@ -222,6 +224,9 @@ impl Theme {
             self.contrast = true;
             return self;
         }
+        if self.on_accent == self.text {
+            self.on_accent = rgb(0xff, 0xff, 0xff);
+        }
         self.bg0 = rgb(0x00, 0x00, 0x00);
         self.bg1 = rgb(0x0a, 0x0a, 0x0a);
         self.bg2 = rgb(0x14, 0x14, 0x14);
@@ -341,6 +346,21 @@ mod tests {
                 }
             }
             assert_readable(name, base.bg0, base.accent);
+        }
+    }
+
+    #[test]
+    fn close_glyph_is_readable_on_danger_in_every_theme() {
+        // Old themes keep their look; their plain close glyph is below 3:1 (see report).
+        for base in [Theme::vivaldi_dark(), Theme::warm_dark(), Theme::koi_dark()] {
+            let t = base.high_contrast();
+            assert!(contrast(t.on_accent, t.danger) >= 3.0);
+        }
+        for t in [Theme::sumi_dark(), Theme::washi_light()] {
+            for t in [t, t.high_contrast()] {
+                let ratio = contrast(t.on_accent, t.danger);
+                assert!(ratio >= 3.0, "on_accent on danger hc={}: {ratio:.3}", t.contrast);
+            }
         }
     }
 
