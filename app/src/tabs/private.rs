@@ -36,6 +36,7 @@ pub(super) mod tests {
             suspended: false,
             used_at: None,
             last_thumb: None,
+            thumb: None,
             scroll: (0.0, 0.0),
             agent: None,
             reader: None,
@@ -155,6 +156,26 @@ pub(super) mod tests {
         let mut agent = blank(3, "https://a.test/", false);
         agent.agent = Some(AgentTab::default());
         assert!(!may_thumbnail(&agent));
+    }
+
+    #[test]
+    fn tab_thumbnail_never_returns_or_keeps_a_picture_for_a_private_tab() {
+        let mut private = blank(1, "https://secret.test/", true);
+        store_thumb(&mut private, &[1, 2, 3]);
+        assert!(private.thumb.is_none(), "private tab stores no thumbnail");
+        private.thumb = Some((private.url.clone(), vec![9]));
+        assert!(matches!(thumb_plan(&private), ThumbPlan::Deny), "tab_thumbnail refuses a private tab");
+        let mut agent = blank(2, "https://a.test/", false);
+        agent.agent = Some(AgentTab::default());
+        store_thumb(&mut agent, &[4]);
+        assert!(agent.thumb.is_none() && matches!(thumb_plan(&agent), ThumbPlan::Deny));
+
+        let mut normal = blank(3, "https://a.test/", false);
+        assert!(matches!(thumb_plan(&normal), ThumbPlan::Capture));
+        store_thumb(&mut normal, &[5, 6]);
+        assert!(matches!(thumb_plan(&normal), ThumbPlan::Replay(ref b) if b == &[5, 6]));
+        normal.url = "https://b.test/".into();
+        assert!(matches!(thumb_plan(&normal), ThumbPlan::Capture), "a picture of another page is not reused");
     }
 
     #[test]
