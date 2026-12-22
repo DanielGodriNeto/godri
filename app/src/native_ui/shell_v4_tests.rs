@@ -119,3 +119,42 @@ fn no_v4_hover_target_falls_back_to_the_whole_window() {
     }
     assert!(seen > 0);
 }
+
+#[test]
+fn leaving_the_address_bar_zoom_chip_repaints_it() {
+    let mut native = chrome(state("https://a.test/"));
+    native.state.snap.zoom_pct = 150;
+    let at = native.state.regions(1200.0, 800.0, &native.theme);
+    let bar = godri_chrome::toolbar::v4::layout(at.toolbar, &native.state, &native.theme);
+    let chip = godri_chrome::toolbar::v4::items(&bar).iter().find(|i| i.target == HitTarget::ZoomReset).expect("chip").rect;
+    let (x, y) = mid(chip);
+    assert!(native.set_cursor(x, y));
+    assert_eq!(native.state.hovered, HitTarget::ZoomReset);
+    native.damage = Damage::default();
+    let drag = (0..1200)
+        .step_by(4)
+        .map(|x| (x as f64, at.titlebar.y + 1.0))
+        .find(|&(x, y)| native.state.hit_test(1200.0, 800.0, &native.theme, x, y) == HitTarget::DragStrip)
+        .expect("drag strip");
+    assert!(native.set_cursor(drag.0, drag.1));
+    assert!(!native.damage.full);
+    assert_eq!(native.damage.rects, vec![at.statusbar, chip]);
+}
+
+#[test]
+fn a_cursor_leaving_the_v4_window_repaints_the_hovered_target() {
+    let mut native = chrome(state("godri://start"));
+    let at = native.state.regions(1200.0, 800.0, &native.theme);
+    let (x, y) = mid(at.win_min);
+    assert!(native.set_cursor(x, y));
+    native.damage = Damage::default();
+    assert!(native.cursor_left());
+    assert_eq!(native.state.hovered, HitTarget::None);
+    assert_eq!(native.damage.rects, vec![at.win_min]);
+    assert!(!native.cursor_left());
+
+    native.state.shell = Shell::Classic;
+    native.state.hovered = HitTarget::WinMin;
+    assert!(!native.cursor_left());
+    assert_eq!(native.state.hovered, HitTarget::WinMin);
+}
