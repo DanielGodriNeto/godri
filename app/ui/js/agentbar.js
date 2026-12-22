@@ -45,6 +45,16 @@
     return row;
   }
 
+  /* A soft signal (script error, stalled load) only offers Chromium; the tab stays in Servo. */
+  function suggestionRow(s) {
+    return [
+      h("span", { class: "ab-tag" }, "MOTOR"),
+      h("span", { class: "ab-msg" }, "O Servo " + s.reason + " nesta página."),
+      h("button", { class: "btn sm primary", onClick: () => T.ipc.send("suggestion_accept") }, "Abrir no Chromium"),
+      h("button", { class: "btn sm", onClick: () => T.ipc.send("suggestion_dismiss") }, "Dispensar"),
+    ];
+  }
+
   let lastSig = null;
 
   function render() {
@@ -64,15 +74,19 @@
     shownPrompt = null;
     bar.classList.remove("perm");
     const waiting = waitingTab(agentTabs);
-    const sig = st.agent.enabled && !st.agent.active
-      ? "stopped"
-      : waiting
-        ? ["wait", waiting.id, waiting.active, waiting.agentWaitingBy, waiting.agentWaiting, st.agent.active].join("|")
-        : (st.agent.enabled && agentTabs.length ? "idle|" + agentTabs.length : "none");
+    const sugg = st.engineSuggestion;
+    const sig = sugg
+      ? ["sugg", sugg.tabId, sugg.reason].join("|")
+      : st.agent.enabled && !st.agent.active
+        ? "stopped"
+        : waiting
+          ? ["wait", waiting.id, waiting.active, waiting.agentWaitingBy, waiting.agentWaiting, st.agent.active].join("|")
+          : (st.agent.enabled && agentTabs.length ? "idle|" + agentTabs.length : "none");
     if (sig === lastSig) return;
     lastSig = sig;
     let rows = null;
-    if (st.agent.enabled && !st.agent.active) rows = stoppedRow();
+    if (sugg) rows = suggestionRow(sugg);
+    else if (st.agent.enabled && !st.agent.active) rows = stoppedRow();
     else if (waiting) rows = waitingRow(waiting);
     else if (st.agent.enabled && agentTabs.length) rows = idleRow(agentTabs.length);
     bar.hidden = !rows;
