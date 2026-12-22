@@ -222,6 +222,16 @@ impl RefreshGate {
 
 /// Worker loop: one sample per consumed request, until no request is left.
 pub fn run_refresh_worker(gate: &RefreshGate, mut sample: impl FnMut() -> u64) {
+    /// Frees the slot if `sample` panics, so later requests can start a worker again.
+    struct Slot<'a>(&'a RefreshGate);
+    impl Drop for Slot<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.abort();
+            }
+        }
+    }
+    let _slot = Slot(gate);
     loop {
         while gate.take_pending() {
             sample();
@@ -500,6 +510,17 @@ mod tests {
         run_refresh_worker(&gate, || 1);
         assert!(gate.request(), "after the worker stops, the next event starts a new one");
         run_refresh_worker(&gate, || 2);
+    }
+
+    #[test]
+    fn a_panicking_sample_frees_the_slot_for_the_next_request() {
+        let gate = RefreshGate::new();
+        assert!(gate.request());
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_refresh_worker(&gate, || panic!("sample failed"));
+        }));
+        assert!(outcome.is_err(), "the panic reaches the caller");
+        assert!(gate.request(), "after a panic a new request starts a worker");
     }
 
     #[test]
