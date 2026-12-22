@@ -119,6 +119,8 @@ pub struct BlockerView {
 pub struct State<'a> {
     /// The site permission question waiting for the user, if any.
     pub permission_prompt: Option<&'a crate::permissions::Prompt>,
+    /// The HTTP authentication question waiting for the user, if any.
+    pub auth_prompt: Option<&'a crate::permissions::AuthPrompt>,
     /// Remembered site permissions, for the settings page.
     pub permissions: Vec<crate::permissions::Entry>,
     pub tabs: Vec<TabView>,
@@ -244,6 +246,7 @@ fn json_of<T: Serialize>(value: &T) -> String {
 fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
     vec![
         ("permissionPrompt", json_of(&s.permission_prompt)),
+        ("authPrompt", json_of(&s.auth_prompt)),
         ("permissions", json_of(&s.permissions)),
         ("closedCount", json_of(&s.closed_count)),
         ("workspaces", json_of(&s.workspaces)),
@@ -421,6 +424,7 @@ mod tests {
 
         let make_state = |tabs: Vec<TabView>| State {
             permission_prompt: None,
+            auth_prompt: None,
             permissions: Vec::new(),
             tabs,
             closed_count: 0,
