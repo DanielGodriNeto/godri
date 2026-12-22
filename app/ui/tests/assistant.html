@@ -25,6 +25,7 @@ const settingsOpened = [];
 T.actions = { navigate: (url, tab) => opened.push({ url, tab }), openInternal: (url, cat) => settingsOpened.push({ url, cat }) };
 T.toast = { show() {} };
 </script>
+<script src="../js/markdown.js"></script>
 <script src="../js/assistant.js"></script>
 <script>
 const $ = (s, r = document) => r.querySelector(s);
@@ -61,7 +62,7 @@ T_TEST(async () => {
   /* the answer is plain text: HTML from the model stays text */
   window.pwned = 0;
   T.assistant.onAssistant({ req, status: 'done',
-    text: 'Resumo <img src=x onerror="window.pwned=1"> veja [1] e [2] e [7].\n\nSegundo parágrafo [1]',
+    text: 'Resumo <img src=x onerror="window.pwned=1"> veja [1] e [2] e [7].\n\nSegundo parágrafo [1]\n\n## Lista\n\n- **forte** e *it* e [link](https://a.example/doc)\n\n```js\nconst x = 1 < 2;\n```',
     citations: [{ n: 1, tab: 1, title: '<b>Título</b>', url: 'https://a.example/#:~:text=oi' }, { n: 2, tab: 1, title: 'x', url: 'javascript:alert(1)' }], skipped: [] });
   await new Promise((r) => setTimeout(r, 50));
   assert(!$('img', root) && !$('b', root) && !$('i:not(.as-n)', root), 'no element comes from model or page text');
@@ -71,6 +72,14 @@ T_TEST(async () => {
   assert(!$$('.as-cite', root).some((b) => b.textContent === '2'), 'a citation with a non-web link is not clickable');
   assert(!$$('.as-cite', root).some((b) => b.textContent === '7'), 'an unknown marker stays text');
   assert($$('.as-p', root).length >= 2, 'paragraphs kept');
+  assert($('h2', root) && $('h2', root).textContent === 'Lista', 'markdown heading rendered');
+  assert($('strong', root) && $('strong', root).textContent === 'forte' && $('em', root) && $('em', root).textContent === 'it', 'markdown emphasis rendered');
+  assert($$('li', root).length === 1 && $('pre code', root).textContent === 'const x = 1 < 2;', 'markdown list and code rendered as elements');
+  const mdLink = $('a.md-link', root);
+  assert(mdLink && mdLink.getAttribute('rel') === 'noopener noreferrer', 'markdown link has safe rel');
+  const sentBeforeLink = sent.length;
+  mdLink.click();
+  assert(sent.length === sentBeforeLink + 1 && last().cmd === 'open_url' && last().url === 'https://a.example/doc', 'markdown link opens by open_url command');
   $$('.as-cite', root).find((b) => b.textContent === '1').click();
   assert(opened.length === 1 && opened[0].url === 'https://a.example/#:~:text=oi' && opened[0].tab === true, 'citation opens the passage in a new tab');
   assert(!$('[data-act=send]').disabled, 'send is back');
