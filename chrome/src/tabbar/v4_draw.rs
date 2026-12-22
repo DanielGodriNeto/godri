@@ -66,7 +66,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
                 // Same badge and neutral underline as a private tab.
                 let badge = Rect::new(left, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
                 c.round_rect(badge, 3.0, theme.line_strong, None);
-                c.text(Font::Small, "P", badge, theme.text, Align::Center);
+                c.draw_icon(Icon::Lock, Rect::new(badge.x + 2.0, badge.y + 2.0, 12.0, 12.0), theme.text);
                 c.fill_rect(Rect::new(r.x + 2.0, r.bottom() - 2.0, r.w - 4.0, 2.0), theme.text2);
                 left += 22.0;
             }
@@ -102,7 +102,11 @@ fn draw_tab<S: Surface + ?Sized>(c: &S, l: &L, e: &Entry, tab: &ChromeTab, state
     } else {
         let fill = if tab.private { theme.line_strong } else { theme.bg4 };
         c.round_rect(fav, 3.0, fill, None);
-        c.text(Font::Small, if tab.private { "P" } else { &e.letter }, fav, theme.text, Align::Center);
+        if tab.private {
+            c.draw_icon(Icon::Lock, Rect::new(fav.x + 2.0, fav.y + 2.0, 12.0, 12.0), theme.text);
+        } else {
+            c.text(Font::Small, &e.letter, fav, theme.text, Align::Center);
+        }
     }
     let dot = state.snap.ui.agent_tab == Some(e.id);
     if icon_only {

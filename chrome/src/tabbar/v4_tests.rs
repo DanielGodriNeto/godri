@@ -161,20 +161,22 @@ fn the_current_space_is_never_dropped_from_the_row() {
 }
 
 #[derive(Default)]
-struct Rec(RefCell<Vec<String>>);
+struct Rec {
+    icons: RefCell<Vec<Icon>>,
+}
 
 impl Surface for Rec {
     fn fill_rect(&self, _: Rect, _: Color) {}
     fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
-    fn text(&self, _: Font, text: &str, _: Rect, _: Color, _: Align) {
-        self.0.borrow_mut().push(text.to_string());
-    }
+    fn text(&self, _: Font, _: &str, _: Rect, _: Color, _: Align) {}
     fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
     fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
     fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
     fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
     fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
-    fn draw_icon(&self, _: Icon, _: Rect, _: Color) {}
+    fn draw_icon(&self, icon: Icon, _: Rect, _: Color) {
+        self.icons.borrow_mut().push(icon);
+    }
 }
 
 #[test]
@@ -186,7 +188,20 @@ fn the_narrow_summary_button_marks_a_private_tab() {
         let l = layout(Rect::new(0.0, 40.0, 390.0, 38.0), &s, &theme);
         let rec = Rec::default();
         draw(&rec, &l, &s, &theme);
-        assert_eq!(rec.0.borrow().iter().any(|t| t == "P"), private);
+        assert_eq!(rec.icons.borrow().contains(&Icon::Lock), private);
         assert_eq!(item_name(&l, &s, HitTarget::TabListBtn).contains("privada"), private);
+    }
+}
+
+#[test]
+fn the_active_private_tab_draws_lock_in_fav() {
+    let theme = Theme::sumi_dark();
+    let mut s = state(2, 0, 1);
+    for private in [false, true] {
+        s.snap.tabs[0].private = private;
+        let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &theme);
+        let rec = Rec::default();
+        draw(&rec, &l, &s, &theme);
+        assert_eq!(rec.icons.borrow().contains(&Icon::Lock), private);
     }
 }
