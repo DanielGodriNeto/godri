@@ -2004,9 +2004,13 @@ fn teaches_grouping(tab: &Tab) -> bool {
 }
 
 /// The engine a tab really runs on: a private tab is always Chromium (InPrivate), because
-/// Servo shares its in-memory cookies between tabs.
+/// Servo shares its in-memory cookies between tabs. A manual proxy Servo cannot use for the
+/// page also sends the tab to Chromium.
 fn engine_for(tab: &Tab, picked: EngineKind) -> EngineKind {
-    if tab.persists() { picked } else { EngineKind::Chromium }
+    if !tab.persists() {
+        return EngineKind::Chromium;
+    }
+    crate::router::proxy_engine(&tab.url, picked, &crate::net_proxy::current())
 }
 
 /// The view role of a tab's engine.
