@@ -47,6 +47,10 @@ T_TEST(async () => {
     const page = q('.start').getBoundingClientRect(), box = q('.qs').getBoundingClientRect();
     assert(Math.abs(box.right - page.right) <= 2 && box.left >= page.left - 2 && box.width >= 200,
       'sheet sits on the right edge at ' + width + ': ' + [box.left, box.right, box.width, page.left, page.right].map(Math.round));
+    assert(box.right <= w.innerWidth + 0.5,
+      'sheet fits inside viewport at ' + width + ': right=' + box.right + ' innerWidth=' + w.innerWidth);
+    assert(d.documentElement.scrollWidth <= w.innerWidth,
+      'no horizontal overflow at ' + width + ': scrollWidth=' + d.documentElement.scrollWidth + ' innerWidth=' + w.innerWidth);
     assert(q('.start > .koi-bg'), 'koi stays behind the open sheet at ' + width);
   }
   f.style.width = '';
