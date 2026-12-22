@@ -2094,7 +2094,10 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             act
                         }
-                        winit::event::Ime::Enabled => native_ui::NativeAction::None,
+                        winit::event::Ime::Enabled => {
+                            native.state.on_ime_enabled();
+                            native_ui::NativeAction::None
+                        }
                     }
                 } else {
                     native_ui::NativeAction::None
