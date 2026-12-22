@@ -30,7 +30,7 @@
 .dial-head .ibtn:hover{background:var(--bg3);color:var(--text)}
 .dial-gap{width:1rem}
 .st-quick{display:flex;gap:.125rem}
-.dial{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,6.625rem));justify-content:center;gap:1.25rem 0}
+.dial{width:min(100%,calc(var(--cols) * 6.625rem));display:grid;grid-template-columns:repeat(var(--cols),minmax(0,6.625rem));justify-content:center;gap:1.25rem 0}
 .tile,.wl-row{text-decoration:none}
 .tile{position:relative;display:grid;justify-items:center;align-content:start;gap:.5rem;padding:.5rem .25rem;border-radius:var(--r-lg);background:none;border:0;color:var(--text);text-align:center}
 .tile:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
