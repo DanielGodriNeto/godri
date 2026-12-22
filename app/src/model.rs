@@ -61,6 +61,8 @@ pub struct Model {
     pub agent: Option<Arc<Gateway>>,
     /// Decides which page requests are dropped; shared with the engines.
     pub blocker: Arc<Blocker>,
+    /// The user's own filter lists (rules stay in `user_lists.json` too).
+    pub user_lists: crate::user_lists::UserLists,
     /// Wakes the UI loop when the blocker's rules finish loading.
     pub proxy: EventLoopProxy<UserEvent>,
     /// When the filter lists were last checked for a newer download.
@@ -134,7 +136,7 @@ impl Model {
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, user_lists: crate::user_lists::UserLists::load(), proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -192,31 +194,87 @@ impl Model {
         self.tabs.open_from_view(view_id, goal, placement, &self.settings)
     }
 
-    /// Hands the blocker the user's mode and exceptions; builds the rules when the mode needs new ones.
+    /// Hands the blocker the user's mode, exceptions and site levels; builds the rules
+    /// when a needed mode is missing.
     pub fn sync_blocker(&mut self) {
         let mode = self.settings.adblock_mode();
-        if self.blocker.configure(mode, self.settings.adblock_allow()) {
+        let levels = self.sites.borrow().block_levels();
+        self.blocker.set_levels(levels);
+        let missing = self.needed_blocker_modes().into_iter().any(|m| !self.blocker.has_engine(m));
+        if self.blocker.configure(mode, self.settings.adblock_allow()) || missing {
             self.load_blocker_rules();
         }
         self.tabs.sync_request_filters();
     }
 
-    /// Compiles the rules for the current mode on a worker thread: first from the
+    /// Modes the blocker needs now: the global one plus those required by site levels.
+    fn needed_blocker_modes(&self) -> Vec<crate::blocker::Mode> {
+        use crate::blocker::{Level, Mode};
+        let mode = self.settings.adblock_mode();
+        if mode == Mode::Off {
+            return Vec::new();
+        }
+        let mut modes = vec![mode];
+        let levels = self.sites.borrow().block_levels();
+        if levels.iter().any(|(_, level)| *level == Level::Light) && !modes.contains(&Mode::Trackers) {
+            modes.push(Mode::Trackers);
+        }
+        if levels.iter().any(|(_, level)| *level == Level::Strict) && !modes.contains(&Mode::Ads) {
+            modes.push(Mode::Ads);
+        }
+        modes
+    }
+
+    /// Saves a new user list and rebuilds the rules when blocking is on.
+    pub fn add_user_list(&mut self, name: String, source: &str, origin: String, rules: Vec<String>) -> Result<u32, String> {
+        let id = self.user_lists.add(name, source, origin, rules).map_err(str::to_string)?;
+        crate::user_lists::save(&self.user_lists);
+        if self.settings.adblock_mode() != blocker::Mode::Off {
+            self.load_blocker_rules();
+        }
+        Ok(id)
+    }
+
+    /// Removes a user list and rebuilds the rules when blocking is on.
+    pub fn remove_user_list(&mut self, id: u32) -> bool {
+        if !self.user_lists.remove(id) {
+            return false;
+        }
+        crate::user_lists::save(&self.user_lists);
+        if self.settings.adblock_mode() != blocker::Mode::Off {
+            self.load_blocker_rules();
+        }
+        true
+    }
+
+    /// User list metadata for the state snapshot.
+    pub fn user_list_views(&self) -> Vec<crate::user_lists::ListView> {
+        self.user_lists.views()
+    }
+
+    /// Compiles the rules for the needed modes on a worker thread: first from the
     /// cached lists (or the bundled fallback) so blocking starts at once, then
     /// again after downloading any list that is missing or a week old.
     fn load_blocker_rules(&mut self) {
-        let mode = self.settings.adblock_mode();
+        use crate::blocker::Mode;
+        let modes = self.needed_blocker_modes();
+        if modes.is_empty() {
+            return;
+        }
+        let refresh_mode = if modes.contains(&Mode::Ads) { Mode::Ads } else { Mode::Trackers };
         self.blocker_checked = Some(Instant::now());
         let (blocker, proxy) = (self.blocker.clone(), self.proxy.clone());
         std::thread::spawn(move || {
             let install = |blocker: &Blocker| {
-                if let Some(engine) = filter_lists::load_engine(mode) {
-                    blocker.install(mode, engine);
+                for &mode in &modes {
+                    if let Some(engine) = filter_lists::load_engine(mode) {
+                        blocker.install(mode, engine);
+                    }
                 }
                 let _ = proxy.send_event(UserEvent::StateChanged);
             };
             install(&blocker);
-            if filter_lists::refresh(mode) > 0 {
+            if filter_lists::refresh(refresh_mode) > 0 {
                 install(&blocker);
             }
         });
@@ -276,7 +334,7 @@ impl Model {
             site: self.site_view(),
             profile: self.profile.clone(),
             profiles: self.profiles.clone(),
-            blocker: BlockerView { mode: self.settings.adblock_mode().name(), ready: self.blocker.ready() },
+            blocker: BlockerView { mode: self.settings.adblock_mode().name(), ready: self.blocker.ready(), lists: self.user_list_views() },
             ai: crate::ai_service::view(&self.settings, &self.ai_key_hints),
             obscura: crate::obscura::view(self.settings.obscura_path()),
             agent: AgentView { enabled: self.settings.agent_mode() && self.agent.is_some(), active: self.agent.as_ref().is_some_and(|a| a.active()) },
