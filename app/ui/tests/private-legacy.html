@@ -137,6 +137,30 @@ T_TEST(async () => {
   await wait(60);
   assert(input.value === 'abc' && d.activeElement === input, 'same-tab state update keeps the typed text: ' + input.value);
 
+  // 7. Enter before the switch reaches the store: the text is sent tagged with the private tab it was typed in,
+  //    so the core drops it (it is not the active tab any more). Nothing carries the private text untagged.
+  all.length = 0; sent.length = 0;
+  T.actions.newPrivateTab();
+  await wait(100);
+  const racePriv = S.activeTab().id;
+  T.addressbar.focus();
+  input.value = '';
+  await typeText('segredo3', 200);
+  T.actions.selectTab(normalId);
+  input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await wait(100);
+  const tagged = all.filter((x) => x.cmd !== 'omnibox_query' && JSON.stringify(x.fields).includes('segredo3'));
+  assert(tagged.every((x) => x.fields.tab === racePriv), 'Enter before the switch sends the text only tagged with the private tab: ' + JSON.stringify(tagged));
+  const omni = all.filter((x) => x.cmd === 'omnibox_query' && JSON.stringify(x.fields).includes('segredo3'));
+  assert(omni.every((x) => x.fields.tab === racePriv), 'omnibox_query carries the tab it was typed in: ' + JSON.stringify(omni));
+
+  // 8. Alt+Enter in a private tab opens another private tab, not a normal one.
+  await switchTo(racePriv);
+  all.length = 0;
+  T.actions.navigate('https://x.example/', true);
+  await wait(60);
+  assert(all.some((x) => x.cmd === 'new_private_tab') && !all.some((x) => x.cmd === 'new_tab'), 'Alt+Enter in a private tab opens a private tab: ' + JSON.stringify(all));
+
   S.updateSettings((s) => { s.remoteFavicons = S2.remoteFavicons; s.searchSuggest = S2.searchSuggest; });
 });
 </script>
