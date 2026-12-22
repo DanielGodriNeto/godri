@@ -61,6 +61,7 @@
 
   function init(content) {
     el = content;
+    focus.init();
     new ResizeObserver(schedule).observe(el);
     new ResizeObserver(schedule).observe(document.getElementById("panel"));
     window.addEventListener("resize", schedule);
@@ -87,5 +88,65 @@
     return () => { watch.disconnect(); popups.delete(node); schedule(); };
   }
 
-  T.layout = { init, sync: schedule, hold, holdWhile };
+  /* Focus mode: "shown" or "hidden". Hidden parks every bar, tab strip and panel; a pointer on the
+     top 4 px edge, focus in the chrome, or the focus-mode shortcut brings the interface back. */
+  const focus = (() => {
+    let state = "shown", edge = null, hideTimer = 0;
+    const active = () => !!(T.store && T.store.settings && T.store.settings().focusMode === true);
+    const chrome = "#toolbar, #tabbar, #stackbar, #panel, #rail, #vtabs, #statusbar, #findbar, #agentbar";
+    function ensureEdge() {
+      if (edge) return edge;
+      edge = document.createElement("div");
+      edge.id = "focus-edge";
+      edge.setAttribute("aria-hidden", "true");
+      edge.addEventListener("mouseenter", () => set("shown"));
+      document.body.appendChild(edge);
+      return edge;
+    }
+    function paint() {
+      const app = document.getElementById("app");
+      if (!app) return;
+      const on = active();
+      if (!on) state = "shown";
+      const hidden = on && state === "hidden";
+      app.classList.toggle("focus-mode", on);
+      app.classList.toggle("focus-hidden", hidden);
+      app.dataset.focus = state;
+      if (on) ensureEdge();
+      if (edge) edge.classList.toggle("on", hidden);
+      schedule();
+    }
+    function set(next) {
+      state = next === "hidden" ? "hidden" : "shown";
+      clearTimeout(hideTimer);
+      paint();
+    }
+    function hideSoon() {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        const a = document.activeElement;
+        if (!active() || !a || !a.closest || a.closest(chrome) || document.querySelector(".menu, .sugg.on")) return;
+        set("hidden");
+      }, 400);
+    }
+    function toggle() {
+      if (!active()) {
+        if (T.store) T.store.updateSettings((s) => { s.focusMode = true; });
+        set("hidden");
+        return;
+      }
+      set(state === "hidden" ? "shown" : "hidden");
+    }
+    function init() {
+      ensureEdge();
+      document.addEventListener("focusin", (e) => {
+        const t = e.target;
+        if (active() && state === "hidden" && t && t.closest && t.closest(chrome)) set("shown");
+      });
+      document.documentElement.addEventListener("mouseleave", () => { if (active() && state === "shown") hideSoon(); });
+    }
+    return { state: () => state, set, show: () => set("shown"), hide: () => set("hidden"), toggle, sync: paint, init };
+  })();
+
+  T.layout = { init, sync: schedule, hold, holdWhile, focus };
 })((window.T = window.T || {}));
