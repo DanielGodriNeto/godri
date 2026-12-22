@@ -29,8 +29,7 @@ test('every screen reachable in the native app is accepted with its launch args'
     assert.equal(opt.appArgs, args.join(' '));
   }
   assert.equal(parseOptions(ok).appArgs, '');
-  assert.equal(parseOptions([...ok, '--screen', 't7-config']).appArgs, 'godri://settings');
-  for (const id of ['t1-nav', 't3-koi', 't4-paleta', 't9-privada']) {
+  for (const id of ['t7-config', 't1-nav', 't3-koi', 't4-paleta', 't9-privada']) {
     assert.throws(() => parseOptions([...ok, '--screen', id]), /not reachable/, id);
   }
 });
@@ -89,8 +88,8 @@ test('exit 0 only when the pair is comparable and within --max', async () => {
 
 test('the launch args of the chosen screen reach the native capture', async () => {
   const seen = [];
-  assert.equal(await run(two, two, ['--screen', 't7-config'], seen), 0);
-  assert.deepEqual(seen, ['godri://settings']);
+  assert.equal(await run(two, two, ['--screen', 't2-inicio'], seen), 0);
+  assert.deepEqual(seen, ['']);
 });
 
 test('exit 2 on a single colour capture or different sizes', async () => {
