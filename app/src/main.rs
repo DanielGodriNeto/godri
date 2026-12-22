@@ -644,6 +644,7 @@ impl Browser {
         }
         self.window.set_visible(true);
         self.window.request_redraw();
+        self.request_memory_sample();
         startup_trace::mark("window shown");
         metrics::action_end();
         startup_trace::mark("first paint done");
@@ -1639,10 +1640,12 @@ impl Browser {
     }
 
     fn on_resize(&mut self) {
+        let mut restored = false;
         if let Some(native) = &mut self.native {
             let size = self.window.inner_size();
             let scale = self.window.scale_factor();
             let old_scale = native.scale_factor();
+            restored = native.restores(size.width, size.height);
             if native.resize(size.width, size.height, scale) {
                 let bounds = native.content_bounds();
                 self.model.tabs.set_layout(bounds);
@@ -1657,6 +1660,9 @@ impl Browser {
         }
         if self.native.is_some() {
             self.sync_native();
+        }
+        if restored {
+            self.request_memory_sample();
         }
         if self.ext_popup.is_some() {
             self.ext_popup = None;
