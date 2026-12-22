@@ -33,6 +33,20 @@ T_TEST(async () => {
   change(input);
   assert(T.store.settings().proxyServer === 'proxy.example:3128', 'valid address saved');
   assert(main.querySelector('.net-err').textContent === '', 'error cleared');
+  for (const good of ['socks5://proxy.example:1080', 'socks5h://[::1]:1080', 'http://[::1]:3128']) {
+    input.value = good;
+    change(input);
+    assert(T.store.settings().proxyServer === good, 'valid address saved: ' + good);
+    assert(main.querySelector('.net-err').textContent === '', 'no error: ' + good);
+  }
+  for (const bad of ['socks5://proxy.example', 'socks5://[::1]:0', 'https://proxy.example:443', 'socks5://user:pw@proxy.example:1080']) {
+    input.value = bad;
+    change(input);
+    assert(T.store.settings().proxyServer !== bad, 'invalid address refused: ' + bad);
+    assert(main.querySelector('.net-err').textContent.length > 0, 'error shown: ' + bad);
+  }
+  input.value = 'proxy.example:3128';
+  change(input);
   sel.value = 'manual';
   change(sel);
   assert(T.store.settings().proxyMode === 'manual', 'manual mode saved');
