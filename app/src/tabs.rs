@@ -83,6 +83,8 @@ struct Tab {
     pinned: bool,
     hibernated: bool,
     loading: bool,
+    /// When the current load was first seen running; `None` when not loading.
+    loading_since: Option<Instant>,
     group: Option<String>,
     group_suggested: bool,
     /// The user decided this tab's group (or rejected a suggestion).
@@ -259,6 +261,15 @@ pub struct Tabs {
     last_trim: Option<Instant>,
     /// Pending thumbnail capture timer for the active Chromium tab.
     thumb_due: ThumbQueue,
+    /// Offer to open the active page in Chromium; shown as a bar, never applied on its own.
+    suggestion: Option<EngineSuggestion>,
+}
+
+/// A non-blocking offer to move the active tab to Chromium (never applied on its own).
+#[derive(Clone, PartialEq, Eq)]
+pub struct EngineSuggestion {
+    pub tab_id: u32,
+    pub reason: &'static str,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -289,6 +300,7 @@ impl Tabs {
             views: ViewStates::default(),
             last_trim: None,
             thumb_due: ThumbQueue::default(),
+            suggestion: None,
         }
     }
 
@@ -583,6 +595,9 @@ impl Tabs {
         self.thumb_due.cancel(tab.id);
         self.views.tabs.remove(&tab.id);
         self.tile.remove(id);
+        if self.suggestion.as_ref().is_some_and(|s| s.tab_id == tab.id) {
+            self.suggestion = None;
+        }
         if let Some(entry) = closed_entry(&tab, remember) {
             self.closed.push(entry);
         }
@@ -627,6 +642,7 @@ impl Tabs {
             pinned: false,
             hibernated,
             loading: false,
+            loading_since: None,
             group: None,
             group_suggested: false,
             group_locked: false,
@@ -942,6 +958,7 @@ impl Tabs {
             }
             tab.hibernated = true;
             tab.loading = false;
+            tab.loading_since = None;
         }
         self.views.tabs.clear();
         all
@@ -1157,6 +1174,9 @@ impl Tabs {
     pub fn swap_engine(&mut self) {
         let current = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
         let Some(kind) = current.map(|e| e.kind().other()) else { return };
+        if self.suggestion.as_ref().is_some_and(|s| self.tabs.get(self.active).is_some_and(|t| t.id == s.tab_id)) {
+            self.suggestion = None;
+        }
         self.rebuild_on(self.active, kind);
     }
 
@@ -1167,9 +1187,75 @@ impl Tabs {
             .tabs
             .iter()
             .position(|t| t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id))?;
+        if self.suggestion.as_ref().is_some_and(|s| s.tab_id == self.tabs[index].id) {
+            self.suggestion = None;
+        }
         let host = rules::host_of(&self.tabs[index].url).unwrap_or_default();
         self.rebuild_on(index, EngineKind::Chromium);
         Some(format!("O Servo {reason} em {host}; a aba foi para o Chromium."))
+    }
+
+    /// Offers Chromium for the Servo view `id` (soft signal: script error). Never changes the
+    /// engine on its own. Returns true when the offer changed.
+    pub fn suggest_engine(&mut self, id: servo::WebViewId, reason: &'static str) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id)) else {
+            return false;
+        };
+        let next = EngineSuggestion { tab_id: tab.id, reason };
+        if self.suggestion.as_ref() == Some(&next) {
+            return false;
+        }
+        self.suggestion = Some(next);
+        true
+    }
+
+    /// The suggestion the bar shows now: only while its tab is active and still in Servo.
+    pub fn engine_suggestion(&self) -> Option<crate::state::EngineSuggestionView> {
+        let s = self.suggestion.as_ref()?;
+        let tab = self.tabs.get(self.active)?;
+        (tab.id == s.tab_id && engine_label(tab) == "servo")
+            .then(|| crate::state::EngineSuggestionView { tab_id: s.tab_id, reason: s.reason })
+    }
+
+    /// The user accepted "Abrir no Chromium": swaps the active tab and remembers the site choice.
+    pub fn accept_engine_suggestion(&mut self) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else { return false };
+        let matches = self.suggestion.as_ref().is_some_and(|s| s.tab_id == tab.id);
+        if !matches || engine_label(tab) != "servo" || tab.engine.as_ref().and_then(|e| e.servo_id()).is_none() {
+            return false;
+        }
+        self.suggestion = None;
+        self.rebuild_on(self.active, EngineKind::Chromium);
+        true
+    }
+
+    /// The user dismissed the suggestion; the tab stays as it is.
+    pub fn dismiss_engine_suggestion(&mut self) -> bool {
+        self.suggestion.take().is_some()
+    }
+
+    /// When the active Servo load will cross the stall threshold, if not suggested yet.
+    pub fn stall_deadline(&self) -> Option<Instant> {
+        let tab = self.tabs.get(self.active)?;
+        if tab.kind != EngineKind::Servo || !tab.loading || self.suggestion.as_ref().is_some_and(|s| s.tab_id == tab.id) {
+            return None;
+        }
+        tab.loading_since.map(|since| since + crate::servo_fallback::HANG_AFTER)
+    }
+
+    /// Turns a load that never finished into a suggestion (never an automatic switch).
+    pub fn suggest_stalled(&mut self, now: Instant) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else { return false };
+        if tab.kind != EngineKind::Servo || !tab.loading || self.suggestion.as_ref().is_some_and(|s| s.tab_id == tab.id) {
+            return false;
+        }
+        let Some(since) = tab.loading_since else { return false };
+        if !crate::servo_fallback::stalled(now.saturating_duration_since(since)) {
+            return false;
+        }
+        let tab_id = tab.id;
+        self.suggestion = Some(EngineSuggestion { tab_id, reason: crate::servo_fallback::HANG_REASON });
+        true
     }
 
     /// Rebuilds a tab on `kind`, carrying the URL and the site's cookies.
@@ -1188,9 +1274,14 @@ impl Tabs {
 
     pub fn navigate(&mut self, text: &str, settings: &Settings) {
         let url = to_url(text, settings.search_engine());
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        if active_id.is_some() && self.suggestion.as_ref().is_some_and(|s| Some(s.tab_id) == active_id) {
+            self.suggestion = None;
+        }
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let from = std::mem::replace(&mut tab.url, url.clone());
         tab.zoom_known = false;
+        tab.loading_since = None;
         if is_internal(&url) {
             tab.title = initial_title(&url);
             tab.engine = None;
@@ -1529,7 +1620,11 @@ impl Tabs {
         }
         tab.hibernated = true;
         tab.loading = false;
+        tab.loading_since = None;
         let id = tab.id;
+        if self.suggestion.as_ref().is_some_and(|s| s.tab_id == id) {
+            self.suggestion = None;
+        }
         self.views.tabs.remove(&id);
         true
     }
@@ -2152,6 +2247,7 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
             out.loaded.push(tab.id);
         }
         tab.loading = loading;
+        tab.loading_since = loading.then(Instant::now);
         out.changed = true;
     }
     if new_url.is_none() && new_title.is_none() {
