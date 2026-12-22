@@ -56,6 +56,11 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
     Layout { info, profile, mem, tabs, engine, tile, zoom_minus, zoom_reset, zoom_plus }
 }
 
+/// What the profile chip shows: the profile name, or "Privada" with a lock when the active tab is private.
+pub(super) fn pill_parts<'a>(private: bool, profile_name: &'a str) -> (&'a str, bool) {
+    if private { ("Privada", true) } else { (profile_name, false) }
+}
+
 /// Where the memory number is drawn; `None` when the bar is hidden or too narrow to show it.
 pub fn memory_rect(rect: Rect, state: &ChromeState) -> Option<Rect> {
     let mem = layout(rect, state).mem;
@@ -106,12 +111,17 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
             16.0,
             16.0,
         );
-        let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
-        c.round_rect(avatar, 8.0, color, None);
-        c.text(small, &state.profile.initials, avatar, theme.bg0, Align::Center);
+        let (pill_name, pill_private) = pill_parts(state.snap.active_private, &state.profile.name);
+        if pill_private {
+            super::icons::draw(c, super::icons::Icon::Lock, avatar, theme.text2);
+        } else {
+            let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
+            c.round_rect(avatar, 8.0, color, None);
+            c.text(small, &state.profile.initials, avatar, theme.bg0, Align::Center);
+        }
         c.text(
             small,
-            &state.profile.name,
+            pill_name,
             Rect::new(
                 avatar.right() + 4.0,
                 l.profile.y,
@@ -293,5 +303,12 @@ mod tests {
         assert!(l.zoom_minus.right() <= l.zoom_reset.x);
         assert!(l.zoom_reset.right() <= l.zoom_plus.x);
         assert!(l.zoom_plus.right() <= rect.right());
+    }
+
+    #[test]
+    fn pill_parts_switches_between_private_and_profile_name() {
+        assert_eq!(pill_parts(true, "Trabalho"), ("Privada", true));
+        assert_eq!(pill_parts(false, "Trabalho"), ("Trabalho", false));
+        assert_eq!(pill_parts(false, "Padrão"), ("Padrão", false));
     }
 }
