@@ -23,6 +23,10 @@ TARGET = "x86_64-pc-windows-msvc"
 NAMES = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$", re.I)
 CODE = {".rs", ".py", ".js", ".c", ".cc", ".cpp", ".h", ".hpp", ".sh", ".json", ".toml", ".in"}
 STANDARD = pathlib.Path(__file__).resolve().parent / "spdx-licenses"
+# Copyright lines read from each crate's public repository, plus extra notices (SDKs linked in).
+HOLDERS_DIR = pathlib.Path(__file__).resolve().parent / "crate-licenses"
+HOLDERS = json.loads((HOLDERS_DIR / "holders.json").read_text(encoding="utf-8"))
+HOLDER_LINE = re.compile(r"^Copyright \(c\) <year> <copyright holders?>$", re.M)
 # Which license of an OR we take: first the texts that need no copyright line.
 PREFERENCE = ["Apache-2.0", "BSL-1.0", "MIT", "BSD-3-Clause", "MPL-2.0", "Unicode-3.0"]
 # Recognises a license file by wording (lower case, single spaces).
@@ -131,6 +135,13 @@ def repository(package):
 
 def substitute(package, license_id, siblings):
     """(origin, text) for a license the crate declares but does not ship."""
+    entry = HOLDERS["crates"].get(f"{package['name']} {package['version']}")
+    if entry and license_id in ("MIT", "BSD-3-Clause"):
+        standard = (STANDARD / f"{license_id}.txt").read_text(encoding="utf-8").rstrip()
+        text, count = HOLDER_LINE.subn("\n".join(entry["copyright"]), standard, count=1)
+        if count != 1:
+            raise SystemExit(f"{package['name']}: no copyright placeholder in {license_id} text")
+        return f"copyright line from {entry['source']}", text
     for other in siblings.get(repository(package), []):
         for name, text in texts(other):
             if WORDING.get(license_id, lambda _: False)(" ".join(text.split()).lower()):
@@ -171,8 +182,10 @@ def render(packages, everything):
                 origin, text = substitute(p, license_id, siblings)
                 blocks.setdefault(text, []).append(f"{label} ({license_id}, not shipped by the crate)")
                 used.append(f"{license_id}: {origin}")
+            note = HOLDERS["crates"].get(label, {}).get("note", "")
             missing.append(f"- {label}: declared {license_name}; {'; '.join(used)}; "
-                           f"authors declared in the manifest: {authors(p)}; {source(p)}")
+                           f"authors declared in the manifest: {authors(p)}; {source(p)}"
+                           + (f"; {note}" if note else ""))
         for name, text in files:
             blocks.setdefault(text, []).append(f"{label} ({name})")
     if mpl:
@@ -184,6 +197,8 @@ def render(packages, everything):
                 "The license applied to each one, and where its text below comes from.",
                 "Placeholders in a standard text are left as published; authors are not",
                 "asserted to be the copyright holders.", "", *missing]
+    for extra in HOLDERS["extra"]:
+        blocks.setdefault((HOLDERS_DIR / extra["file"]).read_text(encoding="utf-8").rstrip(), []).append(extra["applies"])
     out += ["", "LICENSE TEXTS"]
     for text, users in blocks.items():
         out += ["", "=" * 78, "Applies to: " + ", ".join(users), "=" * 78, "", text]
