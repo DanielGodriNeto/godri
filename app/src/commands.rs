@@ -30,6 +30,10 @@ pub enum UiCommand {
     Swap,
     /// The user's answer to the site permission prompt `id`.
     PermissionAnswer { id: u64, allow: bool, remember: Option<bool> },
+    /// The user's answer to the HTTP authentication prompt `id`; the password is used once.
+    AuthAnswer { id: u64, username: String, password: String },
+    /// Dismisses the HTTP authentication prompt `id` without credentials.
+    AuthCancel { id: u64 },
     /// Forgets a remembered site permission (`kind` absent: all of the origin's).
     PermissionRevoke { origin: String, kind: Option<String> },
     PermissionRevokeAll,
@@ -243,6 +247,12 @@ impl Model {
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
+            C::AuthAnswer { id, username, password } => {
+                self.permissions.borrow_mut().auth_answer(id, username, password);
+            }
+            C::AuthCancel { id } => {
+                self.permissions.borrow_mut().auth_cancel(id);
+            }
             C::PermissionRevoke { origin, kind } => self.revoke_permission(&origin, kind.as_deref()),
             C::PermissionRevokeAll => {
                 self.permissions.borrow_mut().revoke_all();
@@ -832,6 +842,12 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"permission_answer","id":4,"allow":true}"#), Some(UiCommand::PermissionAnswer { id: 4, allow: true, remember: None })));
         assert!(matches!(parse(r#"{"cmd":"permission_revoke","origin":"https://a.com"}"#), Some(UiCommand::PermissionRevoke { kind: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"permission_revoke_all"}"#), Some(UiCommand::PermissionRevokeAll)));
+        assert!(matches!(
+            parse(r#"{"cmd":"auth_answer","id":4,"username":"ana","password":"senha-teste"}"#),
+            Some(UiCommand::AuthAnswer { id: 4, ref username, ref password }) if username == "ana" && password == "senha-teste"
+        ));
+        assert!(matches!(parse(r#"{"cmd":"auth_cancel","id":4}"#), Some(UiCommand::AuthCancel { id: 4 })));
+        assert!(parse(r#"{"cmd":"auth_answer","id":4,"username":"ana"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"ready"}"#), Some(UiCommand::Ready)));
         assert!(matches!(
             parse(r#"{"cmd":"layout","x":1,"y":2,"width":300.5,"height":200}"#),
