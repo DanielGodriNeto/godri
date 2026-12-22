@@ -44,6 +44,26 @@ T_TEST(async () => {
     await wait(100);
   }
 
+  // A public list (bookmarks, reading list, start page) must not ask for a host that is open in a private tab.
+  T.actions.toggleBookmark();
+  T.ipc.send('reading_add', { url: 'https://' + HOST + '/login', title: 'Bank' });
+  await wait(300);
+  for (const panel of ['bookmarks', 'reading']) {
+    T.actions.togglePanel(panel);
+    await wait(300);
+    assert(d.querySelector('.li[title*="' + HOST + '"]'), panel + ' panel lists the saved page');
+    assert(!leaks().length, panel + ' panel leaks: ' + leaks());
+    T.actions.togglePanel(panel);
+    await wait(100);
+  }
+  S.updateSettings((s) => { s.startPage.speedDial.unshift({ title: 'Bank', url: 'https://' + HOST + '/', group: s.startPage.speedDial[0] && s.startPage.speedDial[0].group }); });
+  T.ipc.send('new_tab', {});
+  await wait(500);
+  T.startpage.update(); // same as the strip: the frame may not run headless
+  await wait(200);
+  assert(d.querySelector('.tile[title*="' + HOST + '"]'), 'start page shows the shortcut');
+  assert(!leaks().length, 'start page leaks: ' + leaks());
+
   // A caller that says nothing about privacy gets the letter tile; only an explicit false may ask.
   assert(!T.favicon.make('https://' + HOST + '/', 'x', 16).querySelector('img'), 'missing flag fails closed');
   assert(T.favicon.make('https://public.example/', 'x', 16, false).querySelector('img'), 'public source still asks');
