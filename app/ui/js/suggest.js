@@ -4,12 +4,16 @@
   const DEBOUNCE_MS = 150, SHOWN = 4, MAX_TEXT = 100;
   let seq = 0, timer = 0, phrases = [], onChange = () => {};
   let pending = false, pendingTab = null;
+  /* The tab where the current edit began; tainted once that edit has seen a private tab or left its tab.
+     Only reset() clears it, which the address bar calls when the field is emptied. */
+  let editTab = null, tainted = false;
 
-  /* A tab switch or a private tab cancels the wait: the query must belong to the tab that was typed in. */
+  /* A tab switch cancels the wait and taints the edit: the query must belong to the tab that was typed in. */
   S.subscribe(() => {
-    if (!pending) return;
     const a = S.activeTab();
-    if (!a || a.id !== pendingTab || a.private) cancel();
+    const id = a ? a.id : null;
+    if (editTab !== null && id !== editTab) { tainted = true; editTab = id; }
+    if (pending && (!a || a.id !== pendingTab || a.private)) cancel();
   });
 
   const enabled = () => !!S.settings().searchSuggest;
@@ -38,16 +42,28 @@
     const q = text.trim().toLowerCase();
     phrases = phrases.filter((p) => p.toLowerCase().startsWith(q));
     const tab = S.activeTab();
-    if (!enabled() || !sendable(text) || !tab || tab.private) { phrases = []; pending = false; return; }
+    if (!tab || tab.private) tainted = true;
+    if (!tab) { editTab = null; phrases = []; pending = false; return; }
+    if (tab.private) { phrases = []; pending = false; return; }
+    if (editTab === null) editTab = tab.id;
+    else if (editTab !== tab.id) tainted = true;
+    if (tainted || !enabled() || !sendable(text)) { phrases = []; pending = false; return; }
     const tabId = tab.id;
     pending = true;
     pendingTab = tabId;
     timer = setTimeout(() => {
       const now = S.activeTab();
-      if (!now || now.id !== tabId || now.private) { cancel(); return; }
+      if (tainted || !now || now.id !== tabId || now.private) { cancel(); return; }
       pending = false;
       T.ipc.send("suggest_query", { text: text.trim(), seq: ++seq });
     }, DEBOUNCE_MS);
+  }
+
+  /* The field was emptied: a new edit starts clean. */
+  function reset() {
+    cancel();
+    editTab = null;
+    tainted = false;
   }
 
   function onSuggest(n, list) {
@@ -73,5 +89,5 @@
       h("button", { class: "btn", onClick: dismiss }, "Dispensar"));
   }
 
-  T.suggest = { ask, cancel, onSuggest, rows, card, sendable, setOnChange: (fn) => { onChange = fn; } };
+  T.suggest = { ask, cancel, reset, onSuggest, rows, card, sendable, setOnChange: (fn) => { onChange = fn; } };
 })((window.T = window.T || {}));
