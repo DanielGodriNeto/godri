@@ -16,6 +16,14 @@ impl EngineKind {
             Self::Chromium => Self::Servo,
         }
     }
+
+    /// Name used in serialized state and UI.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Servo => "servo",
+            Self::Chromium => "chromium",
+        }
+    }
 }
 
 /// Content area in logical pixels, relative to the main window.
