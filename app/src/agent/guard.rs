@@ -216,16 +216,6 @@ pub fn reads_secrets(js: &str) -> bool {
     ["cookie", "localstorage", "sessionstorage", "indexeddb", "caches"].iter().any(|w| lower.contains(w))
 }
 
-/// Does the script schedule work or leave the page after the synchronous guard is
-/// restored (`setTimeout`, promises, async/await, events, navigation, dynamic import)?
-/// Only drives an extra warning in the box; the yes is still per script.
-pub fn runs_after_the_guard(js: &str) -> bool {
-    let lower = js.to_ascii_lowercase();
-    ["settimeout", "setinterval", "promise", "async", "await", "dispatchevent", "location", ".href", "import("]
-        .iter()
-        .any(|w| lower.contains(w))
-}
-
 /// Does a script mention timers, async work, synthetic events or navigation that outlive the
 /// synchronous `eval` guard?
 pub fn runs_after_the_guard(js: &str) -> bool {
@@ -490,7 +480,7 @@ pub fn eval_question(host: &str, js: &str) -> String {
         text.push_str("Ele cita cookies ou dados guardados da página (sessões e senhas salvas).\n\n");
     }
     if runs_after_the_guard(js) {
-        text.push_str("Ele pode agir depois da guarda (timer, promessa, async/await, evento, navegação ou import).\n\n");
+        text.push_str("Ele pode agir depois da guarda (timer, promessa, async/await, evento, navegação ou import), fora da guarda imediata.\n\n");
     }
     text.push_str("O script roda com as suas sessões abertas nesse site e pode continuar agindo depois da resposta (temporizadores, promessas). A página não pode aprovar isto; só você. Permitir?");
     text
