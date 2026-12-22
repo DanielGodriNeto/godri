@@ -305,6 +305,14 @@ impl Browser {
             A::SelectTab(id) => UiCommand::Select { id },
             A::CloseTab(id) => UiCommand::Close { id },
             A::NewTab(url) => UiCommand::NewTab { url },
+            A::NewPrivateTab => UiCommand::NewPrivateTab { url: None },
+            A::Bookmark => {
+                let Some(tab) = self.model.tabs.view().into_iter().find(|t| t.active) else { return false };
+                if crate::tab_meta::is_internal(&tab.url) {
+                    return false;
+                }
+                UiCommand::BookmarkAdd { url: tab.url, title: tab.title, folder: None }
+            }
             A::Navigate(text) => UiCommand::Navigate { text },
             A::Back => UiCommand::Back,
             A::Forward => UiCommand::Forward,
