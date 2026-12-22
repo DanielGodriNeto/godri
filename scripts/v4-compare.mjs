@@ -24,6 +24,9 @@ function number(name, text, max) {
   return n;
 }
 
+// Screens the native app reaches with launch args; mockup-only screens would compare unrelated images.
+export const SCREEN_ARGS = { 't2-inicio': [], 't7-config': ['godri://settings'] };
+
 export function parseOptions(argv) {
   const { values: opt } = parseArgs({ args: argv, options: {
     exe: { type: 'string' },
@@ -36,20 +39,21 @@ export function parseOptions(argv) {
     max: { type: 'string' },
   } });
   if (!opt.exe) throw new Error('--exe is required (path of the build to measure)');
-  // Only the start page is reachable in the native app; any other screen would compare unrelated images.
-  if (opt.screen !== 't2-inicio') throw new Error(`only --screen t2-inicio is supported, got ${opt.screen}`);
+  if (!Object.hasOwn(SCREEN_ARGS, opt.screen)) {
+    throw new Error(`--screen ${opt.screen} is not reachable in the native app; use one of ${Object.keys(SCREEN_ARGS).join(', ')}`);
+  }
   const sizes = opt.sizes.split(',').map((s) => s.split('x').map(Number));
   if (sizes.some((s) => s.length !== 2 || !s.every((n) => Number.isInteger(n) && n > 0))) throw new Error(`bad --sizes: ${opt.sizes}`);
-  return { ...opt, sizes, max: number('max', opt.max, 100), tol: number('tol', opt.tol, 254) };
+  return { ...opt, appArgs: SCREEN_ARGS[opt.screen].join(' '), sizes, max: number('max', opt.max, 100), tol: number('tol', opt.tol, 254) };
 }
 
-export function captureNative({ exe, width, height, out, timeout = 120000 }) {
+export function captureNative({ exe, width, height, out, appArgs = '', timeout = 120000 }) {
   const script = join(here, 'v4-capture-native.ps1');
   const scratch = mkdtempSync(join(tmpdir(), 'godri-v4cap-'));
   const pwsh = (args, ms) => execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
     ...args, '-Scratch', scratch], { encoding: 'utf8', windowsHide: true, timeout: ms });
   try {
-    const text = pwsh(['-Exe', resolve(exe), '-Width', String(width), '-Height', String(height), '-Out', out], timeout);
+    const text = pwsh(['-Exe', resolve(exe), '-Width', String(width), '-Height', String(height), '-Out', out, '-AppArgs', appArgs], timeout);
     const m = text.match(/CAPTURE width=\d+ height=\d+ scale=([\d.]+)/);
     if (!m) throw new Error(`native capture gave no result: ${text}`);
     return Number(m[1]);
@@ -168,7 +172,7 @@ export async function main(argv, { capture = captureNative, browser = withChrome
       const native = join(out, `${name}-native.png`), mockup = join(out, `${name}-mockup.png`), diffPath = join(out, `${name}-diff.png`);
       // Never compare against an image left by an earlier run.
       for (const file of [native, mockup, diffPath]) rmSync(file, { force: true });
-      const scale = capture({ exe: opt.exe, width, height, out: native });
+      const scale = capture({ exe: opt.exe, width, height, out: native, appArgs: opt.appArgs });
       await captureMockup(send, { mockup: mockupPage, vars: opt.vars, screen: opt.screen, pause }, width, height, scale, mockup);
       checkPair(mockup, native);
       const { percent } = diffFiles(mockup, native, diffPath, opt.tol);
