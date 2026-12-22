@@ -245,11 +245,6 @@ impl Model {
         prompted || unloaded
     }
 
-    /// Asks for a fresh memory sample after a tab or navigation event. Never blocks and arms no timer.
-    pub fn on_tab_event(&self) {
-        crate::memory::request_tree_refresh();
-    }
-
     /// When the oldest waiting permission prompt expires.
     pub fn next_permission_deadline(&self) -> Option<Instant> {
         self.permissions.borrow().next_expire()
