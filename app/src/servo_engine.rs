@@ -343,17 +343,24 @@ fn deferred_matches(expected: &str, current: Option<Url>) -> bool {
 fn hide_elements(
     webview: &WebView,
     blocker: &Arc<Blocker>,
+    sites: &Rc<RefCell<SitePrefs>>,
     site: bool,
     deferred: &Rc<Deferred<(WebView, String, String)>>,
 ) {
-    if blocker.mode() != blocker::Mode::Ads {
+    let Some(uri) = webview.url().map(|u| u.to_string()) else { return };
+    let ads = blocker.mode() == blocker::Mode::Ads;
+    let cookie = crate::cookie_banners::css_for(&uri, &sites.borrow());
+    if !ads && cookie.is_none() {
         return;
     }
-    let Some(uri) = webview.url().map(|u| u.to_string()) else { return };
     if site {
-        if let Some(css) = blocker.cosmetic_css(&uri, None) {
+        let ad_css = ads.then(|| blocker.cosmetic_css(&uri, None)).flatten();
+        if let Some(css) = crate::cookie_banners::merge(ad_css, cookie) {
             webview.evaluate_javascript(crate::cosmetic::inject_script(0, &css), |_| {});
         }
+    }
+    if !ads {
+        return;
     }
     let (view, blocker, uri_for_push) = (webview.clone(), blocker.clone(), uri.clone());
     let deferred = deferred.clone();
@@ -659,7 +666,7 @@ impl WebViewDelegate for Delegate {
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
             run_scriptlets(&webview, &self.blocker);
-            hide_elements(&webview, &self.blocker, true, &self.deferred);
+            hide_elements(&webview, &self.blocker, &self.sites, true, &self.deferred);
         }
         if status != LoadStatus::Complete {
             return;
@@ -668,7 +675,7 @@ impl WebViewDelegate for Delegate {
             return;
         }
         // The head pass can fail while the document is still changing, so the site rules go again.
-        hide_elements(&webview, &self.blocker, true, &self.deferred);
+        hide_elements(&webview, &self.blocker, &self.sites, true, &self.deferred);
         let proxy = self.proxy.clone();
         let id = webview.id();
         webview.evaluate_javascript(crate::servo_fallback::PROBE_SCRIPT, move |result| {
