@@ -104,6 +104,7 @@ mod servo_fallback;
 mod servo_menu;
 mod scriptlets;
 mod scroll_memory;
+mod spatial_nav;
 mod secret_store;
 mod session;
 mod site_actions;
@@ -1807,6 +1808,7 @@ fn build_model(
         rocker: Cell::new(settings.rocker()),
         passwords: Cell::new(settings.passwords()),
         https_only,
+        spatial_nav: Rc::new(Cell::new(settings.spatial_nav())),
         downloads: downloads.clone(),
         blocker: blocker.clone(),
         sites: sites.clone(),
