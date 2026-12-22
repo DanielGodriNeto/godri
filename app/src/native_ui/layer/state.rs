@@ -8,7 +8,9 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetFocus, ReleaseCapture, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::super::canvas::{Fonts, GdiBackbuffer, GdiCache};
@@ -43,6 +45,32 @@ pub(super) struct Slot<P> {
     pub(super) saved_focus: HWND,
     pub(super) tracking: bool,
     pub(super) high_surrogate: Option<u16>,
+}
+
+impl<P> Open<P> {
+    pub(super) fn new(place: Place, size: (f64, f64), content: P) -> Self {
+        Self { place, size, content, px: (0, 0) }
+    }
+}
+
+impl<P> Slot<P> {
+    pub(super) fn new() -> Self {
+        Self {
+            hwnd: None,
+            open: None,
+            buffer: None,
+            saved_focus: HWND::default(),
+            tracking: false,
+            high_surrogate: None,
+        }
+    }
+
+    /// The next `sync` repaints even if the physical size stays the same.
+    pub(super) fn forget_size(&mut self) {
+        if let Some(open) = self.open.as_mut() {
+            open.px = (0, 0);
+        }
+    }
 }
 
 pub(super) struct Inner<P> {
@@ -87,13 +115,24 @@ pub(super) fn close<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) -> 
             };
             let _ = SetFocus(Some(back));
         }
-        let _ = ShowWindow(hwnd, SW_HIDE);
+        hide(hwnd);
     }
     let inner = shared.inner.borrow_mut();
     if inner.slots.iter().all(|s| s.open.is_none()) {
         inner.cache.borrow_mut().clear();
     }
     true
+}
+
+/// Hiding does not release the mouse: a hidden layer would keep eating the clicks.
+///
+/// # Safety
+/// `hwnd` is a window of this thread.
+unsafe fn hide(hwnd: HWND) {
+    if GetCapture() == hwnd {
+        let _ = ReleaseCapture();
+    }
+    let _ = ShowWindow(hwnd, SW_HIDE);
 }
 
 pub(super) fn dismiss<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) {
@@ -156,7 +195,7 @@ pub(super) fn sync<P: Paint>(shared: &Shared<P>) {
         // SAFETY: live windows; SWP_NOACTIVATE never moves focus.
         unsafe {
             if !shows || w <= 0 || h <= 0 {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                hide(hwnd);
                 continue;
             }
             // Directly above the previous one, so layers never rise over other programs.
