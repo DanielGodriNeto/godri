@@ -104,6 +104,12 @@ pub(super) fn swallow_key(kind: Kind, vk: u16, repeat: bool, age: Duration) -> b
     vk != 0x1B && (too_soon(kind, age) || (repeat && kind == Kind::Permission && matches!(vk, 0x0D | 0x20)))
 }
 
+/// Keys that answer a permission request: acted on when released, so that no key is
+/// still held when the request closes and the focus moves.
+pub(super) fn answers_on_release(kind: Kind, vk: u16) -> bool {
+    kind == Kind::Permission && matches!(vk, 0x0D | 0x20 | 0x1B)
+}
+
 pub(super) fn restore_focus(reason: Reason, had_focus: bool) -> bool {
     had_focus && reason != Reason::Outside
 }
