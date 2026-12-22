@@ -67,6 +67,8 @@ pub struct SiteView {
     pub scripts: bool,
     /// The site is on the user's "never hibernate" list.
     pub never_hibernate: bool,
+    /// Blocking level the user chose for the site: `light`, `default` or `strict`.
+    pub block_level: &'static str,
     /// The active tab's engine can run a page without scripts (Chromium only).
     pub scripts_supported: bool,
 }
@@ -112,6 +114,8 @@ pub struct BlockerView {
     pub mode: &'static str,
     /// The rules for that mode are loaded (false while the lists load).
     pub ready: bool,
+    /// The user's own filter lists (metadata only; rules stay in the core).
+    pub lists: Vec<crate::user_lists::ListView>,
 }
 
 #[derive(Serialize)]
@@ -318,18 +322,20 @@ mod tests {
 
     #[test]
     fn site_view_uses_the_documented_names() {
-        let view = SiteView { host: "a.com".into(), zoom: Some(1.25), images: false, scripts: true, never_hibernate: true, scripts_supported: false };
+        let view = SiteView { host: "a.com".into(), zoom: Some(1.25), images: false, scripts: true, never_hibernate: true, block_level: "strict", scripts_supported: false };
         let json = serde_json::to_value(view).unwrap();
         assert_eq!(json["host"], "a.com");
         assert_eq!(json["zoom"], 1.25);
         assert_eq!((json["images"].as_bool(), json["scripts"].as_bool(), json["scriptsSupported"].as_bool()), (Some(false), Some(true), Some(false)));
         assert_eq!(json["neverHibernate"], true);
+        assert_eq!(json["blockLevel"], "strict");
     }
 
     #[test]
     fn blocker_view_uses_the_documented_names() {
-        let json = serde_json::to_value(BlockerView { mode: "ads", ready: false }).unwrap();
+        let json = serde_json::to_value(BlockerView { mode: "ads", ready: false, lists: vec![] }).unwrap();
         assert_eq!((json["mode"].as_str(), json["ready"].as_bool()), (Some("ads"), Some(false)));
+        assert_eq!(json["lists"], serde_json::json!([]));
     }
 
     #[test]
@@ -437,7 +443,7 @@ mod tests {
             agent: AgentView { enabled: false, active: true },
             ai: crate::ai_service::AiView { configured: false, ready: false, kind: None, base_url: None, model: None, needs_key: false, key_hints: std::collections::BTreeMap::new() },
             obscura: crate::obscura::ObscuraView { stealth: false, needs_notice: false, notice_version: 1, notice_text: "", binary: "missing" },
-            blocker: BlockerView { mode: "off", ready: true },
+            blocker: BlockerView { mode: "off", ready: true, lists: Vec::new() },
             web_panels: &[],
             web_panel: None,
             panel_unread: std::collections::BTreeMap::new(),
