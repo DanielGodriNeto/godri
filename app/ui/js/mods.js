@@ -1,7 +1,6 @@
 (function (T) {
   "use strict";
   const { h, mount } = T.dom;
-  const KEY = "tandem.mods.v1";
   const STYLE_ID = "godri-mods-style";
   const CATEGORIES = ["Taskbar", "Abas", "Layout", "Tema"];
   const ALLOWED_SETTINGS = ["tabPosition", "stackStyle", "density", "showStatusBar", "panelSide", "theme", "themeStyle", "accent", "autoHideUi"];
@@ -73,19 +72,15 @@
   const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
   function loadState() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(KEY) || "null");
-      if (!isObj(raw)) return { enabled: [], custom: [] };
-      const enabled = Array.isArray(raw.enabled) ? raw.enabled.filter((id) => typeof id === "string" && !BAD_IDS.has(id)) : [];
-      const custom = Array.isArray(raw.custom) ? raw.custom.flatMap((m) => { try { return [normalizeMod(m)]; } catch (e) { return []; } }) : [];
-      return { enabled, custom };
-    } catch (e) {
-      return { enabled: [], custom: [] };
-    }
+    const raw = T.uiState.get("mods", null);
+    if (!isObj(raw)) return { enabled: [], custom: [] };
+    const enabled = Array.isArray(raw.enabled) ? raw.enabled.filter((id) => typeof id === "string" && !BAD_IDS.has(id)) : [];
+    const custom = Array.isArray(raw.custom) ? raw.custom.flatMap((m) => { try { return [normalizeMod(m)]; } catch (e) { return []; } }) : [];
+    return { enabled, custom };
   }
 
   function saveState(st) {
-    try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { /* storage unavailable */ }
+    T.uiState.set("mods", st);
   }
 
   function slugId(name) {
