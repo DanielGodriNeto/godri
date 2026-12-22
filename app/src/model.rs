@@ -134,10 +134,18 @@ impl Model {
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
+        let mut stats = crate::stats::load();
+        stats.prune(crate::stats::today());
+        blocker.load_stats(stats);
         let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
+    }
+
+    /// Writes the local privacy report if it changed.
+    pub fn flush_stats(&self) {
+        self.blocker.flush_stats(crate::stats::today());
     }
 
     /// Hands the downloads the folder from the settings; an invalid saved value is dropped.
@@ -154,6 +162,7 @@ impl Model {
     /// (a prompt expired or any engine was unloaded).
     pub fn tick(&mut self) -> bool {
         self.flush_history();
+        self.flush_stats();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
         let prompted = !expired.is_empty();
         crate::permissions::deny_all(expired);
@@ -277,6 +286,7 @@ impl Model {
             profile: self.profile.clone(),
             profiles: self.profiles.clone(),
             blocker: BlockerView { mode: self.settings.adblock_mode().name(), ready: self.blocker.ready() },
+            privacy: self.blocker.stats_report(),
             ai: crate::ai_service::view(&self.settings, &self.ai_key_hints),
             obscura: crate::obscura::view(self.settings.obscura_path()),
             agent: AgentView { enabled: self.settings.agent_mode() && self.agent.is_some(), active: self.agent.as_ref().is_some_and(|a| a.active()) },
