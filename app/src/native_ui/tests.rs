@@ -450,3 +450,14 @@ fn paint_clicks_and_page_share_one_layout_per_change() {
     state.sidebar_rect(1200.0, 800.0, &theme);
     assert_eq!(state.layout.computed.get(), 2);
 }
+
+#[test]
+fn ctrl_k_ctrl_shift_n_and_ctrl_d_map_to_native_actions() {
+    let mut state = ChromeState::default();
+    let k = KeyPress { key: "k", ctrl: true, shift: false, alt: false };
+    assert_eq!(state.on_shortcut(&k), NativeAction::FocusOmnibox);
+    let n = KeyPress { key: "n", ctrl: true, shift: true, alt: false };
+    assert_eq!(state.on_shortcut(&n), NativeAction::NewPrivateTab);
+    let d = KeyPress { key: "d", ctrl: true, shift: false, alt: false };
+    assert_eq!(state.on_shortcut(&d), NativeAction::Bookmark);
+}
