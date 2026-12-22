@@ -10,7 +10,7 @@
 //!
 //! Decisions (placement, order, focus, damage) are pure functions; Win32 is a shell.
 
-// Not wired into the app yet.
+// Only the menu is wired so far (M01d); the other kinds have no caller yet.
 #![allow(dead_code)]
 
 mod events;
@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 pub use events::{Button, Event, Handle, Reason};
 pub use godri_chrome::{Rect, Surface};
-#[allow(unused_imports)] // MAX_PX has no reader until the layer is wired.
+#[allow(unused_imports)] // MAX_PX has no reader yet.
 pub use place::{Kind, Place, MAX_PX};
 pub use state::Paint;
 
