@@ -106,6 +106,7 @@ pub(super) fn swallow_key(kind: Kind, vk: u16, repeat: bool, age: Duration) -> b
 
 /// Keys that answer a permission request: acted on when released, so that no key is
 /// still held when the request closes and the focus moves.
+// protecao: tecla que fecha o pedido
 pub(super) fn answers_on_release(kind: Kind, vk: u16) -> bool {
     kind == Kind::Permission && matches!(vk, 0x0D | 0x20 | 0x1B)
 }
