@@ -168,6 +168,7 @@
     const apply = h("button", { class: "btn", onClick: () => {
       const r = T.settingsIO.parse(box.value);
       if (r.error) return T.toast.show(r.error);
+      if (r.settings.uiState) S.applyUiState(r.settings.uiState);
       S.updateSettings((s) => { Object.assign(s, U.deepMerge(s, r.settings)); if (r.settings.shortcuts) s.shortcuts = r.settings.shortcuts; });
       box.value = "";
       lastKey = keyOf();
