@@ -182,6 +182,12 @@ pub enum UiCommand {
     PictureInPicture,
     /// Installs the active site as a web app shortcut in the profile (`onPwa`).
     PwaInstall,
+    /// Reads the active tab's Boost (`onBoost`).
+    BoostGet,
+    /// Saves the active tab's Boost; an empty Boost removes it (`onBoost`).
+    BoostSet { boost: crate::boosts::Boost },
+    /// Starts the element picker on the active Chromium page (`onBoost`).
+    BoostZapStart,
     /// Creates a named profile in the local registry (name optional; auto "Perfil N").
     ProfileCreate { name: Option<String> },
     /// Opens another profile in a new process/window; the current window stays open.
@@ -198,7 +204,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect | Self::BoostGet | Self::BoostSet { .. } | Self::BoostZapStart)
     }
 
     /// Stable short name used in per-action metrics.
@@ -232,6 +238,8 @@ impl Model {
             C::Ready => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
             C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
+            // Taken by `Browser::boost_command` before the model sees them.
+            C::BoostGet | C::BoostSet { .. } | C::BoostZapStart => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
@@ -930,6 +938,18 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"ai_test"}"#), Some(UiCommand::AiTest)));
         assert!(matches!(parse(r#"{"cmd":"picture_in_picture"}"#), Some(UiCommand::PictureInPicture)));
         assert!(matches!(parse(r#"{"cmd":"pwa_install"}"#), Some(UiCommand::PwaInstall)));
+        assert!(matches!(parse(r#"{"cmd":"boost_get"}"#), Some(UiCommand::BoostGet)));
+        assert!(matches!(parse(r#"{"cmd":"boost_zap_start"}"#), Some(UiCommand::BoostZapStart)));
+        let boost = parse(r#"{"cmd":"boost_set","boost":{"tint":{"h":10,"s":20,"l":30},"font":"Inter","dark":true,"zapped":["#ad"],"css":"body{color:red}"}}"#);
+        match boost {
+            Some(UiCommand::BoostSet { boost }) => {
+                assert_eq!(boost.font.as_deref(), Some("Inter"));
+                assert!(boost.dark && boost.zapped.len() == 1 && boost.css.as_deref() == Some("body{color:red}"));
+            }
+            other => panic!("boost_set did not parse: {other:?}"),
+        }
+        assert!(parse(r#"{"cmd":"boost_set","boost":"nope"}"#).is_none());
+        assert!(UiCommand::BoostGet.is_silent() && UiCommand::BoostSet { boost: crate::boosts::Boost::default() }.is_silent() && UiCommand::BoostZapStart.is_silent());
         assert!(parse(r#"{"cmd":"picture_in_picture","extra":1}"#).is_some());
         assert!(parse(r#"{"cmd":"pwa_install","url":"https://evil.test"}"#).is_some(), "extra fields are ignored");
         assert!(UiCommand::AiTest.is_silent());
