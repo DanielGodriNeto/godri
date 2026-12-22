@@ -192,6 +192,17 @@ pub fn hit_test(rect: Rect, state: &ChromeState, theme: &Theme, x: f64, y: f64) 
     HitTarget::None
 }
 
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget};
+    Some(match target.clone() {
+        HitTarget::ZoomMinus => NativeAction::Zoom((state.snap.zoom_pct.saturating_sub(10).max(25)) as f64 / 100.0),
+        HitTarget::ZoomPlus => NativeAction::Zoom((state.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
+        HitTarget::ZoomReset => NativeAction::Zoom(1.0),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
