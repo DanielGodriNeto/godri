@@ -514,7 +514,7 @@
   }
 
   function tabMenu(t, x, y) {
-    const st = S.get(), ws = S.allWorkspaces();
+    const st = S.get(), ws = S.allWorkspaces(), C = T.caps;
     const groupSub = st.groups.map((g) => ({ label: g.name, color: g.color, onClick: () => send("set_group", { id: t.id, group: g.name }) }))
       .concat([{ sep: true }, { label: "Sem grupo", icon: "close", disabled: !t.group, onClick: () => send("set_group", { id: t.id, group: null }) }, { label: "Novo grupo…", icon: "plus", onClick: () => T.actions.newGroupFor(t.id) }]);
     const wsSub = ws.filter((w) => w !== S.tabWs(t)).map((w) => ({ label: w, icon: "layers", onClick: () => send("set_workspace", { id: t.id, workspace: w }) }));
@@ -522,7 +522,8 @@
     T.menus.show([
       ...suggestionItems(t),
       { label: t.pinned ? "Desafixar aba" : "Fixar aba", icon: "pin", onClick: () => send("pin", { id: t.id, pinned: !t.pinned }) },
-      { label: t.muted ? "Reativar o som da aba" : "Silenciar aba", icon: t.muted ? "sound" : "muted", disabled: !t.audible && !t.muted, onClick: () => send("mute", { id: t.id, muted: !t.muted }) },
+      C.item(t, "mute", { label: t.muted ? "Reativar o som da aba" : "Silenciar aba", icon: t.muted ? "sound" : "muted", disabled: !t.audible && !t.muted, onClick: () => send("mute", { id: t.id, muted: !t.muted }) }),
+      ...(C.can(t, "mute") ? [] : [C.openInChromium(t)]),
       t.tiled
         ? { label: "Separar abas lado a lado", icon: "layout", onClick: () => T.tiling.untile() }
         : { label: "Organizar lado a lado", icon: "layout", disabled: internal || !!t.agent, onClick: () => T.tiling.arrange(t.id) },
