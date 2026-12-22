@@ -3,9 +3,10 @@
   const S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
 
-  /* What the core says about the active tab's site: {host, zoom, images, scripts, neverHibernate, scriptsSupported}. */
+  /* What the core says about the active tab's site: {host, zoom, images, imagesOverride, imagesDefault, scripts, neverHibernate, scriptsSupported}. */
+  const IMAGE_MODES = [["load", "Carregar imagens"], ["third-party", "Bloquear imagens de terceiros"], ["all", "Bloquear todas as imagens"]];
   const site = () => S.get().site || null;
-  const custom = (s) => !!s && (s.zoom != null || !s.images || !s.scripts || !!s.neverHibernate);
+  const custom = (s) => !!s && (s.zoom != null || !!s.imagesOverride || !s.scripts || !!s.neverHibernate);
   let lastPaintKey = null;
 
   function paint(btn, internal) {
@@ -29,7 +30,11 @@
       { label: "Zoom do site: " + pct + "%" + (s.zoom != null ? " (lembrado)" : ""), icon: "zoom", disabled: true },
       { label: "Redefinir zoom (" + Math.round(dz * 100) + "%)", icon: "zoom", disabled: Math.abs((t.zoom || 1) - dz) < 0.005 && s.zoom == null, onClick: () => T.actions.setZoom(dz) },
       { sep: true },
-      { label: "Carregar imagens", checked: s.images, onClick: () => send("site_pref", { images: !s.images }) },
+      ...IMAGE_MODES.map(([v, label]) => ({
+        label: label + (v === s.imagesDefault ? " (padrão)" : ""),
+        checked: s.images === v,
+        onClick: () => send("site_pref", { images: v }),
+      })),
       { label: s.scriptsSupported || !s.scripts ? "Executar scripts" : "Executar scripts (só em abas Chromium)", checked: s.scripts, disabled: s.scripts && !s.scriptsSupported, onClick: () => send("site_pref", { scripts: !s.scripts }) },
       { label: "Nunca hibernar", checked: !!s.neverHibernate, onClick: () => send("site_pref", { never_hibernate: !s.neverHibernate }) },
       { sep: true },
