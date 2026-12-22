@@ -13,6 +13,7 @@ Godri also ships an optional AI layer: a BYOM assistant (API keys kept in the Wi
 - **Import from other browsers**: with explicit consent, import preferences, extensions, passwords (CSV, stored in Windows Credential Manager) and cookies from Chrome/Edge/Firefox profiles.
 - **Private tabs**: private tabs with shortcut (`Ctrl+Shift+N`), visible indicator, private theme and start-page notice; private tabs are skipped by hibernation.
 - **Tab discard and hibernation**: background tabs drop their engine and restore URL, title and scroll position when selected again. Hibernation respects the per-site "never hibernate" list and skips tabs with media, calls, downloads, forms or private tabs. Measured with 100 tabs: 3498.7 MB → 503.2 MB (-85.6%); 10-tab measurement after integration: ~429 MB → 229 MB.
+- **Tab archive**: tabs idle past the configured interval move to `archive.json` (up to 500, oldest dropped) and reopen from the "Arquivo" panel by search into their workspace and group. Pinned, media, download, private and agent tabs are never archived; setting the interval to 0 turns it off.
 - **Low idle cost**: event-driven background work instead of constant polling. Idle CPU cycles measured ~52× lower (133.3M → 2.54M cycles, -98.1%).
 - **Tab management**: top or vertical tab strip, workspaces, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
 - **Picture-in-Picture**: PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
