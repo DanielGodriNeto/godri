@@ -145,8 +145,9 @@
   }
 
   /* One row per stroke pattern; the page only reports strokes, the core decides what they do. */
-  const GESTURES = [["L", "Para a esquerda"], ["R", "Para a direita"], ["U", "Para cima"], ["D", "Para baixo"], ["DR", "Baixo e direita"], ["DL", "Baixo e esquerda"], ["UL", "Cima e esquerda"], ["UR", "Cima e direita"]];
-  const GESTURE_ACTIONS = [["none", "Nada"], ["back", "Voltar"], ["forward", "Avançar"], ["new-tab", "Nova aba"], ["close-tab", "Fechar aba"], ["reload", "Recarregar"]];
+  const GESTURES = [["L", "Para a esquerda"], ["R", "Para a direita"], ["U", "Para cima"], ["D", "Para baixo"], ["DR", "Baixo e direita"], ["DL", "Baixo e esquerda"], ["UL", "Cima e esquerda"], ["UR", "Cima e direita"],
+    ["2L", "Trackpad: dois dedos para a esquerda"], ["2R", "Trackpad: dois dedos para a direita"], ["3L", "Trackpad: tres dedos para a esquerda"], ["3R", "Trackpad: tres dedos para a direita"], ["3U", "Trackpad: tres dedos para cima"], ["3D", "Trackpad: tres dedos para baixo"], ["pinch-in", "Trackpad: pinca aproximando"], ["pinch-out", "Trackpad: pinca afastando"]];
+  const GESTURE_ACTIONS = [["none", "Nada"], ["back", "Voltar"], ["forward", "Avançar"], ["new-tab", "Nova aba"], ["close-tab", "Fechar aba"], ["reload", "Recarregar"], ["next-tab", "Próxima aba"], ["prev-tab", "Aba anterior"], ["zoom-in", "Aumentar zoom"], ["zoom-out", "Diminuir zoom"]];
   function gesturesCtl() {
     const rows = GESTURES.map(([strokes, label]) => {
       const sel = h("select", { class: "field", "aria-label": "Gesto: " + label, dataset: { strokes } }, GESTURE_ACTIONS.map(([v, l]) => h("option", { value: v }, l)));
@@ -681,7 +682,7 @@
       R({ label: "Mostrar detalhes técnicos", desc: "Mostra o motor da página (Servo ou Chromium) na barra de endereço e na barra de status, e o uso de memória. Desligado, o Godri escolhe o motor sozinho.", type: "toggle", path: "showTechDetails", kw: "motor engine memória chromium servo técnico" }),
       R({ label: "Gestos do mouse", desc: "Segure o botão direito e arraste. Funciona em abas Chromium e Servo, inclusive dentro de iframes no Chromium.", type: "toggle", path: "gestures", kw: "gesto mouse arrastar gesture" }),
       R({ label: "Gestos de dois botões (rocker)", desc: "Segure um botão e clique no outro: direito + esquerdo volta, esquerdo + direito avança. Funciona em abas Chromium e Servo.", type: "toggle", path: "rocker", kw: "rocker gesto dois botões voltar avançar" }),
-      R({ label: "O que cada gesto faz", desc: "Escolha a ação de cada movimento. Ações iguais em movimentos diferentes são permitidas.", type: "custom", col: true, kw: "gesto mouse arrastar gesture ação voltar avançar recarregar", render: gesturesCtl, paths: ["gestureMap"] }),
+      R({ label: "O que cada gesto faz", desc: "Escolha a ação de cada movimento do mouse e do trackpad. Ações iguais em movimentos diferentes são permitidas. No trackpad, rolagem comum nunca é capturada.", type: "custom", col: true, kw: "gesto mouse trackpad arrastar gesture ação voltar avançar recarregar pinça zoom próxima aba", render: gesturesCtl, paths: ["gestureMap"] }),
     ] },
     { id: "privacidade", title: "Privacidade", icon: "shield", lead: "O que o Godri guarda e o que sai da sua máquina.", rows: [
       R({ label: "Bloqueador de anúncios e rastreadores", desc: "Bloqueia pedidos de rede por listas públicas (EasyList e EasyPrivacy), em abas Chromium e Servo. Ao ligar, o Godri baixa as listas por HTTPS e as atualiza toda semana. Em abas Chromium, o modo com anúncios também esconde os espaços vazios que sobram.", type: "seg", path: "adblock", kw: "anuncios ads rastreadores trackers bloqueador adblock privacidade", options: [["off", "Desligado"], ["trackers", "Só rastreadores"], ["ads", "Rastreadores e anúncios"]] }),
