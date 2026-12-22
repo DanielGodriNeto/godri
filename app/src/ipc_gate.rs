@@ -68,6 +68,8 @@ impl UiCommand {
             | C::Hibernate { .. }
             | C::FreeMemory
             | C::SettingsSet { .. }
+            | C::UiStateSet { .. }
+            | C::SettingsImportLegacy { .. }
             | C::BookmarkAdd { .. }
             | C::BookmarkRemove { .. }
             | C::NoteSave { .. }
@@ -174,6 +176,8 @@ mod tests {
         r#"{"cmd":"default_browser_register"}"#,
         r#"{"cmd":"default_browser_open_settings"}"#,
         r#"{"cmd":"settings_set","settings":{}}"#,
+        r#"{"cmd":"ui_state_set","key":"panel","value":"bookmarks"}"#,
+        r#"{"cmd":"settings_import_legacy","data":{}}"#,
         r#"{"cmd":"site_pref","scripts":true}"#,
         r#"{"cmd":"permission_answer","id":1,"allow":true}"#,
         r#"{"cmd":"permission_revoke_all"}"#,
