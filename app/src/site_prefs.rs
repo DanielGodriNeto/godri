@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::blocker::Level;
 use crate::store;
 
 const FILE: &str = "site_prefs.json";
@@ -25,6 +26,9 @@ pub struct SitePref {
     pub no_scripts: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub never_hibernate: bool,
+    /// Blocking level of this site (`light` or `strict`); absent means `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_level: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -34,6 +38,11 @@ fn is_false(value: &bool) -> bool {
 impl SitePref {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The blocking level of this site; unknown stored text falls back to `default`.
+    pub fn level(&self) -> Level {
+        self.block_level.as_deref().and_then(Level::parse).unwrap_or(Level::Standard)
     }
 }
 
@@ -87,12 +96,36 @@ impl SitePrefs {
     /// Keeps only entries with a valid key and no default values, and at most `MAX_SITES`.
     fn from_map(map: BTreeMap<String, SitePref>) -> Self {
         let valid = |(key, pref): &(String, SitePref)| {
-            crate::settings::is_host_name(key) && !key.starts_with("www.") && !pref.is_default() && pref.zoom.is_none_or(|z| clamp_zoom(z) == Some(z))
+            crate::settings::is_host_name(key)
+                && !key.starts_with("www.")
+                && !pref.is_default()
+                && pref.zoom.is_none_or(|z| clamp_zoom(z) == Some(z))
+                && pref.block_level.as_deref().is_none_or(|l| Level::parse(l).is_some())
         };
-        let sites: BTreeMap<String, SitePref> = map.into_iter().filter(valid).take(MAX_SITES).collect();
+        let sites: BTreeMap<String, SitePref> = map
+            .into_iter()
+            .filter(valid)
+            .map(|(key, mut pref)| {
+                pref.block_level = pref.block_level.as_deref().and_then(Level::parse).filter(|l| *l != Level::Standard).map(|l| l.name().to_string());
+                (key, pref)
+            })
+            .filter(|(_, pref)| !pref.is_default())
+            .take(MAX_SITES)
+            .collect();
         let no_images_count = sites.values().filter(|p| p.no_images).count();
         let no_scripts_count = sites.values().filter(|p| p.no_scripts).count();
         Self { sites, default_zoom: 1.0, no_images_count, no_scripts_count }
+    }
+
+    /// Non-default blocking levels by site key, for the blocker.
+    pub fn block_levels(&self) -> Vec<(String, Level)> {
+        self.sites
+            .iter()
+            .filter_map(|(key, pref)| {
+                let level = pref.level();
+                (level != Level::Standard).then(|| (key.clone(), level))
+            })
+            .collect()
     }
 
     pub fn has_no_images(&self) -> bool {
@@ -348,5 +381,32 @@ mod tests {
         assert!(prefs.update("a.com", |p| p.never_hibernate = false));
         assert_eq!(prefs.len(), 0);
         assert!(!prefs.never_hibernate("https://a.com/"));
+    }
+
+    #[test]
+    fn block_levels_are_checked_and_default_is_cleared() {
+        let json = r#"{
+            "a.com": {"block_level": "strict"},
+            "b.com": {"block_level": "light"},
+            "c.com": {"block_level": "default"},
+            "d.com": {"block_level": "bogus"},
+            "e.com": {"block_level": "strict", "no_images": true}
+        }"#;
+        let prefs = SitePrefs::from_map(serde_json::from_str(json).unwrap());
+        assert_eq!(prefs.len(), 3);
+        assert_eq!(prefs.get("a.com").level(), Level::Strict);
+        assert_eq!(prefs.get("b.com").level(), Level::Light);
+        assert_eq!(prefs.get("e.com").level(), Level::Strict);
+        assert_eq!(prefs.get("c.com"), SitePref::default());
+        assert_eq!(prefs.block_levels(), vec![("a.com".to_string(), Level::Strict), ("b.com".to_string(), Level::Light), ("e.com".to_string(), Level::Strict)]);
+    }
+
+    #[test]
+    fn block_level_is_saved_only_when_not_default() {
+        let mut prefs = SitePrefs::default();
+        assert!(prefs.update("a.com", |p| p.block_level = Some("strict".into())));
+        assert_eq!(serde_json::to_string(&prefs.sites).unwrap(), r#"{"a.com":{"block_level":"strict"}}"#);
+        assert!(prefs.update("a.com", |p| p.block_level = None));
+        assert_eq!(prefs.len(), 0);
     }
 }
