@@ -312,6 +312,13 @@ impl Collector {
         }
     }
 
+    /// "Parar": frees the wait and drops the model call in progress so a new question can start
+    /// at once; late page answers and events of the old request are ignored.
+    pub fn cancel(&mut self) {
+        self.pending = None;
+        self.thinking = None;
+    }
+
     /// True while `req` is the question the UI is waiting for.
     pub fn is_current(&self, req: u64) -> bool {
         self.thinking.is_some_and(|(r, _)| r == req)
@@ -492,6 +499,21 @@ mod tests {
         assert!(c.begin(2, Mode::Summary, String::new(), &[1], vec![], STALE_SECS));
         assert!(c.page(2, 1, None, 0).is_some());
         assert!(c.page(2, 1, None, 0).is_none(), "a tab answers once");
+    }
+
+    #[test]
+    fn collector_cancel_frees_the_wait_and_ignores_late_pages() {
+        let mut c = Collector::default();
+        assert!(c.begin(1, Mode::Summary, String::new(), &[1, 2], vec![], 0));
+        c.cancel();
+        assert!(!c.is_current(1));
+        assert!(c.page(1, 1, None, 0).is_none(), "late page of the stopped request is ignored");
+        assert!(c.begin(2, Mode::Summary, String::new(), &[1], vec![], 1), "a new question starts right away");
+        let ready = c.page(2, 1, None, 1).unwrap();
+        assert_eq!(ready.req, 2);
+        c.cancel();
+        assert!(!c.is_current(2));
+        assert!(c.begin(3, Mode::Summary, String::new(), &[1], vec![], 2), "Parar frees busy");
     }
 
     #[test]
