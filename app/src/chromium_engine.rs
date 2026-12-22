@@ -7,13 +7,15 @@ use std::sync::{mpsc, Arc};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2_3,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2_3, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
 };
 use webview2_com::{
-    wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    take_pwstr, wait_with_pump, CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    DownloadStartingEventHandler,
     TrySuspendCompletedHandler,
 };
-use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::EventLoopProxy;
@@ -106,6 +108,35 @@ fn with_downloads(
             }
             let _ = proxy.send_event(UserEvent::StateChanged);
         })
+}
+
+/// Gives each download started on `view` a way to be cancelled. Registered after wry's own
+/// handler, so the target path is already the one `Downloads` claimed.
+fn with_cancel(view: &wry::WebView, downloads: Rc<RefCell<Downloads>>) -> windows::core::Result<()> {
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut path = PWSTR::null();
+        // SAFETY: the event arguments are alive during the callback; `take_pwstr` frees the string.
+        let (operation, path) = unsafe {
+            args.ResultFilePath(&mut path)?;
+            (args.DownloadOperation()?, take_pwstr(path))
+        };
+        let stop = move || {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            // SAFETY: plain calls on a live operation, on the UI thread.
+            unsafe {
+                operation.State(&mut state).is_ok()
+                    && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                    && operation.Cancel().is_ok()
+            }
+        };
+        downloads.borrow_mut().set_canceller(Path::new(&path), Box::new(stop));
+        Ok(())
+    }));
+    let core: ICoreWebView2_4 = view.webview().cast()?;
+    let mut token = Default::default();
+    // SAFETY: the view is alive; it keeps the handler until it is destroyed.
+    unsafe { core.add_DownloadStarting(&handler, &mut token) }
 }
 
 /// Injects the gesture script and listens for its messages. Only normal tabs
@@ -616,7 +647,7 @@ impl ChromiumEngine {
         if let Some(env) = env.cloned().or_else(|| shared_environment(None)) {
             builder = builder.with_environment(env);
         }
-        let builder = with_downloads(crate::extensions::enable(builder), downloads, proxy.clone(), for_agent, window_hwnd(window));
+        let builder = with_downloads(crate::extensions::enable(builder), downloads.clone(), proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
         let load_dirty = form_dirty.clone();
         let pending_scroll = Rc::new(Cell::new(None));
@@ -688,6 +719,8 @@ impl ChromiumEngine {
         drop(build_span);
         let view = Rc::new(view);
         let _ = view_slot.set(view.clone());
+        // Without it the download still works; it just reports that it cannot be cancelled.
+        let _ = with_cancel(&view, downloads);
         {
             let mut page = info.borrow_mut();
             let (back, forward) = crate::webview2_ext::history_flags(&view);
