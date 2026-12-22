@@ -13,7 +13,6 @@ use super::*;
 use super::state::scale_for_dpi;
 use std::cell::Cell;
 use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
 #[derive(Clone, Default)]
 struct Probe {
@@ -191,7 +190,7 @@ fn click_card(host: &LayerHost<Probe>, p: Handle, hwnd: HWND, scale: f64) {
     host.take_events();
     let (px, py) = ((300.0 * scale).round() as isize, (60.0 * scale).round() as isize);
     // SAFETY: live window of this thread.
-    unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, None, Some(LPARAM((py << 16) | px))) };
+    unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(LPARAM((py << 16) | px))) };
     let events = host.take_events();
     assert!(
         events.iter().any(|(h, e)| *h == p
