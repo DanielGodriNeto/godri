@@ -165,6 +165,8 @@ pub enum UserEvent {
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
+    /// The link under the mouse changed; only the status bar needs the new text.
+    Hover,
     /// Servo crashed or showed nothing; the reason is user-facing text.
     ServoFailed(servo::WebViewId, &'static str),
     Ui(UiBody),
@@ -1129,6 +1131,29 @@ impl Browser {
         }
     }
 
+    /// Light hover update: sends only the active tab's link under the mouse to the UI
+    /// (`onHover`, no `State` snapshot, session save or COM sweep) and updates the
+    /// native status bar.
+    fn push_hover(&mut self) {
+        let hover = self.model.hover_url();
+        let changed = if let Some(native) = &mut self.native {
+            if native.state.apply_hover(hover.as_deref()) {
+                native.invalidate_statusbar();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed && self.first_paint_done {
+            self.window.request_redraw();
+        }
+        let Some(ui) = &self.ui else { return };
+        let script = state::hover_script(hover.as_deref());
+        let _ = ui.evaluate_script(&script);
+    }
+
     fn toast(&mut self, message: &str) {
         if self.native.is_some() {
             self.native_toast = Some(message.to_string());
@@ -1898,6 +1923,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
+            UserEvent::Hover => b.push_hover(),
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
