@@ -1,7 +1,7 @@
 (function (T) {
   "use strict";
   const U = T.util;
-  const PANEL_IDS = ["bookmarks", "downloads", "history", "notes", "reading", "feeds", "window", "assistant", "research", "memory"];
+  const PANEL_IDS = ["bookmarks", "downloads", "history", "privacy", "notes", "reading", "feeds", "window", "assistant", "research", "memory"];
 
   const DEFAULT_SETTINGS = {
     theme: "dark", themeStyle: "koi", accent: "#ef7d42", density: "comfortable", uiZoom: 1, defaultZoom: 1,
@@ -53,7 +53,7 @@
   }
 
   function emptyState() {
-    return { tabs: [], closedCount: 0, workspaces: [], groups: [], bookmarks: [], history: [], notes: [], reading: [], downloads: [], sessions: [], memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 }, agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [], blocker: { mode: "off", ready: false }, webPanels: [], webPanel: null, panelUnread: {}, tile: null, tileLayouts: [], settings: U.clone(DEFAULT_SETTINGS) };
+    return { tabs: [], closedCount: 0, workspaces: [], groups: [], bookmarks: [], history: [], notes: [], reading: [], downloads: [], sessions: [], memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 }, agent: { enabled: false, active: false }, permissionPrompt: null, permissions: [], blocker: { mode: "off", ready: false }, privacy: { total: 0, weeks: [] }, webPanels: [], webPanel: null, panelUnread: {}, tile: null, tileLayouts: [], settings: U.clone(DEFAULT_SETTINGS) };
   }
 
   const allWorkspaces = () => Array.from(new Set(state.workspaces.concat(ui.localWs)));
