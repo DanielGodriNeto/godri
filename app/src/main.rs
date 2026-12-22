@@ -178,6 +178,8 @@ pub enum UserEvent {
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
+    /// A new sample of the memory of Godri and its child processes, in MB (worker thread).
+    TreeMemory(u64),
     /// The file writer could not save a file; user-facing text.
     SaveFailed(String),
     /// Servo crashed or showed nothing; the reason is user-facing text.
@@ -910,7 +912,20 @@ impl Browser {
         self.saved_session_hash = Some(hash);
     }
 
+    /// Samples the process tree off the UI thread, only while its number is on screen. Tab and
+    /// navigation events drive it, so there is no timer.
+    fn request_memory_sample(&self) {
+        if !self.koi_visible() || self.native.as_ref().and_then(|n| n.memory_area()).is_none() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        memory::request_tree_refresh(move |mb| {
+            let _ = proxy.send_event(UserEvent::TreeMemory(mb));
+        });
+    }
+
     fn push_state(&mut self) {
+        self.request_memory_sample();
         self.save_session();
         self.push_state_only();
     }
@@ -1801,6 +1816,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
+            UserEvent::TreeMemory(mb) => {
+                if b.native.as_mut().is_some_and(|n| n.set_memory_mb(mb)) {
+                    b.window.request_redraw();
+                }
+            }
             UserEvent::SaveFailed(message) => b.toast(&message),
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
