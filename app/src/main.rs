@@ -1279,6 +1279,14 @@ impl Browser {
         }
     }
 
+    /// Removes every per-user registry entry written by `default_browser_register`.
+    fn default_browser_unregister(&mut self) {
+        match default_browser::unregister() {
+            Ok(()) => self.reply_default_browser(Some("Registro do Godri removido do Windows.")),
+            Err(e) => self.reply_default_browser(Some(&format!("Não foi possível remover o registro do Godri: {e}"))),
+        }
+    }
+
     /// The model call of `req` ended; shows the reply unless the request was dropped meanwhile.
     fn assistant_answer(&mut self, req: u64, json: &str) {
         let wanted = self.assistant.is_current(req);
@@ -1622,6 +1630,10 @@ impl Browser {
         }
         if matches!(cmd, UiCommand::DefaultBrowserRegister) {
             self.default_browser_register();
+            return;
+        }
+        if matches!(cmd, UiCommand::DefaultBrowserUnregister) {
+            self.default_browser_unregister();
             return;
         }
         if matches!(cmd, UiCommand::DefaultBrowserOpenSettings) {
