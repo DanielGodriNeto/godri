@@ -21,7 +21,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `ready` | | core replies with a full `onState` |
 | `layout` | `x, y, width, height` (CSS px, relative to window) | content rect for engine views |
 | `overlay` | `open`, `popups` | the UI draws a menu, dropdown or dialog over the page area (`open: true`) or closed it. The core hides every page view and the web panel view while it is open and shows them again on `false`; the `layout` rects do not change, so pages are not resized. `popups` lists `[x, y, width, height]` (CSS px) of menus, dropdowns and cards: the page stays visible, the core raises the UI view above the pages and clips it (window region) to the chrome plus those rects. Clicks outside a popup reach the page, and the core calls `window.godri.onPopupDismiss()` to close it. A Servo tab hides instead, as for `open`. Sent only when the state changes |
-| `navigate` | `text` | URL or search text, active tab |
+| `navigate` | `text, tab?` | URL or search text, active tab. `tab` = id of the tab that owns the field; if missing or not the active tab, the core drops the command |
 | `new_tab` | `url?` | default `godri://start` |
 | `select` | `id` | |
 | `close` | `id` | |
@@ -92,7 +92,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `history_remove_url` | `url` | forgets every visit of that address (the × on an address bar suggestion) |
 | `suggest_query` | `text, seq` | silent. Only when `searchSuggest` is true, the text passes `suggest::may_send` (at most 100 characters, no control characters, no user name or password in an address) and the engine has an endpoint (DuckDuckGo, Google, Bing, Brave; not Startpage): the core asks the engine over HTTPS through WinHTTP (no cookies, no redirects, about 1 s) and answers with `onSuggest`. Older requests that have not started are dropped. Otherwise nothing happens and nothing leaves the machine |
 | `omnibox_typed` | `url` | the user picked this address from the address bar; adds one to the `typedCount` of its newest history entry (frecency bonus) |
-| `omnibox_query` | `text, seq` | silent (no state push). The core answers at once with `onOmnibox(seq, answer)`, from the bookmarks and the history, ranked by frecency (see below) |
+| `omnibox_query` | `text, seq, tab?` | silent (no state push; `tab` as in `navigate`, dropped when not the active tab). The core answers at once with `onOmnibox(seq, answer)`, from the bookmarks and the history, ranked by frecency (see below) |
 | `assistant_ask` | `req, mode, ids, question?, confirm?` | question for the assistant panel. `mode` is `summary` or `ask` (`ask` needs a `question`, at most 2000 characters); `ids` are 1 to 6 tabs (repeats dropped). Each web page in a Chromium tab is read with the reader script and sent to the model as untrusted data. Agent tabs (and private tabs, when they exist) are never read unless their id is in `confirm`; without it the core answers `status: "consent"`. One model call at a time. Silent (no state push); the answer is `onAssistant`. See `docs/ASSISTANT.md` |
 | `feeds_get` | | asks for the feed list and unread items; the answer is `onFeeds`. Silent |
 | `feed_add` | `url` | subscribes to a feed. Only https, public DNS names (no IP, no local names); at most 30 feeds. The page or the feed is fetched by the core, with size and item limits and no DTD or external entities. Silent; the answer is `onFeeds` |
