@@ -10,10 +10,10 @@
   window.T = window.T || {};
   var settings = { theme: "dark", themeStyle: "warm", accent: "#e8743b", uiZoom: 1, density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true };
   T.store = { settings: function () { return settings; } };
-  localStorage.removeItem("godri.themes");
-  localStorage.removeItem("godri.themes.active");
+  T.ipc = { send: function () {} };
 </script>
 <script src="../js/dom.js"></script>
+<script src="../js/ui-state.js"></script>
 <script src="../js/theme.js"></script>
 <script src="../js/themeeditor.js"></script>
 <script>
@@ -66,10 +66,10 @@
     // Save as a named theme and mark it active.
     document.querySelector('.te-panel input[type=text]').value = 'Teste';
     button('Salvar').click();
-    var saved = JSON.parse(localStorage.getItem('godri.themes'));
-    assert(saved.length === 1 && saved[0].name === 'Teste', 'theme saved under godri.themes');
+    var saved = T.uiState.get('themes', []);
+    assert(saved.length === 1 && saved[0].name === 'Teste', 'theme saved in core uiState');
     assert(saved[0].tokens.background === '#123456', 'saved tokens hold the edited colour');
-    assert(localStorage.getItem('godri.themes.active') === 'Teste', 'active theme recorded');
+    assert(T.uiState.get('activeTheme') === 'Teste', 'active theme recorded');
 
     // Import valid JSON (colour and radius, mixed case, radius over range).
     await importText('{"name":"Imp","tokens":{"accent":"#ABCDEF","radius":99}}');
@@ -100,7 +100,7 @@
     T.theme.apply(settings);
     assert(document.documentElement.dataset.theme === 'light', 'light theme applied');
     assert(css('--bg1') === '', 'pinned state cleared on close');
-    localStorage.removeItem('godri.themes.active');
+    T.uiState.set('activeTheme', null);
     T.themeEditor.open();
     assert(colour('Fundo').value === '#f3eee6', 'light background read: ' + colour('Fundo').value);
     assert(colour('Texto').value === '#2a241c', 'light foreground read');
