@@ -2,12 +2,16 @@
 //!
 //! Without `init` everything runs on the caller's thread. With it: the path is fixed at
 //! request time, only the newest value per file is written, a failed write or erase is
-//! retried with a capped backoff, and `seal` refuses later writes.
+//! retried with a capped backoff, and `seal` refuses later writes. A failed erase stays owed:
+//! every `flush` and `barrier` retries it and answers false until it happens. A failing file
+//! is reported once, then noted again when it recovers. A panic in a callback is noted and
+//! the queue goes on.
 // The barrier, `init` and `seal` are wired by the shutdown work; until then only tests call them.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -57,6 +61,8 @@ struct State {
     sealed: HashSet<PathBuf>,
     waiters: Vec<Waiter>,
     seq: u64,
+    /// Failures already reported, as (file, is an erase).
+    failing: HashSet<(PathBuf, bool)>,
 }
 
 impl State {
@@ -82,13 +88,15 @@ impl State {
 
 struct Writer {
     disk: Disk,
+    /// What the writer has to say about a file besides a failure.
+    note: Box<dyn Fn(&Path, &'static str) + Send + Sync>,
     state: Mutex<State>,
     wake: Condvar,
 }
 
 impl Writer {
     fn new(disk: Disk) -> Self {
-        Self { disk, state: Mutex::default(), wake: Condvar::new() }
+        Self { disk, note: Box::new(|_, _| {}), state: Mutex::default(), wake: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -147,7 +155,8 @@ impl Writer {
         let erased = if erase { (self.disk)(&path, None) } else { Ok(()) };
         let written = write.as_ref().map_or(Ok(()), |bytes| (self.disk)(&path, Some(bytes.as_slice())));
         let ok = erased.is_ok() && written.is_ok();
-        let (on_error, finished) = {
+        let wrote = write.is_some() && written.is_ok();
+        let (on_error, errors, recovered, finished) = {
             let mut guard = self.lock();
             let state = &mut *guard;
             if let Some(slot) = state.slots.get_mut(&path) {
@@ -183,20 +192,48 @@ impl Writer {
                     state.waiters.push(waiter);
                 }
             }
-            (state.on_error.clone(), finished)
+            let mut errors = Vec::new();
+            let mut recovered = false;
+            // An erase that works also settles an older failed write: those bytes are gone.
+            for (is_erase, error, settled) in [
+                (true, erased.as_ref().err(), erase && erased.is_ok()),
+                (false, written.as_ref().err(), erase && erased.is_ok() || wrote),
+            ] {
+                let key = (path.clone(), is_erase);
+                if let Some(error) = error {
+                    if state.failing.insert(key) {
+                        errors.push(error);
+                    }
+                } else if settled {
+                    recovered |= state.failing.remove(&key);
+                }
+            }
+            recovered &= !state.failing.iter().any(|(failed, _)| *failed == path);
+            (state.on_error.clone(), errors, recovered, finished)
         };
         if let Some(report) = on_error {
-            for error in [erased.as_ref().err(), written.as_ref().err()].into_iter().flatten() {
-                report(&path, error);
+            for error in errors {
+                self.guarded(&path, || report(&path, error));
             }
         }
+        if recovered {
+            self.guarded(&path, || (self.note)(&path, "recovered"));
+        }
         for done in delete {
-            done(erased.is_ok());
+            let ok = erased.is_ok();
+            self.guarded(&path, || done(ok));
         }
         for waiter in finished {
-            (waiter.done)(waiter.ok);
+            self.guarded(&path, || (waiter.done)(waiter.ok));
         }
         true
+    }
+
+    /// A callback that panics must not take the writer thread, and the queue, with it.
+    fn guarded(&self, path: &Path, callback: impl FnOnce()) {
+        if catch_unwind(AssertUnwindSafe(callback)).is_err() {
+            let _ = catch_unwind(AssertUnwindSafe(|| (self.note)(path, "callback panicked")));
+        }
     }
 
     fn write(&self, path: &Path, bytes: Vec<u8>) -> bool {
@@ -295,10 +332,10 @@ fn disk(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
 
 fn global() -> &'static Arc<Writer> {
     static GLOBAL: OnceLock<Arc<Writer>> = OnceLock::new();
-    GLOBAL.get_or_init(|| Arc::new(Writer::new(Box::new(disk))))
+    GLOBAL.get_or_init(|| Arc::new(Writer { note: Box::new(log_event), ..Writer::new(Box::new(disk)) }))
 }
 
-/// Starts the writer thread. `on_error` runs on it, once per failed attempt.
+/// Starts the writer thread. `on_error` runs on it, once when a file starts failing.
 pub fn init(on_error: impl Fn(&Path, &io::Error) + Send + Sync + 'static) -> bool {
     global().start(Box::new(on_error))
 }
@@ -327,10 +364,13 @@ pub(crate) fn is_erase(error: &io::Error) -> bool {
 
 /// One line in the data folder's `app.log`: the file name only, never its content or path.
 pub(crate) fn log_failure(path: &Path, erase: bool) {
+    log_event(path, if erase { "erase failed" } else { "write failed" });
+}
+
+fn log_event(path: &Path, what: &'static str) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let what = if erase { "erase" } else { "write" };
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    crate::agent::log::append_line("app.log", &format!("{} {what} failed file={name}", crate::agent::log::iso_utc(unix as i64)));
+    crate::agent::log::append_line("app.log", &format!("{} {what} file={name}", crate::agent::log::iso_utc(unix as i64)));
 }
 
 /// Refuses every later write to `path` (what is already queued still goes).
@@ -621,31 +661,191 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn caller_does_not_wait_for_a_stuck_disk_and_the_barrier_has_a_deadline() {
-        let dir = temp_dir("stuck");
+    /// A disk that blocks until the test drops the sender, then only counts: no real fsync.
+    fn gated() -> (Arc<Writer>, mpsc::Sender<()>, mpsc::Receiver<()>, Arc<AtomicUsize>) {
         let (release, hold) = mpsc::channel::<()>();
         let (entered, wait_entered) = mpsc::channel();
         let gate = Mutex::new((hold, entered));
-        let writer = Arc::new(Writer::new(Box::new(move |path, bytes| {
+        let done = Arc::new(AtomicUsize::new(0));
+        let count = done.clone();
+        let writer = Arc::new(Writer::new(Box::new(move |_, _| {
             let gate = gate.lock().unwrap();
             let _ = gate.1.send(());
             let _ = gate.0.recv();
-            disk(path, bytes)
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         })));
         assert!(writer.start(Box::new(|_, _| {})));
-        writer.write(&dir.join("0.json"), b"x".to_vec());
-        wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        (writer, release, wait_entered, done)
+    }
+
+    #[test]
+    fn caller_does_not_wait_for_a_stuck_disk_and_the_barrier_has_a_deadline() {
+        let (writer, release, entered, done) = gated();
+        writer.write(Path::new("0.json"), b"x".to_vec());
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
         for i in 1..500 {
-            assert!(writer.write(&dir.join(format!("{i}.json")), b"x".to_vec()));
+            assert!(writer.write(Path::new(&format!("{i}.json")), b"x".to_vec()));
         }
+        assert_eq!(done.load(Ordering::SeqCst), 0, "no caller waited for the disk");
         let stuck = writer.clone();
         assert!(!barrier_with(Duration::from_millis(50), vec![Box::new(move |done| stuck.flush(done))]));
         drop(release);
         let slow = writer.clone();
         assert!(barrier_with(Duration::from_secs(30), vec![Box::new(move |done| slow.flush(done))]));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 500);
+        assert_eq!(done.load(Ordering::SeqCst), 500);
+    }
+
+    #[test]
+    fn flush_waits_for_the_file_the_worker_holds() {
+        let (writer, release, entered, done) = gated();
+        writer.write(Path::new("a.json"), b"1".to_vec());
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Only the busy slot.
+        let busy = flush(&writer);
+        // A newer value behind the busy one.
+        writer.write(Path::new("a.json"), b"2".to_vec());
+        let newer = flush(&writer);
+        assert!(busy.try_recv().is_err() && newer.try_recv().is_err());
+        drop(release);
+        assert_eq!(busy.recv_timeout(Duration::from_secs(10)), Ok(true));
+        assert_eq!(newer.recv_timeout(Duration::from_secs(10)), Ok(true));
+        assert_eq!(done.load(Ordering::SeqCst), 2);
+    }
+
+    type Notes = Arc<Mutex<Vec<(PathBuf, &'static str)>>>;
+
+    /// Queued mode over a disk that fails while the flag is set, keeping what was noted.
+    fn noted(on_error: Box<dyn Fn(&Path, &io::Error) + Send + Sync>) -> (Writer, Arc<AtomicBool>, Notes) {
+        let full = Arc::new(AtomicBool::new(false));
+        let notes = Notes::default();
+        let (f, n) = (full.clone(), notes.clone());
+        let writer = Writer {
+            note: Box::new(move |path, what| n.lock().unwrap().push((path.to_path_buf(), what))),
+            ..Writer::new(Box::new(move |path, bytes| {
+                if f.load(Ordering::SeqCst) {
+                    return Err(io::Error::new(io::ErrorKind::StorageFull, "full"));
+                }
+                disk(path, bytes)
+            }))
+        };
+        writer.queue(on_error);
+        (writer, full, notes)
+    }
+
+    #[test]
+    fn a_panicking_callback_does_not_stop_the_queue() {
+        let dir = temp_dir("panic");
+        let file = dir.join("a.json");
+        let (writer, full, notes) = noted(Box::new(|_, _| panic!("on_error")));
+        full.store(true, Ordering::SeqCst);
+        writer.delete(&file, Box::new(|_| panic!("delete done")));
+        writer.flush(Box::new(|_| panic!("flush done")));
+        let after = flush(&writer);
+        let start = Instant::now();
+        drain(&writer, start);
+        assert_eq!(after.try_recv(), Ok(false), "the callbacks behind the panic still ran");
+        full.store(false, Ordering::SeqCst);
+        writer.write(&file, b"next".to_vec());
+        drain(&writer, start + RETRY_MAX);
+        assert_eq!(std::fs::read(&file).unwrap(), b"next");
+        assert_eq!(notes.lock().unwrap().iter().filter(|(_, w)| *w == "callback panicked").count(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failing_file_is_reported_once_and_so_is_its_recovery() {
+        let dir = temp_dir("report");
+        let (a, b) = (dir.join("a.json"), dir.join("b.json"));
+        let errors = Arc::new(AtomicUsize::new(0));
+        let e = errors.clone();
+        let (writer, full, notes) = noted(Box::new(move |_, _| {
+            e.fetch_add(1, Ordering::SeqCst);
+        }));
+        for round in 1..3 {
+            full.store(true, Ordering::SeqCst);
+            writer.write(&a, b"x".to_vec());
+            writer.write(&b, b"x".to_vec());
+            let mut now = Instant::now();
+            for _ in 0..4 {
+                drain(&writer, now);
+                now = writer.next_retry().unwrap();
+            }
+            assert_eq!(errors.load(Ordering::SeqCst), 2 * round, "once per file, not per attempt");
+            full.store(false, Ordering::SeqCst);
+            drain(&writer, now);
+            let recovered = notes.lock().unwrap().iter().filter(|(_, w)| *w == "recovered").count();
+            assert_eq!(recovered, 2 * round);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_erase_keeps_flush_false_until_it_happens() {
+        let dir = temp_dir("pending-erase");
+        let file = dir.join("a.json");
+        let (writer, full, _) = noted(Box::new(|_, _| {}));
+        full.store(true, Ordering::SeqCst);
+        let wait = delete(&writer, &file);
+        drain(&writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(false));
+        for _ in 0..3 {
+            writer.write(&dir.join("other.json"), b"x".to_vec());
+            let wait = flush(&writer);
+            drain(&writer, Instant::now());
+            assert_eq!(wait.try_recv(), Ok(false), "a later flush does not forget the erase");
+        }
+        full.store(false, Ordering::SeqCst);
+        let wait = flush(&writer);
+        drain(&writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The old file stays whole, no temp file is left and the retry lands once `unblock` ran.
+    fn blocked_rename(tag: &str, block: impl FnOnce(&Path) -> Box<dyn FnOnce()>) {
+        let dir = temp_dir(tag);
+        let file = dir.join("a.json");
+        std::fs::write(&file, "old").unwrap();
+        let f = queued();
+        let unblock = block(&file);
+        f.writer.write(&file, b"new".to_vec());
+        let wait = flush(&f.writer);
+        let start = Instant::now();
+        drain(&f.writer, start);
+        assert_eq!(wait.try_recv(), Ok(false));
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+        unblock();
+        drain(&f.writer, start + RETRY_MAX);
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rename_onto_an_open_destination_keeps_the_old_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        blocked_rename("open-dest", |file| {
+            // Read and write sharing only: nobody may replace the file while it is open.
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(file).unwrap();
+            Box::new(move || drop(held))
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rename_onto_a_read_only_destination_keeps_the_old_file() {
+        blocked_rename("readonly-dest", |file| {
+            let set = |file: &Path, on: bool| {
+                let mut perms = std::fs::metadata(file).unwrap().permissions();
+                perms.set_readonly(on);
+                std::fs::set_permissions(file, perms).unwrap();
+            };
+            set(file, true);
+            let file = file.to_path_buf();
+            Box::new(move || set(&file, false))
+        });
     }
 
     #[test]
