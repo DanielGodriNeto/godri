@@ -784,11 +784,14 @@ impl ChromiumEngine {
                 let _ = audio_proxy.send_event(UserEvent::StateChanged);
             }
         });
+        let native = crate::use_native_ui();
+        let filter: fn(&crate::shortcut_keys::KeyPress) -> bool =
+            if native { crate::shortcut_keys::swallow_native } else { crate::shortcut_keys::swallow };
         crate::webview2_ext::on_key_down(&view, move |vk, ctrl, shift, alt| {
             if !key_active.get() {
                 return false;
             }
-            let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(crate::shortcut_keys::swallow) else {
+            let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(filter) else {
                 return false;
             };
             let _ = key_proxy.send_event(UserEvent::Key(press));
