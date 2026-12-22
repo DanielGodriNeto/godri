@@ -351,7 +351,10 @@ mod tests {
                 } else {
                     ("500 Nope", "", String::new())
                 };
-                let _ = write!(out, "HTTP/1.1 {code}{extra}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", text.len(), text);
+                // Chunked on purpose, as in `obscura::fake`: some loopback filters rewrite a
+                // Content-Length reply to `/mcp` into a chunked head over an unframed body.
+                let chunk = if text.is_empty() { String::new() } else { format!("{:x}\r\n{text}\r\n", text.len()) };
+                let _ = write!(out, "HTTP/1.1 {code}{extra}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{chunk}0\r\n\r\n");
             }
         });
         (port, seen)
