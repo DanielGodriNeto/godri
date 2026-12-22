@@ -55,3 +55,18 @@ fn an_open_drawer_is_never_under_the_page() {
         }
     }
 }
+
+#[test]
+fn a_narrow_window_has_no_rail_and_reaches_its_panels_through_the_menu() {
+    let theme = Theme::koi_dark();
+    for want in [PanelKind::Bookmarks, PanelKind::History, PanelKind::Downloads, PanelKind::Settings] {
+        let mut state = state("https://a.test/");
+        assert_eq!(rail_side(&state.regions(500.0, 700.0, &theme), &theme), None);
+        menus::on_click(&mut state, &HitTarget::LogoMenu, 0.0, 0.0, 500.0);
+        let menu = state.open_menu.as_ref().expect("menu");
+        let index = menu.entries.iter().position(|e| e.label == want.label()).expect("panel entry");
+        menus::on_click(&mut state, &HitTarget::MenuItem(index), 0.0, 0.0, 500.0);
+        assert_eq!(state.active_panel, Some(want));
+        assert!(state.regions(500.0, 700.0, &theme).drawer.w > 0.0);
+    }
+}
