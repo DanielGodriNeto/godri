@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::agent::rules as scope;
+use crate::archive::ArchivedTab;
 use crate::closed::{ClosedStack, ClosedTab};
 use crate::engine::{Bounds, Engine, EngineKind};
 use crate::factory::EngineFactory;
@@ -1635,6 +1636,50 @@ impl Tabs {
         any
     }
 
+    /// Removes background tabs idle past `minutes` and returns them as archive entries.
+    /// Uses the hibernate protections (plus private/agent/pinned/tiled never qualify); 0 or a
+    /// running download does nothing. The active tab is never archived.
+    pub fn archive_idle(&mut self, minutes: u64, downloading: bool, archived_at: i64) -> Vec<ArchivedTab> {
+        if minutes == 0 || downloading {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        self.touch_shown_at(now);
+        let candidates = self.candidates();
+        let ids = hibernate::archive_due(&candidates, now, minutes, downloading);
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(i) = self.position(id) else { continue };
+            remember_page(&mut self.tabs[i]);
+            let Some(entry) = archived_entry(&self.tabs[i], archived_at) else { continue };
+            let tab = self.tabs.remove(i);
+            self.thumb_due.cancel(tab.id);
+            self.views.tabs.remove(&tab.id);
+            self.tile.remove(tab.id);
+            if i < self.active {
+                self.active -= 1;
+            }
+            out.push(entry);
+        }
+        out
+    }
+
+    /// Earliest instant the archive policy has work for the current tabs.
+    pub fn archive_deadline(&self, now: Instant, minutes: u64, downloading: bool) -> Option<Instant> {
+        hibernate::archive_deadline(&self.scheduling_candidates(), now, minutes, downloading)
+    }
+
+    /// Reopens an archived tab in its original workspace and group as the active tab.
+    pub fn open_archived(&mut self, archived: &ArchivedTab, settings: &Settings) {
+        let workspace = archived_workspace(&archived.workspace);
+        let index = self.tabs.len();
+        self.push_tab(archived.url.clone(), archived.title.clone(), workspace, false);
+        if let Some(tab) = self.tabs.get_mut(index) {
+            apply_archived_fields(tab, archived);
+        }
+        self.activate(index, settings);
+    }
+
     /// Trims background process working sets after reclamation or memory pressure, at most once
     /// per cooldown. Clears Servo's HTTP cache only under real pressure (above the ceiling).
     fn trim_background_memory(&mut self, clear_http_cache: bool) {
@@ -1955,6 +2000,38 @@ fn lazy_tab_flags(url: &str, private: bool) -> (bool, bool) {
 
 fn may_unload(tab: &Tab) -> bool {
     tab.engine.is_some() && tab.persists() && tab.agent.is_none()
+}
+
+/// Workspace an archived tab returns to: blank and the agent workspace fall back to Geral.
+fn archived_workspace(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == scope::WORKSPACE {
+        DEFAULT_WORKSPACE.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Restores the organization fields of an archived tab.
+fn apply_archived_fields(tab: &mut Tab, archived: &ArchivedTab) {
+    tab.workspace = archived_workspace(&archived.workspace);
+    tab.group = archived.group.clone().map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+    tab.group_suggested = false;
+    tab.group_locked = tab.group.is_some();
+}
+
+/// Archive entry for a background user tab; private, agent, pinned and unsafe pages give `None`.
+fn archived_entry(tab: &Tab, archived_at: i64) -> Option<ArchivedTab> {
+    if !tab.persists() || tab.agent.is_some() || tab.pinned || !crate::archive::allowed(&tab.url) {
+        return None;
+    }
+    Some(ArchivedTab {
+        url: tab.url.clone(),
+        title: tab.title.clone(),
+        workspace: archived_workspace(&tab.workspace),
+        group: tab.group.clone().map(|g| g.trim().to_string()).filter(|g| !g.is_empty()),
+        archived_at,
+    })
 }
 
 /// Saves what a live page still knows (latest URL/title and scroll offset) into the tab
@@ -2390,6 +2467,84 @@ mod tests {
             candidate_of(&stale, false, false, crate::reuse::NEUTRAL, &sites),
         ];
         assert_eq!(hibernate::inactive_due(&cands, now, Duration::from_secs(120)), vec![5]);
+    }
+
+    #[test]
+    fn archive_candidates_spare_pinned_media_download_private_and_agent_tabs() {
+        let now = Instant::now();
+        let make = |id: u32, idle_secs: u64, private: bool| {
+            let mut t = crate::tabs::private::tests::blank(id, &format!("https://t{id}.example/"), private);
+            t.last_active = now - Duration::from_secs(idle_secs);
+            t
+        };
+        let active = make(1, 600, false);
+        let mut pinned = make(2, 600, false);
+        pinned.pinned = true;
+        let private = make(3, 600, true);
+        let mut agent = make(4, 600, false);
+        agent.agent = Some(AgentTab::default());
+        let normal = make(5, 600, false);
+        let media = make(6, 600, false);
+        let sites = crate::site_prefs::SitePrefs::default();
+        let mut media_cand = candidate_of(&media, false, false, crate::reuse::NEUTRAL, &sites);
+        media_cand.audible = true;
+        let cands = [
+            candidate_of(&active, true, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&pinned, false, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&private, false, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&agent, false, false, crate::reuse::NEUTRAL, &sites),
+            candidate_of(&normal, false, false, crate::reuse::NEUTRAL, &sites),
+            media_cand,
+        ];
+        assert_eq!(hibernate::archive_due(&cands, now, 5, false), vec![5]);
+        assert!(hibernate::archive_due(&cands, now, 5, true).is_empty(), "download pauses archiving");
+        assert!(hibernate::archive_due(&cands, now, 0, false).is_empty(), "0 disables archiving");
+    }
+
+    #[test]
+    fn archived_entry_keeps_origin_and_restores_into_the_tab() {
+        let mut tab = crate::tabs::private::tests::blank(1, "https://a.test/page", false);
+        tab.title = "A".into();
+        tab.workspace = "Estudos".into();
+        tab.group = Some("Dev".into());
+        let entry = archived_entry(&tab, 123).expect("normal tab archived");
+        assert_eq!((entry.url.as_str(), entry.title.as_str(), entry.workspace.as_str(), entry.group.as_deref(), entry.archived_at), ("https://a.test/page", "A", "Estudos", Some("Dev"), 123));
+
+        let mut reopened = crate::tabs::private::tests::blank(2, "godri://start", false);
+        apply_archived_fields(&mut reopened, &entry);
+        assert_eq!(reopened.workspace, "Estudos");
+        assert_eq!(reopened.group.as_deref(), Some("Dev"));
+        assert!(reopened.group_locked);
+        let agent_ws = ArchivedTab { workspace: "Agentes".into(), ..entry };
+        assert_eq!(archived_workspace(&agent_ws.workspace), "Geral");
+    }
+
+    #[test]
+    fn reopening_removes_the_entry_and_restores_workspace_and_group() {
+        let mut archive = crate::archive::Archive::default();
+        let mut tab = crate::tabs::private::tests::blank(1, "https://a.test/page", false);
+        tab.title = "A".into();
+        tab.workspace = "Estudos".into();
+        tab.group = Some("Dev".into());
+        assert!(archive.push(archived_entry(&tab, 42).expect("normal tab archived")));
+        let reopened = archive.remove(0).expect("entry removed on reopen");
+        assert!(archive.is_empty());
+        let mut target = crate::tabs::private::tests::blank(2, "godri://start", false);
+        apply_archived_fields(&mut target, &reopened);
+        assert_eq!((target.workspace.as_str(), target.group.as_deref(), target.group_locked), ("Estudos", Some("Dev"), true));
+    }
+
+    #[test]
+    fn private_and_agent_tabs_never_produce_an_archive_entry() {
+        let mut private = crate::tabs::private::tests::blank(1, "https://secret.test/", true);
+        private.title = "Secret".into();
+        assert!(archived_entry(&private, 1).is_none());
+        let mut agent = crate::tabs::private::tests::blank(2, "https://agent.test/", false);
+        agent.agent = Some(AgentTab::default());
+        assert!(archived_entry(&agent, 1).is_none());
+        let mut pinned = crate::tabs::private::tests::blank(3, "https://pinned.test/", false);
+        pinned.pinned = true;
+        assert!(archived_entry(&pinned, 1).is_none());
     }
 
     #[test]
