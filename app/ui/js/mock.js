@@ -65,6 +65,10 @@
     sessions: [
       { id: 1, name: "Pesquisa da faculdade", time: now - 90000, tabs: 6, workspaces: ["Geral", "Estudos"] },
     ],
+    archive: [
+      { url: "https://doc.rust-lang.org/book/", title: "The Rust Programming Language - Book", workspace: "Estudos", group: "Rust", archivedAt: now - 172800 },
+      { url: "https://servo.org/", title: "Servo", workspace: "Geral", group: null, archivedAt: now - 259200 },
+    ],
     downloads: [
       { id: 1, url: "https://example.com/godri-0.3.zip", file: "C:\\Users\\exemplo\\Downloads\\godri-0.3.zip", state: "done" },
       { id: 2, url: "https://example.com/video-grande.mp4", file: "C:\\Users\\exemplo\\Downloads\\video-grande-com-nome-longo.mp4", state: "running" },
@@ -75,7 +79,7 @@
     settings: {
       theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
-      searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
+      searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, archiveMinutes: 1440, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
       startPage: {
         speedDial: [
           { title: "YouTube", url: "https://youtube.com" }, { title: "GitHub", url: "https://github.com" },
@@ -334,6 +338,18 @@
       S.tabs.push(tab(id, "https://www.rust-lang.org/learn", "Aprender Rust (sessão " + s.name + ")", "chromium", { active: true, workspace: s.workspaces[0] }));
     },
     session_delete(m) { S.sessions = S.sessions.filter((x) => x.id !== m.id); },
+    archive_open(m) {
+      const a = (S.archive || []).find((_, i) => i === m.index);
+      if (!a) return;
+      S.archive.splice(m.index, 1);
+      S.tabs.forEach((t) => { t.active = false; });
+      const id = Math.max(0, ...S.tabs.map((t) => t.id)) + 1;
+      const t = tab(id, a.url, a.title, engineFor(a.url), { active: true, workspace: a.workspace, group: a.group });
+      t.groupSuggested = false;
+      S.tabs.push(t);
+      if (!U.isInternal(a.url)) load(t);
+    },
+    archive_remove(m) { if (m.index >= 0 && m.index < (S.archive || []).length) S.archive.splice(m.index, 1); },
     webpanel_add(m) {
       const list = S.webPanels || (S.webPanels = []);
       if (!/^https?:\/\/[^\s/]+/.test(m.url)) return T.toast.show("Painel web: use um endereço http:// ou https://.");
@@ -501,7 +517,7 @@
     note_remove(m) { S.notes = S.notes.filter((n) => n.id !== m.id); },
     reading_add(m) { S.reading.unshift({ id: nextId++, url: m.url, title: m.title, time: Math.floor(Date.now() / 1000) }); toast("Salvo na lista de leitura"); },
     reading_remove(m) { S.reading = S.reading.filter((n) => n.id !== m.id); },
-    history_clear() { S.history = []; toast("Histórico limpo"); },
+    history_clear() { S.history = []; S.archive = []; toast("Histórico limpo"); },
     history_remove_url(m) { S.history = S.history.filter((h) => h.url !== m.url); },
     history_remove(m) { S.history = S.history.filter((h) => h.id !== m.id); },
     download_open(m) { const d = S.downloads.find((x) => x.id === m.id); toast("Abrindo pasta de " + U.baseName(d && d.file)); },
