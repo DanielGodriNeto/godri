@@ -60,6 +60,8 @@ Each argument opens a tab. `Ctrl+T` new tab, `Ctrl+L` address bar, `Ctrl+K` comm
 
 Shortcut limit: with focus on a Servo page, browser shortcuts do not work; keys go only to the page. Click the browser interface first.
 
+Shortcut limit: with focus on a Chromium page in the native UI, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` and `Ctrl+Shift+N` may not work. Status: in verification.
+
 To use the web UI fallback instead of the native vector UI:
 
 ```powershell
@@ -107,6 +109,8 @@ Recursos principais: perfis separados com `--profile <slug>` e seletor na interf
 Instalar pelo zip da release (Windows 10/11 de 64 bits com WebView2 Runtime): baixe o zip e o `SHA256SUMS` na [página de releases](../../releases), confira o hash com `Get-FileHash`, extraia tudo e execute `godri.exe`. O executável não é assinado; o SmartScreen pode avisar. Se avisar, confira o SHA256 antes e, se decidir executar, clique em **Mais informações** e **Executar assim mesmo**.
 
 Atalho limitado: com o foco numa página Servo, os atalhos do navegador não funcionam; as teclas vão só para a página. Clique antes na interface.
+
+Atalho limitado: com o foco numa página Chromium na interface nativa, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` e `Ctrl+Shift+N` podem não funcionar. Situação: em verificação.
 
 Compilar e rodar:
 
