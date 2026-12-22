@@ -131,6 +131,7 @@ mod tile;
 mod tile_layouts;
 mod webpanels;
 mod webview2_ext;
+mod webview2_permissions;
 mod winhttp;
 mod writer;
 mod zip_check;
