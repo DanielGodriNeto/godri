@@ -11,7 +11,11 @@ pub enum DownloadState {
     Running,
     Done,
     Failed,
+    Cancelled,
 }
+
+/// Stops one running download in its engine. False when it could no longer be stopped.
+pub type Canceller = Box<dyn Fn() -> bool>;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Download {
@@ -22,6 +26,8 @@ pub struct Download {
     /// Started in a private tab: kept in memory for the session, never written to disk.
     #[serde(skip)]
     pub private: bool,
+    /// The engine running this download can cancel it.
+    pub cancelable: bool,
 }
 
 /// Most entries kept in the list, in memory and on disk. The oldest finished ones go first.
@@ -37,6 +43,23 @@ pub struct Downloads {
     folder: Option<PathBuf>,
     ask_location: bool,
     reveal_when_done: bool,
+    cancellers: Vec<(u32, Canceller)>,
+    /// Cancelled downloads whose engine has not reported the end yet.
+    ending: Vec<u32>,
+}
+
+/// Cancels a running download and deletes its partial file. False when the engine cannot
+/// cancel it (or it already ended). The list is not borrowed while the engine runs.
+pub fn cancel(downloads: &std::cell::RefCell<Downloads>, id: u32) -> bool {
+    let Some(stop) = downloads.borrow_mut().begin_cancel(id) else { return false };
+    let stopped = stop();
+    downloads.borrow_mut().end_cancel(id, stopped);
+    stopped
+}
+
+/// Deletes the file at `path` if there is one. Never removes a folder.
+fn remove_partial(path: &str) {
+    let _ = std::fs::remove_file(path);
 }
 
 /// Names `unique_path` tries before it gives up.
@@ -181,7 +204,7 @@ impl Downloads {
         let target = unique_path(dir, &name, reserved)?;
         self.next_id += 1;
         let file = target.to_string_lossy().into_owned();
-        self.items.push(Download { id: self.next_id, url: url.into(), file, state: DownloadState::Running, private });
+        self.items.push(Download { id: self.next_id, url: url.into(), file, state: DownloadState::Running, private, cancelable: false });
         self.trim();
         Some(target)
     }
@@ -199,8 +222,54 @@ impl Downloads {
         }
     }
 
+    /// The engine that writes to `path` says how to cancel it. Only a running download,
+    /// whose file this list claimed, can be matched.
+    pub fn set_canceller(&mut self, path: &Path, stop: Canceller) {
+        let Some(item) = self.items.iter_mut().rev().find(|d| d.state == DownloadState::Running && Path::new(&d.file) == path) else { return };
+        item.cancelable = true;
+        self.cancellers.push((item.id, stop));
+    }
+
+    /// Marks the download cancelled before the engine is told, so its end report finds it so.
+    fn begin_cancel(&mut self, id: u32) -> Option<Canceller> {
+        let index = self.cancellers.iter().position(|(i, _)| *i == id)?;
+        let item = self.items.iter_mut().find(|d| d.id == id && d.state == DownloadState::Running)?;
+        item.state = DownloadState::Cancelled;
+        item.cancelable = false;
+        self.ending.push(id);
+        Some(self.cancellers.remove(index).1)
+    }
+
+    fn end_cancel(&mut self, id: u32, stopped: bool) {
+        let Some(item) = self.items.iter_mut().find(|d| d.id == id) else { return };
+        if stopped {
+            remove_partial(&item.file);
+        } else {
+            // The engine had already ended it: its report decides between done and failed.
+            item.state = DownloadState::Running;
+            self.ending.retain(|i| *i != id);
+        }
+    }
+
+    /// Takes the end report of a cancelled download, so it never lands on another one.
+    fn finish_cancelled(&mut self, url: &str, path: Option<&Path>) -> bool {
+        let found = self.ending.iter().position(|id| {
+            self.items.iter().any(|d| d.id == *id && d.url == url && path.is_none_or(|p| Path::new(&d.file) == p))
+        });
+        let Some(index) = found else { return false };
+        let id = self.ending.remove(index);
+        if let Some(item) = self.items.iter().find(|d| d.id == id) {
+            // The engine may have held the file open during `cancel`.
+            remove_partial(&item.file);
+        }
+        true
+    }
+
     /// Marks the matching running download as finished. True when one matched.
     pub fn finish(&mut self, url: &str, path: Option<&Path>, ok: bool) -> bool {
+        if !ok && self.finish_cancelled(url, path) {
+            return false;
+        }
         let matches = |d: &Download| {
             d.state == DownloadState::Running
                 && d.url == url
@@ -208,6 +277,9 @@ impl Downloads {
         };
         let Some(item) = self.items.iter_mut().rev().find(|d| matches(d)) else { return false };
         item.state = if ok { DownloadState::Done } else { DownloadState::Failed };
+        item.cancelable = false;
+        let id = item.id;
+        self.cancellers.retain(|(i, _)| *i != id);
         true
     }
 }
@@ -253,7 +325,11 @@ pub fn encode(items: &[Download]) -> Vec<u8> {
     out.push_str(HEADER);
     out.push('\n');
     for d in saved.into_iter().skip(skip) {
-        let state = if d.state == DownloadState::Done { "done" } else { "failed" };
+        let state = match d.state {
+            DownloadState::Done => "done",
+            DownloadState::Cancelled => "cancelled",
+            DownloadState::Running | DownloadState::Failed => "failed",
+        };
         out.push_str(&d.id.to_string());
         out.push('\t');
         out.push_str(state);
@@ -275,9 +351,10 @@ fn parse_line(line: &str) -> Option<Download> {
     let state = match state {
         "done" => DownloadState::Done,
         "failed" => DownloadState::Failed,
+        "cancelled" => DownloadState::Cancelled,
         _ => return None,
     };
-    Some(Download { id: id.parse().ok()?, url: unescape(url)?, file: unescape(file)?, state, private: false })
+    Some(Download { id: id.parse().ok()?, url: unescape(url)?, file: unescape(file)?, state, private: false, cancelable: false })
 }
 
 /// Reads the list back. A missing header gives an empty list. Bad lines, and a last line
@@ -571,6 +648,56 @@ mod tests {
         d.set_ask_location(true);
         d.set_reveal_when_done(true);
         assert!(d.ask_location() && d.reveal_when_done());
+    }
+
+    /// Two running downloads in one folder, each with a partial file, plus a user's file.
+    fn two_running(tag: &str, stops: bool) -> (std::cell::RefCell<Downloads>, PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("godri-cancel-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = dir.join("x.zip");
+        std::fs::write(&other, b"user file").unwrap();
+        let mut d = Downloads::default();
+        let a = d.start("https://a/x.zip", &dir, "x.zip", claim_fails).unwrap();
+        let b = d.start("https://a/x.zip", &dir, "x.zip", claim_fails).unwrap();
+        d.set_canceller(&a, Box::new(move || stops));
+        (std::cell::RefCell::new(d), dir, a, b)
+    }
+
+    #[test]
+    fn cancel_marks_cancelled_and_deletes_only_that_partial() {
+        let (d, dir, a, b) = two_running("ok", true);
+        assert!(d.borrow().items()[0].cancelable && !d.borrow().items()[1].cancelable);
+        assert!(cancel(&d, 1));
+        assert_eq!(d.borrow().items()[0].state, DownloadState::Cancelled);
+        assert!(!d.borrow().items()[0].cancelable);
+        assert!(!a.exists() && b.exists());
+        assert_eq!(std::fs::read(dir.join("x.zip")).unwrap(), b"user file");
+        // The engine's end report for the cancelled one must not fail its twin.
+        d.borrow_mut().finish("https://a/x.zip", None, false);
+        assert_eq!(d.borrow().items()[0].state, DownloadState::Cancelled);
+        assert_eq!(d.borrow().items()[1].state, DownloadState::Running);
+        assert!(!cancel(&d, 1) && !cancel(&d, 2) && !cancel(&d, 99));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_download_that_cannot_be_stopped_keeps_its_file() {
+        let (d, dir, a, _) = two_running("late", false);
+        assert!(!cancel(&d, 1));
+        assert!(a.exists());
+        assert!(d.borrow_mut().finish("https://a/x.zip", Some(&a), true));
+        assert_eq!(d.borrow().items()[0].state, DownloadState::Done);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancelled_state_survives_a_round_trip() {
+        let (d, dir, _, _) = two_running("saved", true);
+        d.borrow_mut().items[0].private = false;
+        cancel(&d, 1);
+        let back = Downloads::load_from_bytes_for_test(&encode(d.borrow().items()));
+        assert_eq!(back.items()[0].state, DownloadState::Cancelled);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
