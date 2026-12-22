@@ -34,7 +34,7 @@
     workspaces: ["Geral", "Trabalho", "Agentes"],
     agent: { enabled: true, active: true },
     obscura: { stealth: false, needsNotice: true, noticeVersion: 1, noticeText: "Aviso de exemplo (modo de teste).", binary: "ready" },
-    blocker: { mode: "ads", ready: true },
+    blocker: { mode: "ads", ready: true, lists: [] },
     ai: { configured: false, ready: false, kind: null, baseUrl: null, model: null, needsKey: false, keyHints: {} },
     webPanels: [{ id: 1, title: "Chat", url: "https://chat.example.com/", zoom: 1, mobile: false }],
     webPanel: null,
@@ -178,14 +178,31 @@
     if (!U.isInternal(u)) { addHistory(u, t.title); load(t); }
   }
 
-  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate}. */
+  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate, block_level}. */
   const sitePrefs = {};
   const siteKey = (t) => (t && !T.util.isInternal(t.url) ? T.util.host(t.url).replace(/^www\./, "") : null);
+  const BLOCK_LEVELS = ["light", "default", "strict"];
+  let mockBlockLists = [];
+  function mockParseBlockList(text) {
+    if (typeof text !== "string" || text.length > 5 * 1024 * 1024) return { error: "Lista inválida: o arquivo passa de 5 MiB." };
+    const rules = [], lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (!t || t.startsWith("!") || /^\[.*\]$/.test(t)) continue;
+      if (t.includes("##+js(") || t.includes("#@#+js(")) return { error: "Lista inválida: linha " + (i + 1) + ": scriptlets não são permitidos em listas personalizadas" };
+      const cosmetic = t.includes("##") || t.includes("#@#") || t.includes("#?#") || t.includes("#$#");
+      if (t.startsWith("<") || (!cosmetic && (/\s/.test(t) || !(t.startsWith("||") || t.startsWith("@@") || t.startsWith("|") || t.startsWith("/") || t.includes("^") || t.includes("*") || /[a-z0-9.-]+\.[a-z]{2,}/i.test(t))))) return { error: "Lista inválida: linha " + (i + 1) + ": regra inválida" };
+      if (cosmetic && !/##.+|#@#.+|#\?#.+|#\$#.+/.test(t)) return { error: "Lista inválida: linha " + (i + 1) + ": regra inválida" };
+      rules.push(t);
+    }
+    if (!rules.length) return { error: "Lista inválida: lista vazia" };
+    return { rules };
+  }
   function siteView(t) {
     const key = siteKey(t);
     if (!key) return null;
     const p = sitePrefs[key] || {};
-    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
+    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium", blockLevel: p.block_level || "default" };
   }
 
   function recompute() {
@@ -195,6 +212,7 @@
     S.memory = { appMB: 160 + live * 62 + hib * 4, liveTabs: live, hibernatedTabs: hib };
     S.closedCount = closed.length;
     S.blocker.mode = blockerMode(S.settings.adblock);
+    S.blocker.lists = mockBlockLists.map((l) => ({ id: l.id, name: l.name, source: l.source, rules: l.rules.length }));
     S.tabs.forEach((t) => { t.blocked = blockedFor(t); });
     const on = active();
     S.tile = tileSet && on && tileSet.ids.includes(on.id) ? tileSet : null;
@@ -482,12 +500,43 @@
       const t = active(), key = siteKey(t);
       if (!key) return toast("Esta página não tem ações por site.");
       if (m.scripts === false && t.engine !== "chromium") return toast("Desligar scripts do site só funciona em abas Chromium. Troque o motor da aba.");
+      if (m.block_level != null && !BLOCK_LEVELS.includes(m.block_level)) return toast("Nível de bloqueio inválido.");
       if (m.reset) { delete sitePrefs[key]; t.zoom = 1; }
       const p = (sitePrefs[key] = sitePrefs[key] || {});
       if (m.images != null) p.images = m.images;
       if (m.scripts != null) p.scripts = m.scripts;
       if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
+      if (m.block_level != null) { if (m.block_level === "default") delete p.block_level; else p.block_level = m.block_level; }
       load(t);
+    },
+    blocker_list_add_url(m) {
+      const reply = (r) => setTimeout(() => window.godri && window.godri.onBlockerList && window.godri.onBlockerList(r), 10);
+      let u;
+      try { u = new URL(String(m.url || "").trim()); } catch (e) { return reply({ ok: false, message: "URL inválida: use um endereço https." }); }
+      if (u.protocol !== "https:" || u.username || u.password || (u.port && u.port !== "443") || /^[0-9.]+$/.test(u.hostname)) return reply({ ok: false, message: "URL inválida: use um endereço https." });
+      if (mockBlockLists.length >= 5) return reply({ ok: false, message: "Limite de 5 listas personalizadas atingido." });
+      const name = decodeURIComponent((u.pathname.split("/").filter(Boolean).pop() || u.hostname)).slice(0, 80);
+      mockBlockLists.push({ id: nextId++, name, source: "url", origin: u.href, rules: ["||ads.example^", "||track.example^", "@@||ok.example^"] });
+      emit();
+      reply({ ok: true, message: "Lista importada (3 regras)." });
+    },
+    blocker_list_add_file(m) {
+      const reply = (r) => setTimeout(() => window.godri && window.godri.onBlockerList && window.godri.onBlockerList(r), 10);
+      if (mockBlockLists.length >= 5) return reply({ ok: false, message: "Limite de 5 listas personalizadas atingido." });
+      const parsed = mockParseBlockList(m.text);
+      if (parsed.error) return reply({ ok: false, message: parsed.error });
+      const name = String(m.name || "Lista personalizada").split(/[\\/]/).pop().trim().slice(0, 80) || "Lista personalizada";
+      mockBlockLists.push({ id: nextId++, name, source: "file", origin: name, rules: parsed.rules });
+      emit();
+      reply({ ok: true, message: "Lista importada (" + parsed.rules.length + " regras)." });
+    },
+    blocker_list_remove(m) {
+      const reply = (r) => setTimeout(() => window.godri && window.godri.onBlockerList && window.godri.onBlockerList(r), 10);
+      const before = mockBlockLists.length;
+      mockBlockLists = mockBlockLists.filter((l) => l.id !== m.id);
+      if (mockBlockLists.length === before) return reply({ ok: false, message: "Lista não encontrada." });
+      emit();
+      reply({ ok: true, message: "Lista removida." });
     },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
     settings_set(m) { S.settings = m.settings; },
