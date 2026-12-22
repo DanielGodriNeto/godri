@@ -123,6 +123,7 @@ mod tile_layouts;
 mod webpanels;
 mod webview2_ext;
 mod winhttp;
+mod workspace_rules;
 mod zip_check;
 
 #[cfg(test)]
