@@ -20,8 +20,9 @@ pub enum Kind {
     Palette,
     Menu,
     Toast,
-    /// Content starts with "Block" selected. Enter, Space and clicks are ignored for
-    /// 500 ms after it shows; Esc blocks. A new request is a new `open`, not `update`.
+    /// Content starts with "Block" selected. Enter, Space, Tab, arrows and clicks are
+    /// ignored until 500 ms after it is painted, and again after it moves or the app
+    /// is activated; Esc blocks. A new request is a new `open`, not `update`.
     Permission,
     /// Agent indicator: always on top so "Parar IA" stays reachable.
     Agent,
