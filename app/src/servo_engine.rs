@@ -324,10 +324,13 @@ fn names_of(result: &Result<JSValue, servo::JavaScriptEvaluationError>) -> Optio
 /// Runs the scriptlets of the page showing now (ads mode only). Servo 0.8 can add scripts that
 /// run at document start only for the next load, and the right ones depend on the address, so
 /// this runs when the head has been parsed: the page's scripts in the head are already done.
-fn run_scriptlets(webview: &WebView, blocker: &Blocker) {
+fn run_scriptlets(webview: &WebView, blocker: &Blocker, proxy: &EventLoopProxy<UserEvent>) {
     let Some(uri) = webview.url() else { return };
     if let Some(script) = blocker.scriptlet_js(uri.as_str()) {
-        webview.evaluate_javascript(script, |_| {});
+        let proxy = proxy.clone();
+        webview.evaluate_javascript(script, move |_| {
+            let _ = proxy.send_event(UserEvent::PageChanged);
+        });
     }
 }
 
@@ -658,7 +661,7 @@ impl WebViewDelegate for Delegate {
         }
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
-            run_scriptlets(&webview, &self.blocker);
+            run_scriptlets(&webview, &self.blocker, &self.proxy);
             hide_elements(&webview, &self.blocker, true, &self.deferred);
         }
         if status != LoadStatus::Complete {
