@@ -99,6 +99,7 @@ impl UiCommand {
             | C::AiTest
             | C::DefaultBrowserGet
             | C::DefaultBrowserRegister
+            | C::DefaultBrowserUnregister
             | C::DefaultBrowserOpenSettings
             | C::NlCommand { .. }
             | C::McpTest { .. }
@@ -172,6 +173,7 @@ mod tests {
         r#"{"cmd":"ai_key_clear","kind":"openai"}"#,
         r#"{"cmd":"default_browser_get"}"#,
         r#"{"cmd":"default_browser_register"}"#,
+        r#"{"cmd":"default_browser_unregister"}"#,
         r#"{"cmd":"default_browser_open_settings"}"#,
         r#"{"cmd":"settings_set","settings":{}}"#,
         r#"{"cmd":"site_pref","scripts":true}"#,
