@@ -41,6 +41,8 @@ mod sitepanel;
 mod private;
 #[allow(dead_code)]
 mod notice;
+#[allow(dead_code)]
+mod agent_mesa;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
