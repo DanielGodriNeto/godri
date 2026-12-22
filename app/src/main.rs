@@ -1675,14 +1675,15 @@ impl Browser {
     }
 }
 
+const RESTRICTED_QUESTION: &str = "Não consegui ler suas configurações.\n\nO Godri vai abrir só com HTTPS, com o bloqueador ligado e sem salvar senhas. Se você usava um proxy, ele NÃO está valendo. A limpeza ao fechar está DESLIGADA: ative de novo nos Ajustes.\n\nAbrir mesmo assim, sem o proxy?";
+
 /// The settings to start with; None when the user chose not to start. Unreadable ones may have
 /// named a proxy, so nothing connects before the user agrees to go without it.
 fn boot_settings() -> Option<settings::Settings> {
     let Some(dir) = store::data_dir() else { return Some(Default::default()) };
     let (loaded, lost) = settings::load_checked(&dir);
     if lost {
-        let question = "Não consegui ler suas configurações.\n\nO Godri vai abrir só com HTTPS, com o bloqueador ligado e sem salvar senhas. Se você usava um proxy, ele NÃO está valendo.\n\nAbrir mesmo assim, sem o proxy?";
-        if !agent::winsec::confirm("Godri", question) {
+        if !agent::winsec::confirm("Godri", RESTRICTED_QUESTION) {
             return None;
         }
         settings::keep_restrictive(&dir, &loaded);
@@ -1702,7 +1703,7 @@ fn clear_left_over(ui: Option<&wry::WebView>, proxy: &EventLoopProxy<UserEvent>)
         StartAction::Unknown => {
             // Nothing is erased on a guess; the old session is kept out of the next save's way.
             if let Some(dir) = store::data_dir() {
-                store::set_aside(&dir.join(session::FILE));
+                store::set_aside_once(&dir.join(session::FILE));
             }
             let message = "Não consegui ler o pedido de limpeza ao fechar. Não restaurei a sessão anterior (guardei uma cópia) e não apaguei nada.";
             let _ = proxy.send_event(UserEvent::SaveFailed(message.into()));
@@ -2367,5 +2368,14 @@ mod idle_tests {
         assert!(startup.first_paint_done);
         assert!(!startup.first_frame_ready());
         assert!(!startup.first_frame_ready());
+    }
+}
+
+#[cfg(test)]
+mod boot_tests {
+    #[test]
+    fn the_restrictive_question_says_that_clearing_on_close_is_off() {
+        assert!(super::RESTRICTED_QUESTION.contains("limpeza ao fechar está DESLIGADA"));
+        assert!(super::RESTRICTED_QUESTION.contains("ative de novo nos Ajustes"));
     }
 }
