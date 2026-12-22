@@ -109,6 +109,14 @@ pub enum UiCommand {
         quote: Option<String>,
     },
     NoteRemove { id: u64 },
+    /// Lists the local notes; the list also arrives in `state.localNotes`.
+    NoteList,
+    /// Creates a local note stored only on this computer.
+    NoteCreate { title: String, body: String },
+    /// Edits local note `id`.
+    NoteUpdate { id: u64, title: String, body: String },
+    /// Deletes local note `id` from the list and from disk.
+    NoteDelete { id: u64 },
     ReadingAdd { url: String, title: String },
     ReadingRemove { id: u64 },
     HistoryClear,
@@ -313,6 +321,10 @@ impl Model {
             C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
             }
+            C::NoteList => {}
+            C::NoteCreate { title, body } => return self.notes.create(&title, &body, now).err(),
+            C::NoteUpdate { id, title, body } => return self.notes.update(id, &title, &body, now).err(),
+            C::NoteDelete { id } => return self.notes.delete(id).err(),
             C::NewTab { .. }
             | C::NewPrivateTab { .. }
             | C::Select { .. }
@@ -851,6 +863,16 @@ mod tests {
             parse(r#"{"cmd":"note_save","text":"","url":"https://a.com","quote":"trecho"}"#),
             Some(UiCommand::NoteSave { quote: Some(ref q), .. }) if q == "trecho"
         ));
+        assert!(matches!(parse(r#"{"cmd":"note_list"}"#), Some(UiCommand::NoteList)));
+        assert!(matches!(
+            parse(r#"{"cmd":"note_create","title":"T","body":"B"}"#),
+            Some(UiCommand::NoteCreate { ref title, ref body }) if title == "T" && body == "B"
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"note_update","id":3,"title":"T","body":"B"}"#),
+            Some(UiCommand::NoteUpdate { id: 3, .. })
+        ));
+        assert!(matches!(parse(r#"{"cmd":"note_delete","id":3}"#), Some(UiCommand::NoteDelete { id: 3 })));
         assert!(matches!(parse(r#"{"cmd":"group_rename","from":"a","to":"b"}"#), Some(UiCommand::GroupRename { .. })));
         assert!(matches!(parse(r#"{"cmd":"agent_resume","id":4}"#), Some(UiCommand::AgentResume { id: 4 })));
         assert!(matches!(parse(r#"{"cmd":"agent_stop"}"#), Some(UiCommand::AgentStop)));
