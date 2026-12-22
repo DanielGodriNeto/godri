@@ -152,7 +152,7 @@ pub(crate) fn engine_cache_path(mode: Mode) -> Option<std::path::PathBuf> {
 /// (a list was downloaded, the app was updated) makes the old cache stale.
 pub fn cache_key(mode: Mode) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    env!("GODRI_BUILD_VERSION").hash(&mut hasher);
     FALLBACK.hash(&mut hasher);
     for source in needed(mode) {
         let meta = store::path(&format!("filters/{}", source.file)).and_then(|p| std::fs::metadata(p).ok());
