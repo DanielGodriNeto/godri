@@ -1662,7 +1662,7 @@ fn clear_left_over(ui: Option<&wry::WebView>) -> bool {
     use clear_on_close::{at_start_in, engine_kinds, erase_files, mark_done_in, marker_path, StartAction, WAIT_AT_START};
     let Some(marker) = marker_path() else { return true };
     match at_start_in(&marker, instance::is_first()) {
-        StartAction::Normal | StartAction::Wait => true,
+        _ => true,
         StartAction::ClearFirst(plan) => {
             if (engine_kinds(&plan) != 0 || plan.extensions) && !ui.is_some_and(|u| clear_run::clear_engine_blocking(u, &plan, WAIT_AT_START)) {
                 return false;
