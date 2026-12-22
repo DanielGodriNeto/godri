@@ -144,6 +144,8 @@ pub enum UiCommand {
     FeedRead { feed: Option<u32>, key: Option<String> },
     /// Asks the active page which feeds it announces (`onFeedCandidates`).
     FeedDetect,
+    /// Asks for the weather of the configured start-page city (`onWeather`); silent.
+    WeatherGet,
     /// The human hands an agent tab back.
     AgentResume { id: u32 },
     /// "Parar IA": revoke the agent for this run.
@@ -198,7 +200,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect | Self::WeatherGet)
     }
 
     /// Stable short name used in per-action metrics.
@@ -242,6 +244,8 @@ impl Model {
             C::McpTest { .. } => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
+            // The weather lives in `Browser`, which takes this first.
+            C::WeatherGet => {}
             C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
             C::PermissionRevoke { origin, kind } => self.revoke_permission(&origin, kind.as_deref()),
             C::PermissionRevokeAll => {
@@ -884,6 +888,8 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"feed_read"}"#), Some(UiCommand::FeedRead { feed: None, key: None })));
         assert!(parse(r#"{"cmd":"feed_remove"}"#).is_none());
         assert!(UiCommand::FeedsGet.is_silent() && UiCommand::FeedDetect.is_silent());
+        assert!(matches!(parse(r#"{"cmd":"weather_get"}"#), Some(UiCommand::WeatherGet)));
+        assert!(UiCommand::WeatherGet.is_silent());
         assert!(parse(r#"{"cmd":"page_menu_pick","index":-1}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"capture_save","png":"AAAA"}"#), Some(UiCommand::CaptureSave { .. })));
         assert!(parse(r#"{"cmd":"capture_save"}"#).is_none());
