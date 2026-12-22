@@ -285,6 +285,11 @@ impl Settings {
         let value = self.0.get("agentMaxTabs").and_then(Value::as_u64).unwrap_or(DEFAULT_AGENT_MAX_TABS as u64);
         value.clamp(1, 32) as usize
     }
+
+    /// Per-domain workspace routing rules from `workspaceRules`, in order, at most 100.
+    pub fn workspace_rules(&self) -> Vec<crate::workspace_rules::WorkspaceRule> {
+        crate::workspace_rules::from_settings(&self.0)
+    }
 }
 
 pub fn load() -> Settings {
