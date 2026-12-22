@@ -55,18 +55,43 @@ pub struct Settings(Value);
 
 impl Default for Settings {
     fn default() -> Self {
-        Self(Value::Object(serde_json::Map::new()))
+        let mut obj = serde_json::Map::new();
+        obj.insert(crate::settings_io::UI_STATE_KEY.into(), crate::settings_io::default_ui_state());
+        Self(Value::Object(obj))
     }
 }
 
 impl Settings {
-    /// Accepts only a JSON object; anything else yields `None`.
+    /// Accepts only a JSON object; anything else yields `None`. The UI state
+    /// (moved out of localStorage, issue #29) is normalized into its versioned
+    /// schema under `uiState`.
     pub fn from_value(mut value: Value) -> Option<Self> {
         if !value.is_object() {
             return None;
         }
         crate::ai_provider::scrub(&mut value);
+        let ui = crate::settings_io::sanitize_ui_state(
+            value.get(crate::settings_io::UI_STATE_KEY).unwrap_or(&Value::Null),
+        );
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(crate::settings_io::UI_STATE_KEY.into(), ui);
+        }
         Some(Self(value))
+    }
+
+    /// The versioned UI state stored in settings.json.
+    pub fn ui_state(&self) -> Value {
+        crate::settings_io::sanitize_ui_state(
+            self.0.get(crate::settings_io::UI_STATE_KEY).unwrap_or(&Value::Null),
+        )
+    }
+
+    /// Replaces the UI state, normalizing it to the current schema.
+    pub fn set_ui_state(&mut self, raw: &Value) {
+        let ui = crate::settings_io::sanitize_ui_state(raw);
+        if let Some(obj) = self.0.as_object_mut() {
+            obj.insert(crate::settings_io::UI_STATE_KEY.into(), ui);
+        }
     }
 
     /// The AI model the user chose, or `None` (the default) when none or an invalid one.
@@ -293,6 +318,21 @@ pub fn load() -> Settings {
 
 pub fn save(settings: &Settings) {
     store::save(FILE, settings.value());
+}
+
+/// Writes settings atomically into `dir`, reporting whether it succeeded.
+pub fn save_to_checked(dir: &std::path::Path, settings: &Settings) -> bool {
+    let Ok(bytes) = serde_json::to_vec(settings.value()) else { return false };
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    store::write_atomic(&dir.join(FILE), &bytes).is_ok()
+}
+
+/// Writes settings into the active profile, reporting whether it succeeded.
+pub fn save_checked(settings: &Settings) -> bool {
+    let Some(dir) = store::data_dir() else { return false };
+    save_to_checked(&dir, settings)
 }
 
 #[cfg(test)]
