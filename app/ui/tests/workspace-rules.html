@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:880px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Workspace rules: store sanitizing/lookup, tab menu "Sempre abrir este site em...", settings list and cookie note.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + (ms || 5000);
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch (e) {} await wait(40); }
+  throw new Error('timeout: ' + label);
+}
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument;
+  await until(() => w.T && w.T.store && w.T.store.get().tabs.length > 0 && w.godri && w.godri.onState, 6000, 'app boot');
+  await wait(300);
+  const T = w.T, S = T.store;
+
+  // Same rules as workspace_rules.rs: normalized lowercase host suffix, no www, existing non-agent workspace, at most 100.
+  assert(typeof S.sanitizeWorkspaceRules === 'function', 'store exposes sanitizeWorkspaceRules');
+  const clean = S.sanitizeWorkspaceRules([
+    null, 3,
+    { hostSuffix: 'A.com', workspace: ' Trabalho ' },
+    { host_suffix: 'b.com', workspace: 'Estudos' },
+    { hostSuffix: 'bad host', workspace: 'Trabalho' },
+    { hostSuffix: 'c.com', workspace: '   ' },
+    { hostSuffix: 'd.com', workspace: 'Agentes' },
+    { hostSuffix: 'www.e.com', workspace: 'Geral' },
+  ]);
+  assert(JSON.stringify(clean) === JSON.stringify([
+    { hostSuffix: 'a.com', workspace: 'Trabalho' },
+    { hostSuffix: 'b.com', workspace: 'Estudos' },
+    { hostSuffix: 'e.com', workspace: 'Geral' },
+  ]), 'rules sanitized: ' + JSON.stringify(clean));
+  const many = Array.from({ length: 130 }, (_, i) => ({ hostSuffix: 'h' + i + '.com', workspace: 'Geral' }));
+  assert(S.sanitizeWorkspaceRules(many).length === 100, 'rules capped at 100');
+  assert(S.cleanHostSuffix('*.Example.COM.') === 'example.com', 'cleanHostSuffix normalizes');
+
+  // Matching by suffix: most specific wins; docs.a.com and a.com match, nota.com does not.
+  S.updateSettings((s) => { s.workspaceRules = [{ hostSuffix: 'a.com', workspace: 'Trabalho' }, { hostSuffix: 'docs.a.com', workspace: 'Geral' }]; });
+  await wait(120);
+  assert(S.workspaceRules().length === 2, 'rules read from settings');
+  assert(S.workspaceRuleFor('https://other.a.com/x').workspace === 'Trabalho', 'a.com rule applies to its subdomains');
+  assert(S.workspaceRuleFor('https://docs.a.com/x').workspace === 'Geral', 'most specific rule wins');
+  assert(S.workspaceRuleFor('https://sub.docs.a.com/x').workspace === 'Geral', 'subdomain of specific rule');
+  assert(S.workspaceRuleFor('https://nota.com/') === null, 'nota.com does not match a.com');
+
+  // Tab menu: "Sempre abrir este site em..." lists the existing workspaces and saves the rule.
+  S.updateSettings((s) => { s.workspaceRules = []; });
+  await wait(100);
+  const tab3 = await until(() => d.querySelector('.tab[data-id="3"]'), 3000, 'tab 3 node');
+  tab3.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 240, clientY: 120 }));
+  await wait(120);
+  const root = d.getElementById('overlay-root');
+  const menuItems = () => Array.from(root.querySelectorAll('.menu .mi'));
+  const ruleItem = menuItems().find((n) => n.textContent.indexOf('Sempre abrir este site em') >= 0);
+  assert(ruleItem, 'tab menu offers the rule entry: ' + menuItems().map((n) => n.textContent.trim()).join(' | '));
+  ruleItem.click();
+  await wait(100);
+  const menus = root.querySelectorAll('.menu');
+  assert(menus.length >= 2, 'workspace submenu opens');
+  const labels = Array.from(menus[1].querySelectorAll('.mi')).map((n) => n.textContent.trim());
+  assert(labels.includes('Trabalho') && labels.includes('Geral'), 'submenu lists workspaces: ' + labels.join(' | '));
+  assert(!labels.includes('Agentes'), 'agent workspace is not offered');
+  const choice = Array.from(menus[1].querySelectorAll('.mi')).find((n) => n.textContent.trim().startsWith('Trabalho'));
+  choice.click();
+  await wait(150);
+  const saved = S.settings().workspaceRules || [];
+  assert(saved.some((r) => r.hostSuffix === 'github.com' && r.workspace === 'Trabalho'), 'rule saved from tab menu: ' + JSON.stringify(saved));
+
+  // The menu removes the rule too.
+  const tab3Again = await until(() => d.querySelector('.tab[data-id="3"]'), 3000, 'tab 3 again');
+  tab3Again.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 240, clientY: 120 }));
+  await wait(120);
+  const againItem = menuItems().find((n) => n.textContent.indexOf('Sempre abrir este site em') >= 0);
+  againItem.click();
+  await wait(100);
+  const sub2 = root.querySelectorAll('.menu')[1];
+  const removeItem = Array.from(sub2.querySelectorAll('.mi')).find((n) => n.textContent.indexOf('Remover regra') >= 0);
+  assert(removeItem, 'submenu offers removing the rule');
+  removeItem.click();
+  await wait(150);
+  assert(!(S.settings().workspaceRules || []).some((r) => r.hostSuffix === 'github.com'), 'rule removed from tab menu');
+
+  // Settings screen: list, add, remove, and the notice that rules do not isolate cookies.
+  S.updateSettings((s) => { s.workspaceRules = []; });
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('abas');
+  await wait(300);
+  const ed = d.querySelector('.wsrules-ed');
+  assert(ed, 'rules control rendered in Abas');
+  assert(ed.textContent.indexOf('não isolam cookies') >= 0, 'UI says rules do not isolate cookies: ' + ed.textContent.slice(0, 160));
+  assert(ed.textContent.indexOf('não criam') >= 0 || ed.textContent.indexOf('desativa') >= 0, 'UI explains missing workspaces are not created');
+  const input = ed.querySelector('input');
+  const sel = ed.querySelector('select');
+  assert(input && sel, 'rule form present');
+  const opts = Array.from(sel.options).map((o) => o.value);
+  assert(opts.includes('Trabalho') && opts.includes('Geral') && !opts.includes('Agentes'), 'workspace choices: ' + opts.join(','));
+  input.value = 'www.Exemplo.com';
+  sel.value = 'Trabalho';
+  const addBtn = Array.from(ed.querySelectorAll('button')).find((b) => b.textContent.indexOf('Adicionar regra') >= 0);
+  assert(addBtn, 'add button present');
+  addBtn.click();
+  await wait(180);
+  assert((S.settings().workspaceRules || []).some((r) => r.hostSuffix === 'exemplo.com' && r.workspace === 'Trabalho'), 'rule added in settings: ' + JSON.stringify(S.settings().workspaceRules));
+  const row = Array.from(d.querySelectorAll('.wsrules-ed .ed')).find((n) => n.textContent.indexOf('exemplo.com') >= 0);
+  assert(row, 'saved rule listed');
+  row.querySelector('button').click();
+  await wait(180);
+  assert(!(S.settings().workspaceRules || []).some((r) => r.hostSuffix === 'exemplo.com'), 'rule removed in settings');
+
+  // Invalid host is refused with a message, nothing saved.
+  input.value = 'bad host';
+  addBtn.click();
+  await wait(120);
+  assert(!(S.settings().workspaceRules || []).some((r) => r.hostSuffix === 'bad host'), 'invalid host refused');
+  assert(ed.querySelector('.ai-msg') && ed.querySelector('.ai-msg').textContent.length > 0, 'refusal message shown');
+});
+</script>
+</body></html>
