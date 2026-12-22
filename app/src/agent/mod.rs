@@ -706,6 +706,212 @@ mod tests {
 
     use crate::agent::proto::RateLimiter;
 
+    mod channel {
+        use super::super::*;
+        use std::sync::atomic::AtomicUsize;
+
+        const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
+
+        #[derive(Default)]
+        struct Seen {
+            ops: Mutex<Vec<&'static str>>,
+            asked: AtomicUsize,
+        }
+
+        fn name(op: &Op) -> &'static str {
+            match op {
+                Op::Cmd(cmd) => cmd.name(),
+                Op::HasCookies { .. } => "has_cookies",
+                Op::Detect { .. } => "detect",
+                Op::Decide { .. } => "decide",
+                Op::Probe { .. } => "probe",
+                Op::CloseAll => "close_all",
+                _ => "other",
+            }
+        }
+
+        fn reply_to(job: AgentJob) {
+            let data = match job.op {
+                Op::HasCookies { .. } => json!({ "has": false }),
+                Op::Detect { .. } => json!({ "codes": [], "href": "" }),
+                Op::Decide { .. } => json!({ "detected": null }),
+                _ => json!({ "ready": true }),
+            };
+            let _ = job.reply.send(Response::ok(data));
+        }
+
+        /// A gateway with agent mode on. `answer` is the user; `page` is the browser.
+        fn gateway(
+            answer: impl Fn() -> bool + Send + Sync + 'static,
+            page: impl Fn(AgentJob) + Send + Sync + 'static,
+        ) -> (Arc<Gateway>, Arc<Seen>) {
+            let seen = Arc::new(Seen::default());
+            let (ops, asked) = (seen.clone(), seen.clone());
+            let host = Host {
+                post: Box::new(move |job| {
+                    ops.ops.lock().unwrap().push(name(&job.op));
+                    page(job);
+                    true
+                }),
+                confirm: Arc::new(move |_, _| {
+                    asked.asked.fetch_add(1, Ordering::SeqCst);
+                    answer()
+                }),
+                rotate: Box::new(String::new),
+                audit: Box::new(|_| {}),
+            };
+            let mut gateway = Gateway::new(host);
+            gateway.ask_timeout = Duration::from_millis(300);
+            *gateway.token.lock().unwrap() = TOKEN.to_string();
+            gateway.live.store(true, Ordering::SeqCst);
+            (Arc::new(gateway), seen)
+        }
+
+        fn send(gateway: &Gateway, cmd: &str, args: Value) -> Value {
+            let line = json!({ "token": TOKEN, "cmd": cmd, "args": args }).to_string();
+            serde_json::from_str(&gateway.handle_line(&line, &mut pipe::Conn::default())).unwrap()
+        }
+
+        fn until(what: impl Fn() -> bool) {
+            let start = Instant::now();
+            while !what() {
+                assert!(start.elapsed() < Duration::from_secs(5), "gave up waiting");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        fn every_forbidden_command_is_refused_without_any_effect() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            for (cmd, args) in [
+                ("click", json!({ "id": 1, "selector": "#a" })),
+                ("type", json!({ "id": 1, "selector": "#a", "text": "x" })),
+                ("eval", json!({ "id": 1, "js": "1" })),
+                ("screenshot", json!({ "id": 1, "file": "C:\\x.png" })),
+            ] {
+                let reply = send(&gateway, cmd, args);
+                assert_eq!(reply["error"], "not_available", "{cmd}: {reply}");
+                assert_eq!(reply["data"]["message"], "não disponível nesta versão", "{cmd}");
+            }
+            assert!(seen.ops.lock().unwrap().is_empty(), "nothing reached the browser: {:?}", seen.ops.lock().unwrap());
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 0, "and nothing was asked");
+        }
+
+        #[test]
+        fn the_session_is_asked_about_once_and_read_only_commands_then_run() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            assert_eq!(send(&gateway, "tabs", json!({}))["ok"], true);
+            assert_eq!(send(&gateway, "read", json!({ "id": 1 }))["ok"], true);
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn a_no_denies_the_session_without_touching_the_browser_or_asking_again() {
+            let (gateway, seen) = gateway(|| false, reply_to);
+            assert_eq!(send(&gateway, "tabs", json!({}))["error"], "denied_by_user");
+            assert_eq!(send(&gateway, "open", json!({ "url": "https://a.invalid/" }))["error"], "denied_by_user");
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 1);
+            assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn no_answer_in_time_is_a_no() {
+            let slow = || {
+                std::thread::sleep(Duration::from_secs(2));
+                true
+            };
+            let (gateway, seen) = gateway(slow, reply_to);
+            let start = Instant::now();
+            assert_eq!(send(&gateway, "tabs", json!({}))["error"], "denied_by_user");
+            assert!(start.elapsed() < Duration::from_secs(1));
+            assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_box_that_cannot_open_is_a_no() {
+            let (gateway, seen) = gateway(|| panic!("no desktop"), reply_to);
+            assert_eq!(send(&gateway, "tabs", json!({}))["error"], "denied_by_user");
+            assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn stop_ends_a_wait_for_the_user_and_a_late_yes_changes_nothing() {
+            let slow = || {
+                std::thread::sleep(Duration::from_millis(200));
+                true
+            };
+            let (gateway, seen) = gateway(slow, reply_to);
+            let other = gateway.clone();
+            let waiting = std::thread::spawn(move || send(&other, "tabs", json!({})));
+            until(|| seen.asked.load(Ordering::SeqCst) == 1);
+            gateway.revoke();
+            assert_eq!(waiting.join().unwrap()["error"], "revoked");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!seen.ops.lock().unwrap().contains(&"tabs"));
+        }
+
+        #[test]
+        fn a_reply_that_arrives_after_stop_is_dropped() {
+            let held: Arc<Mutex<Vec<AgentJob>>> = Arc::default();
+            let keep = held.clone();
+            let (gateway, _) = gateway(|| true, move |job| keep.lock().unwrap().push(job));
+            let other = gateway.clone();
+            let waiting = std::thread::spawn(move || send(&other, "tabs", json!({})));
+            until(|| !held.lock().unwrap().is_empty());
+            gateway.revoke();
+            let _ = held.lock().unwrap()[0].reply.send(Response::ok(json!({ "tabs": ["secret"] })));
+            let reply = waiting.join().unwrap();
+            assert_eq!(reply["error"], "revoked", "{reply}");
+            assert!(reply.get("data").is_none());
+        }
+
+        #[test]
+        fn only_the_listed_commands_exist_in_v1() {
+            for cmd in [
+                Cmd::Open { url: String::new() },
+                Cmd::Goto { id: 1, url: String::new() },
+                Cmd::Tabs {},
+                Cmd::Read { id: 1 },
+                Cmd::Status { id: None },
+                Cmd::Wait { id: 1, target: String::new(), timeout_ms: None },
+                Cmd::Close { id: 1 },
+                Cmd::Handoff { id: 1, reason: None },
+            ] {
+                assert!(available_in_v1(&cmd), "{}", cmd.name());
+            }
+        }
+
+        #[test]
+        fn the_ui_state_follows_the_session() {
+            let (gateway, _) = gateway(|| true, reply_to);
+            assert_eq!(gateway.state_with(None), AgentState::Off);
+            send(&gateway, "tabs", json!({}));
+            assert_eq!(gateway.state_with(None), AgentState::Connected);
+            assert_eq!(gateway.state_with(Some(4)), AgentState::WaitingForYou(Some(4)));
+            gateway.busy.store(1, Ordering::SeqCst);
+            assert_eq!(gateway.state_with(None), AgentState::Working);
+            gateway.revoke();
+            assert_eq!(gateway.state_with(None), AgentState::Off);
+        }
+
+        #[test]
+        fn turning_agent_mode_off_forgets_the_yes() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            send(&gateway, "tabs", json!({}));
+            gateway.set_enabled(false);
+            gateway.live.store(true, Ordering::SeqCst);
+            send(&gateway, "tabs", json!({}));
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn stop_asks_the_browser_to_close_the_agent_tabs() {
+            let (gateway, seen) = gateway(|| true, reply_to);
+            gateway.revoke();
+            assert_eq!(*seen.ops.lock().unwrap(), ["close_all"]);
+        }
+    }
+
     #[test]
     fn goto_to_a_new_site_with_cookies_asks_once_with_both_reasons() {
         let mut task = TaskSites::default();
