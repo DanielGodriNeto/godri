@@ -582,6 +582,20 @@ mod tests {
     }
 
     #[test]
+    fn trim_gate_ignores_plain_switches_and_honors_cooldown_after_reclaim() {
+        let now = Instant::now();
+        let many: Vec<Candidate> = (1..=10).map(|id| tab(id, 1, now)).collect();
+        // A tab switch hidden a view: no unload/suspend and memory under pressure => no trim.
+        assert!(!should_trim(&many, 500, 2048, false, false));
+        // A real suspend/unload asks for a trim, but the cooldown coalesces repeats.
+        assert!(should_trim(&many, 500, 2048, true, false));
+        assert!(should_trim(&many, 500, 2048, false, true));
+        assert!(trim_due(None, now));
+        assert!(!trim_due(Some(now), now + Duration::from_secs(59)));
+        assert!(trim_due(Some(now), now + TRIM_COOLDOWN));
+    }
+
+    #[test]
     fn next_deadline_follows_suspend_then_unload_and_skips_suspended_tabs() {
         let now = Instant::now();
         let mut stale = tab(1, 0, now);
