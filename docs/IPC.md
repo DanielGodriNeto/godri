@@ -239,7 +239,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 
 ## Agent pipe (v1, read-only)
 
-`\\.\pipe\godri-agent`, JSON lines, token required, off by default. Allowed: `open`, `goto`, `tabs`, `read`, `wait`, `status`, `close` (agent tabs only) and `handoff` (only gives the tab to the user). Everything else (`click`, `type`, `eval`, `screenshot`, and any command added later) answers `not_available` with "não disponível nesta versão" before any effect. The first authenticated request of a session needs the user's Yes in a native box; No, 60 s without an answer or no box means `denied_by_user` until agent mode is toggled or Godri restarts. Details in `docs/AI-MODE.md`.
+`\\.\pipe\godri-agent`, JSON lines, token required. Off and hidden in v1 (`AGENT_MODE_AVAILABLE`), so every request answers `disabled`; the CLI sends the token only to a server run by the same user (`untrusted_server`). `tabs`/`status` mark page text `untrusted`. Allowed: `open`, `goto`, `tabs`, `read`, `wait`, `status`, `close` (agent tabs only) and `handoff` (only gives the tab to the user). Everything else (`click`, `type`, `eval`, `screenshot`, and any command added later) answers `not_available` with "não disponível nesta versão" before any effect. The first authenticated request of a session needs the user's Yes in a native box; No, 60 s without an answer or no box means `denied_by_user` until agent mode is toggled or Godri restarts. Details in `docs/AI-MODE.md`.
 
 ## Privacidade: limpar ao fechar e permissões por site
 

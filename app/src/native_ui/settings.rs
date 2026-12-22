@@ -3,6 +3,7 @@
 use super::canvas::{Align, Canvas, Rect};
 use super::theme::{parse_hex, Theme, SUMI_ACCENTS, WASHI_ACCENTS};
 use super::{ChromeState, HitTarget};
+use crate::settings::AGENT_MODE_AVAILABLE;
 
 const TOP: f64 = 38.0;
 const PAD: f64 = 10.0;
@@ -145,8 +146,10 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
                     &["Desligado", "OpenAI", "Anthropic", "Ollama", "Local"],
                     ai,
                 ),
-                SettingItem::toggle("Modo agente", state.agent_mode),
-            ],
+            ]
+            .into_iter()
+            .chain(AGENT_MODE_AVAILABLE.then(|| SettingItem::toggle("Modo agente", state.agent_mode)))
+            .collect(),
         },
         SettingsSection {
             title: "Mods visuais",
@@ -160,6 +163,9 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
         },
     ]
 }
+
+/// Flat index of the first mod row: the agent row only exists when available.
+const FIRST_MOD_ROW: usize = 10 + AGENT_MODE_AVAILABLE as usize;
 
 /// A settings.json update triggered by clicking the row at flat index `idx`.
 #[derive(Clone, Debug, PartialEq)]
@@ -234,9 +240,9 @@ pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<Setting
             };
             SettingEdit { key: "aiProvider", value: provider }
         }
-        10 => SettingEdit { key: "agentMode", value: json!(!state.agent_mode) },
-        i if i >= 11 && i < 11 + MOD_NAMES.len() => {
-            let slot = i - 11;
+        10 if AGENT_MODE_AVAILABLE => SettingEdit { key: "agentMode", value: json!(!state.agent_mode) },
+        i if i >= FIRST_MOD_ROW && i < FIRST_MOD_ROW + MOD_NAMES.len() => {
+            let slot = i - FIRST_MOD_ROW;
             let mut map = serde_json::Map::new();
             for (j, name) in MOD_NAMES.iter().enumerate() {
                 let on = if j == slot {
@@ -697,7 +703,6 @@ mod tests {
             options: &["Desligado", "OpenAI", "Anthropic", "Ollama", "Local"],
             selected: 0,
         });
-        assert_eq!(item(&secs, "IA", "Modo agente").control, SettingControl::Toggle(false));
 
         let mods = secs.iter().find(|s| s.title == "Mods visuais").unwrap();
         assert_eq!(mods.items.len(), MOD_NAMES.len());
@@ -757,7 +762,7 @@ mod tests {
         }
         seen.sort_unstable();
         assert_eq!(seen, (0..total).collect::<Vec<_>>());
-        assert_eq!(total, 16);
+        assert_eq!(total, 15);
     }
 
     #[test]
@@ -873,7 +878,6 @@ mod tests {
             "proxyMode",
             "parallelDownloads",
             "aiProvider",
-            "agentMode",
             "visualMods",
             "visualMods",
             "visualMods",
@@ -900,7 +904,7 @@ mod tests {
         assert_eq!(e.value, serde_json::json!("none"));
         let e = edit_at(&state, &theme, 9).unwrap();
         assert_eq!(e.value["kind"], serde_json::json!("openai"));
-        let e = edit_at(&state, &theme, 11).unwrap();
+        let e = edit_at(&state, &theme, 10).unwrap();
         assert_eq!(e.value[MOD_NAMES[0]], serde_json::json!(true));
         assert_eq!(e.value[MOD_NAMES[1]], serde_json::json!(false));
     }
@@ -932,7 +936,7 @@ mod tests {
                 selected: 2,
             }
         );
-        assert_eq!(item(&secs, "IA", "Modo agente").control, SettingControl::Toggle(true));
+        assert!(secs.iter().all(|s| s.items.iter().all(|i| i.label != "Modo agente")), "hidden in v1");
         let mods = secs.iter().find(|s| s.title == "Mods visuais").unwrap();
         assert_eq!(mods.items[1].control, SettingControl::Toggle(true));
         assert_eq!(mods.items[3].control, SettingControl::Toggle(true));

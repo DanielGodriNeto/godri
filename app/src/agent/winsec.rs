@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
-use std::os::windows::io::{FromRawHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::Path;
 
 type Handle = isize;
@@ -26,6 +26,8 @@ struct TokenUser {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn GetNamedPipeServerProcessId(pipe: Handle, server_process_id: *mut u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> *mut c_void;
     fn CreateFileW(
         name: *const u16,
         access: u32,
@@ -127,11 +129,17 @@ pub fn random_bytes(len: usize) -> io::Result<Vec<u8>> {
 
 /// SID of the current user as a string like `S-1-5-21-...`.
 fn current_user_sid() -> io::Result<String> {
+    // SAFETY: the pseudo handle needs no closing.
+    user_sid_of(unsafe { GetCurrentProcess() })
+}
+
+/// SID of the user a process runs as.
+fn user_sid_of(process: *mut c_void) -> io::Result<String> {
     const TOKEN_QUERY: u32 = 8;
     const TOKEN_USER_CLASS: u32 = 1;
     let mut token: Handle = 0;
-    // SAFETY: out pointer is valid; the pseudo handle needs no closing.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    // SAFETY: out pointer is valid.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut buf = vec![0u64; 128];
@@ -282,5 +290,39 @@ pub fn attach_parent_console() {
                 SetStdHandle(which, console);
             }
         }
+    }
+}
+
+/// True when the process serving `pipe` runs as the current user.
+pub fn server_is_current_user(pipe: &File) -> bool {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    let mut pid = 0u32;
+    // SAFETY: the handle is open for as long as `pipe`; the out pointer is valid.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as Handle, &mut pid) } == 0 {
+        return false;
+    }
+    // SAFETY: plain call; a zero handle means failure.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    let server = user_sid_of(process);
+    // SAFETY: `process` was opened above.
+    unsafe { CloseHandle(process as Handle) };
+    matches!((server, current_user_sid()), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pipe_served_by_this_user_is_trusted() {
+        let name = format!(r"\\.\pipe\godri-owner-test-{}", std::process::id());
+        let _server = create_pipe_instance(&name, true).unwrap();
+        let client = std::fs::OpenOptions::new().read(true).write(true).open(&name).unwrap();
+        assert!(server_is_current_user(&client));
+        let file = File::open(std::env::current_exe().unwrap()).unwrap();
+        assert!(!server_is_current_user(&file), "not a pipe, no server to trust");
     }
 }

@@ -145,23 +145,8 @@ pub fn start(proxy: EventLoopProxy<UserEvent>, enabled: bool) -> Option<Arc<Gate
     Some(gateway)
 }
 
-/// The question for a download an agent tab asked for. The file name comes from the site, so it
-/// loses control and direction characters (`fdp.exe` must not read as `exe.pdf`).
-fn download_question(url: &str, file_name: &str) -> String {
-    format!(
-        "A IA quer baixar \"{}\" de {}.\n\nPermitir o download?",
-        crate::risky_download::display_name(file_name),
-        log::host_of(url)
-    )
-}
-
-/// Downloads from agent tabs need the human's yes.
-pub fn confirm_download(url: &str, file_name: &str) -> bool {
-    winsec::confirm("Godri: download pedido pela IA", &download_question(url, file_name))
-}
-
 /// Shared by `open` and `goto`: joins every reason in one native box, logs one
-/// answer and marks the site as allowed only on Yes. A No denies the whole move
+/// answer and remembers the site as approved only on Yes. A No denies the whole move
 /// and marks nothing. `from_host` is where the tab is; `None` for a new tab.
 #[allow(clippy::too_many_arguments)]
 fn navigate_gate(
@@ -198,8 +183,13 @@ fn navigate_gate(
     if let Some(code) = halted() {
         return Err(code);
     }
-    task.allow(url);
-    approved.allow(&host);
+    if !reasons.is_empty() {
+        task.allow(url);
+        approved.allow(&host);
+    } else if from_host.is_none() {
+        // The first site still bounds the task; it is not an approval.
+        task.allow(url);
+    }
     Ok(())
 }
 
@@ -247,10 +237,17 @@ impl Gateway {
         }
     }
 
-    /// Drops the session answer and everything still in flight.
+    /// Drops the session answer, the approved sites and everything still in
+    /// flight. The epoch moves first, so a waiting thread frees the locks.
     fn forget_session(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.consent.store(UNASKED, Ordering::SeqCst);
+        if let Ok(mut task) = self.task.lock() {
+            *task = guard::TaskSites::default();
+        }
+        if let Ok(mut approved) = self.approved.lock() {
+            *approved = Approvals::default();
+        }
     }
 
     /// The first request of a session needs the user's yes; the answer holds
@@ -260,6 +257,9 @@ impl Gateway {
         match self.consent.load(Ordering::SeqCst) {
             ALLOWED => true,
             DENIED => false,
+            // The box of an earlier session is still on screen: refuse this
+            // request without recording an answer the user never gave.
+            _ if self.box_open.load(Ordering::SeqCst) => false,
             _ => {
                 let yes = self.ask("Godri: agente quer se conectar", CONSENT_QUESTION);
                 if self.epoch.load(Ordering::SeqCst) != epoch {
@@ -483,7 +483,8 @@ impl Gateway {
         }
         let has = self.step(Op::HasCookies { url: url.to_string() });
         let has_cookies = has.data.as_ref().and_then(|d| d.get("has")).and_then(Value::as_bool);
-        if approvals::needs_question(has_cookies) {
+        let asked = approvals::needs_question(has_cookies);
+        if asked {
             let reason = guard::Reason::for_cookies(has_cookies).unwrap_or(guard::Reason::NewSite);
             let text = guard::question(&[reason], &host);
             if !self.ask("Godri: a IA quer abrir um site", &text) {
@@ -493,7 +494,9 @@ impl Gateway {
         if let Some(code) = self.halted() {
             return Some(Response::err(code));
         }
-        self.approved.lock().ok()?.allow(&host);
+        if asked {
+            self.approved.lock().ok()?.allow(&host);
+        }
         None
     }
 
@@ -555,6 +558,7 @@ impl Gateway {
     /// Sends one step to the event loop and waits for its answer.
     /// Refused at once when agent mode was turned off or revoked meanwhile.
     fn step(&self, op: Op) -> Response {
+        let epoch = self.epoch.load(Ordering::SeqCst);
         if let Some(code) = self.halted() {
             return Response::err(code);
         }
@@ -563,7 +567,6 @@ impl Gateway {
         if !take_token(&self.limiter, Instant::now()) {
             return Response::err("rate_limited");
         }
-        let epoch = self.epoch.load(Ordering::SeqCst);
         let (reply, answer) = mpsc::channel();
         let job = AgentJob { op, reply, live: self.live.clone() };
         if !(self.host.post)(job) {
@@ -698,7 +701,7 @@ fn is_ready(data: Option<&Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_question, navigate_gate, take_token};
+    use super::{navigate_gate, take_token};
     use crate::agent::approvals::Approvals;
     use crate::agent::guard::TaskSites;
     use std::sync::Mutex;
@@ -812,6 +815,58 @@ mod tests {
             assert_eq!(send(&gateway, "open", json!({ "url": "https://a.invalid/" }))["error"], "denied_by_user");
             assert_eq!(seen.asked.load(Ordering::SeqCst), 1);
             assert!(seen.ops.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn turning_the_mode_back_on_with_a_box_open_does_not_store_a_no() {
+            let (release, held) = mpsc::channel::<()>();
+            let held = Mutex::new(held);
+            let first = AtomicBool::new(true);
+            let answer = move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = held.lock().unwrap().recv();
+                }
+                true
+            };
+            let (gateway, seen) = gateway(answer, reply_to);
+            let other = gateway.clone();
+            let old = std::thread::spawn(move || send(&other, "tabs", json!({})));
+            until(|| seen.asked.load(Ordering::SeqCst) == 1);
+            gateway.set_enabled(false);
+            gateway.live.store(true, Ordering::SeqCst);
+            assert_eq!(send(&gateway, "tabs", json!({}))["ok"], false, "the old box is still on screen");
+            release.send(()).unwrap();
+            old.join().unwrap();
+            until(|| !gateway.box_open.load(Ordering::SeqCst));
+            assert_eq!(send(&gateway, "tabs", json!({}))["ok"], true, "asked now, not remembered as No");
+            assert_eq!(seen.asked.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn a_visit_without_cookies_does_not_approve_the_site() {
+            let mut task = guard::TaskSites::default();
+            let mut approved = Approvals::default();
+            let result = navigate_gate(&mut task, &mut approved, None, "https://a.invalid/", false, |_| Some(false), |_, _| panic!("nothing to ask"), |_| {}, || None);
+            assert_eq!(result, Ok(()));
+            assert!(!approved.allows("a.invalid"));
+            assert!(task.needs_question(None, "https://b.invalid/"), "still the first site of the task");
+        }
+
+        #[test]
+        fn the_real_site_of_a_page_is_not_approved_without_a_yes() {
+            let (gateway, _) = gateway(|| true, reply_to);
+            assert!(gateway.confirm_site("https://93.184.216.34/").is_none());
+            assert!(!gateway.approved.lock().unwrap().allows("93.184.216.34"));
+        }
+
+        #[test]
+        fn turning_the_mode_off_forgets_approved_and_task_sites() {
+            let (gateway, _) = gateway(|| true, reply_to);
+            gateway.approved.lock().unwrap().allow("a.invalid");
+            gateway.task.lock().unwrap().allow("https://a.invalid/");
+            gateway.set_enabled(false);
+            assert!(!gateway.approved.lock().unwrap().allows("a.invalid"));
+            assert!(!gateway.task.lock().unwrap().needs_question(None, "https://b.invalid/"));
         }
 
         #[test]
@@ -1046,17 +1101,5 @@ mod tests {
         assert!(take_token(&limiter, start));
         let probes = (0..100).filter(|_| take_token(&limiter, start)).count();
         assert_eq!(probes, 19);
-    }
-
-    #[test]
-    fn the_download_question_hides_direction_overrides_and_control_characters() {
-        let text = download_question("https://dl.example.com/x", "cod\u{202e}fdp.exe\nnote");
-        assert!(text.contains("dl.example.com") && text.contains("codfdp.exenote"));
-        assert!(!text.contains('\u{202e}') && !text.contains("exe\nnote"));
-    }
-
-    #[test]
-    fn a_long_download_name_is_cut() {
-        assert!(download_question("https://a.b/", &"x".repeat(500)).len() < 300);
     }
 }
