@@ -25,6 +25,11 @@ fn main() {
     ));
     files.sort();
 
+    let version = std::env::var("GODRI_VERSION")
+        .or_else(|_| std::env::var("CARGO_PKG_VERSION"))
+        .expect("package version");
+    println!("cargo:rustc-env=GODRI_BUILD_VERSION={version}");
+
     let mut out = String::from("/// Every file under `ui/`, as (relative path with `/`, bytes).\n");
     out.push_str("pub static UI_FILES: &[(&str, &[u8])] = &[\n");
     for (relative, absolute) in &files {
@@ -34,7 +39,7 @@ fn main() {
     let dest = out_dir.join("ui_files.rs");
     std::fs::write(dest, out).expect("write ui_files.rs");
 
-    embed_windows_resources(&manifest, &out_dir);
+    embed_windows_resources(&manifest, &out_dir, &version);
 }
 
 /// Declares no DPI settings: winit sets DPI awareness at runtime.
@@ -57,9 +62,10 @@ const APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
 
 /// Gives the Windows executable its icon, version info and manifest. A missing
 /// resource compiler only warns: the browser works without them.
-fn embed_windows_resources(manifest: &Path, out_dir: &Path) {
+fn embed_windows_resources(manifest: &Path, out_dir: &Path, version: &str) {
     println!("cargo:rerun-if-env-changed=RC");
     println!("cargo:rerun-if-env-changed=GODRI_VERSION");
+    let is_release = std::env::var_os("GODRI_VERSION").is_some();
     let icon = manifest.join("assets").join("godri.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -67,16 +73,16 @@ fn embed_windows_resources(manifest: &Path, out_dir: &Path) {
         return;
     }
     let Some(rc) = std::env::var_os("RC").map(PathBuf::from).or_else(find_rc) else {
+        if is_release {
+            panic!("release build needs rc.exe: set RC or install the Windows SDK");
+        }
         println!("cargo:warning=rc.exe not found (set RC): no icon or version resource");
         return;
     };
 
-    let version = std::env::var("GODRI_VERSION")
-        .or_else(|_| std::env::var("CARGO_PKG_VERSION"))
-        .expect("package version");
     std::fs::write(out_dir.join("godri.manifest"), APP_MANIFEST).expect("write godri.manifest");
     let script = out_dir.join("godri.rc");
-    std::fs::write(&script, resource_script(&icon, &version)).expect("write godri.rc");
+    std::fs::write(&script, resource_script(&icon, version)).expect("write godri.rc");
 
     let res = out_dir.join("godri.res");
     let status = std::process::Command::new(&rc)
@@ -87,7 +93,12 @@ fn embed_windows_resources(manifest: &Path, out_dir: &Path) {
         .status();
     match status {
         Ok(status) if status.success() => println!("cargo:rustc-link-arg-bins={}", res.display()),
-        other => println!("cargo:warning={} failed ({other:?}): no icon or version resource", rc.display()),
+        other => {
+            if is_release {
+                panic!("release build needs rc.exe: set RC or install the Windows SDK");
+            }
+            println!("cargo:warning={} failed ({other:?}): no icon or version resource", rc.display());
+        }
     }
 }
 
@@ -137,6 +148,7 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Godri"
       VALUE "FileDescription", "Godri"
+      VALUE "Comments", "Hybrid browser: Servo when it can, Chromium when it must"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "godri"
       VALUE "OriginalFilename", "godri.exe"

@@ -31,14 +31,22 @@ param(
     # Folder with the x64 VC++ runtime DLLs; found through Visual Studio when empty.
     [string]$CrtDir,
     # Local tests only: package an exe that embeds user profile paths.
-    [switch]$AllowLocalPaths
+    [switch]$AllowLocalPaths,
+    # Repository root holding README/CREDITS/LICENSE; defaults to parent of scripts/.
+    [string]$Root,
+    # Existing THIRD-PARTY-NOTICES.txt to copy instead of running python.
+    [string]$Notices,
+    # Allow packaging without a LICENSE file in the repository root (private tests only).
+    [switch]$AllowMissingLicense
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$root = Split-Path $PSScriptRoot -Parent
+if ($Root) { $root = (Resolve-Path -LiteralPath $Root).ProviderPath }
+else { $root = Split-Path $PSScriptRoot -Parent }
 if (-not $Exe) { $Exe = Join-Path $root 'target\release\godri.exe' }
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Exe not found: $Exe (build it first or pass -Exe)" }
+if ($Notices -and -not (Test-Path -LiteralPath $Notices -PathType Leaf)) { throw "Notices file not found: $Notices" }
 
 if (-not $CrtDir) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -60,8 +68,25 @@ if (-not $info.ProductVersion) {
 }
 elseif ($info.ProductVersion.Trim() -ne $Version) { throw "Exe version is $($info.ProductVersion.Trim()), not $Version" }
 
+$metaChecks = @(
+    @('ProductName', $info.ProductName, 'Godri'),
+    @('CompanyName', $info.CompanyName, 'Godri'),
+    @('FileDescription', $info.FileDescription, $null)
+)
+foreach ($check in $metaChecks) {
+    $field, $actual, $expected = $check
+    $value = if ($null -eq $actual) { '' } else { $actual.Trim() }
+    $bad = if (-not $value) { "Exe metadata field $field is empty" }
+    elseif ($expected -and $value -ne $expected) { "Exe metadata field $field is '$value', expected '$expected'" }
+    else { $null }
+    if ($bad) {
+        if (-not $AllowLocalPaths) { throw "$bad (-AllowLocalPaths is for local tests only)." }
+        Write-Warning $bad
+    }
+}
+
 # Placeholders used by the UI mock data; the builder's own name is never accepted.
-$placeholder = '^(usuario|voce|exemplo|example|user|public|default|.|[%${<].*)$'
+$placeholder = '^(usuario|voce|exemplo|example|user|public|default|[%${<].*)$'
 $pattern = [regex]'(?i)[A-Z]:[\\/]+Users[\\/]+(?<u>[^\\/\x00-\x1f"''<>|:*?]{1,64})'
 $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Exe).ProviderPath)
 # Latin1 maps bytes one to one; UTF-16 is read at both byte alignments.
@@ -86,6 +111,11 @@ if ($leaks) {
 $readme = Join-Path $root 'README.md'
 if (-not (Test-Path -LiteralPath $readme)) { throw 'README.md not found in the repository root' }
 
+$licenseFiles = @(Get-ChildItem -LiteralPath $root -File | Where-Object Name -Match '^LICENSE([-._].*)?$')
+if ($licenseFiles.Count -eq 0 -and -not $AllowMissingLicense) {
+    throw "No LICENSE file in the repository root. The license is the user's decision: add one, or pass -AllowMissingLicense for a private test package."
+}
+
 $name = "godri-v$Version-win64"
 $OutDir = (New-Item -ItemType Directory -Force $OutDir).FullName
 $zip = Join-Path $OutDir "$name.zip"
@@ -99,8 +129,13 @@ try {
             if (Select-String -LiteralPath $_.FullName -Pattern '[A-Z]:[\\/]Users[\\/]' -Quiet) { throw "Personal path found in $($_.Name)" }
             Copy-Item -LiteralPath $_.FullName -Destination $stage
         }
-    python -I (Join-Path $PSScriptRoot 'third-party-notices.py') --manifest (Join-Path $root 'Cargo.toml') --output (Join-Path $stage 'THIRD-PARTY-NOTICES.txt') | Write-Host
-    if ($LASTEXITCODE -ne 0) { throw 'third-party-notices.py failed' }
+    if ($Notices) {
+        Copy-Item -LiteralPath $Notices -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.txt')
+    }
+    else {
+        python -I (Join-Path $PSScriptRoot 'third-party-notices.py') --manifest (Join-Path $root 'Cargo.toml') --output (Join-Path $stage 'THIRD-PARTY-NOTICES.txt') | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw 'third-party-notices.py failed' }
+    }
     $sums = Get-ChildItem -LiteralPath $stage -File | Sort-Object Name |
         ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLower(), $_.Name }
     Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') -Value (($sums -join "`n") + "`n") -NoNewline
