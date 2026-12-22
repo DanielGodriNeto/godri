@@ -64,7 +64,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `session_delete` | `id` | removes a saved session; open tabs do not change |
 | `hibernate` | `id` | unload engine now, keep tab |
 | `agent_resume` | `id` | the human hands an agent tab back ("Devolver para a IA") |
-| `agent_stop` | | "Parar IA": revoke the agent until restart, rotate the token |
+| `agent_stop` | | "Parar IA": revoke the agent until restart, cancel what is waiting, drop late replies, rotate the token, close the agent tabs (never the user's) |
 | `ai_provider_set` | `kind, base_url?, model` | chooses the AI model: `kind` is `ollama`, `lmstudio`, `openai` (any OpenAI-compatible API) or `anthropic`; empty `base_url` means the provider default; remote hosts need `https`, `http` only to this computer. Refusal comes as a toast; nothing changes. See docs/AI-PROVIDER.md |
 | `ai_provider_clear` | | back to the default: no AI model |
 | `ai_key_set` | `kind, key` | saves the key of `kind` in the Windows Credential Manager. It is never sent back; the toast is fixed text |
@@ -236,6 +236,10 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   }
 }
 ```
+
+## Agent pipe (v1, read-only)
+
+`\\.\pipe\godri-agent`, JSON lines, token required, off by default. Allowed: `open`, `goto`, `tabs`, `read`, `wait`, `status`, `close` (agent tabs only) and `handoff` (only gives the tab to the user). Everything else (`click`, `type`, `eval`, `screenshot`, and any command added later) answers `not_available` with "não disponível nesta versão" before any effect. The first authenticated request of a session needs the user's Yes in a native box; No, 60 s without an answer or no box means `denied_by_user` until agent mode is toggled or Godri restarts. Details in `docs/AI-MODE.md`.
 
 ## Privacidade: limpar ao fechar e permissões por site
 
