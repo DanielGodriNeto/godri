@@ -11,7 +11,7 @@
     if (full || ch.settings) T.theme.apply(S.settings());
     if (full || ch.tabs || ch.groups || ch.workspaces || ch.closedCount || ch.settings || ch.tile) T.tabs.render();
     if (full || ch.tabs || ch.site || ch.bookmarks || ch.blocker || ch.settings) T.addressbar.render();
-    if (full || S.ui.panel || S.get().webPanel != null || ch.webPanels || ch.webPanel || ch.settings) T.panels.render();
+    if (full || S.ui.panel || S.get().webPanel != null || ch.webPanels || ch.webPanel || ch.settings || ch.archive) T.panels.render();
     if (full || ch.tabs || ch.memory || ch.site || ch.settings) T.statusbar.render();
     if (full || ch.tabs || ch.agent || ch.permissionPrompt) T.agentbar.render();
     if (full || T.findbar.isOpen() || ch.tabs) T.findbar.render();
