@@ -3,18 +3,6 @@
   const { h } = T.dom, S = T.store;
   const DEBOUNCE_MS = 150, SHOWN = 4, MAX_TEXT = 100;
   let seq = 0, timer = 0, phrases = [], onChange = () => {};
-  let pending = false, pendingTab = null;
-  /* The tab where the current edit began; tainted once that edit has seen a private tab or left its tab.
-     Only reset() clears it, which the address bar calls when the field is emptied. */
-  let editTab = null, tainted = false;
-
-  /* A tab switch cancels the wait and taints the edit: the query must belong to the tab that was typed in. */
-  S.subscribe(() => {
-    const a = S.activeTab();
-    const id = a ? a.id : null;
-    if (editTab !== null && id !== editTab) { tainted = true; editTab = id; }
-    if (pending && (!a || a.id !== pendingTab || a.private)) cancel();
-  });
 
   const enabled = () => !!S.settings().searchSuggest;
 
@@ -30,40 +18,23 @@
   function cancel() {
     clearTimeout(timer);
     seq++;
-    pending = false;
-    pendingTab = null;
     phrases = [];
   }
 
   /* Asks the core after a short pause. Only phrases that still start with the new text stay on screen meanwhile.
-     Text typed in a private tab, or with no tab at all, is never sent. */
+     Text typed in a private tab, or with no tab at all, is never sent. The wait is re-checked against the tab when it ends. */
   function ask(text) {
     clearTimeout(timer);
     const q = text.trim().toLowerCase();
     phrases = phrases.filter((p) => p.toLowerCase().startsWith(q));
     const tab = S.activeTab();
-    if (!tab || tab.private) tainted = true;
-    if (!tab) { editTab = null; phrases = []; pending = false; return; }
-    if (tab.private) { phrases = []; pending = false; return; }
-    if (editTab === null) editTab = tab.id;
-    else if (editTab !== tab.id) tainted = true;
-    if (tainted || !enabled() || !sendable(text)) { phrases = []; pending = false; return; }
+    if (!tab || tab.private || !enabled() || !sendable(text)) { phrases = []; return; }
     const tabId = tab.id;
-    pending = true;
-    pendingTab = tabId;
     timer = setTimeout(() => {
       const now = S.activeTab();
-      if (tainted || !now || now.id !== tabId || now.private) { cancel(); return; }
-      pending = false;
+      if (!now || now.id !== tabId || now.private) { cancel(); return; }
       T.ipc.send("suggest_query", { text: text.trim(), seq: ++seq });
     }, DEBOUNCE_MS);
-  }
-
-  /* The field was emptied: a new edit starts clean. */
-  function reset() {
-    cancel();
-    editTab = null;
-    tainted = false;
   }
 
   function onSuggest(n, list) {
@@ -89,5 +60,5 @@
       h("button", { class: "btn", onClick: dismiss }, "Dispensar"));
   }
 
-  T.suggest = { ask, cancel, reset, onSuggest, rows, card, sendable, setOnChange: (fn) => { onChange = fn; } };
+  T.suggest = { ask, cancel, reset: cancel, onSuggest, rows, card, sendable, setOnChange: (fn) => { onChange = fn; } };
 })((window.T = window.T || {}));
