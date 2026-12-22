@@ -323,6 +323,10 @@ pub fn build_popup<W: wry::raw_window_handle::HasWindowHandle>(
         builder = builder.with_environment(env);
     }
     let view = builder.build_as_child(window)?;
+    // An extension page is third-party code: it gets no permission.
+    if !crate::webview2_permissions::deny_permissions(&view) {
+        return Err(wry::Error::UnsupportedWindowHandle);
+    }
     // SAFETY: hwnd belongs to the popup view and stays alive in the returned struct.
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
