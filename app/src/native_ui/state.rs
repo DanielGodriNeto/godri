@@ -216,6 +216,7 @@ impl ChromeState {
             self.stash_draft();
         }
         self.snap = snap;
+        self.parts.mark_stale();
         self.drafts.retain_live(&self.chrome.snap.tabs);
         let url = Self::display_url(&self.snap.active_url).to_string();
         if !switched {
@@ -290,6 +291,10 @@ impl ChromeState {
             if hit != HitTarget::None {
                 return hit;
             }
+        }
+        let part = self.parts.hit(x, y);
+        if part != HitTarget::None {
+            return part;
         }
         let tb_r = Rect::new(0.0, 0.0, width, theme.tabbar_h());
         if tb_r.contains(x, y) {
