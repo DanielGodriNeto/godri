@@ -96,6 +96,7 @@ impl Model {
             scripts: !pref.no_scripts,
             never_hibernate: pref.never_hibernate,
             scripts_supported: can_switch_scripts(self.tabs.active_engine()),
+            boost: self.boosts.borrow().get(&host).is_some(),
         })
     }
 }
