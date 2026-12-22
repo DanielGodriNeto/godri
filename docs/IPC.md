@@ -31,6 +31,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `set_group` | `id, group` (string or null) | user feedback for the grouping model |
 | `set_workspace` | `id, workspace` | |
 | `swap` | | active tab to the other engine |
+| `suggestion_accept` | | accepts the engine suggestion bar: swaps the active Servo tab to Chromium and remembers the site choice; no-op without a suggestion |
+| `suggestion_dismiss` | | dismisses the engine suggestion bar; the tab stays as it is |
 | `back` / `forward` / `reload` / `stop` | | active tab |
 | `zoom` | `level` (0.25–5.0) | active tab; also saved for the tab's site (`site_prefs.json`), so the site opens with it next time |
 | `site_pref` | `images?, scripts?, never_hibernate?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `never_hibernate` true keeps the site's tabs from being hibernated, `reset` clears zoom and all switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
@@ -182,6 +184,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "agent": { "enabled": true, "active": true },   // enabled: pipe is up; active: not revoked
   "ai": { "configured": false, "ready": false, "kind": null, "baseUrl": null, "model": null, "needsKey": false, "keyHints": { "openai": "••••1234" } },   // never a key, only masks
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
+  "engineSuggestion": null,     // or { tabId, reason }: offer to open the active Servo page in Chromium (script error or stalled load); never applied automatically
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
   "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
   "profile": { "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true },   // active profile of this process
