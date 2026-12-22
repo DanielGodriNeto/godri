@@ -156,11 +156,15 @@ impl Model {
         }
     }
 
-    /// Erases the history snapshot and journal right away (`HistoryClear`).
     pub fn clear_history_log(&mut self) {
         if let Some(log) = &mut self.history_log {
             log.clear();
         }
+    }
+
+    /// `HistoryClear`: erases memory, snapshot and journal right away.
+    pub fn clear_history(&mut self) {
+        clear_history(&mut self.library, &mut self.history_log);
     }
 
     /// Stops the writer without saving (the exit clear erases the files).
@@ -572,6 +576,14 @@ fn apply_page_event_logged(library: &mut Library, event: PageEvent, now: i64) ->
     }
 }
 
+/// The disk is erased even with nothing in memory: the files may not have loaded.
+fn clear_history(library: &mut Library, log: &mut Option<Journal>) {
+    library.clear_history();
+    if let Some(log) = log {
+        log.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,5 +717,19 @@ mod tests {
         assert_eq!(retitle, Op::Retitle { url: "https://a.com/".into(), title: "B".into() });
         let other = apply_page_event_logged(&mut library, PageEvent::Committed { url: "https://b.com/".into(), title: "C".into() }, 4).unwrap();
         assert!(matches!(other, Op::Visit { entry } if entry.url == "https://b.com/" && entry.title == "C"));
+    }
+
+    #[test]
+    fn clearing_history_erases_the_disk_even_with_nothing_in_memory() {
+        let dir = std::env::temp_dir().join(format!("godri-model-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::history_log::FILE), r#"[{"id":1,"url":"https://a.com/","title":"A","time":1}]"#).unwrap();
+        let mut log = Some(Journal::open(dir.clone()));
+        super::clear_history(&mut Library::default(), &mut log);
+        log.as_mut().unwrap().sync();
+        assert!(crate::history_log::load_from(&dir).is_empty());
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
