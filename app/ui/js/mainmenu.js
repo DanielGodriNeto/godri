@@ -6,6 +6,7 @@
   const send = (cmd, data) => T.ipc.send(cmd, data);
 
   function fileMenu(A, t, internal) {
+    const C = T.caps;
     return [
       { label: "Nova aba", icon: "plus", kbd: "Ctrl+T", onClick: () => A.newTab() },
       { label: "Nova aba privada", icon: "lock", kbd: "Ctrl+Shift+N", onClick: () => A.newPrivateTab() },
@@ -13,8 +14,9 @@
       { label: "Reabrir aba fechada", icon: "undo", kbd: "Ctrl+Shift+T", disabled: !S.get().closedCount, onClick: () => A.run("reopen") },
       { sep: true },
       { label: "Salvar na lista de leitura", icon: "reading", disabled: internal, onClick: () => send("reading_add", { url: t.url, title: t.title }) },
-      { label: "Salvar como PDF", icon: "download", disabled: internal, onClick: () => A.run("save-pdf") },
-      { label: "Imprimir…", icon: "print", kbd: "Ctrl+P", disabled: internal, onClick: () => A.run("print") },
+      C.item(t, "savePdf", { label: "Salvar como PDF", icon: "download", disabled: internal, onClick: () => A.run("save-pdf") }),
+      C.item(t, "print", { label: "Imprimir…", icon: "print", kbd: "Ctrl+P", disabled: internal, onClick: () => A.run("print") }),
+      ...(C.can(t, "print") && C.can(t, "savePdf") ? [] : [C.openInChromium(t)]),
     ];
   }
 
@@ -27,10 +29,12 @@
     ];
   }
 
-  function viewMenu(A, internal) {
+  function viewMenu(A, t, internal) {
+    const C = T.caps;
     return [
       { label: "Modo leitura", icon: "reader", kbd: "F9", disabled: internal, onClick: () => T.reader.toggle() },
-      { label: "Traduzir a página", icon: "globe", disabled: internal, onClick: () => T.translate.start() },
+      C.item(t, "translate", { label: "Traduzir a página", icon: "globe", disabled: internal, onClick: () => T.translate.start() }),
+      ...(C.can(t, "translate") ? [] : [C.openInChromium(t)]),
       { sep: true },
       { label: "Aumentar zoom", icon: "zoom", kbd: "Ctrl++", disabled: internal, onClick: () => A.zoomBy(0.1) },
       { label: "Diminuir zoom", icon: "zoom", kbd: "Ctrl+-", disabled: internal, onClick: () => A.zoomBy(-0.1) },
@@ -88,7 +92,7 @@
     return [
       { label: "Arquivo", sub: fileMenu(A, t, internal) },
       { label: "Editar", sub: editMenu(A, internal) },
-      { label: "Exibir", sub: viewMenu(A, internal) },
+      { label: "Exibir", sub: viewMenu(A, t, internal) },
       { label: "Favoritos", sub: bookmarksMenu(A, internal) },
       { label: "Ferramentas", sub: toolsMenu(A, internal) },
       { label: "Janela", sub: windowMenu(A, t) },
