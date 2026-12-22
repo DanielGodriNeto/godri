@@ -124,6 +124,9 @@ pub enum NativeAction {
     LayoutChanged,
     TogglePanel(godri_chrome::state::PanelKind),
     Redraw,
+    PermissionAnswer { id: u64, allow: bool, remember: bool },
+    /// F6 while a request is up: the keyboard goes to it.
+    FocusPermission,
     None,
 }
 
@@ -132,6 +135,8 @@ pub struct ChromeState {
     pub active_panel: Option<PanelKind>,
     pub panel_scroll: ScrollState,
     pub open_menu: Option<menus::OpenMenu>,
+    /// The active tab's permission request.
+    pub permission_prompt: Option<crate::permissions::Prompt>,
     pub suggest_seq: u64,
     pub menu_selected: Option<usize>,
     pub last_click: Option<(std::time::Instant, HitTarget)>,
@@ -171,6 +176,7 @@ impl Default for ChromeState {
             active_panel: None,
             panel_scroll: ScrollState::default(),
             open_menu: None,
+            permission_prompt: None,
             suggest_seq: 0,
             menu_selected: None,
             last_click: None,
