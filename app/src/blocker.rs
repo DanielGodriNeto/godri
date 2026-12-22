@@ -241,6 +241,7 @@ pub struct Blocker {
     generation: AtomicU64,
     inner: RwLock<Inner>,
     cosmetic_cache: Mutex<CosmeticPageCache>,
+    stats: Mutex<crate::stats::Stats>,
 }
 
 impl Default for Blocker {
@@ -251,6 +252,7 @@ impl Default for Blocker {
             generation: AtomicU64::new(1),
             inner: RwLock::new(Inner { mode: Mode::Off, allow: HashSet::new(), engine: None }),
             cosmetic_cache: Mutex::new(CosmeticPageCache::default()),
+            stats: Mutex::new(crate::stats::Stats::default()),
         }
     }
 }
@@ -538,6 +540,55 @@ impl Blocker {
             return false;
         }
         TLS_NET_CACHE.with(|cache| self.blocks_with_cache(url, page, kind, &mut cache.borrow_mut()))
+    }
+
+    /// Counts a dropped request in the local privacy report (private tabs callers pass true).
+    pub fn record_blocked(&self, url: &str, private: bool) {
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.record_block(crate::stats::today(), url, private);
+        }
+    }
+
+    /// Replaces the in-memory report (loaded from disk at start).
+    pub fn load_stats(&self, stats: crate::stats::Stats) {
+        if let Ok(mut current) = self.stats.lock() {
+            *current = stats;
+        }
+    }
+
+    /// The weekly report for the UI; old days are pruned on the way.
+    pub fn stats_report(&self) -> crate::stats::Report {
+        let today = crate::stats::today();
+        match self.stats.lock() {
+            Ok(mut stats) => {
+                stats.prune(today);
+                stats.report(today)
+            }
+            Err(_) => crate::stats::Report::default(),
+        }
+    }
+
+    /// Writes the report when it changed since the last save.
+    pub fn flush_stats(&self, today: i64) {
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.prune(today);
+            if stats.take_dirty() {
+                if let Some(dir) = crate::store::data_dir() {
+                    crate::stats::save_to(&dir, &stats);
+                }
+            }
+        }
+    }
+
+    /// "Limpar relatório": forgets the counters and deletes the local file.
+    pub fn clear_stats(&self) {
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.clear();
+            let _ = stats.take_dirty();
+        }
+        if let Some(dir) = crate::store::data_dir() {
+            crate::reuse::erase_at_checked(&dir.join(crate::stats::FILE));
+        }
     }
 }
 
