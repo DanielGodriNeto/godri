@@ -284,6 +284,7 @@ impl Model {
             C::PickDownloadsDir => return self.pick_downloads_dir(),
             C::PageMenuPick { index } => return self.page_menu_pick(index),
             C::PageMenuClose => {
+                #[cfg(feature = "servo")]
                 if let Some(host) = self.tabs.servo_host() {
                     host.menu_close();
                 }
@@ -347,51 +348,90 @@ impl Model {
     }
 
     fn ai_provider_set(&mut self, kind: &str, base_url: &str, model: &str) -> Option<String> {
-        match crate::ai_service::with_provider(&self.settings, kind, base_url, model) {
-            Ok(new) => {
-                self.settings = new;
-                settings::save(&self.settings);
-                Some("Modelo de IA salvo.".into())
+        #[cfg(feature = "ai")]
+        {
+            match crate::ai_service::with_provider(&self.settings, kind, base_url, model) {
+                Ok(new) => {
+                    self.settings = new;
+                    settings::save(&self.settings);
+                    Some("Modelo de IA salvo.".into())
+                }
+                Err(error) => Some(ai_config_message(&error).into()),
             }
-            Err(error) => Some(ai_config_message(&error).into()),
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            let _ = (kind, base_url, model);
+            Some("IA indisponível neste build.".into())
         }
     }
 
     fn obscura_stealth(&mut self, on: bool, accept_version: Option<u32>, now: i64) -> Option<String> {
-        let mut state = crate::obscura::consent::load();
-        match state.set(on, accept_version, now) {
-            Ok(()) => {
-                crate::obscura::consent::save(&state);
-                Some(if on { "Modo furtivo ligado para a pesquisa." } else { "Modo furtivo desligado." }.into())
+        #[cfg(feature = "obscura")]
+        {
+            let mut state = crate::obscura::consent::load();
+            match state.set(on, accept_version, now) {
+                Ok(()) => {
+                    crate::obscura::consent::save(&state);
+                    Some(if on { "Modo furtivo ligado para a pesquisa." } else { "Modo furtivo desligado." }.into())
+                }
+                Err(_) => Some("Aceite o aviso para ligar o modo furtivo.".into()),
             }
-            Err(_) => Some("Aceite o aviso para ligar o modo furtivo.".into()),
+        }
+        #[cfg(not(feature = "obscura"))]
+        {
+            let _ = (on, accept_version, now);
+            Some("Obscura indisponível neste build.".into())
         }
     }
 
     fn ai_provider_clear(&mut self) -> Option<String> {
-        self.settings = crate::ai_service::without_provider(&self.settings);
-        settings::save(&self.settings);
-        Some("IA desligada.".into())
+        #[cfg(feature = "ai")]
+        {
+            self.settings = crate::ai_service::without_provider(&self.settings);
+            settings::save(&self.settings);
+            Some("IA desligada.".into())
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            Some("IA indisponível neste build.".into())
+        }
     }
 
     fn ai_key_set(&mut self, kind: &str, key: &str) -> Option<String> {
-        let store = crate::secret_store::CredentialManager;
-        let result = crate::ai_service::save_key(&store, kind, key);
-        self.ai_key_hints = crate::ai_service::key_hints(&store);
-        Some(match result {
-            Ok(_) => "Chave salva no Gerenciador de Credenciais do Windows.",
-            Err(crate::ai_service::KeyError::BadKey) => "Chave inválida.",
-            Err(crate::ai_service::KeyError::BadKind) => "Provedor desconhecido.",
-            Err(crate::ai_service::KeyError::Store) => "Não consegui salvar a chave.",
+        #[cfg(feature = "ai")]
+        {
+            let store = crate::secret_store::CredentialManager;
+            let result = crate::ai_service::save_key(&store, kind, key);
+            self.ai_key_hints = crate::ai_service::key_hints(&store);
+            Some(match result {
+                Ok(_) => "Chave salva no Gerenciador de Credenciais do Windows.",
+                Err(crate::ai_service::KeyError::BadKey) => "Chave inválida.",
+                Err(crate::ai_service::KeyError::BadKind) => "Provedor desconhecido.",
+                Err(crate::ai_service::KeyError::Store) => "Não consegui salvar a chave.",
+            }
+            .into())
         }
-        .into())
+        #[cfg(not(feature = "ai"))]
+        {
+            let _ = (kind, key);
+            Some("IA indisponível neste build.".into())
+        }
     }
 
     fn ai_key_clear(&mut self, kind: &str) -> Option<String> {
-        let store = crate::secret_store::CredentialManager;
-        let result = crate::ai_service::forget_key(&store, kind);
-        self.ai_key_hints = crate::ai_service::key_hints(&store);
-        result.err().map(|_| "Provedor desconhecido.".into())
+        #[cfg(feature = "ai")]
+        {
+            let store = crate::secret_store::CredentialManager;
+            let result = crate::ai_service::forget_key(&store, kind);
+            self.ai_key_hints = crate::ai_service::key_hints(&store);
+            result.err().map(|_| "Provedor desconhecido.".into())
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            let _ = kind;
+            Some("IA indisponível neste build.".into())
+        }
     }
 
     fn stop_agent(&mut self) -> Option<String> {
@@ -481,22 +521,30 @@ impl Model {
     /// Runs the chosen line of the Servo page menu: Servo's own actions inside Servo, opening a
     /// page or copying here. The lines come from the core, so the UI can only pick by number.
     fn page_menu_pick(&mut self, index: usize) -> Option<String> {
-        use crate::servo_menu::Do;
-        let (webview, what) = self.tabs.servo_host()?.menu_pick(index)?;
-        match what {
-            Do::Open(placement, goal) => {
-                self.tabs.open_from_servo(webview, &goal, placement, &self.settings);
-                None
-            }
-            Do::Copy(text) => (!crate::clipboard::set_text(&text)).then(|| "Não foi possível copiar.".to_string()),
-            Do::Note(text) => {
-                let url = self.tabs.url_of_servo(webview)?;
-                if self.library.save_note(None, "", Some(url), Some(text), crate::unix_now()) {
-                    crate::library::save(&self.library, Dirty::Notes);
+        #[cfg(feature = "servo")]
+        {
+            use crate::servo_menu::Do;
+            let (webview, what) = self.tabs.servo_host()?.menu_pick(index)?;
+            match what {
+                Do::Open(placement, goal) => {
+                    self.tabs.open_from_servo(webview, &goal, placement, &self.settings);
+                    None
                 }
-                Some("Trecho salvo em Notas".into())
+                Do::Copy(text) => (!crate::clipboard::set_text(&text)).then(|| "Não foi possível copiar.".to_string()),
+                Do::Note(text) => {
+                    let url = self.tabs.url_of_servo(webview)?;
+                    if self.library.save_note(None, "", Some(url), Some(text), crate::unix_now()) {
+                        crate::library::save(&self.library, Dirty::Notes);
+                    }
+                    Some("Trecho salvo em Notas".into())
+                }
+                Do::Native(_) => None,
             }
-            Do::Native(_) => None,
+        }
+        #[cfg(not(feature = "servo"))]
+        {
+            let _ = index;
+            None
         }
     }
 
@@ -668,6 +716,7 @@ impl Model {
             C::ReadingRemove { id } => lib.remove_reading(id).then_some(Dirty::Reading),
             C::HistoryClear => {
                 self.tabs.clear_reuse();
+                #[cfg(feature = "obscura")]
                 crate::obscura::audit::erase();
                 lib.clear_history().then_some(Dirty::History)
             }
