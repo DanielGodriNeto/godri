@@ -141,7 +141,7 @@
         shown.forEach((b) => (folders[b.folder || "Favoritos"] = folders[b.folder || "Favoritos"] || []).push(b));
         const out = Object.keys(folders).map((f) => [group(f), folders[f].map((b) => li({
           key: "bm:" + b.id,
-          lead: T.favicon.make(b.url, b.title, 16), title: b.title, sub: U.host(b.url) || b.url, tip: b.url,
+          lead: T.favicon.make(b.url, b.title, 16, false), title: b.title, sub: U.host(b.url) || b.url, tip: b.url,
           onClick: (e) => open(b.url, e), onAux: (e) => open(b.url, e),
           acts: [act("trash", "Remover favorito", () => send("bookmark_remove", { id: b.id }))],
         }))]);
@@ -181,7 +181,7 @@
           if (d !== day) { out.push(group(d)); day = d; }
           out.push(li({
             key: "hist:" + x.id,
-            lead: T.favicon.make(x.url, x.title, 16), title: x.title || x.url, sub: U.host(x.url), time: U.hhmm(x.time), tip: x.url,
+            lead: T.favicon.make(x.url, x.title, 16, false), title: x.title || x.url, sub: U.host(x.url), time: U.hhmm(x.time), tip: x.url,
             onClick: (e) => open(x.url, e), onAux: (e) => open(x.url, e),
             acts: [act("close", "Remover do histórico", () => send("history_remove", { id: x.id }))],
           }));
@@ -209,7 +209,7 @@
         if (!items.length) return empty("reading", q ? "Nada encontrado" : "Sua lista de leitura está vazia", q ? "Tente outro termo." : "Aperte o + acima para salvar a página que você está vendo.");
         return items.map((r) => li({
           key: "read:" + r.id,
-          lead: T.favicon.make(r.url, r.title, 16), title: r.title, sub: U.host(r.url), tip: r.url,
+          lead: T.favicon.make(r.url, r.title, 16, false), title: r.title, sub: U.host(r.url), tip: r.url,
           onClick: (e) => open(r.url, e), onAux: (e) => open(r.url, e),
           acts: [act("check", "Marcar como lida", () => send("reading_remove", { id: r.id }))],
         }));
@@ -298,7 +298,7 @@
   function tabRow(t) {
     return li({
       key: "tab:" + t.id,
-      lead: T.favicon.make(t.url, t.title, 16), title: t.title, sub: t.engine === "internal" ? "Interno" : t.engine === "servo" ? "Servo" : "Chromium", cur: t.active, hib: t.hibernated, tip: t.url,
+      lead: T.favicon.make(t.url, t.title, 16, !!t.private), title: t.title, sub: t.engine === "internal" ? "Interno" : t.engine === "servo" ? "Servo" : "Chromium", cur: t.active, hib: t.hibernated, tip: t.url,
       tag: t.hibernated ? h("span", { class: "tag" }, "Zzz") : null,
       onClick: () => T.actions.selectTab(t.id),
       acts: [act("close", "Fechar aba", () => T.actions.closeTab(t.id))],
@@ -384,7 +384,7 @@
     const mb = (t) => (t.tabMB == null ? "indisponível" : t.tabMB + " MB");
     return tabs.map((t) => li({
       key: "mem:" + t.id,
-      lead: T.favicon.make(t.url, t.title, 16), title: t.title, hib: t.hibernated, cur: t.active, tip: t.url,
+      lead: T.favicon.make(t.url, t.title, 16, !!t.private), title: t.title, hib: t.hibernated, cur: t.active, tip: t.url,
       sub: (t.active ? "Ativa" : t.hibernated ? "Hibernada" : "Em memória") + " · " + mb(t),
       tag: h("span", { class: "tag " + t.engine }, t.engine === "servo" ? "SERVO" : "CHROMIUM"),
       onClick: () => T.actions.selectTab(t.id),
