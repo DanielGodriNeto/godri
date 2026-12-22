@@ -61,6 +61,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `session_open` | `id` | adds the saved tabs after the open ones (hibernated, the saved active tab is shown); recreates its workspaces. Nothing is closed |
 | `session_delete` | `id` | removes a saved session; open tabs do not change |
 | `hibernate` | `id` | unload engine now, keep tab |
+| `tab_thumbnail` | `id` | sends the tab's picture with `onThumb`: replays the stored one when the URL matches, otherwise takes a new one (Chromium only). Private and agent tabs never get a thumbnail. Kept in memory only, never written to disk. Silent |
 | `agent_resume` | `id` | the human hands an agent tab back ("Devolver para a IA") |
 | `agent_stop` | | "Parar IA": revoke the agent until restart, rotate the token |
 | `ai_provider_set` | `kind, base_url?, model` | chooses the AI model: `kind` is `ollama`, `lmstudio`, `openai` (any OpenAI-compatible API) or `anthropic`; empty `base_url` means the provider default; remote hosts need `https`, `http` only to this computer. Refusal comes as a toast; nothing changes. See docs/AI-PROVIDER.md |
@@ -123,7 +124,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `window.godri.onStatePatch(patch)` — partial snapshot with only the top-level fields that changed since the last push (or `tabUpdates: [tab, ...]` when only a subset of existing tabs changed). Unchanged ticks emit nothing.
 - `window.godri.onToast(text)` — short user message.
 - `window.godri.onWindowState({maximized})` — sent on every window resize; the UI switches the maximize/restore icon and hides the resize edges while maximized.
-- `window.godri.onThumb(id, dataUrl)` — page picture (JPEG data URL, full size) of the active Chromium tab, sent about a second after a page finishes loading or a tab is shown (at most every 4 s per tab). The UI shrinks it, keeps at most 40 in memory and never saves them.
+- `window.godri.onThumb(id, dataUrl)` — page picture (JPEG data URL, full size) of a normal Chromium tab, sent about a second after a page finishes loading or a tab is shown (at most every 4 s per tab), or in answer to `tab_thumbnail`. The UI shrinks it, keeps at most 40 in memory and never saves them; private tabs are ignored.
 - `window.godri.onKey({key, ctrlKey, shiftKey, altKey})` — a shortcut the user pressed while a Chromium page had the keyboard. The core keeps only Godri-owned combinations (`shortcut_keys.rs`), moves focus to the UI and sends them here; the UI replays them as a `keydown` on the window.
 - `window.godri.onCapture(dataUrl, mode)` — PNG data URL of the page; `mode` is `"crop"` (answer to `area`) or `"copy"` (answer to `copy`).
 - `window.godri.onPageMenu({items:[{label,enabled,sep?}], x, y})` — page menu of a Servo tab (the core builds the entries from what Servo reports). The UI draws it and answers with `page_menu_pick{index}`; the selected text is read first, so the menu appears a moment after the click; the UI sends `page_menu_close` when the menu closes.
