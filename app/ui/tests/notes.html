@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Local notes panel: create, edit, delete, warning and plain-text rendering.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const settle = async () => { await wait(120); T.panels.render(); };
+
+  T.actions.togglePanel('localnotes');
+  await wait(100);
+  assert(S.ui.panel === 'localnotes', 'panel opened: ' + S.ui.panel);
+  const heading = d.querySelector('#panel h2');
+  assert(heading && heading.textContent === 'Notas locais', 'panel title');
+
+  const composer = d.querySelector('#panel .lnote-new');
+  assert(composer, 'composer rendered');
+  const title = composer.querySelector('input'), body = composer.querySelector('textarea');
+  title.value = 'Lista do mercado';
+  body.value = 'Leite\nPão';
+  composer.querySelector('button.primary').click();
+  await settle();
+
+  const created = S.get().localNotes[0];
+  assert(created && created.title === 'Lista do mercado' && created.body === 'Leite\nPão', 'note created: ' + JSON.stringify(created));
+  assert(created.id > 0 && created.created_at > 0 && created.updated_at === created.created_at, 'timestamps set');
+  assert(title.value === '' && body.value === '', 'composer cleared');
+  let card = d.querySelector('#panel .lnote[data-local-note-id="' + created.id + '"]');
+  assert(card, 'card rendered');
+  const shownTitle = card.querySelector('.lnote-title'), shownBody = card.querySelector('.lnote-body');
+  assert(shownTitle && shownTitle.textContent === 'Lista do mercado', 'title shown');
+  assert(shownBody && shownBody.textContent === 'Leite\nPão', 'body shown');
+
+  card.querySelector('button[title="Editar nota local"]').click();
+  await wait(50);
+  const editTitle = card.querySelector('input.lnote-title-edit'), editBody = card.querySelector('textarea.lnote-body-edit');
+  assert(editTitle && editBody, 'editor opened');
+  editTitle.value = 'Lista atualizada';
+  editBody.value = 'Café';
+  card.querySelector('button[title="Salvar nota local"]').click();
+  await settle();
+  const edited = S.get().localNotes.find((n) => n.id === created.id);
+  assert(edited && edited.title === 'Lista atualizada' && edited.body === 'Café', 'note edited: ' + JSON.stringify(edited));
+  assert(edited.created_at === created.created_at && edited.updated_at >= created.created_at, 'timestamps kept');
+  card = d.querySelector('#panel .lnote[data-local-note-id="' + created.id + '"]');
+  assert(card && card.querySelector('.lnote-title').textContent === 'Lista atualizada', 'edited card');
+
+  const payloadTitle = '<img src=x onerror="window.__xss=1">';
+  const payloadBody = '<scr' + 'ipt>window.__xss=2</scr' + 'ipt><b>nao e html</b>';
+  T.ipc.send('note_create', { title: payloadTitle, body: payloadBody });
+  await settle();
+  const xss = S.get().localNotes.find((n) => n.title === payloadTitle);
+  assert(xss, 'html payload stored as plain text');
+  const xssCard = d.querySelector('#panel .lnote[data-local-note-id="' + xss.id + '"]');
+  assert(xssCard, 'payload card rendered');
+  assert(xssCard.querySelector('.lnote-title').textContent === payloadTitle, 'title rendered as text');
+  assert(xssCard.querySelector('.lnote-body').textContent === payloadBody, 'body rendered as text');
+  assert(!xssCard.querySelector('img, script, b'), 'no html element created from note text');
+  assert(!w.__xss, 'no script from note text ran');
+
+  S.patchState({ localNotesWarning: 'O arquivo de notas locais está corrompido; começando com uma lista vazia.' });
+  await settle();
+  const warn = d.querySelector('#panel .note-warn');
+  assert(warn && warn.textContent.includes('corrompido'), 'corrupt file warning shown');
+  S.patchState({ localNotesWarning: null });
+  await settle();
+  assert(!d.querySelector('#panel .note-warn'), 'warning cleared');
+
+  const delId = created.id;
+  card = d.querySelector('#panel .lnote[data-local-note-id="' + delId + '"]');
+  card.querySelector('button[title="Excluir nota local"]').click();
+  await settle();
+  assert(!S.get().localNotes.some((n) => n.id === delId), 'note deleted from state');
+  assert(!d.querySelector('#panel .lnote[data-local-note-id="' + delId + '"]'), 'note deleted from panel');
+
+  T.actions.togglePanel('localnotes');
+  await wait(80);
+  assert(S.ui.panel == null, 'panel closed');
+  T.actions.togglePanel('localnotes');
+  await settle();
+  assert(d.querySelector('#panel .lnote[data-local-note-id="' + xss.id + '"]'), 'remaining note shown after reopening');
+
+  const before = S.get().localNotes.length;
+  T.ipc.send('note_create', { title: 'x'.repeat(201), body: 'ok' });
+  await settle();
+  assert(S.get().localNotes.length === before, 'oversized title refused');
+  T.ipc.send('note_create', { title: 'ok', body: 'y'.repeat(20001) });
+  await settle();
+  assert(S.get().localNotes.length === before, 'oversized body refused');
+});
+</script>
+</body></html>
