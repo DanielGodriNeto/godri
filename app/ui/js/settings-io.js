@@ -22,7 +22,7 @@
     panelSide: oneOf("left", "right"), newTabAt: oneOf("end", "afterActive"), closeTabTo: oneOf("neighbor", "recent"), tabCycle: oneOf("recent", "order"),
     showStatusBar: bool, autoHideUi: bool, showTechDetails: bool, showHomeButton: bool, autoGroup: bool, restoreSession: bool, gestures: bool, rocker: bool,
     askDownloadLocation: bool, revealDownloads: bool,
-    hibernateMinutes: intRange(0, 1440), memoryCeilingMb: intRange(0, 65536),
+    hibernateMinutes: intRange(0, 1440), archiveMinutes: intRange(0, 10080), memoryCeilingMb: intRange(0, 65536),
     pdfOrientation: oneOf("portrait", "landscape"), pdfMargins: oneOf("normal", "small", "none"), pdfPaper: oneOf("a4", "letter", "legal"), pdfBackgrounds: bool, pdfHeaderFooter: bool,
     "themeSchedule.enabled": bool, "themeSchedule.light": clock, "themeSchedule.dark": clock, "themeSchedule.mode": oneOf("fixed"),
     "startPage.columns": intRange(2, 8), "startPage.showSearch": bool, "startPage.showClock": bool, "startPage.showWeather": bool, "startPage.showStats": bool, "startPage.showBookmarks": bool, "startPage.showHistory": bool,
