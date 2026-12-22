@@ -13,6 +13,7 @@ pub mod script;
 pub mod token;
 pub mod winsec;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -34,11 +35,68 @@ const RATE_PER_SECOND: u32 = 20;
 /// Longest a single step may take on the event loop.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Wakes pipe threads blocked in `wait`. The event loop and page-script callbacks
+/// notify it when a page may have changed.
+#[derive(Clone)]
+pub struct WaitSignal {
+    inner: Arc<WaitSignalInner>,
+}
+
+struct WaitSignalInner {
+    next: AtomicU64,
+    waiters: Mutex<HashMap<u64, Waiter>>,
+}
+
+struct Waiter {
+    #[allow(dead_code)]
+    tab: u32,
+    #[allow(dead_code)]
+    target: WaitTarget,
+    wake: mpsc::SyncSender<()>,
+}
+
+impl WaitSignal {
+    fn new() -> Self {
+        Self { inner: Arc::new(WaitSignalInner { next: AtomicU64::new(0), waiters: Mutex::new(HashMap::new()) }) }
+    }
+
+    fn register(&self, tab: u32, target: WaitTarget) -> (u64, mpsc::Receiver<()>) {
+        // Capacity 1: a burst of page events coalesces into one wakeup.
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let token = self.inner.next.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut waiters) = self.inner.waiters.lock() {
+            waiters.insert(token, Waiter { tab, target, wake });
+        }
+        (token, receiver)
+    }
+
+    fn unregister(&self, token: u64) {
+        if let Ok(mut waiters) = self.inner.waiters.lock() {
+            waiters.remove(&token);
+        }
+    }
+
+    pub fn notify(&self) {
+        if let Ok(waiters) = self.inner.waiters.lock() {
+            for waiter in waiters.values() {
+                let _ = waiter.wake.try_send(());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.waiters.lock().map_or(0, |waiters| waiters.len())
+    }
+}
+
 /// Authenticates requests on the pipe threads and forwards them to the event loop.
 pub struct Gateway {
     proxy: EventLoopProxy<UserEvent>,
     token: Mutex<String>,
     limiter: Mutex<proto::RateLimiter>,
+    /// Waiters to wake when a page may have changed.
+    waits: WaitSignal,
     /// "Parar IA" was pressed: final until the browser restarts.
     revoked: AtomicBool,
     /// Agent mode is on (Settings) and not revoked. Queued work stops when it falls.
@@ -64,6 +122,7 @@ pub fn start(proxy: EventLoopProxy<UserEvent>, enabled: bool) -> Option<Arc<Gate
         proxy,
         token: Mutex::new(String::new()),
         limiter: Mutex::new(proto::RateLimiter::new(RATE_PER_SECOND, Instant::now())),
+        waits: WaitSignal::new(),
         revoked: AtomicBool::new(false),
         live: Arc::new(AtomicBool::new(false)),
         server: Mutex::new(None),
@@ -318,6 +377,11 @@ impl Gateway {
         !self.revoked.load(Ordering::SeqCst)
     }
 
+    /// Wakes every `wait` blocked on the pipe after a page change or script end.
+    pub fn wake_waiters(&self) {
+        self.waits.notify();
+    }
+
     /// Sends one step to the event loop and waits for its answer.
     /// Refused at once when agent mode was turned off or revoked meanwhile.
     fn step(&self, op: Op) -> Response {
@@ -330,7 +394,8 @@ impl Gateway {
             return Response::err("rate_limited");
         }
         let (reply, answer) = mpsc::channel();
-        let job = AgentJob { op, reply, live: self.live.clone() };
+        let wake = op_wakes_waiters(&op).then(|| self.waits.clone());
+        let job = AgentJob { op, reply, live: self.live.clone(), wake };
         if self.proxy.send_event(UserEvent::Agent(job)).is_err() {
             return Response::err("browser_closed");
         }
@@ -426,21 +491,62 @@ impl Gateway {
         yes
     }
 
-    /// `wait`: polls from this thread so the event loop stays free.
+    /// `wait`: probes from this thread, then sleeps until a page event wakes it
+    /// (or the fallback timer fires) so the event loop stays free and polling stops.
     fn wait(&self, id: u32, target: &str, budget_ms: u64) -> Response {
         let deadline = Instant::now() + Duration::from_millis(budget_ms);
         let wanted = WaitTarget::parse(target);
-        let mut answer = self.step(Op::Cmd(Cmd::Wait { id, target: target.to_string(), timeout_ms: None }));
-        loop {
-            if !answer.ok || is_ready(answer.data.as_ref()) {
-                return answer;
-            }
-            if Instant::now() >= deadline {
-                return Response::err("timeout");
-            }
-            std::thread::sleep(proto::POLL_INTERVAL);
-            answer = self.step(Op::Probe { id, target: wanted.clone() });
+        // Register before the first probe so a change during it is not missed.
+        let (token, wake_rx) = self.waits.register(id, wanted.clone());
+        let first = self.step(Op::Cmd(Cmd::Wait { id, target: target.to_string(), timeout_ms: None }));
+        let mut probe = |target: &WaitTarget| self.step(Op::Probe { id, target: target.clone() });
+        let mut wait_event = |timeout: Duration| match wake_rx.recv_timeout(timeout) {
+            Ok(()) => true,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => false,
+        };
+        let mut now = Instant::now;
+        let answer = await_ready(first, deadline, &wanted, proto::WAIT_FALLBACK, &mut probe, &mut wait_event, &mut now);
+        self.waits.unregister(token);
+        answer
+    }
+}
+
+/// True for steps that may change a page (anything except a wait probe), so their
+/// completion wakes other waits.
+fn op_wakes_waiters(op: &Op) -> bool {
+    !matches!(op, Op::Probe { .. } | Op::Cmd(Cmd::Wait { .. }))
+}
+
+/// Probes once, then waits on `wake` (true when an event arrived, false on the
+/// fallback timer) until the target is ready, the probe fails, or `deadline` passes.
+fn await_ready<P, W, N>(
+    mut answer: Response,
+    deadline: Instant,
+    target: &WaitTarget,
+    fallback: Duration,
+    probe: &mut P,
+    wake: &mut W,
+    now: &mut N,
+) -> Response
+where
+    P: FnMut(&WaitTarget) -> Response,
+    W: FnMut(Duration) -> bool,
+    N: FnMut() -> Instant,
+{
+    loop {
+        if !answer.ok || is_ready(answer.data.as_ref()) {
+            return answer;
         }
+        let current = now();
+        if current >= deadline {
+            return Response::err("timeout");
+        }
+        let remaining = deadline.saturating_duration_since(current);
+        let woken = wake(remaining.min(fallback));
+        if !woken && now() >= deadline {
+            return Response::err("timeout");
+        }
+        answer = probe(target);
     }
 }
 
@@ -463,11 +569,14 @@ fn is_ready(data: Option<&Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_question, take_token};
+    use super::{await_ready, download_question, is_ready, take_token, WaitSignal};
+    use std::cell::{Cell, RefCell};
+    use std::sync::mpsc;
     use std::sync::Mutex;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
-    use crate::agent::proto::RateLimiter;
+    use crate::agent::proto::{RateLimiter, Response, WaitTarget};
+    use serde_json::json;
 
     #[test]
     fn click_internal_steps_count_against_the_rate_limit() {
@@ -505,5 +614,226 @@ mod tests {
     #[test]
     fn a_long_download_name_is_cut() {
         assert!(download_question("https://a.b/", &"x".repeat(500)).len() < 300);
+    }
+
+    #[test]
+    fn an_event_wakes_wait_with_a_single_probe_and_no_200ms_polling() {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let waits = RefCell::new(Vec::new());
+        let mut wake = |timeout: Duration| {
+            waits.borrow_mut().push(timeout);
+            // The page finishes loading 450 ms after the command started.
+            clock.set(clock.get() + Duration::from_millis(450));
+            true
+        };
+        let mut now = || clock.get();
+        let probes = Cell::new(0);
+        let target = WaitTarget::Selector("#done".into());
+        let mut probe = |seen: &WaitTarget| {
+            probes.set(probes.get() + 1);
+            assert!(seen == &target);
+            Response::ok(json!({ "ready": true }))
+        };
+        let first = Response::ok(json!({ "ready": false }));
+        let answer = await_ready(
+            first,
+            start + Duration::from_secs(10),
+            &target,
+            Duration::from_millis(500),
+            &mut probe,
+            &mut wake,
+            &mut now,
+        );
+        assert!(is_ready(answer.data.as_ref()));
+        assert_eq!(probes.get(), 1, "an event-driven wait probes once, not every 200 ms");
+        assert_eq!(waits.borrow().as_slice(), &[Duration::from_millis(500)]);
+    }
+
+    #[test]
+    fn the_fallback_timer_probes_when_nothing_signals_a_change() {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let waits = RefCell::new(Vec::new());
+        let mut wake = |timeout: Duration| {
+            waits.borrow_mut().push(timeout);
+            clock.set(clock.get() + timeout);
+            false
+        };
+        let mut now = || clock.get();
+        let probes = Cell::new(0);
+        let target = WaitTarget::Selector("#late".into());
+        let mut probe = |_: &WaitTarget| {
+            let n = probes.get() + 1;
+            probes.set(n);
+            Response::ok(json!({ "ready": n == 2 }))
+        };
+        let first = Response::ok(json!({ "ready": false }));
+        let answer = await_ready(
+            first,
+            start + Duration::from_millis(1500),
+            &target,
+            Duration::from_millis(500),
+            &mut probe,
+            &mut wake,
+            &mut now,
+        );
+        assert!(is_ready(answer.data.as_ref()));
+        assert_eq!(probes.get(), 2);
+        assert_eq!(
+            waits.borrow().as_slice(),
+            &[Duration::from_millis(500), Duration::from_millis(500)]
+        );
+    }
+
+    #[test]
+    fn wait_times_out_at_the_budget_without_extra_probes() {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let waits = RefCell::new(Vec::new());
+        let mut wake = |timeout: Duration| {
+            waits.borrow_mut().push(timeout);
+            clock.set(clock.get() + timeout);
+            false
+        };
+        let mut now = || clock.get();
+        let probes = Cell::new(0);
+        let target = WaitTarget::Load;
+        let mut probe = |_: &WaitTarget| {
+            probes.set(probes.get() + 1);
+            Response::ok(json!({ "ready": false }))
+        };
+        let answer = await_ready(
+            Response::ok(json!({ "ready": false })),
+            start + Duration::from_millis(1200),
+            &target,
+            Duration::from_millis(500),
+            &mut probe,
+            &mut wake,
+            &mut now,
+        );
+        assert_eq!(answer.error.as_deref(), Some("timeout"));
+        assert!(answer.data.is_none());
+        assert_eq!(probes.get(), 2);
+        assert_eq!(
+            waits.borrow().as_slice(),
+            &[
+                Duration::from_millis(500),
+                Duration::from_millis(500),
+                Duration::from_millis(200)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_selector_error_stops_the_wait_at_once() {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let waits = RefCell::new(Vec::new());
+        let mut wake = |timeout: Duration| {
+            waits.borrow_mut().push(timeout);
+            clock.set(clock.get() + timeout);
+            true
+        };
+        let mut now = || clock.get();
+        let probes = Cell::new(0);
+        let target = WaitTarget::Selector("[[[".into());
+        let mut probe = |_: &WaitTarget| {
+            probes.set(probes.get() + 1);
+            Response::err("bad_selector")
+        };
+        let answer = await_ready(
+            Response::ok(json!({ "ready": false })),
+            start + Duration::from_secs(1),
+            &target,
+            Duration::from_millis(500),
+            &mut probe,
+            &mut wake,
+            &mut now,
+        );
+        assert_eq!(answer.error.as_deref(), Some("bad_selector"));
+        assert_eq!(probes.get(), 1);
+        assert_eq!(waits.borrow().as_slice(), &[Duration::from_millis(500)]);
+    }
+
+    #[test]
+    fn event_driven_probes_still_spend_rate_limit_tokens() {
+        let start = Instant::now();
+        let limiter = Mutex::new(RateLimiter::new(20, start));
+        let clock = Cell::new(start);
+        let mut wake = |timeout: Duration| {
+            clock.set(clock.get() + timeout);
+            false
+        };
+        let mut now = || clock.get();
+        let probes = Cell::new(0);
+        let target = WaitTarget::Selector("#never".into());
+        let mut probe = |_: &WaitTarget| {
+            probes.set(probes.get() + 1);
+            if take_token(&limiter, clock.get()) {
+                Response::ok(json!({ "ready": false }))
+            } else {
+                Response::err("rate_limited")
+            }
+        };
+        let answer = await_ready(
+            Response::ok(json!({ "ready": false })),
+            start + Duration::from_secs(2),
+            &target,
+            Duration::from_millis(1),
+            &mut probe,
+            &mut wake,
+            &mut now,
+        );
+        assert_eq!(answer.error.as_deref(), Some("rate_limited"));
+        assert_eq!(probes.get(), 21, "every probe takes one token from the limiter");
+    }
+
+    #[test]
+    fn a_wakeup_queued_during_the_first_probe_is_not_lost() {
+        let signal = WaitSignal::new();
+        let target = WaitTarget::Load;
+        let (token, rx) = signal.register(3, target.clone());
+        // PageChanged arrives while the first probe is still in flight.
+        signal.notify();
+        let start = Instant::now();
+        let probes = Cell::new(0);
+        let mut probe = |_: &WaitTarget| {
+            probes.set(probes.get() + 1);
+            Response::ok(json!({ "ready": true }))
+        };
+        let mut wake = |timeout: Duration| match rx.recv_timeout(timeout) {
+            Ok(()) => true,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => false,
+        };
+        let mut now = || start;
+        let answer = await_ready(
+            Response::ok(json!({ "ready": false })),
+            start + Duration::from_secs(1),
+            &target,
+            Duration::from_millis(500),
+            &mut probe,
+            &mut wake,
+            &mut now,
+        );
+        assert!(is_ready(answer.data.as_ref()));
+        assert_eq!(probes.get(), 1);
+        signal.unregister(token);
+        assert_eq!(signal.len(), 0);
+    }
+
+    #[test]
+    fn wait_signal_coalesces_wakes_and_forgets_unregistered_waiters() {
+        let signal = WaitSignal::new();
+        let (token, rx) = signal.register(1, WaitTarget::Load);
+        assert_eq!(signal.len(), 1);
+        signal.notify();
+        signal.notify();
+        assert!(matches!(rx.recv_timeout(Duration::from_millis(10)), Ok(())));
+        assert!(rx.try_recv().is_err(), "pending wakes coalesce into one");
+        signal.unregister(token);
+        assert_eq!(signal.len(), 0);
+        signal.notify();
+        assert!(rx.recv_timeout(Duration::from_millis(10)).is_err());
     }
 }
