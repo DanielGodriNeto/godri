@@ -153,7 +153,7 @@ pub fn load() -> Reuse {
         store::set_aside(&file);
         return Reuse::default();
     }
-    let Ok(text) = std::fs::read_to_string(&file) else { return Reuse::default() };
+    let Some(text) = store::read_text(&file) else { return Reuse::default() };
     let parsed = serde_json::from_str::<Reuse>(&text).is_ok();
     if !parsed {
         store::set_aside(&file);
