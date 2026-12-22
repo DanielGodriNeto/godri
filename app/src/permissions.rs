@@ -270,6 +270,14 @@ pub struct Prompt {
     pub top_origin: Option<String>,
 }
 
+impl Prompt {
+    /// The question, as the web bar words it.
+    pub(crate) fn message(&self) -> String {
+        let frame = self.top_origin.as_ref().map(|top| format!(" (quadro dentro de {top})")).unwrap_or_default();
+        format!("{}{frame} quer {}", self.origin, self.kind.action())
+    }
+}
+
 /// The user's reply. The default, with no reply, is a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Answer {
@@ -1415,5 +1423,18 @@ mod tests {
             hub.drop_view(1);
             hub.drop_view(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn the_question_matches_the_web_bar() {
+        let mut p = Prompt { id: 1, origin: "https://a.example".into(), kind: Kind::Microphone, can_remember: true, top_origin: None };
+        assert_eq!(p.message(), "https://a.example quer usar o microfone");
+        p.top_origin = Some("https://b.example".into());
+        assert_eq!(p.message(), "https://a.example (quadro dentro de https://b.example) quer usar o microfone");
     }
 }
