@@ -3,6 +3,7 @@
 
 pub mod canvas;
 mod drafts;
+mod ask;
 mod floating;
 pub mod koi;
 pub mod layer;
