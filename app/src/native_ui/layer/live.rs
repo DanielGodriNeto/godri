@@ -10,8 +10,10 @@ use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
+use super::state::scale_for_dpi;
 use std::cell::Cell;
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
 #[derive(Clone, Default)]
 struct Probe {
@@ -85,6 +87,7 @@ fn height(mut h: HWND) -> u32 {
 /// An owner window with focus and a host on it.
 fn scene() -> (HWND, LayerHost<Probe>) {
     assert_eq!(std::env::var("GODRI_LAYER_LIVE").as_deref(), Ok("1"), "run only on a hidden desktop");
+    super::state::TEST_OWNER_DPI.with(|c| c.set(None));
     // SAFETY: test-only window on this thread.
     unsafe {
         let owner = CreateWindowExW(
@@ -176,6 +179,66 @@ pub fn stack() {
     let events = host.take_events();
     assert!(events.contains(&(m, Event::Dismissed(Reason::Outside))), "{events:?}");
     assert!(events.contains(&(p, Event::Dismissed(Reason::Outside))), "{events:?}");
+    end(owner, host);
+}
+
+fn inject_owner_dpi(dpi: u32) {
+    super::state::TEST_OWNER_DPI.with(|c| c.set(Some(dpi)));
+}
+
+/// Logical (300, 60) of the card must come back as the same point, at any scale.
+fn click_card(host: &LayerHost<Probe>, p: Handle, hwnd: HWND, scale: f64) {
+    host.take_events();
+    let (px, py) = ((300.0 * scale).round() as isize, (60.0 * scale).round() as isize);
+    // SAFETY: live window of this thread.
+    unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, None, Some(LPARAM((py << 16) | px))) };
+    let events = host.take_events();
+    assert!(
+        events.iter().any(|(h, e)| *h == p
+            && matches!(e, Event::Down(Button::Left, x, y) if (x - 300.0).abs() < 0.01 && (y - 60.0).abs() < 0.01)),
+        "click at logical (300, 60) at scale {scale}: {events:?}"
+    );
+}
+
+/// The card's size is its logical size times the owner's DPI, for each common DPI.
+/// The owner's real DPI is 96 here, so the DPI is injected; production always reads it.
+pub fn owner_dpi_sizes_the_card() {
+    for (dpi, want) in [(96u32, (420, 118)), (120, (525, 148)), (144, (630, 177)), (192, (840, 236))] {
+        let (owner, host) = scene();
+        inject_owner_dpi(dpi);
+        let p = host.open(Kind::Permission, Place::TopCenter(8.0), (420.0, 118.0), Probe::default()).unwrap();
+        ready();
+        let hwnd = host.hwnd(p).unwrap();
+        let r = rect(hwnd);
+        assert_eq!((r.right - r.left, r.bottom - r.top), want, "card at DPI {dpi}");
+        let scale = scale_for_dpi(dpi);
+        assert!((host.shared.inner.borrow().scale - scale).abs() < 1e-6, "layer scale at DPI {dpi}");
+        assert!(host.shared.inner.borrow().fonts.is_some(), "fonts at DPI {dpi}");
+        click_card(&host, p, hwnd, scale);
+        end(owner, host);
+    }
+}
+
+/// A DPI change with the card open resizes it, redraws its fonts and keeps the click area right.
+pub fn owner_dpi_change_resizes_open_card() {
+    let (owner, host) = scene();
+    inject_owner_dpi(96);
+    let p = host.open(Kind::Permission, Place::TopCenter(8.0), (420.0, 118.0), Probe::default()).unwrap();
+    ready();
+    let hwnd = host.hwnd(p).unwrap();
+    let r = rect(hwnd);
+    assert_eq!((r.right - r.left, r.bottom - r.top), (420, 118), "before the change");
+    inject_owner_dpi(144);
+    // SAFETY: live owner; out pointer is local.
+    unsafe {
+        inject_owner_dpi(144);
+        SendMessageW(owner, WM_DPICHANGED, Some(WPARAM(144 | (144 << 16))), Some(LPARAM(&rect(owner) as *const RECT as isize)));
+    }
+    ready();
+    let r = rect(hwnd);
+    assert_eq!((r.right - r.left, r.bottom - r.top), (630, 177), "after the change to 144");
+    assert!((host.shared.inner.borrow().scale - 1.5).abs() < 1e-6);
+    click_card(&host, p, hwnd, 1.5);
     end(owner, host);
 }
 
@@ -547,6 +610,7 @@ pub fn run() {
         SendMessageW(owner, WM_DPICHANGED, Some(WPARAM(144 | (144 << 16))), Some(LPARAM(&rect(owner) as *const RECT as isize)));
         pump();
         assert_eq!(rect(ph).right - rect(ph).left, 600);
+        inject_owner_dpi(96);
         SendMessageW(owner, WM_DPICHANGED, Some(WPARAM(96 | (96 << 16))), Some(LPARAM(&rect(owner) as *const RECT as isize)));
         pump();
         let _ = ShowWindow(owner, SW_HIDE);
