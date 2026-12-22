@@ -551,6 +551,7 @@ impl WebViewDelegate for Delegate {
         }
         let url = load.request.url.as_url().clone();
         *self.blocked.borrow_mut().entry(webview.id()).or_insert(0) += 1;
+        self.blocker.record_blocked(url.as_str(), false);
         let response = servo::WebResourceResponse::new(url.clone());
         load.intercept(response).cancel();
         self.notifier.wake();
