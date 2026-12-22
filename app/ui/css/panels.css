@@ -54,6 +54,13 @@
 .note-quote .note-src{font-style:normal;font-size:.6875rem;color:var(--accent-fg);background:none;border:0;padding:0;text-align:left;cursor:pointer;max-width:100%}
 .note .meta{display:flex;align-items:center;gap:.5rem;margin-top:.375rem;font-size:.71875rem;color:var(--text-3)}
 .note .meta .grow{flex:1;min-width:0}
+.lnote-new .hint,.lnote .hint{font-size:.6875rem;color:var(--text-3)}
+.lnote .lnote-title{margin:0 0 .25rem;font:600 .875rem/1.35 var(--font-ui);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.lnote .lnote-body{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;color:var(--text);user-select:text}
+.lnote .lnote-body.empty{color:var(--text-3);font-style:italic}
+.lnote .row{display:flex;gap:.375rem;align-items:center;justify-content:space-between;margin-top:.375rem}
+.note-warn{display:flex;align-items:flex-start;gap:.5rem;margin:.25rem .25rem .5rem;padding:.5rem .625rem;border-radius:var(--r-md);border:1px solid color-mix(in srgb,var(--warn,var(--accent)) 40%,transparent);background:color-mix(in srgb,var(--warn,var(--accent)) 12%,transparent);color:var(--text-2);font-size:.75rem;line-height:1.4}
+.note-warn .ico{flex:none;color:var(--warn,var(--accent-fg))}
 .mem-big{padding:.25rem .875rem .75rem;display:grid;gap:.5rem}
 .mem-big .n{font:600 1.75rem/1 var(--font-display);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .mem-big .n small{font:500 .75rem var(--font-ui);color:var(--text-3);margin-left:.25rem}
