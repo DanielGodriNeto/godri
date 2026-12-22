@@ -404,8 +404,8 @@ mod tests {
         assert_ne!(kinds & COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES.0, 0);
     }
 
-    const ALL_FILES: [&str; 14] = [
-        "history.json", "feed-items.json", "feeds.json", "site-reuse.json", "session.json", "engine-rules.json", "permissions.json", "bookmarks.json", "notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json",
+    const ALL_FILES: [&str; 15] = [
+        "history.json", "feed-items.json", "feeds.json", "site-reuse.json", "session.json", "engine-rules.json", "permissions.json", "bookmarks.json", "notes.json", "local-notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json",
     ];
 
     /// A data folder with every file (and a `.corrupt` and `.tmp` copy of each) present.
@@ -435,7 +435,7 @@ mod tests {
         for gone in ["history.json", "feed-items.json", "site-reuse.json", "session.json", "engine-rules.json", "agent.log", "obscura-audit.log"] {
             assert!(!kept.iter().any(|n| n.starts_with(gone)), "{gone} must go, with its .tmp and .corrupt");
         }
-        for stay in ["feeds.json", "permissions.json", "bookmarks.json", "notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json", "groups.json", "settings.json"] {
+        for stay in ["feeds.json", "permissions.json", "bookmarks.json", "notes.json", "local-notes.json", "reading.json", "sessions.json", "tilelayouts.json", "webpanels.json", "site_prefs.json", "groups.json", "settings.json"] {
             assert!(kept.contains(&stay.to_string()), "{stay} must stay");
         }
         std::fs::remove_dir_all(&dir).unwrap();
