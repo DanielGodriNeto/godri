@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetFocus};
+use windows::Win32::Foundation::LRESULT;
+use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
@@ -91,6 +93,8 @@ fn scene() -> (HWND, LayerHost<Probe>) {
         )
         .unwrap();
         let _ = ShowWindow(owner, SW_SHOWNORMAL);
+        // The first show of a process follows STARTUPINFO, which may say minimized.
+        let _ = ShowWindow(owner, SW_RESTORE);
         let _ = SetFocus(Some(owner));
         pump();
         (owner, LayerHost::<Probe>::new(owner, 1.0, || {}))
@@ -183,6 +187,91 @@ pub fn permission() {
     // SAFETY: plain query.
     assert_eq!(unsafe { GetFocus() }, owner, "focus returns");
     end(owner, host);
+}
+
+pub fn stale_press() {
+    let (owner, host) = scene();
+    let open = || host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
+    let ready = || std::thread::sleep(std::time::Duration::from_millis(550));
+    let p = open();
+    pump();
+    let hwnd = host.hwnd(p).unwrap();
+    let ups = || host.take_events().iter().filter(|(_, e)| matches!(e, Event::Up(..))).count();
+
+    // Pressed on one request, released on the one that replaced it.
+    ready();
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    open();
+    host.take_events();
+    ready();
+    send(hwnd, WM_LBUTTONUP, 0);
+    assert_eq!(ups(), 0, "the press belonged to the replaced request");
+
+    // The capture was taken away: a later stray release is not a click.
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    // SAFETY: releases the capture of this thread.
+    unsafe { ReleaseCapture().unwrap() };
+    send(hwnd, WM_LBUTTONUP, 0);
+    assert_eq!(ups(), 0, "the press was cancelled");
+
+    // A whole click still works.
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    send(hwnd, WM_LBUTTONUP, 0);
+    assert_eq!(ups(), 1);
+
+    // Space held since before: its repeats also arrive as characters.
+    // SAFETY: live window of this thread.
+    unsafe { SendMessageW(hwnd, WM_CHAR, Some(WPARAM(0x20)), Some(LPARAM(1 << 30))) };
+    assert_eq!(host.take_events(), vec![], "held space");
+    end(owner, host);
+}
+
+struct Dropper {
+    host: RefCell<Option<LayerHost<Probe>>>,
+    shared: RefCell<std::rc::Weak<state::Shared<Probe>>>,
+    alive: Cell<usize>,
+}
+
+const WM_DROP: u32 = WM_APP + 1;
+
+// SAFETY: `data` is the `Dropper` that outlives the owner window.
+unsafe extern "system" fn drop_host(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    if msg == WM_DROP {
+        let dropper = &*(data as *const Dropper);
+        let host = dropper.host.borrow_mut().take();
+        drop(host);
+        dropper.alive.set(dropper.shared.borrow().strong_count());
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// The app may drop the host while the owner is handling a message.
+pub fn dropped_inside_owner_procedure() {
+    let (owner, first) = scene();
+    drop(first);
+    let dropper = Dropper { host: RefCell::new(None), shared: Default::default(), alive: Cell::new(0) };
+    // SAFETY: removed with the window, which `dropper` outlives. Installed before the
+    // host, so the host's subclass calls it from inside `DefSubclassProc`.
+    unsafe {
+        let _ = SetWindowSubclass(owner, Some(drop_host), 1, &dropper as *const Dropper as usize);
+    }
+    let host = LayerHost::<Probe>::new(owner, 1.0, || {});
+    host.open(Kind::Toast, Place::At(0.0, 0.0), (10.0, 10.0), Probe::default()).unwrap();
+    *dropper.shared.borrow_mut() = Rc::downgrade(&host.shared);
+    *dropper.host.borrow_mut() = Some(host);
+    send(owner, WM_DROP, 0);
+    assert_eq!(dropper.alive.get(), 1, "the owner procedure keeps its state alive");
+    assert_eq!(dropper.shared.borrow().strong_count(), 0, "and lets go afterwards");
+    assert_eq!(layer_windows(), 0);
+    // SAFETY: test window of this thread.
+    unsafe { DestroyWindow(owner).unwrap() };
 }
 
 pub fn run() {
