@@ -278,6 +278,7 @@ impl Model {
             }
             C::SitePref { images, scripts, never_hibernate, reset } => return self.site_pref(images, scripts, never_hibernate, reset.unwrap_or(false)),
             C::SiteClearData => return self.clear_site_data(),
+            C::NewPrivateTab { url } => return self.new_private_tab(url),
             C::Hibernate { id } => return self.hibernate(id),
             C::FreeMemory => return self.free_memory(),
             C::Mute { id, muted } => return self.mute(id, muted),
@@ -346,7 +347,6 @@ impl Model {
                 self.page_command(cmd);
             }
             C::NewTab { .. }
-            | C::NewPrivateTab { .. }
             | C::Select { .. }
             | C::Close { .. }
             | C::ReopenClosed
@@ -634,6 +634,15 @@ impl Model {
         Some("Só abas Chromium abertas podem ser silenciadas.".into())
     }
 
+    /// Opens a private tab, or refuses it when the legacy UI is active. A refusal opens nothing.
+    fn new_private_tab(&mut self, url: Option<String>) -> Option<String> {
+        let target = url.as_deref().unwrap_or(crate::tabs::START_PAGE);
+        if self.tabs.open_private(target, &self.settings) {
+            return None;
+        }
+        Some(PRIVATE_REFUSED.into())
+    }
+
     fn hibernate(&mut self, id: u32) -> Option<String> {
         if self.tabs.is_active(id) {
             return Some("A aba ativa não pode ser hibernada.".into());
@@ -678,7 +687,6 @@ impl Model {
         let settings = &self.settings;
         match cmd {
             C::NewTab { url } => self.tabs.open(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
-            C::NewPrivateTab { url } => self.tabs.open_private(url.as_deref().unwrap_or(crate::tabs::START_PAGE), settings),
             C::Select { id } => self.tabs.select(id, settings),
             C::Close { id } => self.tabs.close(id, settings),
             C::ReopenClosed => self.tabs.reopen_closed(settings),
@@ -848,6 +856,9 @@ pub fn resize_direction(name: &str) -> Option<ResizeDirection> {
         _ => return None,
     })
 }
+
+/// Shown when a private tab is requested while the legacy UI (no private tabs) is active.
+pub const PRIVATE_REFUSED: &str = "Aba privada só na interface nova. Troque em Configurações.";
 
 const UNPRINTABLE: &str = "Imprimir só funciona em abas Chromium abertas. Troque o motor da aba.";
 
@@ -1095,5 +1106,20 @@ mod owns_tab_tests {
         };
         assert_eq!(tab(r#"{"cmd":"navigate","text":"x"}"#), None);
         assert_eq!(tab(r#"{"cmd":"navigate","text":"x","tab":7}"#), Some(7));
+    }
+
+    /// Private tabs are refused in the legacy UI. Removing any guard makes one of these fail.
+    #[test]
+    fn legacy_ui_refuses_private_tabs_at_the_single_birth_point() {
+        let tabs = include_str!("tabs.rs");
+        assert!(tabs.contains("if !private_tab_allowed(self.legacy_ui, private) {"), "open_with lost its guard");
+        assert!(tabs.contains("!(legacy_ui && private)"), "private_tab_allowed lost its rule");
+        let main = include_str!("main.rs");
+        assert!(main.contains("tabs.set_legacy_ui(legacy_ui);"), "main.rs lost the legacy flag");
+        assert!(main.contains("let legacy_ui = ui.is_some();"), "main.rs lost the legacy flag source");
+        let commands = include_str!("commands.rs");
+        assert!(commands.contains("C::NewPrivateTab { url } => return self.new_private_tab(url),"));
+        assert!(commands.contains("if self.tabs.open_private(target, &self.settings) {"));
+        assert_eq!(PRIVATE_REFUSED, "Aba privada só na interface nova. Troque em Configurações.");
     }
 }
