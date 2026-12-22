@@ -28,8 +28,11 @@
 #agentbar.perm .ab-tag{background:var(--accent)}
 #agentbar.waiting{background:color-mix(in srgb,var(--warn) 18%,var(--bg1))}
 #agentbar .ab-msg{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The whole origin of a permission request stays visible: its end is what names the site. */
+#agentbar.perm .ab-msg{flex:1;white-space:normal;overflow-wrap:anywhere}
 #agentbar .ab-note{flex:2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-3)}
 #agentbar .ab-tag{flex:none;font:700 .625rem var(--font-ui);letter-spacing:.04em;padding:.0625rem .3rem;border-radius:var(--r-xs);background:var(--agent);color:#fff}
+#agentbar.perm .ab-note{flex:none}
 #tile-layer{position:absolute;inset:0;pointer-events:none;z-index:5}
 #tile-layer .tile-frame{position:absolute;border:2px solid var(--accent);border-radius:var(--r-sm);box-sizing:border-box}
 #tile-layer .tile-div{position:absolute;pointer-events:auto;background:transparent;transition:none}
