@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 pub(crate) const RETRY_BASE: Duration = Duration::from_secs(1);
 pub(crate) const RETRY_MAX: Duration = Duration::from_secs(60);
 const ERASE_FAILED: &str = "erase failed";
+/// Failed outside the queue (`report_lost`): nothing will try again.
+const LOST_SAVE: &str = "save lost";
+const LOST_ERASE: &str = "erase lost";
 const UNREADABLE: &str = "unreadable";
 
 pub type Done = Box<dyn FnOnce(bool) + Send>;
@@ -300,6 +303,15 @@ impl Writer {
         self.tell_unreported();
     }
 
+    fn report_lost(&self, path: &Path, erase: bool) {
+        let error = io::Error::other(if erase { LOST_ERASE } else { LOST_SAVE });
+        let report = self.lock().on_error.clone();
+        match report {
+            Some(report) => self.guarded(path, || report(path, &error)),
+            None => log_failure(path, erase),
+        }
+    }
+
     fn tell_unreported(&self) {
         let (report, paths) = {
             let mut state = self.lock();
@@ -395,7 +407,14 @@ pub(crate) fn is_unreadable(error: &io::Error) -> bool {
 
 /// Whether `error`, as given to `on_error`, came from an erase.
 pub(crate) fn is_erase(error: &io::Error) -> bool {
-    error.to_string() == ERASE_FAILED
+    let message = error.to_string();
+    message == ERASE_FAILED || message == LOST_ERASE
+}
+
+/// Whether `error`, as given to `on_error`, is one nothing will retry.
+pub(crate) fn is_lost(error: &io::Error) -> bool {
+    let message = error.to_string();
+    message == LOST_SAVE || message == LOST_ERASE
 }
 
 /// One line in the data folder's `app.log`: the file name only, never its content or path.
@@ -412,6 +431,18 @@ fn log_event(path: &Path, what: &'static str) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     crate::agent::log::append_line("app.log", &format!("{} {what} file={name}", crate::agent::log::iso_utc(unix as i64)));
+}
+
+/// Failures told by `report_lost` in tests, which have no process-wide writer.
+#[cfg(test)]
+pub(crate) static TOLD: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+/// Tells the user that a save or an erase of `path`, made outside the queue, did not happen.
+pub(crate) fn report_lost(path: &Path, erase: bool) {
+    #[cfg(test)]
+    TOLD.lock().unwrap_or_else(PoisonError::into_inner).push((path.to_path_buf(), erase));
+    #[cfg(not(test))]
+    global().report_lost(path, erase);
 }
 
 /// Refuses every later write to `path` (what is already queued still goes).
@@ -925,5 +956,17 @@ mod tests {
         assert!(!barrier_with(Duration::from_secs(5), vec![yes(), Box::new(|done| done(false))]));
         // A part that never answers (its thread is gone) is a failure, not a hang.
         assert!(!barrier_with(Duration::from_millis(20), vec![yes(), Box::new(|done| std::mem::forget(done))]));
+    }
+
+    #[test]
+    fn a_save_or_erase_lost_outside_the_queue_is_told() {
+        let f = fake();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        f.writer.queue(Box::new(move |path, error| t.lock().unwrap().push((path.to_path_buf(), is_erase(error)))));
+        let file = PathBuf::from("a.json");
+        f.writer.report_lost(&file, false);
+        f.writer.report_lost(&file, true);
+        assert_eq!(*told.lock().unwrap(), vec![(file.clone(), false), (file, true)]);
     }
 }
