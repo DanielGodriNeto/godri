@@ -587,6 +587,7 @@ fn prop_clear_on_close_erases_exactly_the_planned_files_and_copies() {
         "tilelayouts.json",
         "webpanels.json",
         "site_prefs.json",
+        "boosts.json",
         "groups.json",
         "settings.json",
     ];
