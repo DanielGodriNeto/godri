@@ -90,6 +90,11 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
+/// Native UI: Ctrl+F is left to the page, so WebView2 opens its own find bar.
+pub fn swallow_native(press: &KeyPress) -> bool {
+    swallow(press) && !(press.ctrl && !press.shift && !press.alt && press.key == "f")
+}
+
 /// Where the keyboard focus is when a shortcut is looked up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -410,6 +415,15 @@ mod tests {
         assert!(!is_phantom_press(Pressed, false));
         assert!(!is_phantom_press(Released, true), "the page must see the key go up");
         assert!(!is_phantom_press(Released, false));
+    }
+
+    #[test]
+    fn ctrl_f_is_left_to_the_page_only_in_native_ui() {
+        let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
+        assert!(swallow(&f), "web bar keeps Ctrl+F");
+        assert!(!swallow_native(&f), "native UI lets WebView2 find");
+        let k = KeyPress { key: "k", ctrl: true, shift: false, alt: false };
+        assert!(swallow_native(&k), "other combinations stay owned");
     }
 
     #[test]
