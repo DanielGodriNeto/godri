@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// #106: on Servo tabs, unavailable actions are disabled with a short reason and an "Abrir no Chromium" option; Chromium is unchanged.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + (ms || 4000);
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch (e) {} await wait(30); }
+  throw new Error('timeout: ' + label);
+}
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  const w = f.contentWindow, d = f.contentDocument;
+  await until(() => w.T && w.T.actions && w.T.store && w.T.store.get().tabs && w.T.store.get().tabs.length && w.T.mock && w.godri && w.godri.onState && w.T.mainmenu, 6000, 'app boot');
+  await wait(300);
+  const T = w.T;
+
+  // The state carries the pure per-engine capability table.
+  const caps = T.store.get().capabilities;
+  assert(caps && caps.chromium && caps.servo, 'state carries the capability table');
+  assert(caps.servo.print === false && caps.servo.translate === false && caps.servo.mute === false, 'Servo lacks print, translate and mute');
+  assert(caps.chromium.print === true && caps.chromium.translate === true && caps.chromium.mute === true, 'Chromium keeps print, translate and mute');
+
+  const sent = [];
+  const origSend = T.ipc.send;
+  T.ipc.send = function (c, x) { sent.push({ cmd: c, fields: x }); return origSend.call(T.ipc, c, x); };
+
+  const menus = () => Array.from(d.querySelectorAll('.menu'));
+  const lbl = (n) => n.querySelector('.lbl').textContent;
+  const itemBy = (menu, part) => Array.from(menu.querySelectorAll('.mi')).find((n) => lbl(n).indexOf(part) >= 0);
+  async function openSub(title) {
+    T.menus.close();
+    d.querySelector('.logo-btn').click();
+    await wait(80);
+    const top = menus()[0];
+    const row = Array.from(top.querySelectorAll('.mi')).find((n) => n.querySelector('.lbl').textContent === title);
+    assert(row, 'top menu has ' + title);
+    row.click();
+    await wait(80);
+    return menus()[menus().length - 1];
+  }
+
+  // A Servo tab: print, save PDF and translate are disabled with the hint and "Abrir no Chromium" is offered.
+  T.actions.selectTab(1);
+  await until(() => T.store.activeTab() && T.store.activeTab().id === 1 && T.store.activeTab().engine === 'servo', 3000, 'servo tab active');
+  let file = await openSub('Arquivo');
+  let print = itemBy(file, 'Imprimir');
+  assert(print && print.disabled, 'Servo print is disabled');
+  assert(print.textContent.indexOf('só em abas Chromium') >= 0, 'Servo print has the short reason: ' + print.textContent);
+  let pdf = itemBy(file, 'Salvar como PDF');
+  assert(pdf && pdf.disabled && pdf.textContent.indexOf('só em abas Chromium') >= 0, 'Servo save PDF is disabled with the reason: ' + (pdf && pdf.textContent));
+  assert(itemBy(file, 'Abrir no Chromium'), 'file menu offers Abrir no Chromium on Servo');
+
+  let view = await openSub('Exibir');
+  let tr = itemBy(view, 'Traduzir a página');
+  assert(tr && tr.disabled, 'Servo translate is disabled');
+  assert(tr.textContent.indexOf('só em abas Chromium') >= 0, 'Servo translate has the short reason: ' + tr.textContent);
+  let other = Array.from(view.querySelectorAll('.mi')).filter((n) => n.querySelector('.lbl').textContent.indexOf('Abrir no Chromium') >= 0);
+  assert(other.length === 1 && !other[0].disabled, 'view menu offers one enabled Abrir no Chromium on Servo');
+
+  // Clicking it swaps the active tab to Chromium.
+  other[0].click();
+  await until(() => T.store.activeTab() && T.store.activeTab().engine === 'chromium', 3000, 'swapped to Chromium');
+  assert(sent[sent.length - 1].cmd === 'swap', 'Abrir no Chromium sends swap: ' + sent[sent.length - 1].cmd);
+  await wait(120);
+
+  // Chromium is unchanged: items enabled, no hint and no Abrir no Chromium entry.
+  file = await openSub('Arquivo');
+  print = itemBy(file, 'Imprimir');
+  pdf = itemBy(file, 'Salvar como PDF');
+  assert(print && !print.disabled && lbl(print) === 'Imprimir…', 'Chromium print unchanged: ' + (print && lbl(print)));
+  assert(pdf && !pdf.disabled && lbl(pdf) === 'Salvar como PDF', 'Chromium save PDF unchanged: ' + (pdf && lbl(pdf)));
+  assert(!itemBy(file, 'Abrir no Chromium'), 'Chromium file menu has no Abrir no Chromium');
+  view = await openSub('Exibir');
+  tr = itemBy(view, 'Traduzir a página');
+  assert(tr && !tr.disabled && lbl(tr) === 'Traduzir a página', 'Chromium translate unchanged: ' + (tr && lbl(tr)));
+  assert(!itemBy(view, 'Abrir no Chromium'), 'Chromium view menu has no Abrir no Chromium');
+  T.menus.close();
+
+  // Tab context menu: mute is disabled with the hint on a Servo tab (even a background one) and swaps that tab.
+  const ctx = (id) => {
+    const el = d.querySelector('.tab[data-id="' + id + '"]');
+    assert(el, 'tab node ' + id);
+    el.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  };
+  ctx(2);
+  await wait(80);
+  let menu = menus()[menus().length - 1];
+  let mute = itemBy(menu, 'Silenciar aba');
+  assert(mute && mute.disabled && mute.textContent.indexOf('só em abas Chromium') >= 0, 'Servo tab mute disabled with reason: ' + (mute && mute.textContent));
+  let swapItem = itemBy(menu, 'Abrir no Chromium');
+  assert(swapItem && !swapItem.disabled, 'Servo tab menu offers Abrir no Chromium');
+  const before = sent.length;
+  swapItem.click();
+  await until(() => T.store.get().tabs.find((t) => t.id === 2).engine === 'chromium', 3000, 'tab 2 swapped');
+  const after = sent.slice(before).map((x) => x.cmd);
+  const at = after.indexOf('select');
+  assert(at >= 0 && after.indexOf('swap') > at, 'Abrir no Chromium selects the tab and swaps it: ' + after.join(','));
+
+  // Chromium tab context menu stays as it was.
+  ctx(3);
+  await wait(80);
+  menu = menus()[menus().length - 1];
+  mute = itemBy(menu, 'Silenciar aba');
+  assert(mute && mute.textContent === 'Silenciar aba', 'Chromium tab mute label unchanged: ' + (mute && mute.textContent));
+  assert(!itemBy(menu, 'Abrir no Chromium'), 'Chromium tab menu has no Abrir no Chromium');
+  T.menus.close();
+});
+</script>
+</body></html>
