@@ -231,11 +231,11 @@ pub fn load_from(file: &Path) -> Permissions {
     parsed
 }
 
-pub fn save_to(file: &Path, permissions: &Permissions) {
+pub fn save_to(file: &Path, permissions: &Permissions) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    let _ = store::write_atomic(file, permissions.to_text().as_bytes());
+    store::write_atomic(file, permissions.to_text().as_bytes())
 }
 
 pub fn file_path() -> Option<PathBuf> {
@@ -432,10 +432,22 @@ impl<T> Hub<T> {
         Self::new(store, file)
     }
 
-    fn persist(&self) {
-        if let Some(file) = &self.file {
-            save_to(file, &self.store);
+    /// `takes_away`: the change removes an access, which must never come back from the old file.
+    fn persist(&self, takes_away: bool) {
+        let Some(file) = &self.file else { return };
+        if save_to(file, &self.store).is_ok() {
+            return;
         }
+        // No file only means asking again. The user hears of it when not even that worked.
+        if takes_away && crate::reuse::gone(file) {
+            return;
+        }
+        crate::writer::report_lost(file, false);
+    }
+
+    /// The file cannot be written, so it may hold accesses that are not in memory.
+    fn sealed(&self) -> bool {
+        self.file.as_deref().is_some_and(crate::writer::is_sealed)
     }
 
     /// `requesting_url` asks for `kind` inside the page at `top_url`. Nothing is granted without a
@@ -475,7 +487,7 @@ impl<T> Hub<T> {
         let before = self.store.clone();
         let decision = apply_answer(&mut self.store, &prompt, answer);
         if self.store != before {
-            self.persist();
+            self.persist(answer.remember && !answer.allow);
         }
         Some((decision, handle))
     }
@@ -549,19 +561,20 @@ impl<T> Hub<T> {
             Some(kind) => self.store.revoke(origin, kind),
             None => self.store.revoke_origin(origin),
         };
+        let changed = changed || self.sealed();
         if changed {
-            self.persist();
+            self.persist(true);
         }
         changed
     }
 
     /// Forgets every remembered decision (the settings page's "revoke all").
     pub fn revoke_all(&mut self) -> bool {
-        if self.store.is_empty() {
+        if self.store.is_empty() && !self.sealed() {
             return false;
         }
         self.store.clear();
-        self.persist();
+        self.persist(true);
         true
     }
 }
@@ -606,7 +619,7 @@ mod tests {
         let loaded = load_from(&file);
         drop(held);
         std::fs::write(&file, "kept").unwrap();
-        save_to(&file, &loaded);
+        assert!(save_to(&file, &loaded).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -716,7 +729,7 @@ mod tests {
         let mut p = Permissions::default();
         p.remember("https://a.com", Kind::Notifications, Decision::Block);
         p.remember("http://localhost:3000", Kind::Clipboard, Decision::Allow);
-        save_to(&file, &p);
+        save_to(&file, &p).unwrap();
         assert_eq!(load_from(&file), p);
         assert!(!file.with_extension("json.tmp").exists());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
@@ -1174,5 +1187,59 @@ mod tests {
         hub.note_frame_blocked(1);
         hub.drop_view(1);
         assert!(!hub.take_frame_blocked(1));
+    }
+
+    fn saved_with(tag: &str, decision: Decision) -> PathBuf {
+        let file = temp_file(tag);
+        let mut permissions = Permissions::default();
+        assert!(permissions.remember("https://a.com", Kind::Camera, decision));
+        save_to(&file, &permissions).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_revoked_permission_never_comes_back_from_a_sealed_file() {
+        let cases: [(&str, fn(&mut Hub<&str>) -> bool); 3] = [
+            ("sealed-revoke", |hub| hub.revoke("https://a.com", Some(Kind::Camera))),
+            ("sealed-origin", |hub| hub.revoke("https://a.com", None)),
+            ("sealed-all", |hub| hub.revoke_all()),
+        ];
+        for (tag, revoke) in cases {
+            // Read fine and sealed afterwards, and never read at all (empty in memory).
+            for unread in [false, true] {
+                let file = saved_with(&format!("{tag}-{unread}"), Decision::Allow);
+                let held = unread.then(|| crate::store::hold(&file, 0));
+                let loaded = load_from(&file);
+                drop(held);
+                crate::writer::seal(&file);
+                let mut hub: Hub<&str> = Hub::new(loaded, Some(file.clone()));
+                assert!(revoke(&mut hub), "{tag} {unread}");
+                assert!(load_from(&file).is_empty(), "{tag} {unread}");
+                std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_remembered_block_on_a_sealed_file_drops_the_old_allow() {
+        let file = saved_with("sealed-block", Decision::Allow);
+        crate::writer::seal(&file);
+        let mut hub: Hub<&str> = Hub::new(Permissions::default(), Some(file.clone()));
+        let Outcome::Asked(prompt) = hub.request(Asker::Tab, 1, "https://a.com/x", Kind::Camera, "h", Instant::now()) else { panic!("no prompt") };
+        hub.answer(prompt.id, Answer { allow: false, remember: true });
+        assert!(load_from(&file).is_empty());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_that_cannot_reach_the_disk_is_told() {
+        let file = saved_with("stuck", Decision::Allow);
+        let mut hub: Hub<&str> = Hub::new(load_from(&file), Some(file.clone()));
+        let held = crate::store::hold(&file, 1);
+        assert!(hub.revoke_all());
+        drop(held);
+        let told = crate::writer::TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(told.contains(&(file.clone(), false)));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }
