@@ -122,6 +122,7 @@ pub enum NativeAction {
     RemoveProfile(String),
     CycleProfileColor,
     LayoutChanged,
+    TogglePanel(godri_chrome::state::PanelKind),
     Redraw,
     None,
 }
