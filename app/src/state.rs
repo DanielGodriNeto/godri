@@ -630,4 +630,98 @@ mod tests {
         cache.reset();
         assert!(matches!(cache.diff(&make_state(tabs)), Some(StatePush::Full(_))));
     }
+
+    fn make_test_state<'a>(tabs: &[TabView], history: &'a [HistoryEntry], settings: &'a Value, workspaces: &'a [String]) -> State<'a> {
+        State {
+            permission_prompt: None,
+            permissions: Vec::new(),
+            tabs: tabs.to_vec(),
+            closed_count: 0,
+            workspaces,
+            groups: Vec::new(),
+            bookmarks: &[],
+            history: history.iter().collect(),
+            notes: &[],
+            reading: &[],
+            downloads: &[],
+            sessions: Vec::new(),
+            memory: Memory { app_mb: 160, live_tabs: 1, hibernated_tabs: 0 },
+            settings,
+            agent: AgentView { enabled: false, active: true },
+            ai: crate::ai_service::AiView { configured: false, ready: false, kind: None, base_url: None, model: None, needs_key: false, key_hints: std::collections::BTreeMap::new() },
+            obscura: crate::obscura::ObscuraView { stealth: false, needs_notice: false, notice_version: 1, notice_text: "", binary: "missing" },
+            blocker: BlockerView { mode: "off", ready: true },
+            web_panels: &[],
+            web_panel: None,
+            panel_unread: std::collections::BTreeMap::new(),
+            tile: None,
+            tile_layouts: Vec::new(),
+            site: None,
+            profile: crate::profiles::default_view(true),
+            profiles: vec![crate::profiles::default_view(true)],
+        }
+    }
+
+    /// Counts JSON serializations per push: unchanged pushes must serialize nothing, and a
+    /// single change must serialize only that tab or section.
+    #[test]
+    fn state_cache_serializes_only_changed_tabs_and_sections() {
+        let mut history: Vec<HistoryEntry> = (0..50)
+            .map(|i| HistoryEntry { id: i, url: format!("https://h{i}.example/"), title: format!("H{i}"), time: 1000 + i as i64, typed_count: 0 })
+            .collect();
+        let mut settings = serde_json::json!({"theme": "dark", "tabPosition": "top"});
+        let workspaces = vec!["Geral".to_string()];
+        let mut tabs: Vec<TabView> = (1..=20).map(|i| sample_tab(i, &format!("Tab {i}"), i == 1)).collect();
+        let section_count = 25;
+
+        let mut cache = StateCache::default();
+        reset_json_calls();
+        let StatePush::Full(full) = cache.diff(&make_test_state(&tabs, &history, &settings, &workspaces)).expect("first push") else { panic!("expected Full") };
+        assert_eq!(json_calls(), tabs.len() + section_count, "first push serializes every tab and section");
+        assert!(serde_json::from_str::<Value>(&full).is_ok());
+
+        // Unchanged state: nothing serialized at all.
+        reset_json_calls();
+        assert_eq!(cache.diff(&make_test_state(&tabs, &history, &settings, &workspaces)), None);
+        assert_eq!(json_calls(), 0, "unchanged push must not serialize anything");
+
+        // One tab changed: only that tab is serialized, no section.
+        tabs[4].hover_url = Some("https://link.test/".into());
+        reset_json_calls();
+        let StatePush::Patch(patch) = cache.diff(&make_test_state(&tabs, &history, &settings, &workspaces)).expect("tab patch") else { panic!("expected Patch") };
+        assert_eq!(json_calls(), 1, "only the changed tab is serialized");
+        let parsed: Value = serde_json::from_str(&patch).unwrap();
+        assert_eq!(parsed["tabUpdates"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["tabUpdates"][0]["id"], 5);
+        assert!(parsed.get("history").is_none());
+
+        // Many tabs changed: full tabs array emitted, but only changed tabs serialized.
+        for tab in tabs.iter_mut().take(9) {
+            tab.title.push_str("!");
+        }
+        reset_json_calls();
+        let StatePush::Patch(patch) = cache.diff(&make_test_state(&tabs, &history, &settings, &workspaces)).expect("many tabs patch") else { panic!("expected Patch") };
+        assert_eq!(json_calls(), 9, "unchanged tabs reuse their cached JSON");
+        let parsed: Value = serde_json::from_str(&patch).unwrap();
+        assert_eq!(parsed["tabs"].as_array().unwrap().len(), tabs.len());
+
+        // One section changed: only that section is serialized, no tab.
+        settings["theme"] = Value::from("light");
+        reset_json_calls();
+        let StatePush::Patch(patch) = cache.diff(&make_test_state(&tabs, &history, &settings, &workspaces)).expect("settings patch") else { panic!("expected Patch") };
+        assert_eq!(json_calls(), 1, "only the changed section is serialized");
+        let parsed: Value = serde_json::from_str(&patch).unwrap();
+        assert_eq!(parsed["settings"]["theme"], "light");
+        assert!(parsed.get("tabUpdates").is_none());
+        assert!(parsed.get("tabs").is_none());
+
+        // One history entry added: only history is serialized.
+        history.insert(0, HistoryEntry { id: 999, url: "https://new.example/".into(), title: "New".into(), time: 2000, typed_count: 0 });
+        reset_json_calls();
+        let StatePush::Patch(patch) = cache.diff(&make_test_state(&tabs, &history, &settings, &workspaces)).expect("history patch") else { panic!("expected Patch") };
+        assert_eq!(json_calls(), 1, "only the changed section is serialized");
+        let parsed: Value = serde_json::from_str(&patch).unwrap();
+        assert_eq!(parsed["history"].as_array().unwrap().len(), 51);
+        assert_eq!(parsed["history"][0]["url"], "https://new.example/");
+    }
 }
