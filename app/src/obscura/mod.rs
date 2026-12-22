@@ -25,7 +25,7 @@ pub const MAX_TASK_CHARS: usize = 2000;
 
 /// What the UI shows about the research helper. The binary state is cheap to compute: the
 /// hash is checked only when a task starts.
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObscuraView {
     pub stealth: bool,
