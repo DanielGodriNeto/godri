@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::archive::ArchivedTab;
 use crate::downloads::Download;
 use crate::library::{Bookmark, HistoryEntry, Note, ReadingItem};
 use crate::saved_sessions::SessionSummary;
@@ -127,6 +128,8 @@ pub struct State<'a> {
     pub groups: Vec<GroupView>,
     pub bookmarks: &'a [Bookmark],
     pub history: Vec<&'a HistoryEntry>,
+    /// Archived idle tabs, newest first.
+    pub archive: &'a [ArchivedTab],
     pub notes: &'a [Note],
     pub reading: &'a [ReadingItem],
     pub downloads: &'a [Download],
@@ -250,6 +253,7 @@ fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
         ("groups", json_of(&s.groups)),
         ("bookmarks", json_of(&s.bookmarks)),
         ("history", json_of(&s.history)),
+        ("archive", json_of(&s.archive)),
         ("notes", json_of(&s.notes)),
         ("reading", json_of(&s.reading)),
         ("downloads", json_of(&s.downloads)),
@@ -428,6 +432,7 @@ mod tests {
             groups: Vec::new(),
             bookmarks: &[],
             history: history.iter().collect(),
+            archive: &[],
             notes: &[],
             reading: &[],
             downloads: &[],
@@ -454,6 +459,7 @@ mod tests {
         let parsed_full: serde_json::Value = serde_json::from_str(&full_json).unwrap();
         assert_eq!(parsed_full["tabs"].as_array().unwrap().len(), 20);
         assert_eq!(parsed_full["history"].as_array().unwrap().len(), 50);
+        assert_eq!(parsed_full["archive"].as_array().unwrap().len(), 0);
         assert_eq!(parsed_full["profile"]["slug"], "default");
         assert_eq!(parsed_full["profile"]["isDefault"], true);
         assert_eq!(parsed_full["profiles"].as_array().unwrap().len(), 1);
