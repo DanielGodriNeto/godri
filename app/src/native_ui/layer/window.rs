@@ -1,0 +1,226 @@
+//! Window procedures: the owner subclass, painting and input.
+
+use std::ffi::c_void;
+
+use godri_chrome::Rect;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, EndPaint, IntersectClipRect, RestoreDC, SaveDC, SetBkMode, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use super::super::canvas::{Canvas, Fonts, GdiBackbuffer};
+use super::events::{decode_utf16, Button, Event, Handle, Reason};
+use super::ime::place_ime;
+use super::place::{dismiss_on_deactivate, Kind};
+use super::state::{dismiss, emit, sync, Paint, Shared};
+
+pub(super) const SUBCLASS_ID: usize = 0x004B_3134;
+const WM_APP_OUTSIDE: u32 = WM_APP + 0x14;
+const WM_APP_RESTACK: u32 = WM_APP + 0x15;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    // SAFETY: `data` is the live `Shared`: the subclass is removed before it is freed.
+    let shared = &*(data as *const Shared<P>);
+    let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+    match msg {
+        WM_WINDOWPOSCHANGED | WM_SHOWWINDOW => sync(shared),
+        WM_DPICHANGED => {
+            let old = {
+                let mut inner = shared.inner.borrow_mut();
+                inner.scale = (wparam.0 & 0xFFFF) as f64 / 96.0;
+                inner.cache.borrow_mut().clear();
+                let scale = inner.scale;
+                inner.fonts.replace(Fonts::create(scale))
+            };
+            if let Some(mut fonts) = old {
+                fonts.destroy();
+            }
+            sync(shared);
+        }
+        WM_NCDESTROY => {
+            shared.inner.borrow_mut().owner_alive = false;
+            let _ = RemoveWindowSubclass(hwnd, Some(owner_proc::<P>), SUBCLASS_ID);
+        }
+        _ => {}
+    }
+    result
+}
+
+fn paint<P: Paint>(shared: &Shared<P>, kind: Kind, hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    // SAFETY: called from WM_PAINT; no borrow is held by the caller.
+    unsafe {
+        let screen = BeginPaint(hwnd, &mut ps);
+        if let Ok(mut guard) = shared.inner.try_borrow_mut() {
+            let inner = &mut *guard;
+            let slot = &mut inner.slots[kind as usize];
+            if let (Some(open), Some(fonts)) = (slot.open.as_ref(), inner.fonts.as_ref()) {
+                let (w, h) = open.px;
+                let grown = !slot.buffer.as_ref().is_some_and(|b| b.size.0 >= w && b.size.1 >= h);
+                let mut r = ps.rcPaint;
+                if grown {
+                    r = RECT { left: 0, top: 0, right: w, bottom: h };
+                }
+                if let Some(dc) = GdiBackbuffer::ensure(&mut slot.buffer, screen, w, h) {
+                    let scale = inner.scale;
+                    let logical = |v: i32| v as f64 / scale;
+                    let _ = SetBkMode(dc, TRANSPARENT);
+                    let saved = SaveDC(dc);
+                    let _ = IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+                    let canvas = Canvas { dc, fonts, scale, cache: &inner.cache };
+                    open.content.paint(
+                        &canvas,
+                        (logical(w), logical(h)),
+                        Rect::new(logical(r.left), logical(r.top), logical(r.right - r.left), logical(r.bottom - r.top)),
+                    );
+                    let _ = RestoreDC(dc, saved);
+                    let p = ps.rcPaint;
+                    let _ = BitBlt(screen, p.left, p.top, p.right - p.left, p.bottom - p.top, Some(dc), p.left, p.top, SRCCOPY);
+                }
+            }
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared<P>;
+    let default = || DefWindowProcW(hwnd, msg, wparam, lparam);
+    // SAFETY: the pointer is cleared before `Shared` is freed.
+    let Some(shared) = data.as_ref() else { return default() };
+    let found = shared.inner.try_borrow().ok().and_then(|inner| {
+        let kind = Kind::ALL.into_iter().find(|&k| inner.slots[k as usize].hwnd == Some(hwnd))?;
+        Some((kind, inner.generations.current(kind), inner.scale))
+    });
+    let Some((kind, handle, scale)) = found else { return default() };
+    match msg {
+        WM_NCDESTROY => {
+            let mut inner = shared.inner.borrow_mut();
+            let slot = &mut inner.slots[kind as usize];
+            (slot.hwnd, slot.open, slot.buffer) = (None, None, None);
+            if let Some(h) = handle {
+                inner.generations.close(h);
+            }
+            return default();
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => {
+            paint(shared, kind, hwnd);
+            return LRESULT(0);
+        }
+        WM_MOUSEACTIVATE if !kind.takes_keyboard() => return LRESULT(MA_NOACTIVATE as isize),
+        _ => {}
+    }
+    let Some(h) = handle else {
+        // Closed: Alt+F4 must not destroy a reused window.
+        return if msg == WM_CLOSE { LRESULT(0) } else { default() };
+    };
+    let low = (lparam.0 & 0xFFFF) as i16 as f64 / scale;
+    let high = ((lparam.0 >> 16) & 0xFFFF) as i16 as f64 / scale;
+    match msg {
+        WM_CLOSE => dismiss(shared, h, Reason::Esc),
+        WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => {
+            let other = HWND(lparam.0 as *mut c_void);
+            let activated = shared.inner.try_borrow().ok().and_then(|inner| {
+                Kind::ALL.into_iter().find(|&k| inner.slots[k as usize].hwnd == Some(other))
+            });
+            if dismiss_on_deactivate(kind, activated) {
+                // Hiding during an activation change is unsafe; the id rejects stale posts.
+                let _ = PostMessageW(Some(hwnd), WM_APP_OUTSIDE, WPARAM(h.id as usize), LPARAM(0));
+            }
+        }
+        // Activation raises a window over higher layers; put the order back afterwards.
+        WM_ACTIVATE => {
+            let _ = PostMessageW(Some(hwnd), WM_APP_RESTACK, WPARAM(0), LPARAM(0));
+            return default();
+        }
+        WM_APP_RESTACK => sync(shared),
+        WM_APP_OUTSIDE => dismiss(shared, Handle { kind, id: wparam.0 as u32 }, Reason::Outside),
+        WM_SETFOCUS => {
+            let caret = shared.inner.borrow().slots[kind as usize].open.as_ref().and_then(|o| o.content.caret());
+            if let Some((x, y)) = caret {
+                place_ime(hwnd, (x * scale).round() as i32, (y * scale).round() as i32);
+            }
+        }
+        WM_IME_STARTCOMPOSITION => {
+            let caret = shared.inner.borrow().slots[kind as usize].open.as_ref().and_then(|o| o.content.caret());
+            if let Some((x, y)) = caret {
+                place_ime(hwnd, (x * scale).round() as i32, (y * scale).round() as i32);
+            }
+            return default();
+        }
+        WM_MOUSEMOVE => {
+            let track = !std::mem::replace(&mut shared.inner.borrow_mut().slots[kind as usize].tracking, true);
+            if track {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            emit(shared, h, Event::Move(low, high));
+        }
+        WM_MOUSELEAVE => {
+            shared.inner.borrow_mut().slots[kind as usize].tracking = false;
+            emit(shared, h, Event::Leave);
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            SetCapture(hwnd);
+            emit(shared, h, Event::Down(button(msg), low, high));
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+            let _ = ReleaseCapture();
+            emit(shared, h, Event::Up(button(msg), low, high));
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) & 0xFFFF) as i16 as f64 / 120.0;
+            emit(shared, h, Event::Wheel(notches));
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wparam.0 as u16;
+            // While composing, Esc arrives as VK_PROCESSKEY and only cancels the IME.
+            if vk == 0x1B && kind.closes_on_esc() {
+                dismiss(shared, h, Reason::Esc);
+            } else {
+                let down = |key: i32| GetKeyState(key) < 0;
+                emit(shared, h, Event::Key { vk, ctrl: down(0x11), shift: down(0x10), alt: down(0x12) });
+            }
+            // Alt+F4 and the system menu keep working.
+            if msg == WM_SYSKEYDOWN {
+                return default();
+            }
+        }
+        WM_CHAR => {
+            let c = decode_utf16(&mut shared.inner.borrow_mut().slots[kind as usize].high_surrogate, wparam.0 as u16);
+            if let Some(c) = c.filter(|c| !c.is_control()) {
+                emit(shared, h, Event::Char(c));
+            }
+        }
+        _ => return default(),
+    }
+    LRESULT(0)
+}
+
+fn button(msg: u32) -> Button {
+    match msg {
+        WM_LBUTTONDOWN | WM_LBUTTONUP => Button::Left,
+        WM_RBUTTONDOWN | WM_RBUTTONUP => Button::Right,
+        _ => Button::Middle,
+    }
+}
