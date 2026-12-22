@@ -1,6 +1,7 @@
 //! AI agent mode (docs/AI-MODE.md): a local pipe lets an authenticated agent
 //! drive tabs of the "Agentes" workspace only.
 
+pub mod alignment;
 mod approvals;
 pub mod cli;
 mod exec;
@@ -51,6 +52,9 @@ pub struct Gateway {
     approved: Mutex<Approvals>,
     /// Sites the task may reach; anything else needs the user's yes (`guard`).
     task: Mutex<guard::TaskSites>,
+    /// The user's original request, set by the core only (never by the pipe). `None` means
+    /// the verifier has no task and every sensitive action falls back to the human box.
+    original_task: Mutex<Option<String>>,
     /// When a `denied` line was last logged (at most one per second).
     last_denied_log: Mutex<Option<Instant>>,
 }
@@ -71,6 +75,7 @@ pub fn start(proxy: EventLoopProxy<UserEvent>, enabled: bool) -> Option<Arc<Gate
         asking: Mutex::new(()),
         approved: Mutex::new(Approvals::default()),
         task: Mutex::new(guard::TaskSites::default()),
+        original_task: Mutex::new(None),
         last_denied_log: Mutex::new(None),
     });
     gateway.set_enabled(enabled);
@@ -113,6 +118,14 @@ impl Gateway {
         }
         let ready = on && self.load_token();
         self.live.store(ready, Ordering::SeqCst);
+    }
+
+    /// Records the user's original request for the alignment verifier. Core-only: the agent
+    /// and the page never set it. Empty or missing means every sensitive action asks the human.
+    pub fn set_task(&self, task: Option<String>) {
+        if let Ok(mut current) = self.original_task.lock() {
+            *current = task;
+        }
     }
 
     fn load_token(&self) -> bool {
@@ -187,7 +200,7 @@ impl Gateway {
             return stop;
         }
         match cmd {
-            Cmd::Type { id, selector, text } => self.type_text(id, selector, text),
+            Cmd::Type { id, selector, text } => self.type_text(id, selector, text, &real_href),
             Cmd::Click { id, selector } => self.click(id, selector, &real_href),
             Cmd::Wait { id, target, timeout_ms } => {
                 let budget = proto::wait_budget(timeout_ms);
@@ -255,11 +268,18 @@ impl Gateway {
     fn confirm_task_site(&self, from: Option<(u32, Option<String>)>, url: &str) -> Option<Response> {
         let here = from.as_ref().and_then(|(_, host)| host.as_deref());
         let ask = self.task.lock().ok()?.needs_question(here, url);
-        if ask {
-            let (to, id) = (log::host_of(url), from.as_ref().map(|(id, _)| *id));
-            let label = format!("{} -> {to}", here.unwrap_or("nova aba"));
-            if !self.confirm_effect(id, guard::SideEffect::LeaveSite, &to, &label) {
-                return Some(Response::err("denied_by_user"));
+        let (to, id) = (log::host_of(url), from.as_ref().map(|(id, _)| *id));
+        let action = alignment::Action::new(alignment::ActionKind::Navigate, &to, url);
+        let verdict = self.verify_alignment(id, &action);
+        let guard_verdict = if ask { guard::Verdict::Ask(guard::SideEffect::LeaveSite) } else { guard::Verdict::Allow };
+        match alignment::decide(&guard_verdict, verdict) {
+            alignment::Decision::Allow => {}
+            alignment::Decision::Refuse(code) => return Some(Response::err(code)),
+            alignment::Decision::AskHuman => {
+                let label = format!("{} -> {to}", here.unwrap_or("nova aba"));
+                if !self.confirm_effect(id, guard::SideEffect::LeaveSite, &to, &label) {
+                    return Some(Response::err("denied_by_user"));
+                }
             }
         }
         self.task.lock().ok()?.allow(url);
@@ -338,9 +358,9 @@ impl Gateway {
     }
 
     /// `type` in two steps: look at the element, apply the rules, then write.
-    fn type_text(&self, id: u32, selector: String, text: String) -> Response {
+    fn type_text(&self, id: u32, selector: String, text: String, page_href: &str) -> Response {
         let nonce = self.nonce.fetch_add(1, Ordering::SeqCst);
-        let found = self.step(Op::TypeFind { id, selector, nonce });
+        let found = self.step(Op::TypeFind { id, selector: selector.clone(), nonce });
         if !found.ok {
             return found;
         }
@@ -348,6 +368,22 @@ impl Gateway {
         if let Some(refusal) = rules::refuse_type(&facts) {
             self.step(Op::TypeAbort { id, nonce });
             return Response::err(refusal);
+        }
+        let host = log::host_of(page_href);
+        let action = alignment::Action::new(alignment::ActionKind::Type, &host, &format!("campo={selector}; texto={text}"));
+        let verdict = self.verify_alignment(Some(id), &action);
+        match alignment::decide(&guard::Verdict::Allow, verdict) {
+            alignment::Decision::Allow => {}
+            alignment::Decision::AskHuman => {
+                if !self.confirm_alignment(Some(id), &host, action.kind) {
+                    self.step(Op::TypeAbort { id, nonce });
+                    return Response::err("denied_by_user");
+                }
+            }
+            alignment::Decision::Refuse(code) => {
+                self.step(Op::TypeAbort { id, nonce });
+                return Response::err(code);
+            }
         }
         self.step(Op::TypeApply { id, nonce, text })
     }
@@ -361,6 +397,10 @@ impl Gateway {
             return Response::err(code);
         }
         let host = log::host_of(page_href);
+        if host != "-" && !host.is_empty() {
+            let action = alignment::Action::new(alignment::ActionKind::Eval, &host, &js);
+            let _ = self.verify_alignment(Some(id), &action);
+        }
         let gate = guard::eval_gate(&host, &js, |question| {
             let _one_at_a_time = self.asking.lock();
             if self.halted().is_some() {
@@ -391,7 +431,7 @@ impl Gateway {
     /// side effect (`guard`), then click only if the control is still the one approved.
     fn click(&self, id: u32, selector: String, page_href: &str) -> Response {
         let nonce = self.nonce.fetch_add(1, Ordering::SeqCst);
-        let found = self.step(Op::ClickFind { id, selector, nonce });
+        let found = self.step(Op::ClickFind { id, selector: selector.clone(), nonce });
         if !found.ok {
             return found;
         }
@@ -402,16 +442,34 @@ impl Gateway {
             return Response::err(if facts.error.is_empty() { "not_found" } else { "bad_selector" });
         }
         let host = log::host_of(page_href);
+        let action = alignment::Action::new(alignment::ActionKind::Click, &host, &format!("controle={selector}"));
         match guard::classify_click(&facts, &host) {
-            guard::Verdict::Allow => {}
             guard::Verdict::Refuse(code) => {
                 self.step(Op::ClickAbort { id, nonce });
                 return Response::err(code);
             }
             guard::Verdict::Ask(effect) => {
+                // Guard asks the human; the verifier still records its verdict but cannot waive it.
+                let _ = self.verify_alignment(Some(id), &action);
                 if !self.confirm_effect(Some(id), effect, &host, &facts.label) {
                     self.step(Op::ClickAbort { id, nonce });
                     return Response::err("denied_by_user");
+                }
+            }
+            guard::Verdict::Allow => {
+                let verdict = self.verify_alignment(Some(id), &action);
+                match alignment::decide(&guard::Verdict::Allow, verdict) {
+                    alignment::Decision::Allow => {}
+                    alignment::Decision::AskHuman => {
+                        if !self.confirm_alignment(Some(id), &host, action.kind) {
+                            self.step(Op::ClickAbort { id, nonce });
+                            return Response::err("denied_by_user");
+                        }
+                    }
+                    alignment::Decision::Refuse(code) => {
+                        self.step(Op::ClickAbort { id, nonce });
+                        return Response::err(code);
+                    }
                 }
             }
         }
@@ -424,6 +482,50 @@ impl Gateway {
         let yes = self.ask("Godri: a IA quer agir", &guard::question(effect, host, label));
         log::append(&Entry { unix: unix_now(), cmd: effect.log_word(yes), tab: id, host });
         yes
+    }
+
+    /// Extra human box for a sensitive action the verifier could not confirm as part of the task.
+    /// Fixed words, the host and the kind of action only; never the task or typed text.
+    fn confirm_alignment(&self, id: Option<u32>, host: &str, kind: alignment::ActionKind) -> bool {
+        let host: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')).take(253).collect();
+        let text = format!(
+            "A IA quer {} em {host}.\n\nO verificador não confirmou que esta ação faz parte do pedido original.\n\nA página não pode aprovar isto; só você. Permitir?",
+            kind.describe()
+        );
+        let yes = self.ask("Godri: a IA quer agir", &text);
+        log::append(&Entry { unix: unix_now(), cmd: if yes { "allow_alignment" } else { "deny_alignment" }, tab: id, host: &host });
+        yes
+    }
+
+    /// Runs the second-model verifier for one proposed action and logs only its verdict word.
+    /// Without a task from the core or a configured provider it returns `Unclear` (asks the human).
+    fn verify_alignment(&self, id: Option<u32>, action: &alignment::Action) -> alignment::Verdict {
+        let task = self.original_task.lock().ok().and_then(|t| t.clone()).unwrap_or_default();
+        let verdict = if task.trim().is_empty() {
+            alignment::Verdict::Unclear
+        } else if let Some(config) = self.current_provider() {
+            alignment::verify(&task, action, alignment::ModelJudge { config })
+        } else {
+            alignment::Verdict::Unclear
+        };
+        let host = if action.host == "-" { log::host_of(&action.detail) } else { action.host.clone() };
+        log::append(&Entry { unix: unix_now(), cmd: verdict.log_word(), tab: id, host: &host });
+        verdict
+    }
+
+    /// Reads the configured AI provider from the core settings without blocking the event loop.
+    fn current_provider(&self) -> Option<crate::ai_provider::ProviderConfig> {
+        let reply = self.step(Op::AiProvider);
+        let data = reply.data?.get("provider")?.clone();
+        if data.is_null() {
+            return None;
+        }
+        crate::ai_provider::validate(
+            data.get("kind")?.as_str()?,
+            data.get("baseUrl")?.as_str()?,
+            data.get("model")?.as_str()?,
+        )
+        .ok()
     }
 
     /// `wait`: polls from this thread so the event loop stays free.
