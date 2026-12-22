@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::capabilities::CapabilityTable;
 use crate::downloads::Download;
 use crate::library::{Bookmark, HistoryEntry, Note, ReadingItem};
 use crate::saved_sessions::SessionSummary;
@@ -150,6 +151,8 @@ pub struct State<'a> {
     pub tile_layouts: Vec<TileLayoutView>,
     /// Page actions of the active tab's site; null for pages that have none.
     pub site: Option<SiteView>,
+    /// What each engine supports, per capability (#106); the UI disables unsupported items.
+    pub capabilities: CapabilityTable,
     /// The profile this process runs on (default or named).
     pub profile: crate::profiles::ProfileView,
     /// All known profiles, default first, for the selector.
@@ -266,6 +269,7 @@ fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
         ("tile", json_of(&s.tile)),
         ("tileLayouts", json_of(&s.tile_layouts)),
         ("site", json_of(&s.site)),
+        ("capabilities", json_of(&s.capabilities)),
         ("profile", json_of(&s.profile)),
         ("profiles", json_of(&s.profiles)),
     ]
@@ -444,6 +448,7 @@ mod tests {
             tile: None,
             tile_layouts: Vec::new(),
             site: None,
+            capabilities: crate::capabilities::table(),
             profile: crate::profiles::default_view(true),
             profiles: vec![crate::profiles::default_view(true)],
         };
@@ -454,6 +459,9 @@ mod tests {
         let parsed_full: serde_json::Value = serde_json::from_str(&full_json).unwrap();
         assert_eq!(parsed_full["tabs"].as_array().unwrap().len(), 20);
         assert_eq!(parsed_full["history"].as_array().unwrap().len(), 50);
+        assert_eq!(parsed_full["capabilities"]["chromium"]["print"], true);
+        assert_eq!(parsed_full["capabilities"]["servo"]["print"], false);
+        assert_eq!(parsed_full["capabilities"]["servo"]["unsentForm"], false);
         assert_eq!(parsed_full["profile"]["slug"], "default");
         assert_eq!(parsed_full["profile"]["isDefault"], true);
         assert_eq!(parsed_full["profiles"].as_array().unwrap().len(), 1);
