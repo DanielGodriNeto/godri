@@ -35,6 +35,10 @@
     agent: { enabled: true, active: true },
     obscura: { stealth: false, needsNotice: true, noticeVersion: 1, noticeText: "Aviso de exemplo (modo de teste).", binary: "ready" },
     blocker: { mode: "ads", ready: true },
+    capabilities: {
+      chromium: { translate: true, print: true, savePdf: true, mute: true, mobileLayout: true, passwords: true, unsentForm: true },
+      servo: { translate: false, print: false, savePdf: false, mute: false, mobileLayout: false, passwords: false, unsentForm: false },
+    },
     ai: { configured: false, ready: false, kind: null, baseUrl: null, model: null, needsKey: false, keyHints: {} },
     webPanels: [{ id: 1, title: "Chat", url: "https://chat.example.com/", zoom: 1, mobile: false }],
     webPanel: null,
