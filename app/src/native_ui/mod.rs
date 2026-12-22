@@ -43,6 +43,8 @@ mod private;
 mod notice;
 #[allow(dead_code)]
 mod agent_mesa;
+#[allow(dead_code)]
+mod agent_bar;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
