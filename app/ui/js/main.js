@@ -33,6 +33,7 @@
       onToast: (t) => T.toast.show(String(t)),
       onPictureInPicture: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
       onPwa: (r) => { if (r && r.message) T.toast.show(String(r.message)); },
+      onBoost: (r) => T.boost && T.boost.onReply(r),
       onExtensions: (list) => T.settingsPage.setExtensions(Array.isArray(list) ? list : []),
       onFind: (r) => T.findbar.onFind(r),
       onSuggest: (n, list) => T.suggest.onSuggest(n, list),
