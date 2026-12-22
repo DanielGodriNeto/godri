@@ -13,8 +13,8 @@
   const intRange = (lo, hi) => (v) => Number.isInteger(v) && v >= lo && v <= hi;
   const hex = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
   const clock = (v) => typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
-  const GESTURE_ACTIONS = ["none", "back", "forward", "new-tab", "close-tab", "reload"];
-  const GESTURE_KEYS = ["L", "R", "U", "D", "DR", "DL", "UL", "UR"];
+  const GESTURE_ACTIONS = ["none", "back", "forward", "new-tab", "close-tab", "reload", "next-tab", "prev-tab", "zoom-in", "zoom-out"];
+  const GESTURE_KEYS = ["L", "R", "U", "D", "DR", "DL", "UL", "UR", "2L", "2R", "3L", "3R", "3U", "3D", "pinch-in", "pinch-out"];
 
   const SCHEMA = {
     theme: oneOf("dark", "light", "system"), themeStyle: oneOf("koi", "vivaldi", "warm"), accent: hex, density: oneOf("comfortable", "compact"),
