@@ -1688,6 +1688,9 @@ impl Browser {
         if let Some(at) = self.model.tabs.idle_deadline(now, self.model.settings.hibernate_minutes(), downloading) {
             merge(at);
         }
+        if let Some(at) = self.model.tabs.archive_deadline(now, self.model.settings.archive_minutes(), downloading) {
+            merge(at);
+        }
         if let Some(at) = self.model.tabs.thumb_deadline() {
             merge(at);
         }
@@ -1847,6 +1850,7 @@ fn build_model(
         library: library::load(),
         settings,
         sessions: saved_sessions::load(),
+        archive: archive::load(),
         webpanels: webpanels::load(),
         tile_layouts: tile_layouts::load(),
         downloads,
