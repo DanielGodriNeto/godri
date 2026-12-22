@@ -55,6 +55,31 @@ T_TEST(async () => {
   T.statusbar.render();
   assert(document.querySelector(".mem-pill").offsetParent, "memory shows with technical details");
   assert(document.querySelector(".st-info .dot"), "engine shows with technical details");
+
+  // Light hover channel: setHover patches only the active tab's hoverUrl and flags only "hover",
+  // never a full state change (no onState/onStatePatch round-trip).
+  T.store.setState({
+    tabs: [
+      { id: 1, active: true, engine: "servo", url: "https://example.com/", title: "Example", zoom: 1 },
+      { id: 2, active: false, engine: "servo", url: "https://other.example/", title: "Other", zoom: 1, hoverUrl: "https://other.example/keep" },
+    ],
+  });
+  T.statusbar.render();
+  const events = [];
+  T.store.subscribe((s, ch) => events.push(ch));
+  assert(T.store.setHover("https://example.com/link2") === true, "setHover reports the change");
+  assert(T.store.activeTab().hoverUrl === "https://example.com/link2", "hover updates the active tab");
+  assert(T.store.get().tabs[1].hoverUrl === "https://other.example/keep", "other tabs keep their hoverUrl");
+  assert(events.length === 1 && events[0] && events[0].hover === true && !events[0].tabs, "hover flags only hover, not tabs/full");
+  T.statusbar.render();
+  assert(document.querySelector(".st-hover").textContent === "https://example.com/link2", "hover text updates");
+  assert(document.querySelector(".st-hover").classList.contains("on"), "hover link stays visible");
+  assert(T.store.setHover("https://example.com/link2") === false, "same hover is a no-op");
+  assert(events.length === 1, "no-op emits no change");
+  assert(T.store.setHover(null) === true, "clearing hover reports the change");
+  assert(!(T.store.activeTab().hoverUrl || ""), "hover cleared");
+  T.statusbar.render();
+  assert(!document.querySelector(".st-hover").classList.contains("on"), "hover hidden when cleared");
 });
 </script>
 </body></html>
