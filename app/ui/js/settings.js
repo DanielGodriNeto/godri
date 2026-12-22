@@ -3,7 +3,7 @@
   const { h, mount } = T.dom, S = T.store, U = T.util;
   const send = (c, f) => T.ipc.send(c, f);
   const PRESETS = [["#e8743b", "Brasa"], ["#d9a441", "Âmbar"], ["#8fb36a", "Musgo"], ["#4fa3a5", "Maré"], ["#6f9fd8", "Céu"], ["#c9788a", "Rosa"], ["#c27a5a", "Argila"]];
-  const PANEL_NAMES = { bookmarks: "Favoritos", downloads: "Downloads", history: "Histórico", notes: "Notas", reading: "Lista de leitura", feeds: "Feeds", assistant: "Assistente", window: "Janela", memory: "Memória" };
+  const PANEL_NAMES = { bookmarks: "Favoritos", downloads: "Downloads", history: "Histórico", privacy: "Privacidade", notes: "Notas", reading: "Lista de leitura", feeds: "Feeds", assistant: "Assistente", window: "Janela", memory: "Memória" };
   let root = null, navList, main, search, lastKey = "", query = "";
 
   /* ---------- value plumbing ---------- */
@@ -290,7 +290,7 @@
         b.setAttribute("aria-checked", String(on));
         set("panels", S.PANEL_IDS.filter((p) => (p === id ? on : get("panels").includes(p))));
       });
-      return h("div", { class: "k", style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: ".4375rem 0", borderBottom: "1px solid var(--line)" } }, h("span", { style: { display: "inline-flex", gap: ".625rem", alignItems: "center" } }, T.icon(({ bookmarks: "bookmark", downloads: "download", history: "history", notes: "note", reading: "reading", feeds: "rss", assistant: "sparkle", window: "window", memory: "memory" })[id], 16), PANEL_NAMES[id]), b);
+      return h("div", { class: "k", style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: ".4375rem 0", borderBottom: "1px solid var(--line)" } }, h("span", { style: { display: "inline-flex", gap: ".625rem", alignItems: "center" } }, T.icon(({ bookmarks: "bookmark", downloads: "download", history: "history", privacy: "shield", notes: "note", reading: "reading", feeds: "rss", assistant: "sparkle", window: "window", memory: "memory" })[id], 16), PANEL_NAMES[id]), b);
     }));
   }
 
