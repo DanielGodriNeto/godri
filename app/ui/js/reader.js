@@ -3,16 +3,22 @@
 (function (T) {
   "use strict";
   const { h, mount } = T.dom, S = T.store;
-  const PREFS = "godri.reader";
+  const SIZES = [0.9375, 1, 1.125, 1.25, 1.4375];
   const articles = new Map();
   let root, drawn = null;
   let prefs = { size: 3, serif: true };
 
-  try { prefs = Object.assign(prefs, JSON.parse(localStorage.getItem(PREFS) || "{}")); } catch (e) { /* defaults */ }
-  const SIZES = [0.9375, 1, 1.125, 1.25, 1.4375];
-  prefs.size = T.util.clamp(Number.isFinite(Number(prefs.size)) ? Math.round(Number(prefs.size)) : 2, 0, SIZES.length - 1);
-
-  const save = () => { try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch (e) { /* private mode */ } };
+  function loadPrefs() {
+    const raw = T.uiState.get("reader", null);
+    const out = { size: 3, serif: true };
+    if (raw && typeof raw === "object") {
+      out.size = Number.isFinite(Number(raw.size)) ? Math.round(Number(raw.size)) : 3;
+      out.serif = raw.serif !== false;
+    }
+    out.size = T.util.clamp(out.size, 0, SIZES.length - 1);
+    return out;
+  }
+  const save = () => { T.uiState.set("reader", prefs); };
 
   function onReader(id, article) {
     articles.set(id, article);
@@ -53,7 +59,10 @@
     root.dataset.face = prefs.serif ? "serif" : "sans";
   }
 
+  function syncPrefs() { prefs = loadPrefs(); }
+
   function build() {
+    syncPrefs();
     root = h("article", { class: "reader", tabindex: "-1", "aria-label": "Modo leitura" });
     style();
     return root;
@@ -63,6 +72,7 @@
     const a = articles.get(tab.id);
     if (!a || drawn === a) return;
     drawn = a;
+    syncPrefs();
     const meta = [a.site, a.byline, a.minutes + " min de leitura"].filter(Boolean).join(" · ");
     mount(root, h("div", { class: "rd-bar" }, h("span", { class: "rd-src ellipsis" }, T.util.host(tab.url)), tools()),
       h("div", { class: "rd-page", lang: a.lang || null },
