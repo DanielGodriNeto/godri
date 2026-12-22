@@ -89,6 +89,30 @@ impl Settings {
         crate::ai_mcp::from_settings(&self.0)
     }
 
+    /// Valid declarative rules from `aiRules`, in order.
+    pub fn ai_rules(&self) -> Vec<crate::rules_engine::Rule> {
+        crate::rules_engine::rules_from_settings(&self.0)
+    }
+
+    /// Execution log of the declarative rules from `aiRulesLog`, in order.
+    pub fn ai_rules_log(&self) -> Vec<crate::rules_engine::LogEntry> {
+        crate::rules_engine::log_from_settings(&self.0)
+    }
+
+    /// Persists the declarative rules as `aiRules` (validated entries only).
+    pub fn set_ai_rules(&mut self, rules: &[crate::rules_engine::Rule]) {
+        if let Some(object) = self.0.as_object_mut() {
+            object.insert(crate::rules_engine::KEY_RULES.into(), crate::rules_engine::rules_to_value(rules));
+        }
+    }
+
+    /// Persists the rule execution log as `aiRulesLog`.
+    pub fn set_ai_rules_log(&mut self, log: &[crate::rules_engine::LogEntry]) {
+        if let Some(object) = self.0.as_object_mut() {
+            object.insert(crate::rules_engine::KEY_LOG.into(), crate::rules_engine::log_to_value(log));
+        }
+    }
+
     /// Extra instruction for the assistant and translation prompts, if set and valid.
     pub fn ai_boost(&self) -> Option<String> {
         crate::ai_boost::from_settings(&self.0)
