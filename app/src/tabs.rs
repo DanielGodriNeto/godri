@@ -547,15 +547,15 @@ impl Tabs {
         note_switch_between(&mut self.reuse, self.tabs.get(self.active), self.tabs.get(to), reuse::today());
     }
 
-    /// Saves the reuse chances if they changed.
+    /// Queues the reuse chances for the background writer when they changed, coalescing bursts.
     pub fn save_reuse(&mut self) {
         if !self.reuse.take_dirty() {
             return;
         }
         if self.reuse.len() == 0 {
-            reuse::erase();
+            reuse::erase_async();
         } else {
-            reuse::save(&self.reuse);
+            reuse::save_async(&self.reuse);
         }
     }
 
@@ -569,6 +569,7 @@ impl Tabs {
     pub fn clear_reuse(&mut self) {
         self.reuse.clear();
         self.reuse.take_dirty();
+        reuse::flush();
         reuse::erase();
     }
 
@@ -830,7 +831,6 @@ impl Tabs {
         let tiled = if self.tile.ids().is_empty() { Vec::new() } else { self.shown_views() };
         let single = if self.tile.ids().is_empty() { self.single_shown() } else { None };
         let mut servo_shown = false;
-        let mut hidden_any = false;
         let mut shown_now = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(engine) = &tab.engine else { continue };
@@ -850,8 +850,6 @@ impl Tabs {
                 engine.set_visible(change.show);
                 if change.show {
                     shown_now.push(i);
-                } else {
-                    hidden_any = true;
                 }
             }
             if bounds.is_some() && kind == EngineKind::Servo {
@@ -860,9 +858,6 @@ impl Tabs {
         }
         for i in shown_now {
             self.tabs[i].suspended = false;
-        }
-        if hidden_any {
-            self.trim_background_memory(false);
         }
         if servo_shown {
             self.views.servo_shown = true;
@@ -1646,7 +1641,9 @@ impl Tabs {
         if let Some(host) = self.factory.servo.get() {
             host.trim_memory(clear_http_cache);
         }
-        let _ = crate::memory::trim_tree_working_set();
+        let _ = std::thread::Builder::new().name("trim-memory".into()).spawn(|| {
+            let _ = crate::memory::trim_tree_working_set();
+        });
     }
 
     /// (tabs with a live engine, hibernated tabs).
@@ -1853,29 +1850,7 @@ impl Tabs {
     /// Cheap fingerprint of the fields `session()` serializes, to skip serialization when
     /// nothing about the saved session changed.
     pub fn session_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let mut saved_active = 0usize;
-        let mut idx = 0usize;
-        for t in self.tabs.iter().filter(|t| t.agent.is_none() && t.persists()) {
-            if Some(t.id) == active_id {
-                saved_active = idx;
-            }
-            t.url.hash(&mut h);
-            t.title.hash(&mut h);
-            t.pinned.hash(&mut h);
-            t.group.hash(&mut h);
-            t.group_suggested.hash(&mut h);
-            t.group_locked.hash(&mut h);
-            t.workspace.hash(&mut h);
-            idx += 1;
-        }
-        saved_active.hash(&mut h);
-        for w in self.workspaces.iter().filter(|w| **w != scope::WORKSPACE) {
-            w.hash(&mut h);
-        }
-        h.finish()
+        session_hash_of(&self.tabs, self.active, &self.workspaces)
     }
 
     /// Recreates saved tabs; all but the active one start hibernated.
@@ -2093,6 +2068,34 @@ fn note_switch_between(reuse: &mut Reuse, from: Option<&Tab>, back: Option<&Tab>
     if let Some(back) = back {
         reuse.note_returned(&back.url, today, back.agent.is_some() || !back.persists());
     }
+}
+
+/// Cheap fingerprint of the fields `session_of` serializes, so unchanged sessions skip
+/// serialization on the event loop.
+fn session_hash_of(tabs: &[Tab], active: usize, workspaces: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let active_id = tabs.get(active).map(|t| t.id);
+    let mut saved_active = 0usize;
+    let mut idx = 0usize;
+    for t in tabs.iter().filter(|t| t.agent.is_none() && t.persists()) {
+        if Some(t.id) == active_id {
+            saved_active = idx;
+        }
+        t.url.hash(&mut h);
+        t.title.hash(&mut h);
+        t.pinned.hash(&mut h);
+        t.group.hash(&mut h);
+        t.group_suggested.hash(&mut h);
+        t.group_locked.hash(&mut h);
+        t.workspace.hash(&mut h);
+        idx += 1;
+    }
+    saved_active.hash(&mut h);
+    for w in workspaces.iter().filter(|w| *w != scope::WORKSPACE) {
+        w.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// The tabs to save: agent tabs and private tabs never are. `active` is an index into `tabs`; if
@@ -2513,6 +2516,125 @@ mod tests {
         assert!(!readable_page("https://site.test/a", None));
         assert!(!readable_page("godri://settings", Some(EngineKind::Chromium)));
         assert!(!readable_page("about:blank", Some(EngineKind::Chromium)));
+    }
+
+    fn session_tabs() -> Vec<Tab> {
+        let mut a = crate::tabs::private::tests::blank(1, "https://a.test/", false);
+        a.title = "A".into();
+        let mut secret = crate::tabs::private::tests::blank(2, "https://secret.test/", true);
+        secret.title = "Secret".into();
+        let mut b = crate::tabs::private::tests::blank(3, "https://b.test/", false);
+        b.title = "B".into();
+        vec![a, secret, b]
+    }
+
+    #[test]
+    fn session_fingerprint_tracks_only_persisted_fields() {
+        let workspaces = vec!["Geral".to_string()];
+        let base = session_hash_of(&session_tabs(), 0, &workspaces);
+        assert_eq!(base, session_hash_of(&session_tabs(), 0, &workspaces));
+
+        let mut private_changed = session_tabs();
+        private_changed[1].url = "https://secret.test/other".into();
+        private_changed[1].title = "Other".into();
+        assert_eq!(base, session_hash_of(&private_changed, 0, &workspaces), "a private tab never changes the saved session");
+
+        let mut title_changed = session_tabs();
+        title_changed[0].title = "A2".into();
+        assert_ne!(base, session_hash_of(&title_changed, 0, &workspaces));
+
+        let mut pinned = session_tabs();
+        pinned[0].pinned = true;
+        assert_ne!(base, session_hash_of(&pinned, 0, &workspaces));
+
+        let mut grouped = session_tabs();
+        grouped[0].group = Some("Dev".into());
+        assert_ne!(base, session_hash_of(&grouped, 0, &workspaces));
+
+        let mut moved = session_tabs();
+        moved[0].workspace = "Trabalho".into();
+        assert_ne!(base, session_hash_of(&moved, 0, &workspaces));
+
+        let tabs = session_tabs();
+        assert_eq!(base, session_hash_of(&tabs, 1, &workspaces), "a private front tab maps to the same saved active tab");
+        assert_ne!(base, session_hash_of(&tabs, 2, &workspaces), "the active saved tab changed");
+        assert_ne!(base, session_hash_of(&tabs, 0, &["Geral".into(), "Trabalho".into()]));
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_bench_tick_hot_path_stages() {
+        use std::hint::black_box;
+        fn bench(name: &str, iters: usize, batch: usize, mut f: impl FnMut(usize)) {
+            for i in 0..iters.min(100) * batch {
+                f(i);
+            }
+            let mut samples = Vec::with_capacity(iters);
+            let mut seq = 0usize;
+            for _ in 0..iters {
+                let t0 = Instant::now();
+                for _ in 0..batch {
+                    f(seq);
+                    seq += 1;
+                }
+                samples.push((t0.elapsed().as_nanos() as f64) / (batch as f64));
+            }
+            samples.sort_by(|a, b| a.total_cmp(b));
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[(samples.len() * 95) / 100];
+            let mean = samples.iter().sum::<f64>() / (samples.len() as f64);
+            eprintln!("[bench] {name:<46} mean={mean:>11.1} ns  p50={p50:>11.1} ns  p95={p95:>11.1} ns");
+        }
+
+        bench("tick.memory.tree_megabytes(old)", 30, 1, |_| {
+            black_box(crate::memory::tree_megabytes());
+        });
+        bench("tick.memory.cached_tree_megabytes(new)", 2_000, 100, |_| {
+            black_box(crate::memory::cached_tree_megabytes());
+        });
+
+        let tabs: Vec<Tab> = (0..100)
+            .map(|i| {
+                let mut t = crate::tabs::private::tests::blank(i + 1, &format!("https://site{i}.example/"), false);
+                t.title = format!("Tab {i}");
+                t
+            })
+            .collect();
+        let workspaces = vec!["Geral".to_string()];
+        bench("tick.session.serialize(old)", 200, 1, |_| {
+            let s = session_of(&tabs, 0, &workspaces);
+            black_box(serde_json::to_string(&s).unwrap());
+        });
+        bench("tick.session.hash(new)", 2_000, 100, |_| {
+            black_box(session_hash_of(&tabs, 0, &workspaces));
+        });
+
+        let now = Instant::now();
+        let cands: Vec<Candidate> = (1..=10)
+            .map(|id| Candidate {
+                id,
+                active: id == 1,
+                pinned: false,
+                live_web: true,
+                last_active: now,
+                audible: false,
+                dirty: false,
+                never_hibernate: false,
+                in_call: false,
+                reuse: crate::reuse::NEUTRAL,
+                suspended: false,
+            })
+            .collect();
+        bench("tick.hibernate.should_trim(10_tabs)", 2_000, 100, |_| {
+            black_box(hibernate::should_trim(&cands, 500, 2048, false, false));
+        });
+        bench("tick.trim_due(cooldown_30s)", 2_000, 100, |_| {
+            black_box(hibernate::trim_due(Some(now), now + Duration::from_secs(30)));
+        });
+        let mut reuse = Reuse::default();
+        bench("tick.reuse.take_dirty(clean)", 2_000, 100, |_| {
+            black_box(reuse.take_dirty());
+        });
     }
 }
 
