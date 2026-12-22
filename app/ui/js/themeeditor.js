@@ -1,7 +1,5 @@
 (function (T) {
   "use strict";
-  const KEY = "godri.themes";
-  const ACTIVE_KEY = "godri.themes.active";
   const HEX = /^#[0-9a-f]{6}$/i;
   const NAME_MAX = 40;
   const RADIUS = { min: 0, max: 24, fallback: 8 };
@@ -67,14 +65,12 @@
   }
 
   function readThemes() {
-    try {
-      const list = JSON.parse(localStorage.getItem(KEY) || "[]");
-      return Array.isArray(list) ? list.flatMap((t) => { try { return [normalizeTheme(t, FALLBACK)]; } catch (e) { return []; } }) : [];
-    } catch (e) { return []; }
+    const list = T.uiState.get("themes", []);
+    return Array.isArray(list) ? list.flatMap((t) => { try { return [normalizeTheme(t, FALLBACK)]; } catch (e) { return []; } }) : [];
   }
 
   function writeThemes(list) {
-    try { localStorage.setItem(KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
+    return T.uiState.set("themes", list);
   }
 
   function currentTokens() {
@@ -112,7 +108,7 @@
   }
 
   function applySaved() {
-    const name = localStorage.getItem(ACTIVE_KEY);
+    const name = T.uiState.get("activeTheme", null);
     const theme = readThemes().find((t) => t.name === name);
     if (theme) setPinned(theme.tokens);
     return Boolean(theme);
@@ -168,7 +164,7 @@
     list.push({ name, tokens });
     if (!writeThemes(list)) return setStatus("Não foi possível salvar (armazenamento indisponível).", true);
     ui.saved = true;
-    try { localStorage.setItem(ACTIVE_KEY, name); } catch (e) { /* private mode */ }
+    T.uiState.set("activeTheme", name);
     refreshList();
     setStatus(`Tema "${name}" salvo.`, false);
   }
