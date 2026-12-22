@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::agent::Gateway;
+use crate::archive::{self, Archive};
 use crate::blocker::{self, Blocker};
 use crate::filter_lists;
 use crate::downloads::Downloads;
@@ -31,6 +32,7 @@ pub struct ModelParts {
     pub library: Library,
     pub settings: Settings,
     pub sessions: SavedSessions,
+    pub archive: Archive,
     pub webpanels: WebPanels,
     pub tile_layouts: TileLayouts,
     pub downloads: Rc<RefCell<Downloads>>,
@@ -47,6 +49,8 @@ pub struct Model {
     pub settings: Settings,
     /// Sessions the user saved by name.
     pub sessions: SavedSessions,
+    /// Idle tabs moved out of the strip, searchable and reopenable from the Archive panel.
+    pub archive: Archive,
     /// Sites pinned to the side panel.
     pub webpanels: WebPanels,
     /// Tile layouts the user saved, per workspace.
@@ -128,13 +132,13 @@ impl Model {
     }
 
     pub fn new(parts: ModelParts) -> Self {
-        let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
+        let ModelParts { tabs, library, settings, sessions, archive, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
         // Key hints come from the Credential Manager on a worker thread only when the settings
         // page asks for them (`UserEvent::AiKeyHints`), never on the startup path.
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let mut model = Self { tabs, library, settings, sessions, archive, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -150,8 +154,8 @@ impl Model {
         downloads.set_reveal_when_done(self.settings.reveal_downloads());
     }
 
-    /// Hibernates idle tabs and renews old filter lists; true when visible state changed
-    /// (a prompt expired or any engine was unloaded).
+    /// Hibernates or archives idle tabs and renews old filter lists; true when visible state
+    /// changed (a prompt expired, an engine was unloaded or a tab moved to the archive).
     pub fn tick(&mut self) -> bool {
         self.flush_history();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
@@ -171,7 +175,12 @@ impl Model {
             self.settings.memory_ceiling_mb(),
             downloading,
         );
-        prompted || unloaded
+        let archived = self.tabs.archive_idle(self.settings.archive_minutes(), downloading, unix_now());
+        let archive_changed = archived.into_iter().fold(false, |any, tab| self.archive.push(tab) || any);
+        if archive_changed {
+            archive::save(&self.archive);
+        }
+        prompted || unloaded || archive_changed
     }
 
     /// When the oldest waiting permission prompt expires.
@@ -266,6 +275,7 @@ impl Model {
             reading: &self.library.reading,
             downloads: downloads.items(),
             sessions: self.sessions.summaries(),
+            archive: self.archive.items(),
             memory: Memory { app_mb: memory::app_megabytes(), live_tabs, hibernated_tabs },
             settings: self.settings.value(),
             web_panels: self.webpanels.items(),
@@ -294,6 +304,10 @@ impl Model {
     pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
         self.with_state(|state| cache.diff(state))
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Applies one engine page event to the history; true when history changed.
