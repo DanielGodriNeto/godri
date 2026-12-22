@@ -10,6 +10,8 @@ const FILE: &str = "settings.json";
 const SEARCH_ENGINES: &[&str] = &["duckduckgo", "google", "bing", "brave", "startpage"];
 const DEFAULT_SEARCH: &str = "duckduckgo";
 const DEFAULT_HIBERNATE_MINUTES: u64 = 10;
+/// Idle minutes before a tab is moved to the archive; 0 means off.
+const DEFAULT_ARCHIVE_MINUTES: u64 = 24 * 60;
 /// Private memory of Godri and its WebView2 processes (MB) above which the longest idle tab is unloaded; 0 means no ceiling.
 const DEFAULT_MEMORY_CEILING_MB: u64 = 2048;
 const DEFAULT_AGENT_MAX_TABS: usize = 8;
@@ -142,6 +144,15 @@ impl Settings {
             .as_u64()
             .or_else(|| value.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
             .unwrap_or(DEFAULT_HIBERNATE_MINUTES)
+    }
+
+    /// Idle minutes before a tab is archived; 0 disables archiving.
+    pub fn archive_minutes(&self) -> u64 {
+        let Some(value) = self.0.get("archiveMinutes") else { return DEFAULT_ARCHIVE_MINUTES };
+        value
+            .as_u64()
+            .or_else(|| value.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+            .unwrap_or(DEFAULT_ARCHIVE_MINUTES)
     }
 
     /// Memory ceiling in MB; 0 means none. Anything that is not a number uses the default.
@@ -456,6 +467,16 @@ mod tests {
         assert_eq!(zoom(serde_json::json!(9)), 5.0);
         assert_eq!(zoom(serde_json::json!(0.1)), 0.25);
         assert_eq!(zoom(serde_json::json!("big")), 1.0);
+    }
+
+    #[test]
+    fn archive_minutes_defaults_to_a_day_and_zero_disables_it() {
+        assert_eq!(Settings::default().archive_minutes(), 1440);
+        assert_eq!(settings(json!({})).archive_minutes(), 1440);
+        assert_eq!(settings(json!({"archiveMinutes": 0})).archive_minutes(), 0);
+        assert_eq!(settings(json!({"archiveMinutes": 30})).archive_minutes(), 30);
+        assert_eq!(settings(json!({"archiveMinutes": -1})).archive_minutes(), 1440);
+        assert_eq!(settings(json!({"archiveMinutes": "x"})).archive_minutes(), 1440);
     }
 
     #[test]
