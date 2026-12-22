@@ -1429,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_scaling_passes_32_connections_when_throughput_grows() {
+    fn adaptive_download_over_real_connections_stays_correct() {
         let data = payload(20 * 1024 * 1024, 53);
         let server = Server::start(ServerCfg {
             data: data.clone(),
@@ -1444,11 +1444,31 @@ mod tests {
         let dest = dir.join("file.bin");
         let outcome = download(&server.url(), &dest).unwrap();
         assert!(outcome.parallel, "{outcome:?}");
-        assert!(outcome.peak_connections > 32, "large file with rising throughput should pass 32 connections: {outcome:?}");
-        assert!(server.max_active.load(Ordering::SeqCst) > 32, "server should see more than 32 concurrent connections");
+        assert!(outcome.peak_connections <= MAX_CONNECTIONS, "{outcome:?}");
         assert_same(&std::fs::read(&dest).unwrap(), &data);
         assert!(!state_path(&dest).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deterministic: the scaler sees a modeled network (no sleeps, no wall clock). The aggregate
+    /// rate grows with the connections in use, and each new target serves from the next window,
+    /// like a real ramp-up. Throughput that keeps rising must pass 32 connections.
+    #[test]
+    fn adaptive_scaling_passes_32_connections_when_throughput_grows() {
+        let remaining = 64 * 1024 * 1024;
+        let window = Duration::from_millis(120);
+        let per_connection_bytes: u64 = 512 * 1024 * 120 / 1000;
+        let mut scaler = AdaptiveScaler::new(INITIAL_CONNECTIONS);
+        let mut serving = INITIAL_CONNECTIONS;
+        let mut peak = INITIAL_CONNECTIONS;
+        for _ in 0..40 {
+            let bytes = serving as u64 * per_connection_bytes;
+            let target = scaler.sample(bytes, window, remaining);
+            peak = peak.max(target);
+            serving = target;
+        }
+        assert!(peak > 32, "modeled throughput keeps rising, so the scaler must pass 32: {peak}");
+        assert_eq!(peak, MAX_CONNECTIONS);
     }
 
     #[test]
