@@ -6,6 +6,14 @@
 <script>
 // Narrow viewport checks: single viewport + state per run via query string (?w=375&h=812&state=open|closed).
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Polls a readiness condition; fails with a message if it never holds.
+const waitUntil = async (cond, what, timeoutMs = 8000) => {
+  const end = performance.now() + timeoutMs;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timeout waiting for ' + what);
+    await wait(16);
+  }
+};
 const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
 const visible = (el) => {
   if (!el) return false;
@@ -24,7 +32,13 @@ T_TEST(async () => {
   const f = document.getElementById('f');
   f.style.width = width + 'px';
   f.style.height = height + 'px';
-  await wait(1500);
+  await waitUntil(() => {
+    const doc = f.contentDocument;
+    if (!doc || doc.readyState !== 'complete' || !f.contentWindow || !f.contentWindow.T) return false;
+    const sheetsReady = [...doc.querySelectorAll('link[rel=stylesheet]')].every((l) => l.sheet);
+    return sheetsReady && Math.round(f.getBoundingClientRect().width) === width
+      && !!doc.querySelector('#tabbar .tab-search');
+  }, 'app ready at ' + width + 'px');
 
   const w = f.contentWindow, d = f.contentDocument, T = w.T;
   const q = (s) => d.querySelector(s);
