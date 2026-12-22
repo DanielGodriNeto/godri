@@ -877,6 +877,39 @@ mod tests {
         dir
     }
 
+    /// Keeps a save queued by refusing the rename onto an open file. It starts the process-wide
+    /// writer thread, so it runs in a child test process of its own.
+    #[cfg(windows)]
+    #[test]
+    fn new_profile_copies_the_queued_value_not_the_stale_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const CHILD: &str = "GODRI_TEST_QUEUED_COPY";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["new_profile_copies_the_queued_value", "--test-threads=1"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let roaming = temp("queued-src");
+        let dest = temp("queued-dest");
+        let source = store::resolve_dir(&roaming);
+        std::fs::create_dir_all(&source).unwrap();
+        let file = source.join(COPY_FILES[0]);
+        std::fs::write(&file, "old").unwrap();
+        // Read and write sharing only: nobody may replace the file while it is open.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
+        assert!(crate::writer::init(|_, _| {}));
+        assert!(crate::writer::write(&file, b"new".to_vec()));
+        copy_default_data(&roaming, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join(COPY_FILES[0])).unwrap(), b"new");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&roaming);
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
     #[test]
     fn slug_accepts_safe_names_and_rejects_escapes_reserved_and_bad_chars() {
         for good in ["a", "trabalho", "work-1", "a-b-c", "0perfil", &"a".repeat(32)] {
