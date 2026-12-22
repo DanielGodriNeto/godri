@@ -37,6 +37,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// What the site may or may not do, as told to the user.
+    fn action(self) -> &'static str {
+        match self {
+            Self::Camera => "usar a câmera",
+            Self::Microphone => "usar o microfone",
+            Self::Geolocation => "saber sua localização",
+            Self::Notifications => "enviar notificações",
+            Self::Clipboard => "ler a área de transferência",
+            Self::MultipleDownloads => "baixar vários arquivos",
+        }
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Self::Camera => "camera",
@@ -538,6 +550,36 @@ impl<T> Hub<T> {
     /// True once after `note_unknown`: the UI warns the user.
     pub fn take_unknown(&mut self, view_id: u64) -> bool {
         self.unknown.remove(&view_id)
+    }
+
+    /// `answer_from`, plus the line telling the user what was decided and how to undo it.
+    pub fn answer_with_notice(&mut self, active_view: u64, id: u64, answer: Answer, now: Instant) -> Option<(Decision, T, String)> {
+        let (prompt, _, asked) = self.pending.items.iter().find(|(p, (view, _), _)| p.id == id && *view == active_view)?;
+        let (prompt, expired) = (prompt.clone(), now.duration_since(*asked) >= ASK_TTL);
+        let (decision, handle) = self.answer_from(active_view, id, answer, now)?;
+        let who = match &prompt.top_origin {
+            Some(top) => format!("{} (quadro dentro de {top})", prompt.origin),
+            None => prompt.origin.clone(),
+        };
+        let done = match decision {
+            Decision::Allow => format!("Permitido: {who} pode {}.", prompt.kind.action()),
+            Decision::Block => format!("Bloqueado: {who} não pode {}.", prompt.kind.action()),
+        };
+        let late = if expired { "O pedido expirou. " } else { "" };
+        let undo = if !expired && answer.remember && prompt.can_remember {
+            "Para desfazer: Configurações > Permissões dos sites."
+        } else {
+            "Vale só para este pedido."
+        };
+        Some((decision, handle, format!("{late}{done} {undo}")))
+    }
+
+    /// The warning for a request of `view_id` that was denied without asking; once per refusal.
+    pub fn take_refusal_notice(&mut self, view_id: u64) -> Option<&'static str> {
+        if self.take_frame_blocked(view_id) {
+            return Some("Bloqueado: um quadro dentro da página pediu uma permissão. Quadros não recebem permissão; se confiar nele, abra o endereço dele em uma aba.");
+        }
+        self.take_unknown(view_id).then_some("Bloqueado: a página pediu uma permissão que o Godri não conhece.")
     }
 
     /// When the oldest waiting prompt expires.
@@ -1313,5 +1355,45 @@ mod tests {
             assert!(copies.iter().all(|copy| !copy.exists()), "{tag}");
             std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn an_answer_says_what_was_decided_and_how_to_undo_it() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let p = ask_from(hub.request(Asker::Tab, 1, "https://a.com/x", Kind::Camera, 0, now));
+        assert_eq!(hub.answer_with_notice(2, p.id, YES, now), None, "another tab's prompt");
+        let (_, _, text) = hub.answer_with_notice(1, p.id, YES, now).unwrap();
+        assert_eq!(text, "Permitido: https://a.com pode usar a câmera. Para desfazer: Configurações > Permissões dos sites.");
+        let p = ask_from(hub.request(Asker::Tab, 1, "https://a.com/", Kind::MultipleDownloads, 0, now));
+        let (_, _, text) = hub.answer_with_notice(1, p.id, Answer { allow: false, remember: false }, now).unwrap();
+        assert_eq!(text, "Bloqueado: https://a.com não pode baixar vários arquivos. Vale só para este pedido.");
+    }
+
+    #[test]
+    fn a_frame_private_or_late_answer_never_claims_to_be_remembered() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let p = ask_from(hub.request_from(Asker::Tab, 1, "https://f.com/", "https://a.com/", Kind::Microphone, 0, now));
+        let (_, _, text) = hub.answer_with_notice(1, p.id, YES, now).unwrap();
+        assert_eq!(text, "Permitido: https://f.com (quadro dentro de https://a.com) pode usar o microfone. Vale só para este pedido.");
+        let p = ask_from(hub.request(Asker::Private, 1, "https://a.com/", Kind::Geolocation, 0, now));
+        let (_, _, text) = hub.answer_with_notice(1, p.id, YES, now).unwrap();
+        assert_eq!(text, "Permitido: https://a.com pode saber sua localização. Vale só para este pedido.");
+        let p = ask_from(hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, 0, now));
+        let (_, _, text) = hub.answer_with_notice(1, p.id, YES, now + ASK_TTL).unwrap();
+        assert_eq!(text, "O pedido expirou. Bloqueado: https://a.com não pode usar a câmera. Vale só para este pedido.");
+    }
+
+    #[test]
+    fn a_silent_refusal_warns_once_and_only_in_its_view() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        hub.note_frame_blocked(1);
+        assert_eq!(hub.take_refusal_notice(2), None);
+        assert_eq!(hub.take_refusal_notice(1), Some("Bloqueado: um quadro dentro da página pediu uma permissão. Quadros não recebem permissão; se confiar nele, abra o endereço dele em uma aba."));
+        assert_eq!(hub.take_refusal_notice(1), None);
+        hub.note_unknown(1);
+        assert_eq!(hub.take_refusal_notice(1), Some("Bloqueado: a página pediu uma permissão que o Godri não conhece."));
+        assert_eq!(hub.take_refusal_notice(1), None);
     }
 }
