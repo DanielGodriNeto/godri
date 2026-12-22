@@ -420,6 +420,13 @@ pub struct Hub<T> {
     blocked_frames: BTreeSet<u64>,
 }
 
+/// What a change to the saved permissions does to the accesses on disk.
+enum Change {
+    Grant,
+    TakesAway,
+    RevokesAll,
+}
+
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
         Self { store, pending: Pending::default(), file, unknown: BTreeSet::new(), blocked_frames: BTreeSet::new() }
@@ -432,15 +439,19 @@ impl<T> Hub<T> {
         Self::new(store, file)
     }
 
-    /// `takes_away`: the change removes an access, which must never come back from the old file.
-    fn persist(&self, takes_away: bool) {
+    fn persist(&self, change: Change) {
         let Some(file) = &self.file else { return };
         if save_to(file, &self.store).is_ok() {
             return;
         }
-        // No file only means asking again. The user hears of it when not even that worked.
-        if takes_away && crate::reuse::gone(file) {
-            return;
+        // The old file must not bring an access back. It is kept aside for the other sites'
+        // decisions, unless all of them were revoked.
+        match change {
+            Change::Grant => {}
+            Change::TakesAway => crate::store::set_aside(file),
+            Change::RevokesAll => {
+                crate::reuse::gone(file);
+            }
         }
         crate::writer::report_lost(file, false);
     }
@@ -487,7 +498,7 @@ impl<T> Hub<T> {
         let before = self.store.clone();
         let decision = apply_answer(&mut self.store, &prompt, answer);
         if self.store != before {
-            self.persist(answer.remember && !answer.allow);
+            self.persist(if answer.remember && !answer.allow { Change::TakesAway } else { Change::Grant });
         }
         Some((decision, handle))
     }
@@ -563,7 +574,7 @@ impl<T> Hub<T> {
         };
         let changed = changed || self.sealed();
         if changed {
-            self.persist(true);
+            self.persist(Change::TakesAway);
         }
         changed
     }
@@ -574,7 +585,7 @@ impl<T> Hub<T> {
             return false;
         }
         self.store.clear();
-        self.persist(true);
+        self.persist(Change::RevokesAll);
         true
     }
 }
@@ -1240,6 +1251,23 @@ mod tests {
         drop(held);
         let told = crate::writer::TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(told.contains(&(file.clone(), false)));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_that_cannot_be_saved_keeps_the_other_decisions_aside() {
+        let file = saved_with("aside-others", Decision::Allow);
+        let mut both = load_from(&file);
+        assert!(both.remember("https://b.com", Kind::Camera, Decision::Allow));
+        save_to(&file, &both).unwrap();
+        crate::writer::seal(&file);
+        let mut hub: Hub<&str> = Hub::new(load_from(&file), Some(file.clone()));
+        assert!(hub.revoke("https://a.com", Some(Kind::Camera)));
+        assert!(load_from(&file).is_empty());
+        let mut copy = file.as_os_str().to_owned();
+        copy.push(".corrupt");
+        assert!(std::fs::read_to_string(copy).unwrap_or_default().contains("b.com"));
+        assert!(crate::writer::TOLD.lock().unwrap().contains(&(file.clone(), false)));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }
