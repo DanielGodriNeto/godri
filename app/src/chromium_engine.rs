@@ -179,9 +179,13 @@ fn popup_target(role: ViewRole, active: bool, url: &str) -> Option<String> {
 
 /// Decides each top-level navigation: agent views stay inside the agent rules; normal tabs
 /// with "only HTTPS" on hand an `http://` address back to the core as its `https://` twin.
-fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>) -> impl Fn(String) -> bool + 'static {
+fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, proxy: EventLoopProxy<UserEvent>, active: Rc<Cell<bool>>, permissions: crate::permissions::Shared) -> impl Fn(String) -> bool + 'static {
     let upgrader = RefCell::new(Upgrader::default());
     move |next| {
+        // What the page being left was still asking is denied.
+        if crate::permissions::leave_page(&permissions, view_id) {
+            let _ = proxy.send_event(UserEvent::StateChanged);
+        }
         if !active.get() {
             return true;
         }
@@ -617,7 +621,7 @@ impl ChromiumEngine {
         let load_dirty = form_dirty.clone();
         let pending_scroll = Rc::new(Cell::new(None));
         let load_scroll = pending_scroll.clone();
-        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone());
+        let navigation = navigation_handler(role, view_id, https_only, upgrade_proxy, active.clone(), permissions.clone());
         let popup_proxy = proxy.clone();
         let popup_active = active.clone();
         let builder = builder.with_new_window_req_handler(move |url, _features| {
@@ -708,15 +712,37 @@ impl ChromiumEngine {
             ViewRole::Agent => crate::permissions::Asker::Agent,
         };
         let (hub, perm_proxy) = (permissions.clone(), guard_proxy.clone());
-        crate::webview2_ext::on_permission(&view, move |uri, kind, resolve| {
-            let outcome = hub.borrow_mut().request(asker, view_id, uri, kind, resolve, std::time::Instant::now());
-            match outcome {
-                crate::permissions::Outcome::Now(decision, resolve) => resolve(decision),
-                crate::permissions::Outcome::Asked(_) => {
-                    let _ = perm_proxy.send_event(UserEvent::StateChanged);
+        let refused_hub = hub.clone();
+        let refused_proxy = perm_proxy.clone();
+        let watched = crate::webview2_permissions::on_permission(
+            &view,
+            asker,
+            move |uri, top, kind, resolve| {
+                // A hub already borrowed drops `resolve` unanswered: the request stays denied.
+                let Ok(mut open_hub) = hub.try_borrow_mut() else { return };
+                let outcome = open_hub.request_from(asker, view_id, uri, top, kind, resolve, std::time::Instant::now());
+                drop(open_hub);
+                match outcome {
+                    crate::permissions::Outcome::Now(decision, resolve) => resolve(decision),
+                    crate::permissions::Outcome::Asked(_) => {
+                        let _ = perm_proxy.send_event(UserEvent::StateChanged);
+                    }
                 }
-            }
-        });
+            },
+            move |why| {
+                let Ok(mut open_hub) = refused_hub.try_borrow_mut() else { return };
+                match why {
+                    crate::webview2_permissions::Refused::Unknown => open_hub.note_unknown(view_id),
+                    crate::webview2_permissions::Refused::Frame => open_hub.note_frame_blocked(view_id),
+                }
+                drop(open_hub);
+                let _ = refused_proxy.send_event(UserEvent::StateChanged);
+            },
+        );
+        if !watched {
+            // Without a handler the engine would answer by itself: do not use this view.
+            return Err(wry::Error::UnsupportedWindowHandle);
+        }
         let (audio_info, audio_view, audio_proxy) = (info.clone(), Rc::downgrade(&view), proxy.clone());
         crate::webview2_ext::on_audio_change(&view, move || {
             let audible = audio_view.upgrade().is_some_and(|v| crate::webview2_ext::playing_audio(&v));
