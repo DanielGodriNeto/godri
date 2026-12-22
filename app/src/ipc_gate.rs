@@ -29,6 +29,8 @@ impl UiCommand {
             | C::SetGroup { .. }
             | C::SetWorkspace { .. }
             | C::Swap
+            | C::SuggestionAccept
+            | C::SuggestionDismiss
             | C::PermissionAnswer { .. }
             | C::PermissionRevoke { .. }
             | C::PermissionRevokeAll
@@ -220,6 +222,8 @@ mod tests {
         r#"{"cmd":"import_extensions","browser":"chrome","profile":"Default","confirm":true}"#,
         r#"{"cmd":"import_passwords","csv":"","confirm":true}"#,
         r#"{"cmd":"import_cookies","data":"[]","confirm":true}"#,
+        r#"{"cmd":"suggestion_accept"}"#,
+        r#"{"cmd":"suggestion_dismiss"}"#,
         r#"{"cmd":"window_close"}"#,
         r#"{"cmd":"window_minimize"}"#,
         "not json",
