@@ -100,7 +100,7 @@ impl<P: Paint> LayerHost<P> {
                 slot.saved_focus = focus;
             }
             // A press on the replaced content must not be released on the new one.
-            slot.pressed = false;
+            slot.pressed = None;
             let old = slot.open.replace(Open::new(at, size, content));
             (handle, old)
         };
