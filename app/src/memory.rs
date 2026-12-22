@@ -342,18 +342,16 @@ fn trim_process(pid: u32) -> bool {
     }
 }
 
-/// Trims the working set of this process and every descendant process (such as WebView2
-/// browser and renderer processes), returning how many processes were trimmed cleanly.
+/// Trims the working set of this process and every process of this profile below it (such as
+/// WebView2 browser and renderer processes), returning how many processes were trimmed cleanly.
 pub fn trim_tree_working_set() -> usize {
-    // SAFETY: plain Win32 queries/trims on this process and its live descendants.
-    let own = unsafe { GetCurrentProcessId() };
-    let mut trimmed = usize::from(trim_handle(unsafe { GetCurrentProcess() }));
-    for pid in descendants(own, &process_parents()) {
-        if trim_process(pid) {
-            trimmed += 1;
-        }
-    }
-    trimmed
+    // SAFETY: the pseudo-handle from GetCurrentProcess is always valid.
+    usize::from(trim_handle(unsafe { GetCurrentProcess() })) + trim_children(trim_process)
+}
+
+/// Runs `trim` on each child process and returns how many it trimmed.
+fn trim_children(trim: impl Fn(u32) -> bool) -> usize {
+    tree_pids().into_iter().filter(|&pid| trim(pid)).count()
 }
 
 fn private_bytes_of(pid: u32) -> Option<usize> {
@@ -719,8 +717,8 @@ mod tests {
         assert_eq!(tree_below(1, &procs, &[2]), vec![4]);
     }
 
-    #[test]
-    fn a_spawned_profile_process_stays_out_of_the_tree() {
+    /// A hidden child that lives until its input pipe is dropped.
+    fn stand_in() -> (std::process::Child, std::process::ChildStdin) {
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -731,12 +729,34 @@ mod tests {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .expect("stand-in child");
-        // Closing this pipe at the end lets the stand-in exit.
-        let _input = child.stdin.take();
+        let input = child.stdin.take().expect("piped input");
+        (child, input)
+    }
+
+    #[test]
+    fn a_spawned_profile_process_stays_out_of_the_tree() {
+        let (child, _input) = stand_in();
         let pid = child.id();
         assert!(tree_pids().contains(&pid));
         exclude_from_tree(child);
         assert!(!tree_pids().contains(&pid));
+    }
+
+    #[test]
+    fn trimming_reaches_own_children_but_not_another_profiles() {
+        let (own_child, _own_input) = stand_in();
+        let (other, _other_input) = stand_in();
+        let (kept, left_out) = (own_child.id(), other.id());
+        exclude_from_tree(other);
+        let asked = std::cell::RefCell::new(Vec::new());
+        // The fake trimmer only records pids, so no process is touched.
+        trim_children(|pid| {
+            asked.borrow_mut().push(pid);
+            true
+        });
+        let asked = asked.into_inner();
+        assert!(asked.contains(&kept));
+        assert!(!asked.contains(&left_out));
     }
 
     #[test]
