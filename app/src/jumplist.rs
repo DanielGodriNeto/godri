@@ -33,6 +33,19 @@ pub struct CliLaunch {
     pub urls: Vec<String>,
 }
 
+/// Only http and https URLs are accepted as launch arguments (also the `%1` Windows passes to
+/// the registered open command). `file:`, `javascript:`, `data:`, `godri:` and bare paths are
+/// refused, as are values with whitespace or control characters.
+pub fn accepted_url(arg: &str) -> Option<&str> {
+    let url = arg.trim();
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    (web && !rest.is_empty()).then_some(url)
+}
+
 /// Parses command-line arguments, separating Godri Jump List / UI flags from URLs.
 pub fn parse_cli_launch<I, S>(args: I) -> CliLaunch
 where
@@ -54,7 +67,11 @@ where
             "--new-tab" => out.new_tab = true,
             "--new-window" => out.new_window = true,
             "--private" => out.private = true,
-            _ if !a.starts_with("--") => out.urls.push(a.to_string()),
+            _ if !a.starts_with("--") => {
+                if let Some(url) = accepted_url(a) {
+                    out.urls.push(url.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -204,6 +221,40 @@ mod tests {
         let parsed = parse_cli_launch(["--profile", "trabalho", "--profiles", "--profile=outro", "https://a.test/"]);
         assert_eq!(parsed.urls, vec!["https://a.test/".to_string()]);
         assert!(parse_cli_launch(["--profile", "trabalho", "https://b.test/"]).urls == vec!["https://b.test/".to_string()]);
+    }
+
+    #[test]
+    fn cli_launch_accepts_only_http_and_https_urls() {
+        assert_eq!(accepted_url("https://a.test/"), Some("https://a.test/"));
+        assert_eq!(accepted_url("http://a.test/x?y=1"), Some("http://a.test/x?y=1"));
+        assert_eq!(accepted_url("HTTPS://A.TEST/"), Some("HTTPS://A.TEST/"));
+        assert_eq!(accepted_url("  https://a.test/  "), Some("https://a.test/"));
+        for bad in [
+            "file:///C:/Windows/System32/cmd.exe",
+            "FILE:///C:/x.html",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ftp://example.com/",
+            "godri://settings",
+            "C:\\Users\\x\\index.html",
+            "not a url",
+            "https://",
+            "http://",
+            "https://a b.test/",
+            "",
+        ] {
+            assert_eq!(accepted_url(bad), None, "{bad:?} must be refused");
+        }
+        let parsed = parse_cli_launch([
+            "file:///C:/x.html",
+            "https://ok.test/",
+            "javascript:alert(1)",
+            "godri://settings",
+            "http://ok2.test/",
+            "--new-tab",
+            "data:text/html,hi",
+        ]);
+        assert_eq!(parsed.urls, vec!["https://ok.test/".to_string(), "http://ok2.test/".to_string()]);
     }
 
     #[test]
