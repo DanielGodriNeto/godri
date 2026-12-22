@@ -95,6 +95,8 @@ pub enum UiCommand {
     SessionOpen { id: u64 },
     SessionDelete { id: u64 },
     Hibernate { id: u32 },
+    /// Sends the stored thumbnail of tab `id` with `onThumb`, or takes one now; private tabs get none.
+    TabThumbnail { id: u32 },
     /// Unloads every background tab that is safe to unload (see `Tabs::free_memory`).
     FreeMemory,
     SettingsSet { settings: Value },
@@ -198,7 +200,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::TabThumbnail { .. } | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 
     /// Stable short name used in per-action metrics.
@@ -217,6 +219,7 @@ impl UiCommand {
             C::Swap => "swap",
             C::Zoom { .. } => "zoom",
             C::Hibernate { .. } => "hibernate",
+            C::TabThumbnail { .. } => "tab_thumbnail",
             C::FreeMemory => "free_memory",
             C::SettingsSet { .. } => "settings_set",
             _ => "command",
@@ -322,7 +325,8 @@ impl Model {
             | C::Pin { .. }
             | C::SetGroup { .. }
             | C::SetWorkspace { .. }
-            | C::GroupRename { .. } => self.tab_command(cmd),
+            | C::GroupRename { .. }
+            | C::TabThumbnail { .. } => self.tab_command(cmd),
             other => self.library_command(other, now),
         }
         None
@@ -628,6 +632,7 @@ impl Model {
             C::SetGroup { id, group } => self.tabs.set_group(id, group),
             C::SetWorkspace { id, workspace } => self.tabs.set_workspace(id, &workspace),
             C::GroupRename { from, to } => self.tabs.rename_group(&from, &to),
+            C::TabThumbnail { id } => self.tabs.request_thumb(id),
             _ => {}
         }
     }
@@ -854,6 +859,10 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"group_rename","from":"a","to":"b"}"#), Some(UiCommand::GroupRename { .. })));
         assert!(matches!(parse(r#"{"cmd":"agent_resume","id":4}"#), Some(UiCommand::AgentResume { id: 4 })));
         assert!(matches!(parse(r#"{"cmd":"agent_stop"}"#), Some(UiCommand::AgentStop)));
+        let thumb = parse(r#"{"cmd":"tab_thumbnail","id":4}"#);
+        assert!(matches!(thumb, Some(UiCommand::TabThumbnail { id: 4 })));
+        assert!(thumb.is_some_and(|c| c.is_silent()));
+        assert!(parse(r#"{"cmd":"tab_thumbnail"}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"capture"}"#), Some(UiCommand::Capture { area: None, full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","area":true}"#), Some(UiCommand::Capture { area: Some(true), full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","full":true,"copy":true}"#), Some(UiCommand::Capture { area: None, full: Some(true), copy: Some(true) })));
