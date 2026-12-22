@@ -158,9 +158,10 @@ impl<P: Paint> LayerHost<P> {
     }
 
     /// Whole-layer opacity, for fades driven by the caller's clock. A tick that arrives
-    /// after the layer closed is ignored.
+    /// after the layer closed is ignored, and a permission request is never faded: it
+    /// must not be answerable while unseen.
     pub fn set_alpha(&self, h: Handle, alpha: u8) -> bool {
-        let Some(hwnd) = self.hwnd(h) else { return false };
+        let Some(hwnd) = self.hwnd(h).filter(|_| h.kind != Kind::Permission) else { return false };
         // SAFETY: live layered window.
         unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA).is_ok() }
     }
