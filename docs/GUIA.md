@@ -220,6 +220,15 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - Limite: os oito movimentos são fixos; não há gestos de dois botões (rocker).
 - Limite: em abas Chromium, não funcionam dentro de iframes.
 
+### Gestos de trackpad (Windows Precision Touchpad)
+- Os mesmos gestos ficam em `gestureMap`; desligue em Configurações > Motores > "Gestos do mouse".
+- Dois dedos para a esquerda/direita: flick horizontal curto (padrão: voltar/avançar). Rolagem comum de dois dedos (vertical, diagonal ou lenta) nunca é capturada.
+- Três dedos para a esquerda/direita: próxima aba/aba anterior. Três dedos para cima/baixo: nova aba/fechar aba.
+- Pinça com dois dedos afastando/aproximando: aumentar/diminuir zoom em passos de 10% (25% a 500%).
+- Editável em Configurações > Motores > "O que cada gesto faz" (linhas "Trackpad: ..."), com as ações Próxima aba, Aba anterior, Aumentar zoom e Diminuir zoom.
+- Implementação: `app/src/gestures.rs` (reconhecedor puro + gancho WH_CALLWNDPROC para WM_POINTER de trackpad e subclasse da janela para WM_GESTURE GID_ZOOM); eventos são observados sem consumir rolagem; o reconhecedor só dispara um gesto por toque.
+- Limite: gestos de trackpad não têm teste em hardware real neste ambiente; as sequências de teste são sintéticas. Depende de driver Precision Touchpad entregando WM_POINTER/WM_GESTURE.
+
 ### Configurações
 - Seções: Geral, Aparência, Navegador padrão, Abas, Páginas da web, Desempenho, Painéis, Página inicial, Barra de endereço e busca, Motores, Privacidade, Rede, Modelo de IA, IA (agentes), Extensões, Mods de interface, Atalhos e Sobre.
 - Pasta de downloads: Configurações > Geral, junto com as opções de PDF, "Perguntar onde salvar cada arquivo", "Mostrar o arquivo ao terminar", restaurar sessão, botão Página inicial e endereço da página inicial.
