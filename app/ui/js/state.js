@@ -120,6 +120,18 @@
     subs.forEach((fn) => fn(state, changed));
   }
 
+  /* Light hover update from the core: patches only the active tab's link under the pointer.
+     Marks the change as "hover" so main.js re-renders only the status bar. */
+  function setHover(url) {
+    const next = typeof url === "string" ? url : "";
+    const tab = activeTab();
+    if (!tab || (tab.hoverUrl || "") === next) return false;
+    const updated = Object.assign({}, tab, { hoverUrl: next || null });
+    state = Object.assign({}, state, { tabs: state.tabs.map((t) => (t === tab ? updated : t)) });
+    subs.forEach((fn) => fn(state, { hover: true }));
+    return true;
+  }
+
   function optimisticClose(id) {
     const idx = state.tabs.findIndex((t) => t.id === id);
     if (idx < 0 || state.tabs.length <= 1) return false;
@@ -183,7 +195,7 @@
     get: () => state,
     settings: () => state.settings,
     subscribe: (fn) => { subs.add(fn); },
-    setState, patchState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
+    setState, patchState, setHover, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
     allWorkspaces, defaultWs, tabWs, activeTab, wsTabs, groupInfo,
   };
 })((window.T = window.T || {}));
