@@ -187,7 +187,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "memory": { "appMB": 480, "liveTabs": 3, "hibernatedTabs": 2 },
   "agent": { "enabled": true, "active": true },   // enabled: pipe is up; active: not revoked
   "ai": { "configured": false, "ready": false, "kind": null, "baseUrl": null, "model": null, "needsKey": false, "keyHints": { "openai": "••••1234" } },   // never a key, only masks
-  "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
+  "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard"|"multiple_downloads", canRemember, topOrigin? }
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
   "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
   "profile": { "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true },   // active profile of this process
