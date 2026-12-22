@@ -78,7 +78,9 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `permission_answer` | `id, allow, remember?` | answers the site permission prompt `id` (`state.permissionPrompt`). Without an answer, within 45 s, or when the tab closes, the request is denied. `remember` is honoured only for http(s) origins |
 | `permission_revoke` | `origin, kind?` | forgets a remembered decision; without `kind`, all of the origin's. An unknown `kind` is ignored |
 | `permission_revoke_all` | | forgets every remembered site permission |
-| `settings_set` | `settings` (full object) | persisted to `%APPDATA%\Godri\settings.json` |
+| `settings_set` | `settings` (full object) | persisted to `%APPDATA%\Godri\settings.json` (including the versioned `uiState`) |
+| `ui_state_set` | `key, value` | silent. Updates one key of `settings.json` `uiState` (themes, background, layout, reader prefs, palette recents, mods) and writes the file atomically; unknown keys or invalid values are ignored/sanitized |
+| `settings_import_legacy` | `data` (old localStorage map) | one-time migration: merges the old keys into `uiState` and writes `settings.json` before answering `onSettingsLegacy({ok:true, uiState})`; the UI only clears the old keys after `ok` (on failure `ok:false` and the old keys stay) |
 | `bookmark_add` | `url, title, folder?` | |
 | `bookmark_remove` | `id` | |
 | `note_save` | `id?, text, url?, quote?` | |
@@ -120,6 +122,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 ## core → UI
 
 - `window.godri.onState(state)` — full snapshot, sent on `ready`.
+- `window.godri.onSettingsLegacy({ok, uiState?})` — answer to `settings_import_legacy`, sent only after `settings.json` was written (or failed).
 - `window.godri.onStatePatch(patch)` — partial snapshot with only the top-level fields that changed since the last push (or `tabUpdates: [tab, ...]` when only a subset of existing tabs changed). Unchanged ticks emit nothing.
 - `window.godri.onToast(text)` — short user message.
 - `window.godri.onWindowState({maximized})` — sent on every window resize; the UI switches the maximize/restore icon and hides the resize edges while maximized.
