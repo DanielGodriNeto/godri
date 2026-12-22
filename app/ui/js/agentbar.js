@@ -45,12 +45,46 @@
     return row;
   }
 
+  let shownAuth = null;
+
+  /* HTTP authentication: its own box, separate from the site permission prompt. */
+  function authRow(p) {
+    const user = h("input", { class: "field auth-user", type: "text", placeholder: "Usuário", "aria-label": "Usuário", autocomplete: "off", spellcheck: false });
+    const pass = h("input", { class: "field auth-pass", type: "password", placeholder: "Senha", "aria-label": "Senha", autocomplete: "off" });
+    const submit = () => T.ipc.send("auth_answer", { id: p.id, username: user.value, password: pass.value });
+    const cancel = () => T.ipc.send("auth_cancel", { id: p.id });
+    const onKey = (e) => { if (e.key === "Enter") submit(); };
+    user.addEventListener("keydown", onKey);
+    pass.addEventListener("keydown", onKey);
+    return [
+      h("span", { class: "ab-tag" }, "HTTP"),
+      h("span", { class: "ab-msg" }, p.origin + " pede usuário e senha" + (p.forProxy ? " (proxy)" : "")),
+      user,
+      pass,
+      h("button", { class: "btn sm primary", onClick: submit }, "Entrar"),
+      h("button", { class: "btn sm", onClick: cancel }, "Cancelar"),
+    ];
+  }
+
   let lastSig = null;
 
   function render() {
     const bar = el();
     if (!bar) return;
     const st = S.get(), agentTabs = st.tabs.filter((t) => t.agent);
+    if (st.authPrompt) {
+      bar.hidden = false;
+      bar.classList.remove("waiting", "perm");
+      bar.classList.add("auth");
+      // Same request: keep the inputs as they are, so typed fields survive routine state pushes.
+      if (shownAuth !== st.authPrompt.id) mount(bar, ...authRow(st.authPrompt));
+      shownAuth = st.authPrompt.id;
+      shownPrompt = null;
+      lastSig = null;
+      return;
+    }
+    shownAuth = null;
+    bar.classList.remove("auth");
     if (st.permissionPrompt) {
       bar.hidden = false;
       bar.classList.remove("waiting");
