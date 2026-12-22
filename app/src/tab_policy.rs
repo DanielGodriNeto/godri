@@ -67,6 +67,19 @@ pub fn active_after_close(closed: usize, active: usize, remaining: &[Remaining],
     used.filter_map(|(i, tab)| tab.used_at.map(|at| (at, i))).max().map_or(neighbor, |(_, i)| i)
 }
 
+/// Workspace for a new tab at `url` opened from `current`: the current workspace normally;
+/// with site rules, the workspace of the most specific matching rule, when it exists.
+/// Private and agent tabs ignore rules, and no rule creates a workspace.
+pub fn workspace_for_new_tab(
+    url: &str,
+    current: &str,
+    ignore_rules: bool,
+    rules: &[crate::workspace_rules::WorkspaceRule],
+    workspaces: &[String],
+) -> String {
+    crate::workspace_rules::route(url, current, ignore_rules, rules, workspaces).unwrap_or_else(|| current.to_string())
+}
+
 /// Index where a new tab goes in a list of `len` tabs, when `active` is the active one.
 pub fn insert_index(policy: NewTabAt, active: Option<(usize, bool)>, len: usize) -> usize {
     match (policy, active) {
@@ -136,6 +149,19 @@ mod tests {
             tab.used_at = None;
         }
         assert_eq!(active_after_close(1, 1, &rest, CloseTo::Recent), 1, "nothing to go by: the neighbor");
+    }
+
+    #[test]
+    fn site_rules_route_new_tabs_by_domain() {
+        use crate::workspace_rules::WorkspaceRule;
+        let rules = vec![WorkspaceRule { host_suffix: "a.com".into(), workspace: "Trabalho".into() }];
+        let spaces = vec!["Geral".to_string(), "Trabalho".to_string()];
+        assert_eq!(workspace_for_new_tab("https://docs.a.com/x", "Geral", false, &rules, &spaces), "Trabalho");
+        assert_eq!(workspace_for_new_tab("https://nota.com/", "Geral", false, &rules, &spaces), "Geral");
+        assert_eq!(workspace_for_new_tab("https://docs.a.com/x", "Geral", true, &rules, &spaces), "Geral", "private/agent ignores rules");
+        assert_eq!(workspace_for_new_tab("https://docs.a.com/x", "Geral", false, &rules, &["Geral".to_string()]), "Geral", "missing workspace is ignored");
+        assert_eq!(workspace_for_new_tab("https://docs.a.com/x", "Trabalho", false, &rules, &spaces), "Trabalho", "from inside the rule's workspace it stays");
+        assert_eq!(workspace_for_new_tab("https://docs.a.com/x", "Geral", false, &[], &spaces), "Geral", "no rules keeps today's behaviour");
     }
 
     #[test]
