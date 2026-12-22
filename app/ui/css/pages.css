@@ -145,6 +145,7 @@
 .mp .bar{height:.625rem;border-radius:.3125rem;background:var(--page-soft);margin:.625rem 0}
 .mp small{font:.6875rem var(--font-mono);color:color-mix(in srgb,var(--page-ink) 50%,transparent)}
 @media (max-width:900px){.set{grid-template-columns:11rem minmax(0,1fr)}.set-main{padding:1.25rem 1.25rem 2rem}.start{padding:1.25rem}}
+@media (max-width:520px){.qs{position:fixed;top:auto;bottom:0;left:0;right:0;width:auto;max-width:none;max-height:55vh;overflow-y:auto}}
 .list-ed .ed.eng{grid-template-columns:minmax(0,1fr) 6rem minmax(0,2fr) auto}
 .list-ed .ed.eng .chip{grid-column:1/-1;font-size:.75rem}
 .list-ed .ed.eng .chip:empty{display:none}
