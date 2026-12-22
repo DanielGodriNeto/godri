@@ -99,6 +99,8 @@ impl<P: Paint> LayerHost<P> {
             if focus != hwnd {
                 slot.saved_focus = focus;
             }
+            // A press on the replaced content must not be released on the new one.
+            slot.pressed = false;
             let old = slot.open.replace(Open::new(at, size, content));
             (handle, old)
         };
@@ -262,6 +264,8 @@ impl<P: Paint> Drop for LayerHost<P> {
             (inner.owner, inner.slots.iter().filter_map(|s| s.hwnd).collect::<Vec<_>>())
         };
         self.close_all();
+        // Dropped from inside the owner procedure, it still runs: nothing left to sync.
+        self.shared.inner.borrow_mut().owner_alive = false;
         // SAFETY: detach before destroying, so no message reaches freed state.
         unsafe {
             let _ = RemoveWindowSubclass(owner, Some(owner_proc::<P>), SUBCLASS_ID);
