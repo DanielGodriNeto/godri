@@ -1,31 +1,79 @@
-//! Network proxy chosen in the settings: the system's (default), none, or one HTTP proxy typed
+//! Network proxy chosen in the settings: the system's (default), none, or one proxy typed
 //! by the user. One value for the whole run: WebView2 shares one browser process, so every view
 //! must get the same arguments, and Servo reads it at start. Changing it needs a restart.
 //!
-//! The proxy is `host:port` or `http://host:port`. No user name or password: a secret has no
-//! place in `settings.json`. Anything else is refused, which also keeps the value from adding
-//! browser arguments of its own.
+//! The proxy is `[scheme://]host:port` where scheme is `http`, `socks5` or `socks5h`; the host
+//! may be a DNS name, an IPv4 address or a bracketed IPv6 literal (`[::1]:1080`). No user name
+//! or password: a secret has no place in `settings.json`. Anything else is refused, which also
+//! keeps the value from adding browser arguments of its own.
 
+use std::net::Ipv6Addr;
 use std::sync::OnceLock;
 
 use crate::settings::is_host_name;
 
-/// A manual HTTP proxy.
+/// Proxy protocol. `socks5h` asks the proxy to resolve the destination name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyScheme {
+    Http,
+    Socks5,
+    Socks5h,
+}
+
+impl ProxyScheme {
+    fn from_str(text: &str) -> Option<Self> {
+        match text.to_ascii_lowercase().as_str() {
+            "http" => Some(Self::Http),
+            "socks5" => Some(Self::Socks5),
+            "socks5h" => Some(Self::Socks5h),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Socks5 => "socks5",
+            Self::Socks5h => "socks5h",
+        }
+    }
+}
+
+/// A manual proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proxy {
+    scheme: ProxyScheme,
     host: String,
     port: u16,
 }
 
 impl Proxy {
-    /// `host:port` or `http://host:port`; `None` for anything else.
+    /// `[http|socks5|socks5h]://host:port`; `None` for anything else.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        let rest = text.strip_prefix("http://").unwrap_or(text);
-        let (host, port) = rest.rsplit_once(':')?;
-        let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
-        let plain_digits = port.to_string().len() == rest.len() - host.len() - 1;
-        (is_host_name(host) && plain_digits).then(|| Self { host: host.to_ascii_lowercase(), port })
+        let (scheme, rest) = match text.split_once("://") {
+            Some((scheme, rest)) => (ProxyScheme::from_str(scheme)?, rest),
+            None => (ProxyScheme::Http, text),
+        };
+        let (host, port_text) = if let Some(after_bracket) = rest.strip_prefix('[') {
+            let (inside, tail) = after_bracket.split_once(']')?;
+            let port_text = tail.strip_prefix(':')?;
+            (inside.parse::<Ipv6Addr>().ok()?.to_string(), port_text)
+        } else {
+            let (host, port_text) = rest.rsplit_once(':')?;
+            if host.contains(':') {
+                return None;
+            }
+            (host.to_ascii_lowercase(), port_text)
+        };
+        let port: u16 = port_text.parse().ok().filter(|p| *p != 0)?;
+        let plain_digits = port_text.bytes().all(|b| b.is_ascii_digit()) && port.to_string().len() == port_text.len();
+        let host_ok = host.parse::<Ipv6Addr>().is_ok() || is_host_name(&host);
+        (host_ok && plain_digits).then(|| Self { scheme, host, port })
+    }
+
+    pub fn scheme(&self) -> ProxyScheme {
+        self.scheme
     }
 
     pub fn host(&self) -> &str {
@@ -36,14 +84,32 @@ impl Proxy {
         self.port
     }
 
-    /// The address as Chromium and Servo take it.
+    fn host_for_url(&self) -> String {
+        if self.host.parse::<Ipv6Addr>().is_ok() {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        }
+    }
+
+    /// The address as Servo and WinHTTP take it (WinHTTP only understands HTTP proxies).
     pub fn uri(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+        format!("{}://{}:{}", self.scheme.as_str(), self.host_for_url(), self.port)
+    }
+
+    /// Chromium only knows `http`, `socks5` and `https` schemes; `socks5h` means remote
+    /// resolution, which Chromium's SOCKS5 already does, so it uses `socks5`.
+    fn chromium_uri(&self) -> String {
+        let scheme = match self.scheme {
+            ProxyScheme::Http => "http",
+            ProxyScheme::Socks5 | ProxyScheme::Socks5h => "socks5",
+        };
+        format!("{scheme}://{}:{}", self.host_for_url(), self.port)
     }
 
     /// The `host:port` form WinHTTP takes.
     pub fn winhttp_name(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        format!("{}:{}", self.host_for_url(), self.port)
     }
 }
 
@@ -69,12 +135,26 @@ impl NetProxy {
         }
     }
 
-    /// The Chromium argument, if this mode needs one. Loopback addresses never use a proxy.
+    /// The Chromium `--proxy-server` argument, if this mode needs one. Loopback addresses
+    /// never use a proxy.
     pub fn chromium_arg(&self) -> Option<String> {
         match self {
             Self::System => None,
             Self::Direct => Some("--no-proxy-server".into()),
-            Self::Manual(proxy) => Some(format!("--proxy-server={}", proxy.uri())),
+            Self::Manual(proxy) => Some(format!("--proxy-server={}", proxy.chromium_uri())),
+        }
+    }
+
+    /// Chromium's explicit bypass for local addresses when a manual proxy is active.
+    pub fn chromium_bypass_arg(&self) -> Option<String> {
+        matches!(self, Self::Manual(_)).then(|| "--proxy-bypass-list=localhost;127.0.0.0/8;[::1]".into())
+    }
+
+    /// All Chromium proxy arguments, joined for `build_browser_args`.
+    pub fn chromium_launch_args(&self) -> Option<String> {
+        match (self.chromium_arg(), self.chromium_bypass_arg()) {
+            (Some(server), Some(bypass)) => Some(format!("{server} {bypass}")),
+            (server, _) => server,
         }
     }
 
@@ -135,10 +215,65 @@ mod tests {
 
     #[test]
     fn plain_host_and_port_parse_with_or_without_the_scheme() {
-        let want = Proxy { host: "proxy.corp.example".into(), port: 3128 };
+        let want = Proxy { scheme: ProxyScheme::Http, host: "proxy.corp.example".into(), port: 3128 };
         assert_eq!(Proxy::parse("proxy.corp.example:3128"), Some(want.clone()));
         assert_eq!(Proxy::parse(" http://Proxy.Corp.Example:3128 "), Some(want));
         assert_eq!(Proxy::parse("10.0.0.5:8080").map(|p| p.uri()), Some("http://10.0.0.5:8080".into()));
+    }
+
+    #[test]
+    fn schemes_are_http_socks5_and_socks5h() {
+        let socks5 = Proxy::parse("SOCKS5://Proxy.Example:1080").expect("socks5");
+        assert_eq!(socks5.scheme(), ProxyScheme::Socks5);
+        assert_eq!(socks5.uri(), "socks5://proxy.example:1080");
+        assert_eq!(
+            NetProxy::Manual(socks5).chromium_arg().as_deref(),
+            Some("--proxy-server=socks5://proxy.example:1080")
+        );
+
+        let socks5h = Proxy::parse("socks5h://proxy.example:1080").expect("socks5h");
+        assert_eq!(socks5h.scheme(), ProxyScheme::Socks5h);
+        assert_eq!(socks5h.uri(), "socks5h://proxy.example:1080");
+        assert_eq!(socks5h.winhttp_name(), "proxy.example:1080");
+
+        assert_eq!(
+            NetProxy::Manual(socks5h).curl_args(),
+            ["--proxy", "socks5h://proxy.example:1080"]
+        );
+        assert_eq!(Proxy::parse("https://proxy.example:443"), None);
+        assert_eq!(Proxy::parse("socks4://proxy.example:1080"), None);
+    }
+
+    #[test]
+    fn ipv6_hosts_are_bracketed_in_uris() {
+        let plain = Proxy::parse("[::1]:1080").expect("ipv6");
+        assert_eq!(plain.host(), "::1");
+        assert_eq!(plain.port(), 1080);
+        assert_eq!(plain.uri(), "http://[::1]:1080");
+        assert_eq!(plain.winhttp_name(), "[::1]:1080");
+        assert_eq!(
+            NetProxy::Manual(plain).chromium_arg().as_deref(),
+            Some("--proxy-server=http://[::1]:1080")
+        );
+
+        assert_eq!(Proxy::parse("http://[::1]:8080").map(|p| p.uri()), Some("http://[::1]:8080".into()));
+        let socks5 = Proxy::parse("socks5://[::1]:1080").expect("socks5 ipv6");
+        assert_eq!(NetProxy::Manual(socks5).chromium_arg().as_deref(), Some("--proxy-server=socks5://[::1]:1080"));
+        assert_eq!(Proxy::parse("socks5h://[::1]:1080").map(|p| p.uri()), Some("socks5h://[::1]:1080".into()));
+        assert_eq!(Proxy::parse("[0:0:0:0:0:0:0:1]:1080").map(|p| p.uri()), Some("http://[::1]:1080".into()));
+    }
+
+    #[test]
+    fn chromium_launch_args_include_the_proxy_and_the_loopback_bypass() {
+        let socks = NetProxy::from_settings(Some("manual"), Some("socks5://[::1]:1080"));
+        assert_eq!(
+            socks.chromium_launch_args().as_deref(),
+            Some("--proxy-server=socks5://[::1]:1080 --proxy-bypass-list=localhost;127.0.0.0/8;[::1]")
+        );
+        let http = NetProxy::from_settings(Some("manual"), Some("p.example:8080"));
+        assert_eq!(http.chromium_arg().as_deref(), Some("--proxy-server=http://p.example:8080"));
+        assert_eq!(NetProxy::Direct.chromium_launch_args().as_deref(), Some("--no-proxy-server"));
+        assert_eq!(NetProxy::System.chromium_launch_args(), None);
     }
 
     #[test]
@@ -146,17 +281,32 @@ mod tests {
         for bad in [
             "user:pw@proxy.example:80",
             "http://user@proxy.example:80",
+            "http://user:pw@proxy.example:80",
+            "socks5://user:pw@proxy.example:1080",
+            "socks5h://user@proxy.example:1080",
             "proxy.example:80/path",
-            "socks5://proxy.example:1080",
+            "socks5://proxy.example:1080/path",
+            "socks5://[::1]:1080/path",
             "https://proxy.example:443",
+            "socks4://proxy.example:1080",
             "proxy.example",
+            "proxy.example:",
+            "socks5://proxy.example",
+            "socks5h://proxy.example",
             "proxy.example:0",
+            "socks5://proxy.example:0",
             "proxy.example:65536",
+            "socks5://proxy.example:65536",
             "proxy.example:+80",
+            "socks5://proxy.example:+80",
+            "proxy.example:-1",
+            "proxy.example:8o",
             "proxy.example:080",
+            "socks5://proxy.example:080",
             ":80",
             "pro xy.example:80",
             "proxy.example:80 --no-sandbox",
+            "socks5://[::1]:1080 --no-sandbox",
             "proxy.example:80;other:81",
             "proxy.example:80,other:81",
             "proxy.example:80\n--no-sandbox",
@@ -167,9 +317,18 @@ mod tests {
             "http://http://proxy.example:80",
             "pr\u{043e}xy.example:80",
             "proxy.ex\u{00e4}mple:80",
-            "[::1]:8080",
-            "http://[::1]:8080",
+            "[::1]",
+            "[::1]:",
+            "[::1]:0",
+            "[::1]:65536",
+            "[::1]:080",
+            "[::1]:80/path",
+            "[::1:80",
+            "[::1]]:80",
+            "[zz::1]:80",
+            "[fe80::1%25eth0]:80",
             "::1:8080",
+            "socks5://::1:1080",
             "--proxy-pac-url=x:80",
             "",
         ] {
