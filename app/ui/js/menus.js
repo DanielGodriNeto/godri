@@ -117,5 +117,26 @@
     if (align === "right") { const m = open.menus[0]; m.style.left = Math.max(4, r.right - m.offsetWidth) + "px"; }
   }
 
+  /* #106: per-engine capability table sent by the core (`state.capabilities.chromium|servo`).
+     Internal tabs and a state without the table count as supported, so Chromium stays unchanged. */
+  function capsOf(t) {
+    const table = T.store && T.store.get().capabilities;
+    return t && table && table[t.engine] ? table[t.engine] : null;
+  }
+  function can(t, cap) {
+    const c = capsOf(t);
+    return !c || c[cap] !== false;
+  }
+  /* Menu item for a capability: on an engine that lacks it, disabled with the short reason,
+     the same way site_actions labels scripts ("só em abas Chromium"). */
+  function capItem(t, cap, it) {
+    return can(t, cap) ? it : Object.assign({}, it, { label: it.label + " (só em abas Chromium)", disabled: true });
+  }
+  /* The way out: the same tab reopened in Chromium (works for a background tab too). */
+  function openInChromium(t) {
+    return { label: "Abrir no Chromium", icon: "swap", onClick: () => T.actions.swapEngine(t.id) };
+  }
+
+  T.caps = { can, item: capItem, openInChromium };
   T.menus = { show, showAt, close, closeLevel, isOpen: () => !!open };
 })((window.T = window.T || {}));
