@@ -153,24 +153,32 @@ impl Model {
     /// Hibernates idle tabs and renews old filter lists; true when visible state changed
     /// (a prompt expired or any engine was unloaded).
     pub fn tick(&mut self) -> bool {
+        // Stage timings only when measurement is on; each mark is a microsecond value in metrics.
+        let mut stage = crate::metrics::enabled().then(Instant::now);
         self.flush_history();
+        end_tick_stage("flush_history", &mut stage);
         let expired = self.permissions.borrow_mut().expire(Instant::now());
         let prompted = !expired.is_empty();
         crate::permissions::deny_all(expired);
+        end_tick_stage("permissions", &mut stage);
         if self.settings.adblock_mode() != blocker::Mode::Off && filter_lists::recheck_due(self.blocker_checked, Instant::now()) {
             self.load_blocker_rules();
         }
+        end_tick_stage("blocker", &mut stage);
         let (live_tabs, _) = self.tabs.counts();
         let downloading = self.downloads.borrow().any_running();
         self.tabs.save_reuse();
-        // No live page can be over a memory ceiling: skip the process-tree scan.
-        let used_mb = if live_tabs == 0 { 0 } else { crate::memory::tree_megabytes() };
+        end_tick_stage("reuse", &mut stage);
+        // No live page can be over a memory ceiling: skip the process-tree scan; read the cache.
+        let used_mb = if live_tabs == 0 { 0 } else { crate::memory::cached_tree_megabytes() };
+        end_tick_stage("memory", &mut stage);
         let unloaded = self.tabs.hibernate_idle(
             self.settings.hibernate_minutes(),
             used_mb,
             self.settings.memory_ceiling_mb(),
             downloading,
         );
+        end_tick_stage("hibernate", &mut stage);
         prompted || unloaded
     }
 
@@ -266,7 +274,7 @@ impl Model {
             reading: &self.library.reading,
             downloads: downloads.items(),
             sessions: self.sessions.summaries(),
-            memory: Memory { app_mb: memory::app_megabytes(), live_tabs, hibernated_tabs },
+            memory: Memory { app_mb: memory::cached_app_megabytes(), live_tabs, hibernated_tabs },
             settings: self.settings.value(),
             web_panels: self.webpanels.items(),
             web_panel: self.tabs.panel_id(),
@@ -293,6 +301,13 @@ impl Model {
     /// Diffs the current state against `cache`, returning only the changed sections (or `None` if identical).
     pub fn state_push(&self, cache: &mut StateCache) -> Option<StatePush> {
         self.with_state(|state| cache.diff(state))
+    }
+}
+
+fn end_tick_stage(name: &'static str, stage: &mut Option<Instant>) {
+    if let Some(start) = stage.take() {
+        crate::metrics::tick_stage(name, start.elapsed());
+        *stage = Some(Instant::now());
     }
 }
 
