@@ -35,6 +35,8 @@ mod reader;
 mod errorpage;
 #[allow(dead_code)]
 mod permission;
+#[allow(dead_code)]
+mod sitepanel;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
