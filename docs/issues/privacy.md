@@ -42,3 +42,6 @@ Solucao do `ui-state-to-core` (issue #29): a UI grava o que quer manter em `ui-s
 
 ## bloqueador
 `blocker.rs`, `filter_lists.rs`, `list_rules.rs`, `cosmetic.rs`, `scriptlets*.rs`. O cache serializado (8 MB, `engine_cache_timing`) é lido sem verificação do flatbuffer pelo adblock 0.13.6: quem escreve em `%APPDATA%` injeta regras. Correção: gravar um selo (SHA-256 do cache + versão do adblock + hash das listas) num arquivo separado com o mesmo ACL e recusar cache sem selo.
+
+### avisos de cookies
+`cookie_banners.rs` usa o mesmo motor cosmético do bloqueador (`cosmetic::inject_script` e `blocker::hiding_css`), com uma lista pequena de seletores conhecidos em `app/ui/assets/cookie-selectors.txt`. Aplica-se em abas normais (Chromium e Servo) mesmo com o bloqueador desligado. A opção global `hideCookieNotices` fica ligada por padrão e pode ser desligada por site no menu de ações do site (`site_pref.hide_cookie_notices`, guardado em `site_prefs.json`). O CSS também restaura `html, body { overflow: auto !important }` para a página voltar a rolar quando o aviso some. Limite: esconder não é recusar; nada é clicado e o site pode considerar o cookie aceito por omissão.
