@@ -505,7 +505,7 @@ impl WebViewDelegate for Delegate {
             None => hover.remove(&id),
         };
         drop(hover);
-        let _ = self.proxy.send_event(UserEvent::StateChanged);
+        let _ = self.proxy.send_event(UserEvent::Hover);
     }
 
     /// Drops the images of sites with images off, and ad and tracker requests; the page's own
