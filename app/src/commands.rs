@@ -38,9 +38,10 @@ pub enum UiCommand {
     Reload,
     Stop,
     Zoom { level: f64 },
-    /// Page actions for the site of the active tab: whether it may load images, run scripts
-    /// or never hibernate (absent leaves it as it is); `reset` forgets everything the site remembers.
-    SitePref { images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: Option<bool> },
+    /// Page actions for the site of the active tab: its image mode (`load`, `third-party` or
+    /// `all`), whether it may run scripts or never hibernate (absent leaves it as it is);
+    /// `reset` forgets everything the site remembers.
+    SitePref { images: Option<crate::blocker::ImageMode>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: Option<bool> },
     /// Find in page: `clear` drops the selection; `backwards` goes to the previous match.
     Find { text: String, backwards: Option<bool>, clear: Option<bool> },
     /// Reader view of the active tab: `on` true shows the article, false leaves; absent toggles.
@@ -702,6 +703,7 @@ impl Model {
         self.tabs.set_passwords(self.settings.passwords());
         self.tabs.set_https_only(self.settings.https_only());
         self.sites.borrow_mut().set_default_zoom(self.settings.default_zoom());
+        self.sites.borrow_mut().set_default_images(self.settings.images_mode());
         self.sync_blocker();
         if let Some(agent) = &self.agent {
             agent.set_enabled(self.settings.agent_mode());
@@ -857,10 +859,13 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"capture"}"#), Some(UiCommand::Capture { area: None, full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","area":true}"#), Some(UiCommand::Capture { area: Some(true), full: None, copy: None })));
         assert!(matches!(parse(r#"{"cmd":"capture","full":true,"copy":true}"#), Some(UiCommand::Capture { area: None, full: Some(true), copy: Some(true) })));
-        assert!(matches!(parse(r#"{"cmd":"site_pref","images":false}"#), Some(UiCommand::SitePref { images: Some(false), scripts: None, never_hibernate: None, reset: None })));
+        assert!(matches!(parse(r#"{"cmd":"site_pref","images":"third-party"}"#), Some(UiCommand::SitePref { images: Some(crate::blocker::ImageMode::ThirdParty), scripts: None, never_hibernate: None, reset: None })));
+        assert!(matches!(parse(r#"{"cmd":"site_pref","images":"all"}"#), Some(UiCommand::SitePref { images: Some(crate::blocker::ImageMode::All), .. })));
+        assert!(matches!(parse(r#"{"cmd":"site_pref","images":"load"}"#), Some(UiCommand::SitePref { images: Some(crate::blocker::ImageMode::Load), .. })));
         assert!(matches!(parse(r#"{"cmd":"site_pref","never_hibernate":true}"#), Some(UiCommand::SitePref { never_hibernate: Some(true), .. })));
         assert!(matches!(parse(r#"{"cmd":"site_pref","reset":true}"#), Some(UiCommand::SitePref { reset: Some(true), .. })));
         assert!(parse(r#"{"cmd":"site_pref","images":"no"}"#).is_none());
+        assert!(parse(r#"{"cmd":"site_pref","images":false}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"print"}"#), Some(UiCommand::Print)));
         assert!(matches!(parse(r#"{"cmd":"save_pdf"}"#), Some(UiCommand::SavePdf)));
         assert!(matches!(parse(r#"{"cmd":"pick_downloads_dir"}"#), Some(UiCommand::PickDownloadsDir)));
