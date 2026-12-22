@@ -23,6 +23,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `overlay` | `open`, `popups` | the UI draws a menu, dropdown or dialog over the page area (`open: true`) or closed it. The core hides every page view and the web panel view while it is open and shows them again on `false`; the `layout` rects do not change, so pages are not resized. `popups` lists `[x, y, width, height]` (CSS px) of menus, dropdowns and cards: the page stays visible, the core raises the UI view above the pages and clips it (window region) to the chrome plus those rects. Clicks outside a popup reach the page, and the core calls `window.godri.onPopupDismiss()` to close it. A Servo tab hides instead, as for `open`. Sent only when the state changes |
 | `navigate` | `text` | URL or search text, active tab |
 | `new_tab` | `url?` | default `godri://start` |
+| `open_url` | `url` | opens an `http://` or `https://` URL in a new tab (safe markdown links in the UI). Any other address is refused; never changes the active tab |
 | `select` | `id` | |
 | `close` | `id` | |
 | `reopen_closed` | | last closed tab |
