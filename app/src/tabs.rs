@@ -375,6 +375,16 @@ impl Tabs {
         }
     }
 
+    /// Turns Shift+arrow spatial navigation on or off, in the open user tabs and the new ones.
+    pub fn set_spatial_nav(&self, on: bool) {
+        self.factory.spatial_nav.set(on);
+        for tab in self.tabs.iter().filter(|t| t.agent.is_none()) {
+            if let Some(engine) = &tab.engine {
+                engine.set_spatial_nav(on);
+            }
+        }
+    }
+
     /// Re-evaluates each view's network request filter after a blocker or site preference change.
     pub fn sync_request_filters(&self) {
         for tab in &self.tabs {
