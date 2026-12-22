@@ -71,6 +71,7 @@ mod native_ui;
 mod omnibox;
 mod model;
 mod net_guard;
+mod notes;
 mod net_proxy;
 mod obscura;
 mod page_actions_host;
@@ -1844,6 +1845,7 @@ fn build_model(
     Model::new(model::ModelParts {
         tabs,
         library: library::load(),
+        notes: notes::Notes::load(),
         settings,
         sessions: saved_sessions::load(),
         webpanels: webpanels::load(),
