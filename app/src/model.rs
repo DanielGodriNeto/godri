@@ -280,10 +280,7 @@ impl Model {
     /// Starts a search suggestion request for the numbered `seq` in the background. It does
     /// nothing unless the user turned suggestions on and the text may leave the machine.
     pub fn suggest(&self, text: &str, seq: u64) {
-        if !self.settings.search_suggest() || !suggest::may_send(text) {
-            return;
-        }
-        let Some(request) = suggest::request(self.settings.search_engine(), text) else { return };
+        let Some(request) = suggestion_request(&self.settings, self.tabs.active_persists(), text) else { return };
         suggest::LATEST.store(seq, Ordering::Relaxed);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -333,10 +330,10 @@ impl Model {
     /// Starts the query embedding for the address bar. True when a worker was started and the
     /// answer will arrive later with `UserEvent::OmniboxVector`; false answers immediately.
     pub fn start_semantic_query(&mut self, text: &str, seq: u64) -> bool {
-        if !self.settings.semantic_history() || self.library.semantic.is_empty() {
+        if self.library.semantic.is_empty() {
             return false;
         }
-        let Some(config) = self.settings.ai_provider() else { return false };
+        let Some(config) = query_provider(&self.settings, self.tabs.active_persists()) else { return false };
         let query = crate::embed_index::clean_title(text);
         if query.is_empty() {
             return false;
@@ -415,6 +412,20 @@ fn apply_page_event(library: &mut Library, event: PageEvent, now: i64) -> bool {
     apply_page_event_logged(library, event, now).is_some()
 }
 
+/// The suggestion request for typed text, or `None` when it must not leave the machine (a
+/// private or agent tab never sends it).
+fn suggestion_request(settings: &Settings, active_persists: bool, text: &str) -> Option<suggest::Request> {
+    if !active_persists || !settings.search_suggest() || !suggest::may_send(text) {
+        return None;
+    }
+    suggest::request(settings.search_engine(), text)
+}
+
+/// The provider that may embed typed text for the semantic search, if any.
+fn query_provider(settings: &Settings, active_persists: bool) -> Option<crate::ai_provider::ProviderConfig> {
+    settings.ai_provider().filter(|_| active_persists && settings.semantic_history())
+}
+
 /// Like `apply_page_event`, also describing the mutation for the journal.
 fn apply_page_event_logged(library: &mut Library, event: PageEvent, now: i64) -> Option<Op> {
     match event {
@@ -470,6 +481,20 @@ mod tests {
         assert!(changed);
         assert_eq!(library.history.len(), 1);
         assert_eq!(library.history[0].title, "New");
+    }
+
+    #[test]
+    fn typed_text_of_a_private_tab_never_leaves_the_machine() {
+        let settings = Settings::from_value(serde_json::json!({
+            "searchSuggest": true,
+            "semanticHistory": true,
+            "aiProvider": { "kind": "ollama", "model": "llama3" }
+        }))
+        .unwrap();
+        assert!(suggestion_request(&settings, true, "rust").is_some());
+        assert!(query_provider(&settings, true).is_some());
+        assert_eq!(suggestion_request(&settings, false, "rust"), None);
+        assert!(query_provider(&settings, false).is_none());
     }
 
     #[test]

@@ -292,7 +292,7 @@ fn fill_rounded_top<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
 }
 
 pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome2);
     let l = layout(rect, state, theme);
     let tabs = &state.snap.tabs;
 
@@ -434,7 +434,11 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             let bg = if target == HitTarget::WinClose { theme.danger } else { theme.bg3 };
             c.fill_rect(r, bg);
         }
-        let color = if hovered { theme.text } else { theme.text2 };
+        let color = match (hovered, target) {
+            (true, HitTarget::WinClose) => theme.on_accent,
+            (true, _) => theme.text,
+            (false, _) => theme.text2,
+        };
         let ir = Rect::new(r.x + (r.w - 18.0) * 0.5, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0);
         icons::draw(c, icon, ir, color);
     }

@@ -57,7 +57,7 @@ fn layout(rect: Rect, state: &ChromeState) -> Layout {
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome);
     c.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1.0), theme.line_strong);
 
     let l = layout(rect, state);

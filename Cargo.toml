@@ -4,6 +4,7 @@ members = ["spike", "app", "chrome"]
 
 [profile.release]
 debug = false
+lto = "thin"
 
 # Dev enxuto: mantem backtrace com arquivo/linha, mas sem DWARF completo
 # (o PDB padrao passava de 1 GB e dominava o link).
@@ -22,6 +23,7 @@ lto = false
 # mas incremental e codegen-units=256 para recompilar mais rapido.
 [profile.release-iter]
 inherits = "release"
+lto = false
 incremental = true
 codegen-units = 256
 
