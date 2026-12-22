@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>
+body{margin:0;font:16px sans-serif}
+#stage{position:relative;width:900px;height:420px;margin:8px}
+a,button,input,textarea{position:absolute;display:block;width:80px;height:30px;margin:0;padding:0;border:0}
+#a1{left:20px;top:20px}#a2{left:220px;top:20px}#a3{left:420px;top:20px}
+#b1{left:20px;top:120px}#b2{left:220px;top:120px}#b3{left:420px;top:120px}
+#in{left:20px;top:220px}#ta{left:220px;top:220px}
+#ce{position:absolute;box-sizing:border-box;left:420px;top:220px;width:80px;height:30px;border:1px solid #999}
+iframe{width:1400px;height:800px;border:0;position:absolute;left:-2000px}
+</style></head>
+<body>
+<div id="stage">
+  <a id="a1" href="#a1">A1</a><a id="a2" href="#a2">A2</a><a id="a3" href="#a3">A3</a>
+  <a id="b1" href="#b1">B1</a><a id="b2" href="#b2">B2</a><a id="b3" href="#b3">B3</a>
+  <input id="in" aria-label="Campo de texto">
+  <textarea id="ta" aria-label="Area de texto"></textarea>
+  <div id="ce" contenteditable="true">editavel</div>
+</div>
+<iframe id="f" src="../index.html"></iframe>
+<script>window.__godriSpatialTestHook = true;</script>
+<script src="../js/spatial-nav.js"></script>
+<script>
+// Spatial navigation (Shift+arrows): neighbor by getBoundingClientRect, trusted keys only,
+// never captures keys inside text fields; setting is opt-in in Settings > Motores.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const api = window.__godriSpatialTest;
+  assert(api, 'script loaded and installed');
+  const press = (key, opts) => Object.assign({
+    isTrusted: true, key, shiftKey: true, ctrlKey: false, altKey: false, metaKey: false,
+    target: document.activeElement, prevented: false, preventDefault() { this.prevented = true; },
+  }, opts || {});
+  const $ = (id) => document.getElementById(id);
+
+  // Right -> same row, nearest; Left back; vertical keeps the column.
+  $('a1').focus();
+  assert(api.handleKey(press('ArrowRight')), 'right handled');
+  assert(document.activeElement === $('a2'), 'right moves to a2: ' + document.activeElement.id);
+  assert(api.handleKey(press('ArrowRight')), 'right again handled');
+  assert(document.activeElement === $('a3'), 'right moves to a3: ' + document.activeElement.id);
+  let e = press('ArrowRight');
+  assert(!api.handleKey(e) && !e.prevented && document.activeElement === $('a3'), 'no neighbor: not captured');
+  assert(api.handleKey(press('ArrowLeft')) && document.activeElement === $('a2'), 'left moves back to a2');
+  $('a1').focus();
+  assert(api.handleKey(press('ArrowDown')) && document.activeElement === $('b1'), 'down keeps column: ' + document.activeElement.id);
+  assert(api.handleKey(press('ArrowUp')) && document.activeElement === $('a1'), 'up keeps column');
+  assert(api.handleKey(press('ArrowDown')) && document.activeElement === $('b1'), 'down again');
+  assert(api.handleKey(press('ArrowRight')) && document.activeElement === $('b2'), 'right between rows: ' + document.activeElement.id);
+
+  // Untrusted or modified keys are left alone.
+  $('a1').focus();
+  e = press('ArrowRight', { isTrusted: false });
+  assert(!api.handleKey(e) && !e.prevented && document.activeElement === $('a1'), 'synthetic event ignored');
+  e = press('ArrowRight', { shiftKey: false });
+  assert(!api.handleKey(e) && !e.prevented && document.activeElement === $('a1'), 'plain arrow ignored');
+  e = press('ArrowRight', { ctrlKey: true });
+  assert(!api.handleKey(e) && !e.prevented && document.activeElement === $('a1'), 'ctrl+shift ignored');
+  e = press('ArrowRight', { altKey: true });
+  assert(!api.handleKey(e) && !e.prevented && document.activeElement === $('a1'), 'alt+shift ignored');
+
+  // Text fields keep their own Shift+arrow (text selection); tecla nao e capturada.
+  for (const id of ['in', 'ta', 'ce']) {
+    const el = $(id);
+    el.focus();
+    assert(document.activeElement === el, id + ' focused');
+    e = press('ArrowRight');
+    assert(!api.handleKey(e), id + ' does not capture');
+    assert(!e.prevented, id + ' event not prevented');
+    assert(document.activeElement === el, id + ' keeps focus');
+  }
+  e = press('ArrowRight', { target: $('in') });
+  assert(!api.handleKey(e) && !e.prevented, 'target in text field also skipped');
+
+  // Off removes the listener and stops handling.
+  api.off();
+  $('a1').focus();
+  e = press('ArrowRight');
+  assert(!api.handleKey(e) && !e.prevented && document.activeElement === $('a1'), 'off stops navigation');
+
+  // Settings > Motores: opt-in toggle stored in settings.spatialNav.
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  assert(T.store.DEFAULT_SETTINGS.spatialNav === false, 'spatial navigation off by default');
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('motores');
+  await wait(300);
+  const btn = d.querySelector('button[aria-label="Navegação espacial por teclado"]');
+  assert(btn, 'spatial navigation toggle shown');
+  assert(btn.getAttribute('aria-checked') === 'false', 'toggle starts off');
+  btn.click();
+  await wait(100);
+  assert(T.store.settings().spatialNav === true, 'toggle stored on');
+  btn.click();
+  await wait(100);
+  assert(T.store.settings().spatialNav === false, 'toggle stored off');
+  assert(T.settingsIO.parse('{"spatialNav":true}').settings.spatialNav === true, 'import allows boolean');
+  assert(T.settingsIO.parse('{"spatialNav":"yes"}').error, 'import rejects non-boolean');
+});
+</script>
+</body></html>
