@@ -69,6 +69,17 @@ fn same_command(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// Removes every value the registration wrote through `delete_value` and `delete_key`: the
+/// `Godri` value in `RegisteredApplications` (leaving other apps alone) and the whole client
+/// subtree. Missing entries are not an error, so removing twice is harmless.
+pub fn unregister_with(
+    delete_value: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+    delete_key: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    delete_value(REGISTERED_APPLICATIONS, REGISTERED_VALUE)?;
+    delete_key(CLIENT_KEY)
+}
+
 /// Reads the registration through `query` and compares it with `current_exe`.
 pub fn status_with_for(
     current_exe: &str,
@@ -163,6 +174,36 @@ fn reg_query(key: &str, value: &str) -> Result<Option<String>, String> {
     Ok(parse_reg_output(&String::from_utf8_lossy(&out.stdout)))
 }
 
+fn reg_key_exists(key: &str) -> bool {
+    let full = format!(r"HKCU\{key}");
+    run_reg(&["query", &full]).is_ok_and(|o| o.status.success())
+}
+
+fn reg_delete_key(key: &str) -> Result<(), String> {
+    let full = format!(r"HKCU\{key}");
+    let out = run_reg(&["delete", &full, "/f"])?;
+    if out.status.success() || !reg_key_exists(key) {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!("O registro do Windows recusou a remoção: {}", err.trim().chars().take(160).collect::<String>()))
+    }
+}
+
+fn reg_delete_value(key: &str, value: &str) -> Result<(), String> {
+    if reg_query(key, value)?.is_none() {
+        return Ok(());
+    }
+    let full = format!(r"HKCU\{key}");
+    let out = run_reg(&["delete", &full, "/v", value, "/f"])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!("O registro do Windows recusou a remoção: {}", err.trim().chars().take(160).collect::<String>()))
+    }
+}
+
 /// Current per-user registration compared with this executable.
 pub fn status() -> Status {
     status_with(&mut reg_query)
@@ -171,6 +212,11 @@ pub fn status() -> Status {
 /// Writes the per-user registration for `exe`.
 pub fn register(exe: &str) -> Result<(), String> {
     register_with(exe, &mut reg_write)
+}
+
+/// Removes the per-user registration written by `register`.
+pub fn unregister() -> Result<(), String> {
+    unregister_with(&mut reg_delete_value, &mut reg_delete_key)
 }
 
 /// Opens the Windows default-apps page. Only called on an explicit click in Settings.
@@ -265,5 +311,86 @@ mod tests {
         let mut write = |_: &str, _: &str, _: &str| Ok(());
         assert!(register_with("", &mut write).is_err());
         assert!(register_with("   ", &mut write).is_err());
+    }
+
+    #[test]
+    fn entries_have_no_duplicate_key_and_value() {
+        let list = entries(r"C:\Apps\Godri\godri.exe");
+        let mut seen = std::collections::BTreeSet::new();
+        for (key, value, _) in &list {
+            assert!(seen.insert((key.clone(), value.clone())), "duplicate entry {key} / {value}");
+        }
+    }
+
+    #[test]
+    fn registering_twice_keeps_a_single_value_per_entry() {
+        let mut map: BTreeMap<(String, String), String> = BTreeMap::new();
+        let exe = r"C:\Apps\Godri\godri.exe";
+        let mut write = |key: &str, value: &str, data: &str| {
+            map.insert((key.to_string(), value.to_string()), data.to_string());
+            Ok(())
+        };
+        register_with(exe, &mut write).unwrap();
+        let first = map.clone();
+        register_with(exe, &mut write).unwrap();
+        assert_eq!(map, first);
+        assert_eq!(map.len(), entries(exe).len());
+    }
+
+    #[test]
+    fn unregister_with_removes_every_written_value_and_key() {
+        use std::cell::RefCell;
+        let map = RefCell::new(BTreeMap::<(String, String), String>::new());
+        let exe = r"C:\Apps\Godri\godri.exe";
+        let mut write = |key: &str, value: &str, data: &str| {
+            map.borrow_mut().insert((key.to_string(), value.to_string()), data.to_string());
+            Ok(())
+        };
+        register_with(exe, &mut write).unwrap();
+        // Another app's registration in the shared key must survive.
+        map.borrow_mut().insert(
+            (REGISTERED_APPLICATIONS.to_string(), "Outro".to_string()),
+            r"Software\Clients\StartMenuInternet\Outro\Capabilities".to_string(),
+        );
+        {
+            let mut delete_value = |key: &str, value: &str| {
+                map.borrow_mut().remove(&(key.to_string(), value.to_string()));
+                Ok(())
+            };
+            let mut delete_key = |key: &str| {
+                let prefix = format!(r"{key}\");
+                map.borrow_mut().retain(|(k, _), _| k != key && !k.starts_with(&prefix));
+                Ok(())
+            };
+            unregister_with(&mut delete_value, &mut delete_key).unwrap();
+        }
+        let left = map.borrow().clone();
+        assert_eq!(left.len(), 1, "only the other app's value remains: {left:?}");
+        assert!(left.contains_key(&(REGISTERED_APPLICATIONS.to_string(), "Outro".to_string())));
+        let mut query = |key: &str, value: &str| {
+            Ok(left.get(&(key.to_string(), value.to_string())).cloned())
+        };
+        let s = status_with_for(exe, &mut query);
+        assert!(!s.registered);
+        assert!(!s.matches_current);
+        assert_eq!(s.command, None);
+    }
+
+    #[test]
+    fn unregister_with_is_idempotent_on_an_empty_registry() {
+        let mut calls = Vec::new();
+        let mut delete_value = |key: &str, value: &str| {
+            calls.push(format!("value:{key}:{value}"));
+            Ok(())
+        };
+        let mut delete_key = |key: &str| {
+            calls.push(format!("key:{key}"));
+            Ok(())
+        };
+        unregister_with(&mut delete_value, &mut delete_key).unwrap();
+        unregister_with(&mut delete_value, &mut delete_key).unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(calls.contains(&format!("value:{REGISTERED_APPLICATIONS}:{REGISTERED_VALUE}")));
+        assert!(calls.contains(&format!("key:{CLIENT_KEY}")));
     }
 }
