@@ -29,6 +29,7 @@ use winit::event_loop::EventLoopProxy;
 pub struct ModelParts {
     pub tabs: Tabs,
     pub library: Library,
+    pub notes: crate::notes::Notes,
     pub settings: Settings,
     pub sessions: SavedSessions,
     pub webpanels: WebPanels,
@@ -44,6 +45,8 @@ pub struct ModelParts {
 pub struct Model {
     pub tabs: Tabs,
     pub library: Library,
+    /// Local notes saved only on this computer (`local-notes.json`).
+    pub notes: crate::notes::Notes,
     pub settings: Settings,
     /// Sessions the user saved by name.
     pub sessions: SavedSessions,
@@ -128,13 +131,13 @@ impl Model {
     }
 
     pub fn new(parts: ModelParts) -> Self {
-        let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
+        let ModelParts { tabs, library, notes, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
         // Key hints come from the Credential Manager on a worker thread only when the settings
         // page asks for them (`UserEvent::AiKeyHints`), never on the startup path.
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let mut model = Self { tabs, library, notes, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
@@ -263,6 +266,8 @@ impl Model {
             bookmarks: &self.library.bookmarks,
             history: self.library.recent_history(),
             notes: &self.library.notes,
+            local_notes: self.notes.items(),
+            local_notes_warning: self.notes.warning(),
             reading: &self.library.reading,
             downloads: downloads.items(),
             sessions: self.sessions.summaries(),
