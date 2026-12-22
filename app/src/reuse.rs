@@ -174,12 +174,13 @@ pub fn today() -> u32 {
 /// Deletes the saved file and its leftovers (the "clear history" action).
 pub fn erase() {
     if let Some(file) = store::path(FILE_NAME) {
-        erase_at(&file);
+        crate::writer::delete(&file, |_| {});
     }
 }
 
 /// Removes `file` plus the `.corrupt` copy (set aside by `load`) and the `.tmp` copy (left by a
 /// crash mid-save); both can hold site names.
+#[cfg(test)]
 pub(crate) fn erase_at(file: &std::path::Path) {
     erase_at_checked(file);
 }
