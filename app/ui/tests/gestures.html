@@ -18,6 +18,11 @@ T_TEST(async () => {
   await wait(300);
   const pick = (s) => d.querySelector('select[data-strokes="' + s + '"]');
   assert(pick('L').value === 'back' && pick('DR').value === 'close-tab' && pick('D').value === 'none', 'defaults shown');
+  // Trackpad gestures share gestureMap: two/three-finger swipes and pinch, editable like mouse rows.
+  assert(pick('2L').value === 'back' && pick('2R').value === 'forward', 'two-finger defaults shown');
+  assert(pick('3L').value === 'next-tab' && pick('3R').value === 'prev-tab' && pick('3U').value === 'new-tab' && pick('3D').value === 'close-tab', 'three-finger defaults shown');
+  assert(pick('pinch-out').value === 'zoom-in' && pick('pinch-in').value === 'zoom-out', 'pinch defaults shown');
+  assert(w.T.store.DEFAULT_SETTINGS.gestureMap['2L'] === 'back' && w.T.store.DEFAULT_SETTINGS.gestureMap['pinch-out'] === 'zoom-in', 'trackpad defaults in store');
   assert(w.T.store.DEFAULT_SETTINGS.rocker === true, 'rocker default on');
   const rock = d.querySelector('button[aria-label="Gestos de dois botões (rocker)"]');
   assert(rock && rock.getAttribute('aria-checked') === 'true', 'rocker toggle shown');
@@ -29,13 +34,19 @@ T_TEST(async () => {
   assert(w.T.store.settings().rocker === true, 'rocker toggle stored on');
   pick('D').value = 'reload';
   pick('D').dispatchEvent(new w.Event('change'));
+  pick('3L').value = 'zoom-in';
+  pick('3L').dispatchEvent(new w.Event('change'));
+  pick('pinch-out').value = 'close-tab';
+  pick('pinch-out').dispatchEvent(new w.Event('change'));
   await wait(100);
   assert(w.T.store.settings().gestureMap.D === 'reload', 'choice stored: ' + JSON.stringify(w.T.store.settings().gestureMap));
+  assert(w.T.store.settings().gestureMap['3L'] === 'zoom-in' && w.T.store.settings().gestureMap['pinch-out'] === 'close-tab', 'trackpad choices stored');
   const restore = [...d.querySelectorAll('.set-main button')].find((b) => b.textContent === 'Restaurar gestos');
   restore.click();
   await wait(300);
   assert(w.T.store.settings().gestureMap.D === 'none' && w.T.store.settings().gestureMap.L === 'back', 'restore brings back the defaults');
-  assert(pick('D').value === 'none', 'default back after restore');
+  assert(w.T.store.settings().gestureMap['3L'] === 'next-tab' && w.T.store.settings().gestureMap['pinch-out'] === 'zoom-in', 'restore brings back trackpad defaults');
+  assert(pick('D').value === 'none' && pick('3L').value === 'next-tab' && pick('pinch-out').value === 'zoom-in', 'default back after restore');
 });
 </script>
 </body></html>
