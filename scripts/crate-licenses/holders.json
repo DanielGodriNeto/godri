@@ -40,7 +40,7 @@
   },
   "extra": [
     {
-      "applies": "Microsoft WebView2 SDK, WebView2LoaderStatic.lib linked into godri.exe through webview2-com-sys 0.39.1",
+      "applies": "Microsoft WebView2 SDK 1.0.3800.47, WebView2LoaderStatic.lib linked into godri.exe through webview2-com-sys 0.39.1",
       "file": "WebView2-SDK.txt"
     }
   ]
