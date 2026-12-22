@@ -9,6 +9,7 @@ window.T = { ipc: { send: (cmd, f) => opened.push({ cmd, ...f }) } };
 </script>
 <script src="../js/markdown.js"></script>
 <script>
+T_TEST(() => {
 const out = document.getElementById("out");
 const renderTo = (md) => {
   out.textContent = "";
@@ -28,12 +29,12 @@ const attacks = [
 ];
 for (const a of attacks) {
   renderTo(a);
-  T.assert(!out.querySelector("img,script,iframe,object,embed"), "no active/img element for: " + a);
+  assert(!out.querySelector("img,script,iframe,object,embed"), "no active/img element for: " + a);
   for (const el of out.querySelectorAll("*")) {
     for (const attr of el.attributes) {
-      T.assert(!attr.name.toLowerCase().startsWith("on"), "no on* attr: " + attr.name);
+      assert(!attr.name.toLowerCase().startsWith("on"), "no on* attr: " + attr.name);
       if (attr.name === "href") {
-        T.assert(attr.value.startsWith("https://") || attr.value.startsWith("http://"), "safe href: " + attr.value);
+        assert(attr.value.startsWith("https://") || attr.value.startsWith("http://"), "safe href: " + attr.value);
       }
     }
   }
@@ -41,29 +42,28 @@ for (const a of attacks) {
 
 // 2. HTML cru aparece como texto
 renderTo("<b>ola</b>");
-T.assert(!out.querySelector("b"), "raw html not parsed");
-T.assert(out.textContent.includes("<b>ola</b>"), "raw html preserved as text");
+assert(!out.querySelector("b"), "raw html not parsed");
+assert(out.textContent.includes("<b>ola</b>"), "raw html preserved as text");
 
 // 3. Blocos e inline
 renderTo("# Titulo\n\nTexto **negrito** e *italico* e `cod`.\n\n> Citacao\n\n- item 1\n- item 2\n\n```\nconst x = 1;\n```\n\n[link](https://example.com)");
-T.assert(out.querySelector("h1").textContent === "Titulo", "heading");
-T.assert(out.querySelector("strong").textContent === "negrito", "bold");
-T.assert(out.querySelector("em").textContent === "italico", "italic");
-T.assert(out.querySelector("code").textContent === "cod", "inline code");
-T.assert(out.querySelector("blockquote"), "blockquote");
-T.assert(out.querySelectorAll("li").length === 2, "list items");
-T.assert(out.querySelector("pre code").textContent.includes("const x = 1;"), "code block");
+assert(out.querySelector("h1").textContent === "Titulo", "heading");
+assert(out.querySelector("strong").textContent === "negrito", "bold");
+assert(out.querySelector("em").textContent === "italico", "italic");
+assert(out.querySelector("code").textContent === "cod", "inline code");
+assert(out.querySelector("blockquote"), "blockquote");
+assert(out.querySelectorAll("li").length === 2, "list items");
+assert(out.querySelector("pre code").textContent.includes("const x = 1;"), "code block");
 const a = out.querySelector("a");
-T.assert(a.getAttribute("rel") === "noopener noreferrer", "rel noopener");
+assert(a.getAttribute("rel") === "noopener noreferrer", "rel noopener");
 a.click();
-T.assert(opened.length === 1 && opened[0].cmd === "open_url" && opened[0].url === "https://example.com", "open_url ipc");
+assert(opened.length === 1 && opened[0].cmd === "open_url" && opened[0].url === "https://example.com/", "open_url ipc (URL normalized by new URL().href)");
 
 // 4. Performance: 200 KiB em < 100 ms
 const big = ("Paragrafo com **negrito** e `codigo` e [link](https://example.com).\n\n").repeat(3000).slice(0, 200 * 1024);
 const t0 = performance.now();
 renderTo(big);
 const dt = performance.now() - t0;
-T.assert(dt < 100, "200 KiB rendered in " + dt.toFixed(1) + " ms (< 100 ms)");
-
-T.done();
+assert(dt < 100, "200 KiB rendered in " + dt.toFixed(1) + " ms (< 100 ms)");
+});
 </script></body></html>

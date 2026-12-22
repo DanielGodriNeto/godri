@@ -7,7 +7,7 @@
 .start[data-bg=koi]{background:var(--bg1)}
 .start[data-bg=koi] .wg,.start[data-bg=koi] .st-search{background:color-mix(in srgb,var(--bg2) 68%,transparent)}
 .start>.koi-bg{position:absolute;inset:0;z-index:0;pointer-events:none}
-.start[data-bg=koi]>*:not(.koi-bg):not(.st-gear){position:relative;z-index:1}
+.start[data-bg=koi]>*:not(.koi-bg):not(.st-gear):not(.qs-slot){position:relative;z-index:1}
 .bg-sw[data-bg=koi]{background:linear-gradient(115deg,#0b1d2a 55%,#e8412c)}
 .start.has-img{background-color:var(--bg1);background-image:linear-gradient(color-mix(in srgb,var(--bg1) 55%,transparent),color-mix(in srgb,var(--bg1) 55%,transparent)),var(--start-img);background-size:cover;background-position:center}
 .st-gear{position:absolute;top:1rem;right:1rem;color:var(--text-2)}
@@ -30,7 +30,7 @@
 .dial-head .ibtn:hover{background:var(--bg3);color:var(--text)}
 .dial-gap{width:1rem}
 .st-quick{display:flex;gap:.125rem}
-.dial{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,6.625rem));justify-content:center;gap:1.25rem 0}
+.dial{width:min(100%,calc(var(--cols) * 6.625rem));display:grid;grid-template-columns:repeat(var(--cols),minmax(0,6.625rem));justify-content:center;gap:1.25rem 0}
 .tile,.wl-row{text-decoration:none}
 .tile{position:relative;display:grid;justify-items:center;align-content:start;gap:.5rem;padding:.5rem .25rem;border-radius:var(--r-lg);background:none;border:0;color:var(--text);text-align:center}
 .tile:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
@@ -145,6 +145,7 @@
 .mp .bar{height:.625rem;border-radius:.3125rem;background:var(--page-soft);margin:.625rem 0}
 .mp small{font:.6875rem var(--font-mono);color:color-mix(in srgb,var(--page-ink) 50%,transparent)}
 @media (max-width:900px){.set{grid-template-columns:11rem minmax(0,1fr)}.set-main{padding:1.25rem 1.25rem 2rem}.start{padding:1.25rem}}
+@media (max-width:520px){.qs{position:fixed;top:auto;bottom:0;left:0;right:0;width:auto;max-width:none;max-height:55vh;overflow-y:auto}}
 .list-ed .ed.eng{grid-template-columns:minmax(0,1fr) 6rem minmax(0,2fr) auto}
 .list-ed .ed.eng .chip{grid-column:1/-1;font-size:.75rem}
 .list-ed .ed.eng .chip:empty{display:none}

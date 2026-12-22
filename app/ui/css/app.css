@@ -1,4 +1,4 @@
-#app{display:grid;grid-template-rows:auto auto auto auto auto minmax(0,1fr) auto;grid-template-areas:"tabs" "stack" "tool" "agent" "find" "main" "status";height:100vh;width:100vw;background:var(--bg1)}
+#app{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto auto minmax(0,1fr) auto;grid-template-areas:"tabs" "stack" "tool" "agent" "find" "main" "status";height:100vh;width:100%;background:var(--bg1)}
 #main{grid-area:main;display:flex;min-height:0;min-width:0;position:relative}
 #content{position:relative;flex:1 1 0;min-width:0;background:var(--bg1);overflow:hidden;order:3}
 #rail{order:0}

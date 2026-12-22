@@ -41,6 +41,25 @@ T_TEST(async () => {
   const sheet = q('.qs');
   assert(sheet, 'gear opens the quick settings sheet');
   assert(sheet.getBoundingClientRect().right >= rr.right - 2, 'sheet sits on the right edge');
+  for (const width of [1280, 375]) {
+    f.style.width = width + 'px';
+    await wait(200);
+    const page = q('.start').getBoundingClientRect(), box = q('.qs').getBoundingClientRect();
+    if (width <= 520) {
+      assert(box.left <= page.left + 2 && box.right >= page.right - 2 && box.bottom <= w.innerHeight + 0.5,
+        'sheet spans width and sits on window bottom at ' + width + ': ' + [box.left, box.right, box.bottom, page.left, page.right, w.innerHeight].map(Math.round));
+    } else {
+      assert(Math.abs(box.right - page.right) <= 2 && box.left >= page.left - 2 && box.width >= 200,
+        'sheet sits on the right edge at ' + width + ': ' + [box.left, box.right, box.width, page.left, page.right].map(Math.round));
+    }
+    assert(box.right <= w.innerWidth + 0.5,
+      'sheet fits inside viewport at ' + width + ': right=' + box.right + ' innerWidth=' + w.innerWidth);
+    assert(d.documentElement.scrollWidth <= w.innerWidth,
+      'no horizontal overflow at ' + width + ': scrollWidth=' + d.documentElement.scrollWidth + ' innerWidth=' + w.innerWidth);
+    assert(q('.start > .koi-bg'), 'koi stays behind the open sheet at ' + width);
+  }
+  f.style.width = '';
+  await wait(200);
   const toggles = Array.from(sheet.querySelectorAll('.toggle'));
   const searchToggle = toggles.find((b) => b.getAttribute('aria-label') === 'Mostrar a busca');
   assert(searchToggle, 'toggle to show the search box');

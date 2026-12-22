@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1280px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Narrow viewport checks: single viewport + state per run via query string (?w=375&h=812&state=open|closed).
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Polls a readiness condition; fails with a message if it never holds.
+const waitUntil = async (cond, what, timeoutMs = 8000) => {
+  const end = performance.now() + timeoutMs;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timeout waiting for ' + what);
+    await wait(16);
+  }
+};
+const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+const visible = (el) => {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+};
+
+T_TEST(async () => {
+  const params = new URLSearchParams(location.search);
+  const width = parseInt(params.get('w'), 10) || 375;
+  const height = parseInt(params.get('h'), 10) || 812;
+  const rawState = params.get('state') || 'open';
+  const state = width >= 768 ? 'open' : rawState;
+  const label = width + 'x' + height + ' state=' + state;
+
+  const f = document.getElementById('f');
+  f.style.width = width + 'px';
+  f.style.height = height + 'px';
+  await waitUntil(() => {
+    const doc = f.contentDocument;
+    if (!doc || doc.readyState !== 'complete' || !f.contentWindow || !f.contentWindow.T) return false;
+    const sheetsReady = [...doc.querySelectorAll('link[rel=stylesheet]')].every((l) => l.sheet);
+    return sheetsReady && Math.round(f.getBoundingClientRect().width) === width
+      && !!doc.querySelector('#tabbar .tab-search');
+  }, 'app ready at ' + width + 'px');
+
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  const q = (s) => d.querySelector(s);
+
+  T.actions.openInternal('godri://start');
+  await wait(200);
+  T.content.render();
+  await wait(100);
+  T.startpage.update();
+  await wait(60);
+
+  const gear = q('.st-gear');
+  assert(gear, 'gear button present at ' + label);
+  gear.click();
+  await wait(100);
+  assert(q('.qs'), 'quick settings sheet opened at ' + label);
+  assert(q('.start > .koi-bg'), 'koi element present at ' + label);
+
+  // Deterministic koi check: the canvas exists, is rendered, sits under the tiles (z-index 0)
+  // and covers the visible start area. No timing and no pixel sampling (the fish move at random).
+  const checkKoi = (phase) => {
+    const canvas = q('.start > .koi-bg');
+    assert(canvas, 'koi canvas present (' + phase + ') at ' + label);
+    const cs = w.getComputedStyle(canvas);
+    assert(cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0,
+      'koi canvas rendered (' + phase + ') at ' + label + ': display=' + cs.display + ' visibility=' + cs.visibility + ' opacity=' + cs.opacity);
+    assert(cs.zIndex === '0', 'koi canvas under start tiles (' + phase + ') at ' + label + ': z-index=' + cs.zIndex);
+    assert(canvas.width > 0 && canvas.height > 0, 'koi backing store (' + phase + ') at ' + label + ': ' + canvas.width + 'x' + canvas.height);
+    const c = canvas.getBoundingClientRect(), s = q('.start').getBoundingClientRect();
+    const expectedH = Math.min(s.height, w.innerHeight);
+    assert(Math.abs(c.left - s.left) <= 1 && Math.abs(c.width - s.width) <= 1 && Math.abs(c.height - expectedH) <= 1,
+      'koi covers visible start area (' + phase + ') at ' + label + ': canvas=[' + Math.round(c.width) + 'x' + Math.round(c.height) +
+      '] expected=[' + Math.round(s.width) + 'x' + Math.round(expectedH) + ']');
+  };
+
+  await wait(200);
+
+  // No horizontal overflow
+  assert(d.documentElement.scrollWidth <= w.innerWidth,
+    'no horizontal overflow at ' + label + ': scrollWidth=' + d.documentElement.scrollWidth + ' innerWidth=' + w.innerWidth);
+
+  const startRect = q('.start').getBoundingClientRect();
+  const pageH = w.innerHeight;
+
+  if (width <= 520 && state === 'closed') {
+    const closeBtn = q('.qs .qs-close');
+    assert(visible(closeBtn), 'qs-close visible before closing at ' + label);
+    closeBtn.click();
+    await wait(200);
+    assert(q('.qs') === null, 'sheet closed at ' + label + ': .qs still present');
+    checkKoi('closed');
+  } else if (width <= 520) {
+    const sheetEl = q('.qs');
+    const sheet = sheetEl.getBoundingClientRect();
+
+    assert(sheet.top >= 0.40 * pageH,
+      'free band above sheet at ' + label + ': sheet.top=' + Math.round(sheet.top) + ' min=' + Math.round(0.40 * pageH) + ' pageH=' + pageH);
+
+    assert(sheet.bottom <= pageH + 0.5,
+      'sheet bottom inside viewport at ' + label + ': sheet.bottom=' + sheet.bottom.toFixed(1) + ' max=' + (pageH + 0.5).toFixed(1) + ' pageH=' + pageH);
+
+    assert(sheet.height <= 0.55 * pageH + 0.5,
+      'sheet height <= 55% at ' + label + ': sheet.height=' + Math.round(sheet.height) + ' max=' + (0.55 * pageH + 0.5).toFixed(1) + ' pageH=' + pageH);
+
+    assert(sheet.left <= startRect.left + 1 && sheet.right >= startRect.right - 1,
+      'sheet spans full width at ' + label + ': sheet=[' + Math.round(sheet.left) + ',' + Math.round(sheet.right) + '] start=[' + Math.round(startRect.left) + ',' + Math.round(startRect.right) + ']');
+
+    assert(sheetEl.scrollWidth <= sheetEl.clientWidth,
+      'sheet no horizontal scroll at ' + label + ': scrollWidth=' + sheetEl.scrollWidth + ' clientWidth=' + sheetEl.clientWidth);
+
+    const closeBtn = q('.qs .qs-close');
+    assert(visible(closeBtn), 'qs-close visible at ' + label);
+    const closeRect = closeBtn.getBoundingClientRect();
+    assert(closeRect.top >= 0 && closeRect.bottom <= pageH,
+      'qs-close inside viewport at ' + label + ': top=' + Math.round(closeRect.top) + ' bottom=' + Math.round(closeRect.bottom) + ' pageH=' + pageH);
+
+    sheetEl.scrollTop = sheetEl.scrollHeight;
+    await wait(50);
+    const last = sheetEl.lastElementChild;
+    const lastRect = last.getBoundingClientRect();
+    const sheetAfterRect = sheetEl.getBoundingClientRect();
+    assert(lastRect.bottom <= sheetAfterRect.bottom + 0.5,
+      'sheet last child reachable by scroll at ' + label + ': last.bottom=' + lastRect.bottom.toFixed(1) + ' sheet.bottom=' + sheetAfterRect.bottom.toFixed(1));
+    sheetEl.scrollTop = 0;
+
+    checkKoi('open');
+  } else {
+    const sheetEl = q('.qs');
+    const sheet = sheetEl.getBoundingClientRect();
+    assert(sheet.width >= 319 && sheet.width <= 321,
+      'side sheet width ~320px at ' + label + ': got ' + sheet.width.toFixed(1));
+    assert(sheet.right <= startRect.right + 0.5,
+      'side sheet inside .start right at ' + label + ': sheet.right=' + sheet.right.toFixed(1) + ' start.right=' + startRect.right.toFixed(1));
+  }
+
+  // Tabbar active tab and control overlaps
+  const bar = q('#tabbar');
+  const barRect = bar.getBoundingClientRect();
+  const activeTab = q('#tabbar .tabs-scroll .tab.active');
+  assert(activeTab, 'active tab exists at ' + label);
+  const activeRect = activeTab.getBoundingClientRect();
+  assert(activeRect.width > 0,
+    'active tab width > 0 at ' + label + ': width=' + Math.round(activeRect.width) + ', left=' + Math.round(activeRect.left) + ', right=' + Math.round(activeRect.right));
+  assert(activeRect.left >= barRect.left - 0.5 && activeRect.right <= barRect.right + 0.5,
+    'active tab inside tabbar at ' + label + ': tab=[' + Math.round(activeRect.left) + ',' + Math.round(activeRect.right) + '] bar=[' + Math.round(barRect.left) + ',' + Math.round(barRect.right) + ']');
+
+  const wrap = q('#tabbar .tabs-wrap');
+  assert(wrap, 'tabs-wrap exists at ' + label);
+  const wrapRect = wrap.getBoundingClientRect();
+  assert(activeRect.left >= wrapRect.left - 0.5 && activeRect.right <= wrapRect.right + 0.5,
+    'active tab inside tabs-wrap at ' + label + ': tab=[' + Math.round(activeRect.left) + ',' + Math.round(activeRect.right) + '] wrap=[' + Math.round(wrapRect.left) + ',' + Math.round(wrapRect.right) + ']');
+
+  const cs = w.getComputedStyle(bar);
+  const usableRight = barRect.right - parseFloat(cs.paddingRight);
+  const barItems = Array.from(d.querySelectorAll('#tabbar .tabs-wrap, #tabbar .tabs-end button, #tabbar .logo-btn')).filter(visible);
+  for (const el of barItems) {
+    const r = el.getBoundingClientRect();
+    assert(r.right <= usableRight + 0.5,
+      'tabbar item fits before reserved window controls at ' + label + ': ' + (el.getAttribute('aria-label') || el.className) + ' right=' + Math.round(r.right) + ' usableRight=' + Math.round(usableRight));
+  }
+
+  const newTabBtn = q('#tabbar .tabs-end > button[aria-label="Nova aba"]');
+  const allTabsBtn = q('#tabbar .tab-search');
+  assert(visible(newTabBtn),
+    'Nova aba button visible at ' + label);
+  if (width <= 520) {
+    assert(!visible(allTabsBtn),
+      'Todas as abas button hidden at ' + label);
+  } else {
+    assert(visible(allTabsBtn),
+      'Todas as abas button visible at ' + label);
+  }
+
+  // Window controls: windowFrame.init() returns early in mock mode, so the test turns it on for this frame only.
+  if (!d.getElementById('winctl')) {
+    const ipc = w.T.ipc, wasMock = ipc.isMock;
+    ipc.isMock = false;
+    w.T.windowFrame.init();
+    ipc.isMock = wasMock;
+  }
+  assert(q('#winctl .winbtn.min'), '#winctl mounted at ' + label);
+
+  const controls = Array.from(d.querySelectorAll('#tabbar .logo-btn, #tabbar .ws-btn, #tabbar .tabs-end button, #winctl .winbtn')).filter(visible);
+  for (let i = 0; i < controls.length; i++) {
+    const a = controls[i].getBoundingClientRect();
+    assert(!overlaps(activeRect, a),
+      'active tab does not overlap control at ' + label + ': ' + (controls[i].getAttribute('aria-label') || controls[i].className));
+    for (let j = i + 1; j < controls.length; j++) {
+      const b = controls[j].getBoundingClientRect();
+      assert(!overlaps(a, b),
+        'tabbar controls do not overlap at ' + label + ': ' + (controls[i].getAttribute('aria-label') || controls[i].className) + ' vs ' + (controls[j].getAttribute('aria-label') || controls[j].className));
+    }
+  }
+});
+</script>
+</body></html>
