@@ -438,12 +438,6 @@ impl<T> Hub<T> {
         }
     }
 
-    /// Like `request_from` for the page itself (no frame). To be removed once the engine passes
-    /// the page URL.
-    pub fn request(&mut self, who: Asker, view_id: u64, requesting_url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
-        self.request_from(who, view_id, requesting_url, requesting_url, kind, handle, now)
-    }
-
     /// `requesting_url` asks for `kind` inside the page at `top_url`. Nothing is granted without a
     /// remembered "allow" or the user's yes. A frame of another origin is never remembered: only a
     /// remembered "block" (of either origin) applies to it.
@@ -601,6 +595,13 @@ pub fn leave_page(hub: &Shared, view_id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<T> Hub<T> {
+        /// The page itself asking (no frame).
+        fn request(&mut self, who: Asker, view_id: u64, url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
+            self.request_from(who, view_id, url, url, kind, handle, now)
+        }
+    }
 
     fn temp_file(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("godri-perm-{tag}-{}", std::process::id()));
