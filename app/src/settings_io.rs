@@ -370,3 +370,121 @@ mod tests {
         assert_eq!(migrated["mods"]["custom"][0]["settings"], json!({"density": "compact"}));
         assert!(migrated["startBg"].as_str().unwrap().starts_with("data:image/jpeg;base64,"));
 
+        // Writing to settings.json succeeds before the old keys are dropped: the
+        // data is still there after the legacy map is gone.
+        let dir = std::env::temp_dir().join(format!("godri-settings-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut settings = crate::settings::Settings::from_value(json!({"theme": "dark"})).unwrap();
+        settings.set_ui_state(&migrated);
+        assert!(crate::settings::save_to_checked(&dir, &settings));
+        drop(legacy);
+        let loaded: Value = crate::store::load_from(&dir, "settings.json").unwrap();
+        assert_eq!(loaded["theme"], "dark");
+        assert_eq!(loaded["uiState"]["version"], 1);
+        assert_eq!(loaded["uiState"]["themes"][0]["name"], "Meu Tema");
+        assert_eq!(loaded["uiState"]["panel"], "bookmarks");
+        assert!(settings_from_file(&dir).ui_state()["collapsed"].as_array().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn settings_from_file(dir: &Path) -> crate::settings::Settings {
+        let value: Value = crate::store::load_from(dir, "settings.json").unwrap();
+        crate::settings::Settings::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn legacy_import_is_idempotent_and_keeps_newer_core_state() {
+        let legacy = legacy_sample();
+        let first = import_legacy(&default_ui_state(), &legacy);
+        let updated = set_key(&first, "panel", json!("notes")).unwrap();
+        assert_eq!(updated["panel"], "notes");
+        let again = import_legacy(&updated, &legacy);
+        assert_eq!(again["panel"], "notes", "newer core value wins");
+        assert_eq!(again["themes"][0]["name"], "Meu Tema", "missing defaults are kept");
+        assert_eq!(import_legacy(&first, &legacy), first, "second import changes nothing");
+    }
+
+    #[test]
+    fn legacy_import_ignores_malformed_keys_and_bad_values() {
+        let legacy = json!({
+            "tandem.panel": "not json",
+            "tandem.collapsed": "{\"broken\":true}",
+            "tandem.typed": "{\"bad\":-1,\"str\":\"7\"}",
+            "godri.startBg": "https://evil.example/x.jpg",
+            "godri.themes": "[{\"name\":\"x\",\"tokens\":{\"accent\":\"red\"}}]",
+            "tandem.mods.v1": "[]",
+            "tandem.unknown": "1",
+        });
+        let migrated = import_legacy(&default_ui_state(), &legacy);
+        assert_eq!(migrated, default_ui_state());
+        let typed = import_legacy(&default_ui_state(), &json!({"tandem.typed": "{\"ok\":2,\"bad\":-1,\"str\":\"7\"}"}));
+        assert_eq!(typed["typed"], json!({"ok": 2}));
+    }
+
+    #[test]
+    fn schema_is_versioned_and_clamps_or_drops_bad_fields() {
+        let raw = json!({
+            "version": 99,
+            "panel": "x".repeat(200),
+            "panelW": 99999,
+            "collapsed": ["a", "a", 4, "b"],
+            "typed": {"a.test": 2, "b.test": 0, "__proto__": 3},
+            "suggestDismissed": "yes",
+            "startBg": "data:image/png;base64,AAAA",
+            "themes": [{"name": "ok", "tokens": {"accent": "#ABCDEF", "radius": 99}}],
+            "activeTheme": "ok",
+            "reader": {"size": 99, "serif": "no"},
+            "paletteRecent": ["x", 7],
+            "mods": {"enabled": ["a", "a", 3], "custom": [{"id": "m", "name": "M", "css": "x"}]},
+            "unknown": true,
+        });
+        let s = sanitize_ui_state(&raw);
+        assert_eq!(s["version"], 1);
+        assert_eq!(s["panel"].as_str().unwrap().len(), 64);
+        assert_eq!(s["panelW"], 1200.0);
+        assert_eq!(s["collapsed"], json!(["a", "b"]));
+        assert_eq!(s["typed"], json!({"a.test": 2, "__proto__": 3}));
+        assert_eq!(s["suggestDismissed"], false);
+        assert_eq!(s["themes"][0]["tokens"]["accent"], "#abcdef");
+        assert_eq!(s["themes"][0]["tokens"]["radius"], 24);
+        assert_eq!(s["reader"], json!({"size": 4, "serif": true}));
+        assert_eq!(s["paletteRecent"], json!(["x"]));
+        assert_eq!(s["mods"]["enabled"], json!(["a"]));
+        assert!(s.get("unknown").is_none());
+        assert_eq!(sanitize_ui_state(&json!("bad")), default_ui_state());
+    }
+
+    #[test]
+    fn set_key_updates_only_known_keys() {
+        let base = default_ui_state();
+        let next = set_key(&base, "panelW", json!(420)).unwrap();
+        assert_eq!(next["panelW"], 420.0);
+        assert_eq!(next["version"], 1);
+        assert!(set_key(&base, "evil", json!(1)).is_none());
+        let bad = set_key(&base, "startBg", json!("https://evil.example/x.jpg")).unwrap();
+        assert!(bad["startBg"].is_null());
+    }
+
+    #[test]
+    fn ui_configuration_never_uses_localstorage() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join("js");
+        let mut offenders = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("js") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            if text.contains("localStorage") || text.contains("sessionStorage") {
+                let name = path.file_name().unwrap().to_string_lossy().to_string();
+                offenders.push(name);
+            }
+        }
+        offenders.sort();
+        assert_eq!(offenders, vec!["legacy.js"], "localStorage only in the one-time legacy migration");
+        let legacy = std::fs::read_to_string(dir.join("legacy.js")).unwrap();
+        assert!(!legacy.contains("setItem"), "migration never writes to localStorage");
+    }
+
+}
