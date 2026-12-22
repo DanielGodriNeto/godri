@@ -311,6 +311,18 @@ mod tests {
     }
 
     #[test]
+    fn wire_request_zeroes_the_key_header_on_drop() {
+        let config = validate("openai", "https://api.example.com", "gpt-x").unwrap();
+        let wire = build_request(&config, Some(&Secret::new(KEY).unwrap()), &ask("hi")).unwrap();
+        let idx = wire.headers.iter().position(|(k, _)| k == "Authorization").unwrap();
+        let (ptr, len) = (wire.headers[idx].1.as_ptr(), wire.headers[idx].1.len());
+        drop(wire);
+        // SAFETY: the freed allocation is read right after `Drop`, before any reuse.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(bytes.iter().all(|&b| b == 0), "authorization header survived drop");
+    }
+
+    #[test]
     fn openai_request_has_bearer_key_and_model() {
         let config = validate("openai", "https://api.example.com", "gpt-x").unwrap();
         let wire = build_request(&config, Some(&Secret::new(KEY).unwrap()), &ask("hi")).unwrap();
