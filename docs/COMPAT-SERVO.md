@@ -34,6 +34,14 @@ Medido em 2026-12-10 com `scripts/compat.ps1`. Cada página abre uma vez no Serv
 - GitHub no Servo **não está verde em nenhuma página**: desenha a estrutura e perde o que depende de script (lista de arquivos, commits, cabeçalho). A regra "GitHub só leitura no Servo" só vale se a matriz mostrar verde; hoje mostra amarelo. Recomendação: não mover GitHub para o Servo por enquanto.
 - Para P4.2 (queda automática): os sinais mais úteis que a matriz mostra são tela em branco ou só esqueleto, e a mensagem "navegador não suportado". Uma sonda de `MediaSource` e do navegador cobriria YouTube e WhatsApp.
 
+## Sinais automáticos e sugestão (#44)
+
+- **Queda automática (P4.2, `servo_fallback::verdict`)**: a sonda roda uma vez no fim do carregamento e move a aba para o Chromium (com os cookies) quando a página fica em branco, recusa o navegador em página curta, não toca vídeo por falta de `MediaSource`, ou responde `Content-Disposition: attachment`; uma queda do Servo (`notify_crashed`) também move. A escolha fica em `engine-rules.json` para o site (`rules.remember`).
+- **Só sugestão (`servo_fallback::suggestion` e `stalled`)**: erro de script não capturado numa página com menos de 200 caracteres de texto legível, ou carregamento que passa de 20 s sem terminar, mostram a barra "Abrir no Chromium" com "Dispensar". Nada troca sozinho; um artigo longo com erro de script não é sugerido. Sem o usuário aceitar, a aba continua no Servo.
+- **Abrir no Chromium**: o botão da barra envia `suggestion_accept` (usa a mesma troca manual de `swap` e grava a regra do site em `engine-rules.json`). "Dispensar" envia `suggestion_dismiss`.
+- **Lista de sites sempre em Chromium**: a lista fixa `CHROMIUM_HOSTS` em `router.rs`, mais as regras aprendidas por site em `engine-rules.json` (troca manual pelo selo/menu, aceite da sugestão ou queda automática). `enginePolicy: "servo"` ainda respeita as regras de Chromium; `enginePolicy: "chromium"` sempre usa Chromium.
+- **Limites**: o gancho de erro (`ERROR_HOOK_SCRIPT`) é avaliado em `HeadParsed`, então erros de scripts do `<head>` antes disso não são contados, e erros de console do Servo continuam sem porta. A barra é da UI WebView2; a UI nativa (`--native-ui`, opcional) ainda não desenha sugestões de motor. A detecção de travamento mede o carregamento da aba ativa e só sugere; páginas legitimamente lentas podem gerar a oferta, que é dispensável.
+
 ## Limites desta medida
 
 - Uma execução por página; GitHub e YouTube mudam todo dia e os números oscilam um pouco (52% e 53% na mesma página em duas execuções).
