@@ -26,10 +26,10 @@ The native UI is the default and does not expose everything yet. Items marked *w
 - **Clear on close**: documented storage matrix plus optional cleanup of popups, DevTools, extension storage and UI localStorage.
 - **Mouse gestures**: back/forward and navigation gestures on page content.
 - **Per-site automations**: rules that apply reader mode or mute when a matching site finishes loading (host patterns, including wildcards).
-- **AI and agents**: assistant panel, provider configuration (OpenAI-compatible and local endpoints; entering keys needs `--webview-ui`), AI guard that always confirms sensitive actions such as passwords, payments and CAPTCHAs, Obscura stealth mode with consent (checks DNS resolution and final URL/redirects on the Godri side before showing content), and an agent CLI for scripted/agent-driven browsing under the "Agentes" workspace.
+- **AI and agents**: assistant panel (chat is web UI only; the native panel only lists conversations), provider configuration (OpenAI-compatible and local endpoints; entering keys needs `--webview-ui`), AI guard that always confirms sensitive actions such as passwords, payments and CAPTCHAs, Obscura stealth mode with consent (checks DNS resolution and final URL/redirects on the Godri side before showing content), and an agent CLI for scripted/agent-driven browsing under the "Agentes" workspace.
 - **Native sidebar**: Feeds and AI side panels rewritten in Rust, showing real data or an honest empty state.
 - **Ad and tracker blocking**: filter lists are downloaded at runtime over HTTPS and refreshed weekly; no list is bundled in the repository.
-- **Other**: Start Page with speed dials/widgets, settings (search is web UI only), light/dark themes and accent colors, native taskbar Jump List, `--new-tab`, `--new-window`, `--private`.
+- **Other**: Start Page with speed dials/widgets, settings (search is web UI only), themes and accent colors (the light theme is web UI only; the native UI ships dark themes), native taskbar Jump List, `--new-tab`, `--new-window`, `--private`.
 
 ## Install from the release zip
 
@@ -95,7 +95,7 @@ This repository does not currently include a top-level `LICENSE` file. Third-par
 
 O Godri é um navegador desktop para Windows escrito em Rust. Ele usa o **Chromium via WebView2** para sites que exigem compatibilidade total e o **Servo** embarcado para os que ele renderiza bem, trocando de motor automaticamente por site. A interface é nativa e vetorial (Koi Ink), com fallback para UI web via `--webview-ui`.
 
-Recursos principais: perfis separados com `--profile <slug>` e seletor na interface, abas privadas com `--private`, omnibox com edição real (cursor, seleção, rolagem, IME), descarte/hibernação de abas em segundo plano respeitando "nunca hibernar", mídia, chamadas e downloads, notas, gestos de mouse, automações por site (leitor/silenciar), bloqueio de anúncios com listas baixadas em runtime, assistente de IA com chaves no Credential Manager, modo agente e Obscura com checagem de DNS e redirect final.
+Recursos principais: perfis separados com `--profile <slug>` e seletor na interface, abas privadas com `--private`, omnibox com edição real (cursor, seleção, rolagem, IME), descarte/hibernação de abas em segundo plano respeitando "nunca hibernar", mídia, chamadas e downloads, notas, gestos de mouse, automações por site (leitor/silenciar), bloqueio de anúncios com listas baixadas em runtime, assistente de IA (chat e cadastro de chaves só com `--webview-ui`) com chaves no Credential Manager, modo agente e Obscura com checagem de DNS e redirect final.
 
 Só na interface web (`--webview-ui`): importação de preferências, extensões, senhas (CSV) e cookies do Vivaldi, Chrome, Edge e Brave; atalho de aba privada (`Ctrl+Shift+N`); paleta de comandos (`Ctrl+K`); modo leitor; tradução; PiP (somente Chromium); instalação de PWA; abas verticais; reabrir aba fechada; cadastro da chave de IA.
 
