@@ -480,7 +480,7 @@ pub fn eval_question(host: &str, js: &str) -> String {
         text.push_str("Ele cita cookies ou dados guardados da página (sessões e senhas salvas).\n\n");
     }
     if runs_after_the_guard(js) {
-        text.push_str("Ele pode agir depois da guarda (timer, promessa, async/await, evento, navegação ou import).\n\n");
+        text.push_str("Ele pode agir depois da guarda (timer, promessa, async/await, evento, navegação ou import), fora da guarda imediata.\n\n");
     }
     text.push_str("O script roda com as suas sessões abertas nesse site e pode continuar agindo depois da resposta (temporizadores, promessas). A página não pode aprovar isto; só você. Permitir?");
     text
