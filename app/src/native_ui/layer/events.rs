@@ -79,7 +79,6 @@ impl Generations {
     }
 }
 
-/// After an outside click the focus stays where the user put it.
 /// How long a permission request ignores what could answer it by accident.
 const GUARD: Duration = Duration::from_millis(500);
 
