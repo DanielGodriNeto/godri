@@ -26,6 +26,15 @@ T_TEST(async () => {
   assert(!('city' in out.startPage) && !('speedDial' in out.startPage), 'start page lists not exported');
   assert(out.newTabAt === 'afterActive' && out.startPage.columns === D.startPage.columns, 'allowed keys exported');
 
+  // UI state moved out of localStorage travels in export/import too.
+  const uiSample = { version: 1, panel: 'history', panelW: 360, collapsed: ['notes'], typed: { 'example.com': 2 }, suggestDismissed: true, startBg: 'data:image/png;base64,AAAA', themes: [{ name: 'Tema', tokens: { background: '#101418', foreground: '#e8e6e0', accent: '#ff8844', highlight: '#2a3038', tabBar: '#0a0d10', panel: '#181d22', radius: 9 } }], activeTheme: 'Tema', reader: { size: 4, serif: false }, paletteRecent: ['Ações|Recarregar'], mods: { enabled: ['taskbar-floating'], custom: [] } };
+  T.uiState.hydrate(uiSample);
+  const full = JSON.parse(IO.exportText(Object.assign({}, S.settings(), { uiState: uiSample })));
+  assert(full.uiState && full.uiState.startBg === uiSample.startBg && full.uiState.themes[0].name === 'Tema' && full.uiState.mods.enabled[0] === 'taskbar-floating', 'ui state exported');
+  const imported = IO.parse(JSON.stringify({ uiState: uiSample, theme: 'light' }));
+  assert(!imported.error && imported.settings.uiState.panel === 'history' && imported.settings.uiState.startBg === uiSample.startBg && imported.settings.uiState.reader.serif === false, 'ui state imported');
+  assert(IO.allowed().includes('uiState'), 'uiState on the allowlist');
+
   // Import: sensitive keys are ignored, even when well-formed.
   const hostile = { searchEngine: 'custom:x', customEngines: [{ name: 'x', nick: 'x', url: 'https://evil.example/?q=%s' }], homePage: 'https://evil.example', httpsOnly: false, adblock: 'off', adblockAllow: ['a.com'], searchSuggest: true, remoteFavicons: true, clearOnClose: { enabled: true }, passwords: false, enginePolicy: 'servo', agentMode: true, downloadDir: 'C:/x' };
   assert(IO.parse(JSON.stringify(hostile)).error, 'a file of only sensitive keys is refused');
