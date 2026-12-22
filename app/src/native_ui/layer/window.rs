@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use godri_chrome::Rect;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, EndPaint, IntersectClipRect, RestoreDC, SaveDC, SetBkMode, PAINTSTRUCT,
     SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -17,10 +18,10 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::super::canvas::{Canvas, Fonts, GdiBackbuffer};
-use super::events::{decode_utf16, swallow_key, too_soon, Button, Event, Handle, Reason};
+use super::events::{decode_utf16, input_age, swallow_key, too_soon, Button, Event, Handle, Reason};
 use super::ime::place_ime;
 use super::place::{dismiss_on_deactivate, Kind};
-use super::state::{dismiss, emit, sync, Paint, Shared, Slot};
+use super::state::{dismiss, emit, rearm_permission, sync, Paint, Shared, Slot};
 
 pub(super) const SUBCLASS_ID: usize = 0x004B_3134;
 const WM_APP_OUTSIDE: u32 = WM_APP + 0x14;
@@ -43,6 +44,16 @@ pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
     let result = DefSubclassProc(hwnd, msg, wparam, lparam);
     match msg {
         WM_WINDOWPOSCHANGED | WM_SHOWWINDOW => sync(shared),
+        // Back from another program, through any of our windows.
+        WM_ACTIVATEAPP if wparam.0 != 0 => rearm_permission(shared),
+        // Back from a dialog of this app. Focus returning from a layer does not count.
+        WM_ACTIVATE if wparam.0 & 0xFFFF != WA_INACTIVE as usize => {
+            let from = HWND(lparam.0 as *mut c_void);
+            let ours = shared.inner.borrow().slots.iter().any(|s| s.hwnd == Some(from));
+            if !ours {
+                rearm_permission(shared);
+            }
+        }
         WM_DPICHANGED if shared.inner.borrow().owner_alive => {
             let old = {
                 let mut inner = shared.inner.borrow_mut();
@@ -95,7 +106,14 @@ fn paint<P: Paint>(shared: &Shared<P>, kind: Kind, hwnd: HWND) {
                     );
                     let _ = RestoreDC(dc, saved);
                     let p = ps.rcPaint;
-                    let _ = BitBlt(screen, p.left, p.top, p.right - p.left, p.bottom - p.top, Some(dc), p.left, p.top, SRCCOPY);
+                    let shown = BitBlt(screen, p.left, p.top, p.right - p.left, p.bottom - p.top, Some(dc), p.left, p.top, SRCCOPY).is_ok();
+                    // Only a paint of the whole layer shows the current request.
+                    let whole = p.left <= 0 && p.top <= 0 && p.right >= w && p.bottom >= h;
+                    if shown && whole {
+                        if let Some(open) = slot.open.as_mut() {
+                            open.since.get_or_insert_with(|| (Instant::now(), GetTickCount()));
+                        }
+                    }
                 }
             }
         }
@@ -106,8 +124,14 @@ fn paint<P: Paint>(shared: &Shared<P>, kind: Kind, hwnd: HWND) {
 pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared<P>;
     let default = || DefWindowProcW(hwnd, msg, wparam, lparam);
-    // SAFETY: the pointer is cleared before `Shared` is freed.
-    let Some(shared) = data.as_ref() else { return default() };
+    if data.is_null() {
+        return default();
+    }
+    // SAFETY: the pointer is cleared before `Shared` is freed. The extra count keeps it
+    // if the app drops the host while this message is being handled.
+    Rc::increment_strong_count(data);
+    let shared = Rc::from_raw(data);
+    let shared = &*shared;
     let found = shared.inner.try_borrow().ok().and_then(|inner| {
         let kind = Kind::ALL.into_iter().find(|&k| inner.slots[k as usize].hwnd == Some(hwnd))?;
         Some((kind, inner.generations.current(kind), inner.scale))
@@ -199,24 +223,30 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
             emit(shared, h, Event::Leave);
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            if !too_soon(kind, age(shared, kind)) {
+            let button = button(msg);
+            // A permission is answered by one button from press to release.
+            let second = kind == Kind::Permission
+                && shared.inner.borrow().slots[kind as usize].pressed.is_some_and(|b| b != button);
+            if !second && !too_soon(kind, age(shared, kind)) {
                 // Capture first: taking it may report the previous one as lost.
                 SetCapture(hwnd);
-                shared.inner.borrow_mut().slots[kind as usize].pressed = true;
-                emit(shared, h, Event::Down(button(msg), low, high));
+                shared.inner.borrow_mut().slots[kind as usize].pressed = Some(button);
+                emit(shared, h, Event::Down(button, low, high));
             }
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            // Taken first: releasing reports the capture as lost.
-            let pressed = std::mem::take(&mut shared.inner.borrow_mut().slots[kind as usize].pressed);
-            let _ = ReleaseCapture();
+            let button = button(msg);
+            let same = shared.inner.borrow().slots[kind as usize].pressed == Some(button);
             // An ignored press must not answer a permission through its release.
-            if pressed || kind != Kind::Permission {
-                emit(shared, h, Event::Up(button(msg), low, high));
+            if same || kind != Kind::Permission {
+                // Cleared first: releasing reports the capture as lost.
+                shared.inner.borrow_mut().slots[kind as usize].pressed = None;
+                let _ = ReleaseCapture();
+                emit(shared, h, Event::Up(button, low, high));
             }
         }
         // Alt+Tab, a dialog: the release, if any, is no longer a click.
-        WM_CAPTURECHANGED => shared.inner.borrow_mut().slots[kind as usize].pressed = false,
+        WM_CAPTURECHANGED => shared.inner.borrow_mut().slots[kind as usize].pressed = None,
         WM_MOUSEWHEEL => {
             let notches = ((wparam.0 >> 16) & 0xFFFF) as i16 as f64 / 120.0;
             emit(shared, h, Event::Wheel(notches));
@@ -248,10 +278,14 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
     LRESULT(0)
 }
 
-/// Time the layer of `kind` has been on screen.
+/// Time from the paint of the layer of `kind` to the input being handled; zero while
+/// it is not painted.
 fn age<P>(shared: &Shared<P>, kind: Kind) -> Duration {
     let inner = shared.inner.borrow();
-    inner.slots[kind as usize].open.as_ref().map(|o| o.since.elapsed()).unwrap_or_default()
+    let since = inner.slots[kind as usize].open.as_ref().and_then(|o| o.since);
+    // SAFETY: plain query of this thread's queue.
+    let made = unsafe { GetMessageTime() } as u32;
+    since.map_or(Duration::ZERO, |(at, tick)| input_age(at.elapsed(), tick, made))
 }
 
 fn button(msg: u32) -> Button {
