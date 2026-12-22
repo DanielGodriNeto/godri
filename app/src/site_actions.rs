@@ -1,5 +1,6 @@
 //! The page actions menu in the core: what the user chose for the site of the active tab
-//! (remembered zoom, images off, scripts off) and what the UI is told about it.
+//! (remembered zoom, images off, scripts off, cookie notices hidden) and what the UI is told
+//! about it.
 
 use crate::blocker::{Kind, Load};
 use crate::engine::EngineKind;
@@ -41,10 +42,18 @@ impl Model {
     }
 
     /// Applies the choice to the site of the active tab: `images` and `scripts` say whether
-    /// the site may load them, `never_hibernate` keeps its tabs loaded, and `reset` forgets
-    /// everything about the site (zoom included). The page reloads when it has to, so the
-    /// choice shows. Returns a toast, if any.
-    pub fn site_pref(&mut self, images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: bool) -> Option<String> {
+    /// the site may load them, `never_hibernate` keeps its tabs loaded, `hide_cookie_notices`
+    /// overrides the global cookie-notice hiding, and `reset` forgets everything about the
+    /// site (zoom included). The page reloads when it has to, so the choice shows. Returns a
+    /// toast, if any.
+    pub fn site_pref(
+        &mut self,
+        images: Option<bool>,
+        scripts: Option<bool>,
+        never_hibernate: Option<bool>,
+        hide_cookie_notices: Option<bool>,
+        reset: bool,
+    ) -> Option<String> {
         if let Some(refusal) = private_refusal(self.tabs.active_persists()) {
             return Some(refusal.into());
         }
@@ -53,7 +62,8 @@ impl Model {
         if scripts == Some(false) && !can_switch_scripts(self.tabs.active_engine()) {
             return Some(SCRIPTS_CHROMIUM_ONLY.into());
         }
-        let reload = images.is_some() || scripts.is_some() || reset;
+        let global_cookie = self.settings.hide_cookie_notices();
+        let reload = images.is_some() || scripts.is_some() || hide_cookie_notices.is_some() || reset;
         {
             let mut sites = self.sites.borrow_mut();
             if reset {
@@ -68,6 +78,9 @@ impl Model {
                 }
                 if let Some(keep) = never_hibernate {
                     pref.never_hibernate = keep;
+                }
+                if let Some(hide) = hide_cookie_notices {
+                    pref.hide_cookie_notices = (hide != global_cookie).then_some(hide);
                 }
             });
             if !kept {
@@ -88,7 +101,9 @@ impl Model {
     /// What the page actions menu shows for the active tab; `None` for pages without a site.
     pub fn site_view(&self) -> Option<SiteView> {
         let host = self.tabs.active_url().and_then(key_of)?;
-        let pref = self.sites.borrow().get(&host);
+        let sites = self.sites.borrow();
+        let pref = sites.get(&host);
+        let hide_cookie_notices = pref.hide_cookie_notices.unwrap_or_else(|| sites.global_hide_cookie_notices());
         Some(SiteView {
             host,
             zoom: pref.zoom,
@@ -96,6 +111,7 @@ impl Model {
             scripts: !pref.no_scripts,
             never_hibernate: pref.never_hibernate,
             scripts_supported: can_switch_scripts(self.tabs.active_engine()),
+            hide_cookie_notices,
         })
     }
 }
