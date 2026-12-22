@@ -73,7 +73,7 @@ fn with_downloads(
     builder
         .with_download_started_handler(move |url, path| {
             let mut name = path.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
-            if for_agent && !crate::agent::confirm_download(&url, &name) {
+            if for_agent {
                 return false;
             }
             let mut dir = started.borrow().dir(path);
