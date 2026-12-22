@@ -73,7 +73,7 @@
     ],
     memory: { appMB: 0, liveTabs: 0, hibernatedTabs: 0 },
     settings: {
-      theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
+      theme: "dark", adblock: "ads", adblockAllow: ["example.org"], hideCookieNotices: true, accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
       searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
       startPage: {
@@ -178,14 +178,14 @@
     if (!U.isInternal(u)) { addHistory(u, t.title); load(t); }
   }
 
-  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate}. */
+  /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate, hide_cookie_notices}. */
   const sitePrefs = {};
   const siteKey = (t) => (t && !T.util.isInternal(t.url) ? T.util.host(t.url).replace(/^www\./, "") : null);
   function siteView(t) {
     const key = siteKey(t);
     if (!key) return null;
     const p = sitePrefs[key] || {};
-    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
+    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium", hideCookieNotices: p.hide_cookie_notices != null ? p.hide_cookie_notices : S.settings.hideCookieNotices !== false };
   }
 
   function recompute() {
@@ -487,6 +487,7 @@
       if (m.images != null) p.images = m.images;
       if (m.scripts != null) p.scripts = m.scripts;
       if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
+      if (m.hide_cookie_notices != null) p.hide_cookie_notices = m.hide_cookie_notices;
       load(t);
     },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
