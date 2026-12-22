@@ -721,7 +721,7 @@ impl Model {
                 self.tabs.clear_reuse();
                 crate::obscura::audit::erase();
                 crate::embed_index::erase();
-                history_clear = lib.clear_history();
+                history_clear = true;
                 None
             }
             C::HistoryRemove { id } => {
@@ -751,7 +751,7 @@ impl Model {
             _ => None,
         };
         if history_clear {
-            self.clear_history_log();
+            self.clear_history();
         }
         if let Some(op) = history_op {
             self.log_history(op);
