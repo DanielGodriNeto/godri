@@ -165,6 +165,9 @@ pub enum UiCommand {
     /// Registers this executable as a candidate default browser (explicit user action only)
     /// and answers with `onDefaultBrowser(json)`.
     DefaultBrowserRegister,
+    /// Removes the per-user default-browser registration written by `default_browser_register`
+    /// (explicit user action only) and answers with `onDefaultBrowser(json)`.
+    DefaultBrowserUnregister,
     /// Opens the Windows default-apps settings page (explicit user action only).
     DefaultBrowserOpenSettings,
     /// Local natural-language command (PT/EN): deterministic parser, no model. The result
@@ -198,7 +201,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserUnregister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 
     /// Stable short name used in per-action metrics.
@@ -235,7 +238,7 @@ impl Model {
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
-            C::AiTest | C::DefaultBrowserGet | C::DefaultBrowserRegister | C::DefaultBrowserOpenSettings => {}
+            C::AiTest | C::DefaultBrowserGet | C::DefaultBrowserRegister | C::DefaultBrowserUnregister | C::DefaultBrowserOpenSettings => {}
             // Handled by `Browser::nl_command` before the model sees it.
             C::NlCommand { .. } => {}
             // Needs the event-loop proxy and a worker thread; taken by `Browser::mcp_test`.
@@ -935,8 +938,9 @@ mod tests {
         assert!(UiCommand::AiTest.is_silent());
         assert!(matches!(parse(r#"{"cmd":"default_browser_get"}"#), Some(UiCommand::DefaultBrowserGet)));
         assert!(matches!(parse(r#"{"cmd":"default_browser_register"}"#), Some(UiCommand::DefaultBrowserRegister)));
+        assert!(matches!(parse(r#"{"cmd":"default_browser_unregister"}"#), Some(UiCommand::DefaultBrowserUnregister)));
         assert!(matches!(parse(r#"{"cmd":"default_browser_open_settings"}"#), Some(UiCommand::DefaultBrowserOpenSettings)));
-        assert!(UiCommand::DefaultBrowserGet.is_silent() && UiCommand::DefaultBrowserRegister.is_silent() && UiCommand::DefaultBrowserOpenSettings.is_silent());
+        assert!(UiCommand::DefaultBrowserGet.is_silent() && UiCommand::DefaultBrowserRegister.is_silent() && UiCommand::DefaultBrowserUnregister.is_silent() && UiCommand::DefaultBrowserOpenSettings.is_silent());
         assert!(parse(r#"{"cmd":"ai_key_set","kind":"openai"}"#).is_none());
         assert!(parse(r#"{"cmd":"ai_provider_set","kind":"openai"}"#).is_none());
     }
