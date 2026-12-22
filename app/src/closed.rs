@@ -8,7 +8,7 @@ pub struct ClosedTab {
     pub title: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ClosedStack(Vec<ClosedTab>);
 
 impl ClosedStack {
