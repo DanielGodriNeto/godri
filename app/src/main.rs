@@ -583,7 +583,8 @@ impl Browser {
         let restore = clear_left_over(ui.as_ref()) && !metrics::cli_driver();
         let agent_mode = boot_settings.agent_mode();
         let agent = if metrics::cli_driver() { None } else { agent::start(proxy.clone(), agent_mode) };
-        let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, boot_settings);
+        let legacy_ui = ui.is_some();
+        let mut model = build_model(&window, proxy.clone(), agent, restore, shared_env, legacy_ui, boot_settings);
         if let Some(n) = &native {
             model.tabs.set_layout(n.content_bounds());
         }
@@ -2012,6 +2013,7 @@ fn build_model(
     agent: Option<Arc<agent::Gateway>>,
     restore: bool,
     env: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
+    legacy_ui: bool,
     settings: settings::Settings,
 ) -> Model {
     let model_proxy = proxy.clone();
@@ -2042,6 +2044,7 @@ fn build_model(
         prewarm_queued: Cell::new(false),
     };
     let mut tabs = Tabs::new(factory);
+    tabs.set_legacy_ui(legacy_ui);
     startup_trace::mark("tabs created");
     let launch = jumplist::parse_cli_launch(std::env::args().skip(1));
     if restore && settings.restore_session() && !launch.private && !launch.new_window {
