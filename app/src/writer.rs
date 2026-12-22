@@ -329,3 +329,230 @@ fn barrier_with(timeout: Duration, parts: Vec<Part>) -> bool {
     (0..count).all(|_| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) == Ok(true))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-writer-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The real disk, counting calls and refusing writes while `full` is set.
+    struct Fake {
+        writer: Arc<Writer>,
+        calls: Arc<AtomicUsize>,
+        full: Arc<AtomicBool>,
+        errors: Arc<AtomicUsize>,
+    }
+
+    fn fake() -> Fake {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let full = Arc::new(AtomicBool::new(false));
+        let (c, f) = (calls.clone(), full.clone());
+        let writer = Arc::new(Writer::new(Box::new(move |path, bytes| {
+            c.fetch_add(1, Ordering::SeqCst);
+            if f.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::StorageFull, "full"));
+            }
+            disk(path, bytes)
+        })));
+        Fake { writer, calls, full, errors: Arc::new(AtomicUsize::new(0)) }
+    }
+
+    /// Queued mode without a worker thread: the test runs each step itself.
+    fn queued() -> Fake {
+        let fake = fake();
+        let errors = fake.errors.clone();
+        fake.writer.queue(Box::new(move |_, _| {
+            errors.fetch_add(1, Ordering::SeqCst);
+        }));
+        fake
+    }
+
+    fn drain(writer: &Writer, now: Instant) {
+        while writer.step(now) {}
+    }
+
+    fn flush(writer: &Writer) -> mpsc::Receiver<bool> {
+        let (done, wait) = mpsc::channel();
+        writer.flush(Box::new(move |ok| done.send(ok).unwrap()));
+        wait
+    }
+
+    fn delete(writer: &Writer, path: &Path) -> mpsc::Receiver<bool> {
+        let (done, wait) = mpsc::channel();
+        writer.delete(path, Box::new(move |ok| done.send(ok).unwrap()));
+        wait
+    }
+
+    #[test]
+    fn writer_coalesces_and_flushes() {
+        let dir = temp_dir("coalesce");
+        let file = dir.join("a.json");
+        let f = queued();
+        assert!(f.writer.write(&file, b"one".to_vec()));
+        assert!(f.writer.write(&file, b"two".to_vec()));
+        assert_eq!(f.calls.load(Ordering::SeqCst), 0, "the caller never touches the disk");
+        assert!(f.writer.pending(&file));
+        assert_eq!(f.writer.queued(&file), Some(Some(b"two".to_vec())));
+        let wait = flush(&f.writer);
+        assert!(wait.try_recv().is_err(), "not saved yet");
+        drain(&f.writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(true));
+        assert_eq!(f.calls.load(Ordering::SeqCst), 1, "only the newest version is written");
+        assert_eq!(std::fs::read(&file).unwrap(), b"two");
+        assert!(!f.writer.pending(&file));
+        assert_eq!(flush(&f.writer).try_recv(), Ok(true), "nothing queued");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writer_without_init_is_synchronous() {
+        let dir = temp_dir("sync");
+        let file = dir.join("a.json");
+        let f = fake();
+        assert!(f.writer.write(&file, b"one".to_vec()));
+        assert_eq!(std::fs::read(&file).unwrap(), b"one");
+        f.full.store(true, Ordering::SeqCst);
+        assert!(!f.writer.write(&file, b"two".to_vec()), "the error goes back to the caller");
+        assert_eq!(std::fs::read(&file).unwrap(), b"one");
+        assert_eq!(delete(&f.writer, &file).try_recv(), Ok(false));
+        f.full.store(false, Ordering::SeqCst);
+        assert_eq!(delete(&f.writer, &file).try_recv(), Ok(true));
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_write_keeps_its_profile_dir() {
+        let dir = temp_dir("profiles");
+        let (a, b) = (dir.join("a").join("x.json"), dir.join("b").join("x.json"));
+        let f = queued();
+        f.writer.write(&a, b"A".to_vec());
+        f.writer.write(&b, b"B".to_vec());
+        drain(&f.writer, Instant::now());
+        assert_eq!(std::fs::read(&a).unwrap(), b"A");
+        assert_eq!(std::fs::read(&b).unwrap(), b"B");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erase_after_queued_write_leaves_no_file() {
+        let dir = temp_dir("erase");
+        let file = dir.join("a.json");
+        std::fs::write(&file, "old").unwrap();
+        std::fs::write(dir.join("a.json.5.0.tmp"), "orphan").unwrap();
+        let f = queued();
+        f.writer.write(&file, b"secret".to_vec());
+        let wait = delete(&f.writer, &file);
+        assert_eq!(f.writer.queued(&file), Some(None));
+        drain(&f.writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(true));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // A write requested after the delete still lands, in that order.
+        let wait = delete(&f.writer, &file);
+        f.writer.write(&file, b"new".to_vec());
+        drain(&f.writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_keeps_previous_file_and_is_retried() {
+        let dir = temp_dir("retry");
+        let file = dir.join("a.json");
+        std::fs::write(&file, "old").unwrap();
+        let f = queued();
+        f.full.store(true, Ordering::SeqCst);
+        f.writer.write(&file, b"new".to_vec());
+        let start = Instant::now();
+        drain(&f.writer, start);
+        assert_eq!((f.calls.load(Ordering::SeqCst), f.errors.load(Ordering::SeqCst)), (1, 1), "no busy retry");
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        assert!(f.writer.pending(&file));
+        assert_eq!(f.writer.next_retry(), Some(start + RETRY_BASE));
+        drain(&f.writer, start + RETRY_BASE);
+        assert_eq!(f.writer.next_retry(), Some(start + RETRY_BASE + RETRY_BASE * 2), "backs off");
+        let mut now = start;
+        for _ in 0..20 {
+            now = f.writer.next_retry().unwrap();
+            drain(&f.writer, now);
+        }
+        assert_eq!(f.writer.next_retry(), Some(now + RETRY_MAX), "capped");
+        f.full.store(false, Ordering::SeqCst);
+        drain(&f.writer, now + RETRY_MAX);
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(!f.writer.pending(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sealed_path_is_not_recreated() {
+        let dir = temp_dir("seal");
+        let file = dir.join("a.json");
+        for f in [queued(), fake()] {
+            f.writer.seal(&file);
+            assert!(!f.writer.write(&file, b"back".to_vec()));
+            drain(&f.writer, Instant::now());
+            assert!(!file.exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_reports_failure() {
+        let dir = temp_dir("flush-fail");
+        let f = queued();
+        f.full.store(true, Ordering::SeqCst);
+        f.writer.write(&dir.join("a.json"), b"x".to_vec());
+        drain(&f.writer, Instant::now());
+        // Waiting on a backoff: a flush retries at once and tells the truth.
+        let wait = flush(&f.writer);
+        drain(&f.writer, Instant::now());
+        assert_eq!(wait.try_recv(), Ok(false));
+        assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caller_does_not_wait_for_a_stuck_disk_and_the_barrier_has_a_deadline() {
+        let dir = temp_dir("stuck");
+        let (release, hold) = mpsc::channel::<()>();
+        let (entered, wait_entered) = mpsc::channel();
+        let gate = Mutex::new((hold, entered));
+        let writer = Arc::new(Writer::new(Box::new(move |path, bytes| {
+            let gate = gate.lock().unwrap();
+            let _ = gate.1.send(());
+            let _ = gate.0.recv();
+            disk(path, bytes)
+        })));
+        assert!(writer.start(Box::new(|_, _| {})));
+        writer.write(&dir.join("0.json"), b"x".to_vec());
+        wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        for i in 1..500 {
+            assert!(writer.write(&dir.join(format!("{i}.json")), b"x".to_vec()));
+        }
+        let stuck = writer.clone();
+        assert!(!barrier_with(Duration::from_millis(50), vec![Box::new(move |done| stuck.flush(done))]));
+        drop(release);
+        let slow = writer.clone();
+        assert!(barrier_with(Duration::from_secs(30), vec![Box::new(move |done| slow.flush(done))]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn barrier_needs_every_part_to_confirm() {
+        let yes = || -> Part { Box::new(|done| done(true)) };
+        assert!(barrier_with(Duration::from_secs(5), vec![yes(), yes()]));
+        assert!(!barrier_with(Duration::from_secs(5), vec![yes(), Box::new(|done| done(false))]));
+        // A part that never answers (its thread is gone) is a failure, not a hang.
+        assert!(!barrier_with(Duration::from_millis(20), vec![yes(), Box::new(|done| std::mem::forget(done))]));
+    }
+}
