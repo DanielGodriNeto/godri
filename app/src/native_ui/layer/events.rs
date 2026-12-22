@@ -1,5 +1,7 @@
 //! Input events, layer handles and keyboard decoding. Pure: no Win32.
 
+use std::time::Duration;
+
 use super::place::Kind;
 #[cfg(doc)]
 use super::LayerHost;
@@ -78,6 +80,19 @@ impl Generations {
 }
 
 /// After an outside click the focus stays where the user put it.
+/// How long a permission request ignores what could answer it by accident.
+const GUARD: Duration = Duration::from_millis(500);
+
+/// `age` is the time the layer has been on screen.
+pub(super) fn too_soon(kind: Kind, age: Duration) -> bool {
+    kind == Kind::Permission && age < GUARD
+}
+
+/// Enter and Space on a permission request: too early, or a key held from before.
+pub(super) fn swallow_key(kind: Kind, vk: u16, repeat: bool, age: Duration) -> bool {
+    matches!(vk, 0x0D | 0x20) && (too_soon(kind, age) || (repeat && kind == Kind::Permission))
+}
+
 pub(super) fn restore_focus(reason: Reason, had_focus: bool) -> bool {
     had_focus && reason != Reason::Outside
 }
