@@ -2356,4 +2356,14 @@ mod idle_tests {
         assert_eq!(millis_to_next_minute(60_001), 59_999);
         assert!(next_minute_deadline() > Instant::now());
     }
+
+    #[test]
+    fn ui_body_zeroes_the_message_on_drop() {
+        let body = UiBody(r#"{"cmd":"ai_key_set","kind":"openai","key":"sk-ui-body-012345"}"#.into(), true);
+        let (ptr, len) = (body.0.as_ptr(), body.0.len());
+        drop(body);
+        // SAFETY: the freed allocation is read right after `Drop`, before any reuse.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(bytes.iter().all(|&b| b == 0), "ui message survived drop");
+    }
 }
