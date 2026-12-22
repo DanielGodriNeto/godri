@@ -366,7 +366,7 @@ impl NativeChrome {
         }
         let theme = &self.theme;
         let state = &self.state;
-        let layered = self.floating.is_some();
+        let layered = state.shell == layout::Shell::V4 && self.floating.is_some();
         // Animation frames only damage the page area: skip repainting the chrome around it.
         let cb0 = state.content_bounds(lw, lh, theme);
         let content_only = !dmg.full
