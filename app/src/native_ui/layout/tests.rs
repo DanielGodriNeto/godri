@@ -71,7 +71,8 @@ fn insets_shrink_only_the_page() {
     let base = compute(key(1000.0, 800.0));
     let l = compute(LayoutKey { inset_top: 36.0, ..key(1000.0, 800.0) });
     assert_eq!(l.content, Rect::new(40.0, 118.0, 960.0, 650.0));
-    assert_eq!(Layout { content: base.content, ..l }, base);
+    assert_eq!(l.banner, Rect::new(40.0, 82.0, 960.0, 36.0));
+    assert_eq!(Layout { content: base.content, banner: base.banner, ..l }, base);
     let huge = compute(LayoutKey { inset_top: 9999.0, ..key(1000.0, 800.0) });
     assert_eq!(huge.content.h, 1.0);
 }
@@ -90,7 +91,9 @@ fn the_same_key_is_computed_once() {
 fn fullscreen_gives_the_whole_window_to_the_page() {
     let l = compute(LayoutKey { fullscreen: true, drawer_w: 300.0, ..key(1280.0, 800.0) });
     assert_eq!(l.content, Rect::new(0.0, 0.0, 1280.0, 800.0));
-    assert_eq!(Layout { content: Rect::default(), tabs_menu_x: 0.0, ..l }, Layout::default());
+    assert_eq!((l.banner.h, l.foot.h), (0.0, 0.0));
+    let rest = Layout { content: Rect::default(), banner: Rect::default(), foot: Rect::default(), ..l };
+    assert_eq!(Layout { tabs_menu_x: 0.0, ..rest }, Layout::default());
 }
 
 /// Both engines place the page with winit logical values: the physical window
