@@ -20,7 +20,7 @@
     theme: oneOf("dark", "light", "system"), themeStyle: oneOf("koi", "vivaldi", "warm"), accent: hex, density: oneOf("comfortable", "compact"),
     uiZoom: range(0.8, 1.5), defaultZoom: range(0.25, 5), tabPosition: oneOf("top", "bottom", "left", "right"), stackStyle: oneOf("flat", "two"),
     panelSide: oneOf("left", "right"), newTabAt: oneOf("end", "afterActive"), closeTabTo: oneOf("neighbor", "recent"), tabCycle: oneOf("recent", "order"),
-    showStatusBar: bool, autoHideUi: bool, showTechDetails: bool, showHomeButton: bool, autoGroup: bool, restoreSession: bool, gestures: bool, rocker: bool,
+    showStatusBar: bool, autoHideUi: bool, focusMode: bool, showTechDetails: bool, showHomeButton: bool, autoGroup: bool, restoreSession: bool, gestures: bool, rocker: bool,
     askDownloadLocation: bool, revealDownloads: bool,
     hibernateMinutes: intRange(0, 1440), memoryCeilingMb: intRange(0, 65536),
     pdfOrientation: oneOf("portrait", "landscape"), pdfMargins: oneOf("normal", "small", "none"), pdfPaper: oneOf("a4", "letter", "legal"), pdfBackgrounds: bool, pdfHeaderFooter: bool,
