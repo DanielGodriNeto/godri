@@ -202,6 +202,7 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
             }
             let dropped = decide_guard.should_drop(&decide_blocker, uri, page, load);
             if dropped {
+                decide_blocker.record_blocked(uri, role != ViewRole::Tab);
                 notifier.wake();
             }
             dropped
