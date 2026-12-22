@@ -12,6 +12,9 @@ mod reuse {
     pub fn erase_copies(_: &std::path::Path) -> bool {
         false
     }
+    pub fn remove_copies(_: &std::path::Path) -> bool {
+        false
+    }
     pub fn gone(_: &std::path::Path) -> bool {
         false
     }

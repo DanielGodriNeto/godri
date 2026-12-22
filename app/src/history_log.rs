@@ -39,6 +39,13 @@ pub enum Op {
     RemoveUrl { url: String },
 }
 
+impl Op {
+    /// The user asked for something to be gone: losing it is never silent.
+    fn removes(&self) -> bool {
+        matches!(self, Op::Remove { .. } | Op::RemoveUrl { .. })
+    }
+}
+
 /// How long a close waits for the writer thread.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
@@ -145,8 +152,8 @@ impl Writer {
             None => Some(msg),
         };
         if let Some(msg) = &refused {
-            // Logged once; a refused erase every time.
-            let erase = matches!(msg, Msg::Clear(_));
+            // Logged once; a refused clear or removal every time.
+            let erase = matches!(msg, Msg::Clear(_)) || matches!(msg, Msg::Op(op) if op.removes());
             if !std::mem::replace(&mut self.dead, true) || erase {
                 report(&self.journal, erase);
             }
@@ -224,10 +231,21 @@ fn run_writer(dir: &Path, rx: &Receiver<Msg>, shared: &Shared) {
                 }
             } else {
                 match msg {
-                    Msg::Op(_) | Msg::Compact(_) if frozen() => shared.failed.store(true, Ordering::SeqCst),
+                    // A removal by address is right whatever ids the unread snapshot holds, so
+                    // a readable journal keeps it. Any other removal is lost: say so.
+                    Msg::Op(op) if frozen()
+                        && !(matches!(op, Op::RemoveUrl { .. }) && !crate::writer::is_sealed(&dir.join(JOURNAL))) =>
+                    {
+                        if op.removes() {
+                            fail(shared, &dir.join(FILE), true);
+                        } else {
+                            shared.failed.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    Msg::Compact(_) if frozen() => shared.failed.store(true, Ordering::SeqCst),
                     Msg::Op(op) => {
                         if append_op(dir, &mut journal, &op).is_err() {
-                            fail(shared, &dir.join(JOURNAL), false);
+                            fail(shared, &dir.join(JOURNAL), op.removes());
                             journal = None;
                         }
                     }
@@ -707,8 +725,9 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        journal.record(Op::Remove { id: 1 });
-        journal.record(Op::Remove { id: 2 });
+        // Removals are told every time (below); everything else once.
+        journal.record(Op::Typed { url: "https://a.com/".into(), typed_count: 1 });
+        journal.record(Op::Typed { url: "https://a.com/".into(), typed_count: 2 });
         journal.compact(&VecDeque::new());
         assert_eq!(reports(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -786,6 +805,59 @@ mod tests {
         let left: Vec<&String> = names.iter().filter(|name| dir.join(name).exists()).collect();
         assert!(left.is_empty(), "{left:?}");
         drop(journal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reported_removals(path: &Path) -> usize {
+        REPORTED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(p, erase)| p == path && *erase).count()
+    }
+
+    #[test]
+    fn a_removal_by_address_is_kept_while_the_snapshot_cannot_be_read() {
+        let dir = temp_dir("frozen-remove-url");
+        std::fs::write(dir.join(FILE), r#"[{"id":1,"url":"https://a.com/","title":"A","time":1}]"#).unwrap();
+        crate::writer::seal(&dir.join(FILE));
+        let mut journal = Journal::open(dir.clone());
+        journal.record(Op::RemoveUrl { url: "https://a.com/".into() });
+        journal.close();
+        assert!(load_from(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removal_that_cannot_be_kept_is_told_every_time() {
+        // By id on a frozen history (ids may collide), by address with a frozen journal,
+        // and when the append itself fails.
+        for (tag, sealed, broken, op) in [
+            ("told-id", Some(FILE), false, Op::Remove { id: 1 }),
+            ("told-url", Some(JOURNAL), false, Op::RemoveUrl { url: "https://a.com/".into() }),
+            ("told-append", None, true, Op::RemoveUrl { url: "https://a.com/".into() }),
+        ] {
+            let dir = temp_dir(tag);
+            if let Some(name) = sealed {
+                crate::writer::seal(&dir.join(name));
+            }
+            if broken {
+                std::fs::create_dir(dir.join(JOURNAL)).unwrap();
+            }
+            let mut journal = Journal::open(dir.clone());
+            journal.record(op.clone());
+            journal.record(op);
+            journal.close();
+            let told = if broken { dir.join(JOURNAL) } else { dir.join(FILE) };
+            assert_eq!(reported_removals(&told), 2, "{tag}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_removal_the_dead_thread_refused_is_told_every_time() {
+        let dir = temp_dir("dead-remove");
+        let path = dir.join(JOURNAL);
+        let mut writer = Writer { tx: None, thread: None, shared: Arc::default(), journal: path.clone(), dead: false };
+        writer.send(Msg::Op(Op::Remove { id: 1 }));
+        writer.send(Msg::Op(Op::Remove { id: 2 }));
+        assert_eq!(reported_removals(&path), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -142,17 +142,23 @@ pub fn set_aside(file: &Path) {
     }
 }
 
+/// Whether a copy identical to `file` is already set aside.
+fn is_kept(file: &Path) -> bool {
+    std::fs::read(file).is_ok_and(|now| asides(file).any(|aside| std::fs::read(aside).is_ok_and(|old| old == now)))
+}
+
 /// `set_aside`, unless an identical copy is already kept (a failure that repeats on every start).
 pub fn set_aside_once(file: &Path) {
-    let kept = std::fs::read(file)
-        .is_ok_and(|now| asides(file).any(|aside| std::fs::read(aside).is_ok_and(|old| old == now)));
-    if !kept {
+    if !is_kept(file) {
         set_aside(file);
     }
 }
 
 /// Keeps a copy aside and leaves `file` where it is, for a replacement that may still fail.
 pub fn copy_aside(file: &Path) -> std::io::Result<()> {
+    if is_kept(file) {
+        return Ok(());
+    }
     match free_aside(file).and_then(|aside| std::fs::copy(file, aside)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

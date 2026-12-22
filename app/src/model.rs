@@ -380,13 +380,19 @@ impl Model {
         true
     }
 
+    /// The warning for a permission the active tab was denied without being asked.
+    pub fn take_refusal_notice(&self) -> Option<&'static str> {
+        let view = self.tabs.active_view_id()?;
+        self.permissions.borrow_mut().take_refusal_notice(view)
+    }
+
     /// Builds `State` once for either full snapshot serialization or delta diffing.
     fn with_state<R>(&self, f: impl FnOnce(&State<'_>) -> R) -> R {
         let downloads = self.downloads.borrow();
         let (live_tabs, hibernated_tabs) = self.tabs.counts();
         let hub = self.permissions.borrow();
         let state = State {
-            permission_prompt: hub.current_prompt(),
+            permission_prompt: self.tabs.active_view_id().and_then(|view| hub.current_prompt_for(view)),
             permissions: hub.entries(),
             tabs: self.tabs.view(),
             closed_count: self.tabs.closed_count(),

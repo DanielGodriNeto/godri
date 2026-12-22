@@ -37,6 +37,9 @@ struct Slot {
     erase: bool,
     /// Callers waiting for the first attempt of that erase.
     delete: Vec<Done>,
+    /// Owed removals of the set-aside and temp copies only; the file stays. Run after `write`,
+    /// so a save under way keeps its temp file.
+    tidy: Vec<Done>,
     write: Option<Arc<Vec<u8>>>,
     /// What the worker is doing right now (`Some(None)` is an erase).
     busy: Option<Option<Arc<Vec<u8>>>>,
@@ -47,7 +50,7 @@ struct Slot {
 
 impl Slot {
     fn has_work(&self) -> bool {
-        self.write.is_some() || self.erase
+        self.write.is_some() || self.erase || !self.tidy.is_empty()
     }
 }
 
@@ -150,19 +153,22 @@ impl Writer {
 
     /// Does one due file's disk work; false when nothing is due.
     fn step(&self, now: Instant) -> bool {
-        let (path, erase, delete, write, seq) = {
+        let (path, erase, delete, tidy, write, seq) = {
             let mut state = self.lock();
             let Some(path) = state.due(now) else { return false };
             let Some(slot) = state.slots.get_mut(&path) else { return false };
             let erase = std::mem::take(&mut slot.erase);
             let delete = std::mem::take(&mut slot.delete);
+            let tidy = std::mem::take(&mut slot.tidy);
             let write = slot.write.take();
-            slot.busy = Some(write.clone());
+            // `busy` is what readers get; a removal of copies alone changes nothing for them.
+            slot.busy = (erase || write.is_some()).then(|| write.clone());
             let seq = slot.seq;
-            (path, erase, delete, write, seq)
+            (path, erase, delete, tidy, write, seq)
         };
         let erased = if erase { (self.disk)(&path, None) } else { Ok(()) };
         let written = write.as_ref().map_or(Ok(()), |bytes| (self.disk)(&path, Some(bytes.as_slice())));
+        let tidied = tidy.is_empty() || crate::reuse::remove_copies(&path);
         let ok = erased.is_ok() && written.is_ok();
         let wrote = write.is_some() && written.is_ok();
         let (on_error, errors, recovered, finished) = {
@@ -174,10 +180,12 @@ impl Writer {
                     slot.attempts = 0;
                     slot.retry_at = None;
                 } else {
+                    // Set since this step took it: an erase was asked for meanwhile.
+                    let asked_to_erase = slot.erase;
                     slot.erase |= erased.is_err();
-                    // A newer request wins. Otherwise the bytes go again: they failed, or
-                    // the retried erase would take them.
-                    if slot.seq == seq {
+                    // A newer write or erase wins; a removal of copies does not. Otherwise the
+                    // bytes go again: they failed, or the retried erase would take them.
+                    if slot.seq == seq || slot.write.is_none() && !asked_to_erase {
                         slot.write = write;
                     }
                     slot.attempts = slot.attempts.saturating_add(1);
@@ -232,6 +240,9 @@ impl Writer {
             let ok = erased.is_ok();
             self.guarded(&path, || done(ok));
         }
+        for done in tidy {
+            self.guarded(&path, || done(tidied));
+        }
         for waiter in finished {
             self.guarded(&path, || (waiter.done)(waiter.ok));
         }
@@ -270,6 +281,18 @@ impl Writer {
         slot.retry_at = None;
         slot.erase = true;
         slot.delete.push(done);
+        self.wake.notify_one();
+    }
+
+    fn delete_copies(&self, path: &Path, done: Done) {
+        let mut state = self.lock();
+        if state.on_error.is_none() {
+            drop(state);
+            return done(crate::reuse::remove_copies(path));
+        }
+        let slot = state.request(path);
+        slot.retry_at = None;
+        slot.tidy.push(done);
         self.wake.notify_one();
     }
 
@@ -392,6 +415,11 @@ pub fn write(path: &Path, bytes: Vec<u8>) -> bool {
 /// Erases `path` and its leftovers after anything already being written to it.
 pub fn delete(path: &Path, done: impl FnOnce(bool) + Send + 'static) {
     global().delete(path, Box::new(done));
+}
+
+/// Removes the set-aside and temp copies of `path`, not the file, after what is queued for it.
+pub(crate) fn delete_copies(path: &Path, done: impl FnOnce(bool) + Send + 'static) {
+    global().delete_copies(path, Box::new(done));
 }
 
 /// Drops what is queued for `path` before it is erased outside the queue. False when a
@@ -968,5 +996,61 @@ mod tests {
         f.writer.report_lost(&file, false);
         f.writer.report_lost(&file, true);
         assert_eq!(*told.lock().unwrap(), vec![(file.clone(), false), (file, true)]);
+    }
+
+    #[test]
+    fn copies_are_removed_on_the_writer_thread_after_the_save_under_way() {
+        let dir = temp_dir("copies");
+        let file = dir.join("session.json");
+        let copy = dir.join("session.json.corrupt");
+        std::fs::write(&copy, b"old").unwrap();
+        let fake = queued();
+        assert!(fake.writer.write(&file, b"now".to_vec()));
+        let (tx, rx) = mpsc::channel();
+        fake.writer.delete_copies(&file, Box::new(move |ok| tx.send(ok).unwrap()));
+        assert!(copy.exists(), "nothing is removed on the caller's thread");
+        assert_eq!(fake.writer.queued(&file), Some(Some(b"now".to_vec())));
+        drain(&fake.writer, Instant::now());
+        assert!(rx.try_recv().unwrap() && !copy.exists());
+        assert_eq!(std::fs::read(&file).unwrap(), b"now");
+
+        // Alone, it leaves the file as it is, and readers still go to the disk for it.
+        std::fs::write(&copy, b"old").unwrap();
+        fake.writer.delete_copies(&file, Box::new(|_| {}));
+        assert_eq!(fake.writer.queued(&file), None);
+        drain(&fake.writer, Instant::now());
+        assert!(!copy.exists() && file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_removal_during_a_failing_save_keeps_the_bytes_unless_erased() {
+        // While the first write of each file is failing, something else is asked of it.
+        for erase_first in [false, true] {
+            let dir = temp_dir(if erase_first { "tidy-erased" } else { "tidy-failing" });
+            let file = dir.join("session.json");
+            let slot: Arc<OnceLock<Arc<Writer>>> = Arc::default();
+            let (theirs, first) = (slot.clone(), AtomicBool::new(true));
+            let writer = Arc::new(Writer::new(Box::new(move |path, bytes| {
+                if !first.swap(false, Ordering::SeqCst) {
+                    return disk(path, bytes);
+                }
+                let writer = theirs.get().unwrap();
+                if erase_first {
+                    writer.delete(path, Box::new(|_| {}));
+                }
+                writer.delete_copies(path, Box::new(|_| {}));
+                Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+            })));
+            assert!(slot.set(writer.clone()).is_ok());
+            writer.queue(Box::new(|_, _| {}));
+            assert!(writer.write(&file, b"now".to_vec()));
+            let start = Instant::now();
+            drain(&writer, start);
+            drain(&writer, start + RETRY_MAX);
+            assert!(!writer.pending(&file));
+            assert_eq!(std::fs::read(&file).ok(), (!erase_first).then(|| b"now".to_vec()), "{erase_first}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

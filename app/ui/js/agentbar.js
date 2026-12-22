@@ -27,17 +27,23 @@
     return [h("span", { class: "ab-tag" }, "IA"), h("span", { class: "ab-msg" }, "IA parada. Reinicie o Godri para liberar de novo.")];
   }
 
-  const KIND_LABEL = { camera: "a câmera", microphone: "o microfone", geolocation: "sua localização", notifications: "enviar notificações", clipboard: "ler a área de transferência" };
+  const KIND_LABEL = { camera: "usar a câmera", microphone: "usar o microfone", geolocation: "saber sua localização", notifications: "enviar notificações", clipboard: "ler a área de transferência", multiple_downloads: "baixar vários arquivos" };
 
   let shownPrompt = null;
 
+  /* A new question takes the place of the answered one: the second click of a double click must not answer it. */
+  const ARM_MS = 500;
+
   /* A site asks for a permission: nothing is granted unless the user says yes. */
   function permissionRow(p) {
-    const answer = (allow, remember) => T.ipc.send("permission_answer", { id: p.id, allow, remember });
+    const shownAt = Date.now();
+    const answer = (allow, remember) => {
+      if (Date.now() - shownAt >= ARM_MS) T.ipc.send("permission_answer", { id: p.id, allow, remember });
+    };
     const box = h("input", { type: "checkbox", id: "perm-remember", "aria-label": "Lembrar esta escolha para este site" });
     const row = [
       h("span", { class: "ab-tag" }, "SITE"),
-      h("span", { class: "ab-msg" }, p.origin + " quer usar " + (KIND_LABEL[p.kind] || p.kind)),
+      h("span", { class: "ab-msg" }, p.origin + (p.topOrigin ? " (quadro dentro de " + p.topOrigin + ")" : "") + " quer " + (KIND_LABEL[p.kind] || "usar " + p.kind)),
     ];
     if (p.canRemember) row.push(h("label", { class: "ab-note", style: { display: "flex", gap: ".25rem", alignItems: "center", cursor: "pointer" } }, box, "Lembrar"));
     row.push(h("button", { class: "btn sm primary", onClick: () => answer(true, box.checked) }, "Permitir"));

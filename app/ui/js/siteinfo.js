@@ -1,7 +1,7 @@
 (function (T) {
   "use strict";
   const send = (c, f) => T.ipc.send(c, f);
-  const KINDS = { camera: "Câmera", microphone: "Microfone", geolocation: "Localização", notifications: "Notificações", clipboard: "Área de transferência" };
+  const KINDS = { camera: "Câmera", microphone: "Microfone", geolocation: "Localização", notifications: "Notificações", clipboard: "Área de transferência", multiple_downloads: "Vários downloads" };
   let waiting = null;
 
   /* Only asks the core about the active tab; nothing leaves the machine. */

@@ -257,7 +257,7 @@ impl Model {
             C::McpTest { .. } => {}
             // The feeds live in `Browser`, which takes these first.
             C::FeedsGet | C::FeedAdd { .. } | C::FeedRemove { .. } | C::FeedRefresh | C::FeedRead { .. } | C::FeedDetect => {}
-            C::PermissionAnswer { id, allow, remember } => self.answer_permission(id, allow, remember.unwrap_or(false)),
+            C::PermissionAnswer { id, allow, remember } => return self.answer_permission(id, allow, remember.unwrap_or(false)),
             C::PermissionRevoke { origin, kind } => self.revoke_permission(&origin, kind.as_deref()),
             C::PermissionRevokeAll => {
                 self.permissions.borrow_mut().revoke_all();
@@ -680,12 +680,14 @@ impl Model {
         }
     }
 
-    fn answer_permission(&mut self, id: u64, allow: bool, remember: bool) {
+    /// Only the active tab's prompt can be answered. Returns the line that tells what happened.
+    fn answer_permission(&mut self, id: u64, allow: bool, remember: bool) -> Option<String> {
+        let view = self.tabs.active_view_id()?;
         let answer = crate::permissions::Answer { allow, remember };
-        let done = self.permissions.borrow_mut().answer(id, answer);
-        if let Some((decision, resolve)) = done {
-            resolve(decision);
-        }
+        let done = self.permissions.borrow_mut().answer_with_notice(view, id, answer, std::time::Instant::now());
+        let (decision, resolve, notice) = done?;
+        resolve(decision);
+        Some(notice)
     }
 
     fn revoke_permission(&mut self, origin: &str, kind: Option<&str>) {
@@ -822,9 +824,12 @@ fn erase_session_copies(cmd: &UiCommand, dir: &std::path::Path) {
         return;
     }
     let file = dir.join(crate::session::FILE);
-    if !crate::reuse::remove_copies(&file) {
-        crate::writer::report_lost(&file, true);
-    }
+    let failed = file.clone();
+    crate::writer::delete_copies(&file, move |ok| {
+        if !ok {
+            crate::writer::report_lost(&failed, true);
+        }
+    });
 }
 
 /// The toast for a refused AI provider choice. Fixed text: nothing the user typed is echoed.
