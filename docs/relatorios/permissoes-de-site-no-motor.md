@@ -13,7 +13,8 @@ herdava o "permitir" que o usuário tinha salvo para a página.
 - Navegar nega o que a página anterior ainda perguntava.
 - Abas de agente e popups de extensão não recebem permissão alguma.
 - Se o registro dos handlers falhar, a view não é usada ou passa a negar tudo.
-- O WebView2 não guarda resposta no perfil.
+- Em abas e painéis, o WebView2 pode salvar no perfil a resposta dos tipos que seguem o motor
+  (autoplay e os padrões do motor), via `engine_may_save`. Nos demais casos o Godri desliga o salvamento.
 
 ## Testes
 
