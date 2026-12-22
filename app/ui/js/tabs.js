@@ -809,5 +809,5 @@
     restoreFocus(keep);
   }
 
-  T.tabs = { render, animateClose, isClosing: (id) => closing.has(id) };
+  T.tabs = { render, animateClose, isClosing: (id) => closing.has(id), dragging: () => (drag ? drag.id : null) };
 })((window.T = window.T || {}));
