@@ -50,7 +50,12 @@ fn each_tab_position_at_1280_by_800() {
     assert_eq!(bottom.tabs, rect(0.0, 738.0, 1280.0, 38.0));
     assert_eq!(bottom.content, rect(0.0, 40.0, 1240.0, 698.0));
     let off = at(TabsPosition::Off, 232.0);
-    assert_eq!((off.tabs, off.content), (Rect::default(), rect(0.0, 40.0, 1240.0, 736.0)));
+    // Off (tabs.js:323-325): a 6 px edge reveals the side tabs over the page.
+    assert_eq!((off.tabs, off.content), (Rect::default(), rect(6.0, 40.0, 1234.0, 736.0)));
+    assert_eq!(off.edge, rect(0.0, 40.0, 6.0, 736.0));
+    assert_eq!(off.tabs_reveal, rect(0.0, 40.0, 232.0, 736.0));
+    assert_eq!(left.edge, Rect::default());
+    assert_eq!(left.tabs_reveal, Rect::default());
 }
 
 #[test]
@@ -76,6 +81,81 @@ fn the_drawer_docks_from_1440() {
     assert_eq!(l.content, rect(0.0, 78.0, 1066.0, 698.0));
     assert_eq!(l.drawer, rect(1066.0, 84.0, 328.0, 686.0));
     assert_eq!(l.rail.x, 1400.0);
+}
+
+#[test]
+fn a_pushing_mesa_sits_right_of_the_docked_drawer() {
+    // agent.js placeMesa inserts the Mesa before the rail: page | drawer | Mesa | rail.
+    let l = compute(LayoutKey { drawer_w: 328.0, mesa_open: true, mesa_push_w: 400.0, ..key(1440.0, 800.0) });
+    assert_eq!(l.content, rect(0.0, 78.0, 666.0, 698.0));
+    assert_eq!(l.drawer, rect(666.0, 84.0, 328.0, 686.0));
+    assert_eq!(l.mesa, rect(1000.0, 78.0, 400.0, 698.0));
+    assert_eq!(l.rail.x, 1400.0);
+}
+
+#[test]
+fn the_reserved_band_has_its_own_rectangle() {
+    let l = compute(LayoutKey { inset_top: 44.0, ..key(1280.0, 800.0) });
+    assert_eq!(l.banner, rect(0.0, 78.0, 1240.0, 44.0));
+    assert_eq!(l.content, rect(0.0, 122.0, 1240.0, 654.0));
+}
+
+#[test]
+fn fullscreen_keeps_the_agent_footer_and_the_reserved_band() {
+    // "Stop AI" and security notices must never disappear under the page window.
+    let l = compute(LayoutKey { fullscreen: true, inset_top: 44.0, foot_h: 36.0, ..key(1280.0, 800.0) });
+    assert_eq!(l.banner, rect(0.0, 0.0, 1280.0, 44.0));
+    assert_eq!(l.content, rect(0.0, 44.0, 1280.0, 720.0));
+    assert_eq!(l.foot, rect(0.0, 764.0, 1280.0, 36.0));
+    assert_eq!((l.tabs, l.rail, l.statusbar), Default::default());
+}
+
+#[test]
+fn flow_regions_tile_the_window_without_gap_or_overlap() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let px = |v: f64| (v * scale).round() / scale;
+        for width in 640..=1920 {
+            for tabs in POSITIONS {
+                for fullscreen in [false, true] {
+                    for (drawer_w, mesa_open, mesa_push_w) in [(0.0, false, 0.0), (328.0, true, 0.0), (328.0, true, 400.0)] {
+                        let k = LayoutKey {
+                            scale, tabs, fullscreen, drawer_w, mesa_open, mesa_push_w,
+                            inset_top: 44.0, foot_h: 36.0,
+                            ..key(px(f64::from(width)), px(801.0))
+                        };
+                        check_tiling(k, compute(k));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_tiling(k: LayoutKey, l: Layout) {
+    let mut flow = vec![l.banner, l.content, l.foot];
+    if !k.fullscreen {
+        flow.extend([l.titlebar, l.tabs, l.rail, l.edge, l.statusbar]);
+        let body_h = l.banner.h + l.content.h + l.foot.h;
+        let pushes = l.mesa.w > 0.0 && (l.mesa.h - body_h).abs() < 1e-6;
+        if pushes {
+            flow.push(l.mesa);
+        }
+        // A docked drawer floats inside its own column, between the page and what follows.
+        if l.drawer.w > 0.0 && k.width >= 1440.0 {
+            let next = if pushes { l.mesa.x } else { l.rail.x };
+            let column = Rect::new(l.content.right(), l.banner.y, next - l.content.right(), body_h);
+            let inside = l.drawer.x >= column.x - 1e-6 && l.drawer.right() <= column.right() + 1e-6;
+            assert!(inside, "{k:?}: {:?} outside {column:?}", l.drawer);
+            flow.push(column);
+        }
+    }
+    for (i, a) in flow.iter().enumerate() {
+        for b in &flow[i + 1..] {
+            assert!(!overlaps(*a, *b), "{k:?}: {a:?} {b:?}");
+        }
+    }
+    let covered: f64 = flow.iter().map(|r| r.w * r.h).sum();
+    assert!((covered - k.width * k.height).abs() < 1e-3, "{k:?}: gap of {}", k.width * k.height - covered);
 }
 
 #[test]
@@ -132,14 +212,14 @@ fn every_size_position_and_scale_stays_inside_the_window_without_overlap() {
 fn check(k: LayoutKey, l: Layout) {
     let all = [
         l.titlebar, l.drag, l.win_min, l.win_max, l.win_close, l.tabs, l.toolbar, l.rail,
-        l.drawer, l.mesa, l.foot, l.content, l.statusbar,
+        l.drawer, l.mesa, l.foot, l.content, l.statusbar, l.banner, l.edge, l.tabs_reveal,
     ];
     for r in all {
         let inside = r.x >= 0.0 && r.y >= 0.0 && r.right() <= k.width + 1e-6 && r.bottom() <= k.height + 1e-6;
         assert!(inside && r.w >= 0.0 && r.h >= 0.0, "{k:?}: {r:?}");
     }
     // A floating drawer or Mesa covers the page on purpose.
-    let mut flow = vec![l.tabs, l.rail, l.foot, l.content, l.statusbar, l.titlebar];
+    let mut flow = vec![l.tabs, l.rail, l.foot, l.content, l.statusbar, l.titlebar, l.banner, l.edge];
     if k.width >= 1440.0 {
         flow.push(l.drawer);
     }
