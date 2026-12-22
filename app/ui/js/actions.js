@@ -237,6 +237,7 @@
     { id: "settings", label: "Abrir configurações", icon: "sliders", kbd: "Ctrl+,", run: () => openInternal("godri://settings") },
     { id: "start", label: "Abrir página inicial", icon: "home", run: () => openInternal("godri://start") },
     { id: "status", label: "Mostrar/ocultar barra de status", icon: "layout", run: toggleStatus },
+    { id: "focus-mode", label: "Modo foco (esconder a interface)", icon: "layout", kbd: "F11", run: () => T.layout.focus.toggle() },
     { id: "site-actions", label: "Ações deste site (zoom, imagens, scripts)", icon: "sliders", run: () => T.siteActions.menu(document.querySelector(".site-btn")) },
     { id: "zoom-in", label: "Aumentar zoom", icon: "zoom", kbd: "Ctrl++", alt: ["Ctrl+="], run: () => zoomBy(0.1) },
     { id: "zoom-out", label: "Diminuir zoom", icon: "zoom", kbd: "Ctrl+-", run: () => zoomBy(-0.1) },
