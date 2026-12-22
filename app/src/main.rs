@@ -44,6 +44,8 @@ mod extensions;
 mod feeds;
 mod feeds_host;
 mod translate_host;
+mod weather;
+mod weather_host;
 mod feed_parse;
 mod factory;
 mod filter_lists;
@@ -198,6 +200,8 @@ pub enum UserEvent {
     McpTestDone(String),
     /// A feed refresh round finished (worker thread).
     FeedsFetched(Vec<feeds::Fetched>),
+    /// A weather fetch ended: city and result.
+    WeatherFetched(String, Result<weather::Weather, weather::WeatherError>),
     /// The feeds a page announces: JSON text from the detection script, and the page URL asked.
     FeedCandidates(String, String),
     /// A command from an AI agent on the pipe (docs/AI-MODE.md).
@@ -390,6 +394,7 @@ struct Browser {
     feeds: feeds::Hub,
     /// False until the feed files are read on first use (keeps disk I/O off startup).
     feeds_loaded: bool,
+    weather: weather::Core,
     /// The translation in progress: request, start time, language tag.
     translating: Option<(u64, i64, String)>,
     /// True after the first frame painted (legacy `UiCommand::Ready` or native `RedrawRequested`).
@@ -548,7 +553,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, weather: weather::Core::default(), translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -1641,6 +1646,9 @@ impl Browser {
         if self.page_action_command(&cmd) {
             return;
         }
+        if self.weather_command(&cmd) {
+            return;
+        }
         if self.feed_command(&cmd) {
             return;
         }
@@ -1926,6 +1934,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::AiTestDone(json) => b.ai_test_done(&json),
             UserEvent::McpTestDone(json) => b.mcp_test_done(&json),
             UserEvent::FeedsFetched(results) => b.feeds_fetched(results),
+            UserEvent::WeatherFetched(city, result) => b.weather_fetched(&city, result),
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),
             UserEvent::Key(press) => b.page_key(&press),
