@@ -699,6 +699,7 @@ impl Model {
         settings::save(&self.settings);
         self.tabs.set_gestures(self.settings.gestures());
         self.tabs.set_rocker(self.settings.rocker());
+        self.tabs.set_spatial_nav(self.settings.spatial_nav());
         self.tabs.set_passwords(self.settings.passwords());
         self.tabs.set_https_only(self.settings.https_only());
         self.sites.borrow_mut().set_default_zoom(self.settings.default_zoom());
