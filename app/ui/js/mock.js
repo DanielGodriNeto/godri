@@ -429,6 +429,9 @@
     default_browser_register() {
       setTimeout(() => window.godri.onDefaultBrowser({ registered: true, matchesCurrent: true, command: "\"godri.exe\" \"%1\"", message: "Godri registrado. Escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão." }), 10);
     },
+    default_browser_unregister() {
+      setTimeout(() => window.godri.onDefaultBrowser({ registered: false, matchesCurrent: false, command: null, message: "Registro do Godri removido do Windows." }), 10);
+    },
     default_browser_open_settings() {},
     nl_command(m) {
       setTimeout(() => window.godri.onNlCommand({ status: "ok", action: "mock", message: "Comando recebido: " + String(m.text || "") }), 20);
@@ -543,7 +546,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_unregister", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
