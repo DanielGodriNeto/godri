@@ -226,9 +226,21 @@ impl ChromeState {
     }
 
     pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
+        let switched = snap.active_id != self.snap.active_id;
         self.snap = snap;
-        if !self.omnibox.focused {
-            let url = Self::display_url(&self.snap.active_url).to_string();
+        // Text typed for one tab must never reach (or be suggested in) another one.
+        if switched {
+            self.suggestions.clear();
+            self.suggest_seq += 1;
+        }
+        let url = Self::display_url(&self.snap.active_url).to_string();
+        if switched && self.omnibox.focused {
+            if url.is_empty() {
+                self.omnibox.focus_with("");
+            } else {
+                self.omnibox.blur_with(&url);
+            }
+        } else if !self.omnibox.focused {
             self.omnibox.set_text(&url);
         }
     }
@@ -567,7 +579,11 @@ impl ChromeState {
             }
         }
         match (press.ctrl, press.alt, press.shift, press.key) {
-            (true, false, false, "t") => NativeAction::NewTab(None),
+            (true, false, false, "t") => {
+                self.omnibox.focus_with("");
+                self.suggestions.clear();
+                NativeAction::NewTab(None)
+            }
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
             (true, false, false, "l") | (false, false, false, "F6") => {
                 let url = Self::display_url(&self.snap.active_url).to_owned();
@@ -1410,6 +1426,75 @@ mod tests {
         assert!(state.suggestions.is_empty());
         assert!(!state.omnibox.focused);
         assert_eq!(state.omnibox.text, "rust");
+    }
+
+    fn tab_snap(id: u32, url: &str) -> ChromeSnapshot {
+        ChromeSnapshot { active_id: Some(id), active_url: url.into(), ..Default::default() }
+    }
+
+    fn typing_on(id: u32, url: &str) -> ChromeState {
+        let mut state = ChromeState::default();
+        state.apply_snapshot(tab_snap(id, url));
+        state.omnibox.focus_with("segredo");
+        state.suggestions = vec!["segredo da aba".into()];
+        state
+    }
+
+    #[test]
+    fn tab_switch_drops_the_previous_tab_omnibox_text() {
+        for (from, to) in [("https://privada.example/", "https://comum.example/"), ("https://comum.example/", "https://privada.example/")] {
+            let mut state = typing_on(1, from);
+            let seq = state.suggest_seq;
+            state.apply_snapshot(tab_snap(2, to));
+            assert_eq!(state.omnibox.text, to);
+            assert!(!state.omnibox.focused);
+            assert!(state.suggestions.is_empty());
+            assert_ne!(state.suggest_seq, seq, "a late reply must be dropped");
+        }
+    }
+
+    #[test]
+    fn closing_the_tab_being_typed_in_drops_its_text() {
+        let mut state = typing_on(2, "https://b.example/");
+        state.apply_snapshot(tab_snap(1, "https://a.example/"));
+        assert_eq!(state.omnibox.text, "https://a.example/");
+        assert!(state.suggestions.is_empty());
+    }
+
+    #[test]
+    fn switching_to_a_blank_tab_keeps_an_empty_omnibox_ready() {
+        let mut state = typing_on(1, "https://a.example/");
+        state.apply_snapshot(tab_snap(2, "godri://start"));
+        assert!(state.omnibox.focused);
+        assert_eq!(state.omnibox.text, "");
+        assert!(state.suggestions.is_empty());
+    }
+
+    #[test]
+    fn ctrl_t_leaves_the_new_tab_omnibox_ready_to_type() {
+        for typing in [true, false] {
+            let mut state = ChromeState::default();
+            state.apply_snapshot(tab_snap(1, "https://a.example/"));
+            if typing {
+                state.omnibox.focus_with("segredo");
+            }
+            let act = key(&mut state, Key::Character("t".into()), KeyCode::KeyT, Some("t"), ModifiersState::CONTROL);
+            assert_eq!(act, NativeAction::NewTab(None));
+            state.apply_snapshot(tab_snap(2, "godri://start"));
+            assert!(state.omnibox.focused);
+            assert_eq!(state.omnibox.text, "");
+        }
+    }
+
+    #[test]
+    fn same_tab_snapshot_keeps_what_the_user_typed() {
+        let mut state = typing_on(1, "https://a.example/");
+        let seq = state.suggest_seq;
+        state.apply_snapshot(tab_snap(1, "https://a.example/redirect"));
+        assert!(state.omnibox.focused);
+        assert_eq!(state.omnibox.text, "segredo");
+        assert_eq!(state.suggestions.len(), 1);
+        assert_eq!(state.suggest_seq, seq);
     }
 
     fn key(state: &mut ChromeState, logical: Key, code: KeyCode, text: Option<&str>, mods: ModifiersState) -> NativeAction {
