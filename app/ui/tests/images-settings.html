@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Global default for images in Settings: three modes, load is the default.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T;
+  d.querySelector('#statusbar button').click();
+  await wait(300);
+  T.content.render();
+  for (let i = 0; i < 40 && !d.querySelector('.set-nav'); i++) await wait(100);
+  T.settingsPage.goto('privacidade');
+  await wait(300);
+  const main = d.querySelector('.set-main');
+  const group = Array.from(main.querySelectorAll('[role="group"]')).find((n) => n.getAttribute('aria-label') === 'Imagens por padrão');
+  assert(group, 'global images row exists');
+  const buttons = Array.from(group.querySelectorAll('button'));
+  assert(buttons.length === 3, 'three image modes');
+  assert(buttons.some((b) => b.textContent === 'Carregar' && b.getAttribute('aria-pressed') === 'true'), 'load is the default');
+  const third = buttons.find((b) => b.textContent === 'Bloquear terceiros');
+  third.click();
+  assert(T.store.settings().images === 'third-party', 'global image mode saved');
+  assert(third.getAttribute('aria-pressed') === 'true', 'pressed state updates');
+});
+</script>
+</body></html>
