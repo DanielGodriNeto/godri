@@ -1,13 +1,14 @@
 //! `Godri.exe agent <cmd> [args]`: sends one request to the running browser
 //! over the pipe and prints the JSON reply. Exit code 0 when `ok`, else 1.
 
+use std::os::windows::fs::OpenOptionsExt;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::{pipe, token};
+use super::{pipe, token, winsec};
 
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_PIPE_BUSY: i32 = 231;
@@ -77,12 +78,17 @@ fn optional_number(word: Option<&String>) -> Result<Option<u64>, &'static str> {
     word.map(|w| w.parse::<u64>().map_err(|_| "expected a number")).transpose()
 }
 
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
 fn connect() -> Result<File, &'static str> {
     let name = pipe::name();
     let started = Instant::now();
     loop {
-        match OpenOptions::new().read(true).write(true).open(&name) {
-            Ok(file) => return Ok(file),
+        // Identification only: whoever serves the pipe cannot act as us.
+        match OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(&name) {
+            // The token goes out only to a server run by this same user.
+            Ok(file) if winsec::server_is_current_user(&file) => return Ok(file),
+            Ok(_) => return Err("untrusted_server"),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && started.elapsed() < CONNECT_BUDGET => {
                 std::thread::sleep(Duration::from_millis(50));
             }
