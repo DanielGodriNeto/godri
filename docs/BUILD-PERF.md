@@ -15,10 +15,11 @@ disputando os slots.
   - `[profile.fast]` herda `dev`, `debug = 0`, `incremental = true`,
     `codegen-units = 256`, `lto = false` para iteracao local.
   - `[profile.release-iter]` herda `release` (opt-level=3), mas com
-    `incremental = true` e `codegen-units = 256` para compilar release rapido
-    sem tocar no release enviado.
-- `[profile.release]` continua como estava (`debug = false`, defaults de
-  `opt-level=3`, `codegen-units=16`, `lto=false`).
+    `incremental = true`, `codegen-units = 256` e `lto = false` para compilar
+    release rapido sem tocar no release enviado.
+- `[profile.release]` usa `debug = false` e `lto = "thin"`, com os defaults
+  `opt-level=3` e `codegen-units=16`. O efeito do thin LTO (tempo de build,
+  tamanho e velocidade) ainda nao foi medido.
 
 ## Tempos medidos
 

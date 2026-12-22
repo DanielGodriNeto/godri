@@ -1503,7 +1503,7 @@ impl Tabs {
 
     /// False when the active tab is private or an agent's: nothing chosen in it may be kept.
     pub fn active_persists(&self) -> bool {
-        self.tabs.get(self.active).is_none_or(|t| t.persists() && t.agent.is_none())
+        private::active_tab_persists(self.tabs.get(self.active))
     }
 
     /// Address of the active tab.
