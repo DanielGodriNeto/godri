@@ -15,6 +15,7 @@ use crate::page_menu::{self, Goal, Placement};
 use crate::reader::{self, Article};
 use crate::router::{pick_engine, to_url};
 use crate::rules::{self, Rules};
+#[cfg(feature = "servo")]
 use crate::servo_engine::ServoHost;
 use crate::session::{Session, SessionTab};
 use crate::settings::{EnginePolicy, Settings};
@@ -293,6 +294,7 @@ impl Tabs {
     }
 
     /// The Servo host; `None` until the first Servo tab builds it.
+    #[cfg(feature = "servo")]
     pub fn servo_host(&self) -> Option<&ServoHost> {
         self.factory.servo.get().map(|h| &**h)
     }
@@ -473,6 +475,7 @@ impl Tabs {
     }
 
     /// Like `open_from_view`, for the page menu of a Servo tab.
+    #[cfg(feature = "servo")]
     pub fn open_from_servo(&mut self, id: servo::WebViewId, goal: &Goal, placement: Placement, settings: &Settings) -> bool {
         let owner = |t: &Tab| t.agent.is_none() && t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id);
         self.open_next_to(owner, goal, placement, settings)
@@ -486,6 +489,7 @@ impl Tabs {
     }
 
     /// Like `url_of_view`, for the Servo view `id`.
+    #[cfg(feature = "servo")]
     pub fn url_of_servo(&self, id: servo::WebViewId) -> Option<String> {
         let tab = self.tabs.iter().find(|t| !t.private && t.agent.is_none() && t.engine.as_ref().and_then(|e| e.servo_id()) == Some(id))?;
         self.kept_page_url(tab)
@@ -867,6 +871,7 @@ impl Tabs {
         if servo_shown {
             self.views.servo_shown = true;
         } else if self.views.servo_shown {
+            #[cfg(feature = "servo")]
             if let Some(host) = self.servo_host() {
                 host.window.set_visible(false);
             }
@@ -1162,6 +1167,7 @@ impl Tabs {
 
     /// Servo could not show a page: move that tab to Chromium for good.
     /// Returns a message for the user when a tab was moved.
+    #[cfg(feature = "servo")]
     pub fn on_servo_failed(&mut self, id: servo::WebViewId, reason: &str) -> Option<String> {
         let index = self
             .tabs
@@ -1367,6 +1373,7 @@ impl Tabs {
 
     /// Asks tab `id` for its text for the assistant. The answer reaches the event loop later as
     /// `UserEvent::AssistantPage`. False when the tab cannot be read now.
+    #[cfg(feature = "ai")]
     pub fn read_for_assistant(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
         if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
@@ -1385,6 +1392,7 @@ impl Tabs {
     /// Asks tab `id` for its text to translate. The answer reaches the event loop later as
     /// `UserEvent::TranslatePage`. False when the tab cannot be read now: only web pages in a
     /// Chromium view can run the extraction script, so a Servo tab never waits on a callback.
+    #[cfg(feature = "ai")]
     pub fn read_for_translation(&self, req: u64, id: u32) -> bool {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return false };
         if !readable_page(&tab.url, tab.engine.as_ref().map(|e| e.kind())) {
@@ -1643,9 +1651,12 @@ impl Tabs {
             return;
         }
         self.last_trim = Some(now);
+        #[cfg(feature = "servo")]
         if let Some(host) = self.factory.servo.get() {
             host.trim_memory(clear_http_cache);
         }
+        #[cfg(not(feature = "servo"))]
+        let _ = clear_http_cache;
         let _ = crate::memory::trim_tree_working_set();
     }
 
