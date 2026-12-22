@@ -13,7 +13,7 @@ pub enum DownloadState {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Download {
     pub id: u32,
     pub url: String,
