@@ -221,6 +221,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "adblockAllow": ["example.com"],        // sites without blocking (host and subdomains); core keeps valid host names, at most 500
   "aiSkills": [{ "name": "Resumir", "prompt": "Resuma em 3 tópicos." }],   // UI only: assistant prompt snippets; name <= 40 chars, prompt <= 2000, at most 20 (ai_skills.rs)
   "automations": [{ "match": "example.com", "action": "reader" }],       // per-site on load: match is host or *.host; action is "reader" or "mute"; at most 20; skips agent/private/non-Chromium tabs
+  "workspaceRules": [{ "hostSuffix": "a.com", "workspace": "Trabalho" }],   // per-domain tab routing: see "Regras de espaço por site" below; at most 100; no cookie isolation
   "mcpServers": [{ "name": "Local", "url": "http://127.0.0.1:8787/mcp" }],   // https, or http only for loopback; no credentials/query/fragment; at most 10; no tokens stored
   "aiBoost": "",                          // extra instruction for assistant/translation prompts; <= 500 chars, empty changes nothing
   "startPage": {
@@ -230,6 +231,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   }
 }
 ```
+
+**Regras de espaço por site (`workspaceRules`).** Cada regra tem `hostSuffix` (domínio em minúsculas, sem `www.`, que também vale para os subdomínios: `a.com` casa `docs.a.com`, mas não `nota.com`) e `workspace` (nome de um espaço existente). O núcleo guarda só regras válidas, até 100, e a mais específica (sufixo mais longo) vence. Ao abrir uma aba ou um link para o site de uma regra, a aba nasce no espaço da regra, a menos que já venha de uma aba desse mesmo espaço; abas privadas e da IA ignoram as regras. Um espaço inexistente ou apagado desativa a regra e nunca é criado por ela. Um link aberto em segundo plano cai no espaço certo sem trocar a aba ativa nem o espaço visível. Sem regras (ou removendo todas), o comportamento é o de hoje. As regras ficam locais em `settings.json` e **não isolam cookies, logins ou armazenamento** (o isolamento real é a issue #80); a tela de configurações e o menu da aba dizem isso.
 
 ## Privacidade: limpar ao fechar e permissões por site
 
