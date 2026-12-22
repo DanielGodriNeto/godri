@@ -67,6 +67,8 @@ impl UiCommand {
             | C::SessionDelete { .. }
             | C::Hibernate { .. }
             | C::FreeMemory
+            | C::ArchiveOpen { .. }
+            | C::ArchiveRemove { .. }
             | C::SettingsSet { .. }
             | C::BookmarkAdd { .. }
             | C::BookmarkRemove { .. }
@@ -186,6 +188,8 @@ mod tests {
         r#"{"cmd":"nl_command","text":"nova aba"}"#,
         r#"{"cmd":"mcp_test","url":"https://a.example.com/mcp"}"#,
         r#"{"cmd":"history_clear"}"#,
+        r#"{"cmd":"archive_open","index":1}"#,
+        r#"{"cmd":"archive_remove","index":1}"#,
         r#"{"cmd":"history_remove","id":1}"#,
         r#"{"cmd":"history_remove_url","url":"https://a.test"}"#,
         r#"{"cmd":"download_open","id":1}"#,
