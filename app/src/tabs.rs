@@ -392,6 +392,21 @@ impl Tabs {
         self.factory.rocker.get()
     }
 
+    /// Applies the site's Boost stylesheet to the active page immediately (live preview).
+    pub fn apply_boost_style(&self, css: &str) {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists() && !t.hibernated) else { return };
+        let Some(engine) = tab.engine.as_ref().filter(|e| e.kind() == EngineKind::Chromium) else { return };
+        let script = crate::cosmetic::inject_script(crate::boosts::BOOST_SLOT, css);
+        engine.eval(&script, Box::new(|_| {}));
+    }
+
+    /// Starts the Boost element picker in the active Chromium page.
+    pub fn start_boost_zap(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists() && !t.hibernated) else { return false };
+        let Some(engine) = tab.engine.as_ref().filter(|e| e.kind() == EngineKind::Chromium) else { return false };
+        engine.eval(crate::boosts::ZAP_SCRIPT, Box::new(|_| {}))
+    }
+
     /// The gesture sender id of the active tab's view, if it has one.
     pub fn active_view_id(&self) -> Option<u64> {
         self.tabs.get(self.active)?.engine.as_ref()?.view_id()
