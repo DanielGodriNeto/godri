@@ -139,6 +139,12 @@ pub fn parse_endpoint(text: &str, kind: Kind) -> Result<Endpoint, ConfigError> {
     Ok(Endpoint { https, host, port, base_path: url.path().trim_end_matches('/').to_string() })
 }
 
+/// Rebuilds the `baseUrl` form from an endpoint; round-trips through `validate`.
+pub fn base_url(endpoint: &Endpoint) -> String {
+    let host = if endpoint.host.contains(':') { format!("[{}]", endpoint.host) } else { endpoint.host.clone() };
+    format!("{}://{host}:{}{}", if endpoint.https { "https" } else { "http" }, endpoint.port, endpoint.base_path)
+}
+
 /// A model name as providers write them (`llama3.2:3b`, `gpt-4o`, `org/model`).
 pub fn parse_model(text: &str) -> Result<String, ConfigError> {
     let text = text.trim();
@@ -187,6 +193,20 @@ pub fn to_settings_block(config: &ProviderConfig, base_url: &str) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn base_url_round_trips_through_validate() {
+        for (kind, url, model) in [
+            ("openai", "https://api.openai.com", "gpt-4o"),
+            ("ollama", "http://127.0.0.1:11434", "llama3"),
+            ("lmstudio", "http://localhost:1234/v1", "m"),
+            ("ollama", "http://[::1]:8080", "m"),
+        ] {
+            let config = validate(kind, url, model).unwrap();
+            let back = validate(kind, &base_url(&config.endpoint), model).unwrap();
+            assert_eq!(back, config, "{url}");
+        }
+    }
 
     #[test]
     fn remote_providers_need_https() {
