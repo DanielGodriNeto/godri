@@ -20,6 +20,7 @@ impl UiCommand {
             | C::Layout { .. }
             | C::Navigate { .. }
             | C::NewTab { .. }
+            | C::OpenUrl { .. }
             | C::NewPrivateTab { .. }
             | C::Select { .. }
             | C::Close { .. }
@@ -208,6 +209,7 @@ mod tests {
         r#"{"cmd":"profile_color_cycle"}"#,
         r#"{"cmd":"navigate","text":"a.test"}"#,
         r#"{"cmd":"new_tab"}"#,
+        r#"{"cmd":"open_url","url":"https://a.test/x"}"#,
         r#"{"cmd":"new_private_tab"}"#,
         r#"{"cmd":"close","id":1}"#,
         r#"{"cmd":"ext_list"}"#,
