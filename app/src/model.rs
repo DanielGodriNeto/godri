@@ -274,6 +274,7 @@ impl Model {
             tile: self.tabs.tile_view(),
             tile_layouts: self.tile_layouts.views(),
             site: self.site_view(),
+            capabilities: crate::capabilities::table(),
             profile: self.profile.clone(),
             profiles: self.profiles.clone(),
             blocker: BlockerView { mode: self.settings.adblock_mode().name(), ready: self.blocker.ready() },
