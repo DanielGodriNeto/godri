@@ -9,7 +9,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2Settings2, ICoreWebView2Settings4, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
 };
 use webview2_com::{take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, PrintToPdfCompletedHandler, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler, AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler, TrySuspendCompletedHandler, StatusBarTextChangedEventHandler, WebMessageReceivedEventHandler};
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
@@ -254,19 +254,23 @@ pub fn on_audio_change(view: &wry::WebView, changed: impl Fn() + 'static) {
 
 /// Calls `pressed` with the key code and modifiers for every key-down the
 /// page is about to receive; `pressed` returns true to keep the page from
-/// seeing it. Runs on the event-loop thread.
-pub fn on_key_down(view: &wry::WebView, pressed: impl Fn(u32, bool, bool, bool) -> bool + 'static) {
+/// seeing it; the last argument is true for a held-key repeat. Runs on the event-loop thread.
+pub fn on_key_down(view: &wry::WebView, pressed: impl Fn(u32, bool, bool, bool, bool) -> bool + 'static) {
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
         let mut vk = 0u32;
+        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
         // SAFETY: plain out-parameter reads on the event args WebView2 passed in.
         unsafe {
             args.KeyEventKind(&mut kind)?;
             args.VirtualKey(&mut vk)?;
         }
+        // A failed read counts as a first press.
+        // SAFETY: out-parameter read on the event args WebView2 passed in.
+        let was_down = unsafe { args.PhysicalKeyStatus(&mut status).is_ok() } && status.WasKeyDown.as_bool();
         let down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
-        if down && pressed(vk, held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU)) {
+        if down && pressed(vk, held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU), was_down) {
             // SAFETY: the event args are valid for the duration of the callback.
             unsafe { args.SetHandled(true)? };
         }

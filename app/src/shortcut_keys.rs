@@ -90,6 +90,26 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
+/// Native UI: Ctrl+F is left to the page, so WebView2 opens its own find bar.
+pub fn swallow_native(press: &KeyPress) -> bool {
+    swallow(press) && !(press.ctrl && !press.shift && !press.alt && press.key == "f")
+}
+
+/// Native UI picks its own key filter: the page-bound one lets Ctrl+F reach WebView2.
+pub fn filter_for(native: bool) -> fn(&KeyPress) -> bool {
+    if native { swallow_native } else { swallow }
+}
+
+/// Shortcuts that act once per press: a held key must not repeat them.
+pub fn fires_once(press: &KeyPress) -> bool {
+    press.ctrl && !press.alt && matches!((press.key, press.shift), ("t", false) | ("n", true) | ("d", false))
+}
+
+/// True when a repeat of a once-per-press shortcut must do nothing. Other repeats (arrows, zoom, tab cycling) stay.
+pub fn repeat_ignored(press: &KeyPress, was_down: bool) -> bool {
+    was_down && fires_once(press)
+}
+
 /// Where the keyboard focus is when a shortcut is looked up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -413,6 +433,15 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_f_is_left_to_the_page_only_in_native_ui() {
+        let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
+        assert!(swallow(&f), "web bar keeps Ctrl+F");
+        assert!(!swallow_native(&f), "native UI lets WebView2 find");
+        let k = KeyPress { key: "k", ctrl: true, shift: false, alt: false };
+        assert!(swallow_native(&k), "other combinations stay owned");
+    }
+
+    #[test]
     fn replay_script_carries_the_modifiers() {
         let press = translate(0x4C, true, false, false).unwrap();
         assert_eq!(
@@ -424,5 +453,29 @@ mod tests {
             replay_script(&private),
             "window.godri&&window.godri.onKey&&window.godri.onKey({key:\"n\",ctrlKey:true,shiftKey:true,altKey:false})"
         );
+    }
+
+    #[test]
+    fn native_filter_is_chosen_by_ui() {
+        let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
+        assert!(!filter_for(true)(&f), "native UI lets WebView2 find");
+        assert!(filter_for(false)(&f), "web bar keeps Ctrl+F");
+    }
+
+    #[test]
+    fn held_repeat_is_ignored_only_for_once_per_press_shortcuts() {
+        let ct = KeyPress { key: "t", ctrl: true, shift: false, alt: false };
+        let cn = KeyPress { key: "n", ctrl: true, shift: true, alt: false };
+        let cd = KeyPress { key: "d", ctrl: true, shift: false, alt: false };
+        let cequal = KeyPress { key: "=", ctrl: true, shift: false, alt: false };
+        let ctab = KeyPress { key: "Tab", ctrl: true, shift: false, alt: false };
+        let left = KeyPress { key: "ArrowLeft", ctrl: false, shift: false, alt: true };
+        for once in [&ct, &cn, &cd] {
+            assert!(repeat_ignored(once, true), "repeat of {} ignored", once.key);
+            assert!(!repeat_ignored(once, false), "first press of {} kept", once.key);
+        }
+        for keep in [&cequal, &ctab, &left] {
+            assert!(!repeat_ignored(keep, true), "repeat of {} kept", keep.key);
+        }
     }
 }
