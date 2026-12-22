@@ -48,7 +48,7 @@ pub struct Downloads {
     ending: Vec<u32>,
 }
 
-/// Cancels a running download and deletes its partial file. False when the engine cannot
+/// Cancels a running download; its partial file goes once the engine reports the end. False when the engine cannot
 /// cancel it (or it already ended). The list is not borrowed while the engine runs.
 pub fn cancel(downloads: &std::cell::RefCell<Downloads>, id: u32) -> bool {
     let Some(stop) = downloads.borrow_mut().begin_cancel(id) else { return false };
@@ -240,35 +240,42 @@ impl Downloads {
         Some(self.cancellers.remove(index).1)
     }
 
+    /// The file stays here: the download may have completed before the engine was told.
     fn end_cancel(&mut self, id: u32, stopped: bool) {
-        let Some(item) = self.items.iter_mut().find(|d| d.id == id) else { return };
-        if stopped {
-            remove_partial(&item.file);
-        } else {
-            // The engine had already ended it: its report decides between done and failed.
+        // Not in `ending`: the end report already arrived and settled the state.
+        if stopped || !self.ending.contains(&id) {
+            return;
+        }
+        // The engine had already ended it: its report decides between done and failed.
+        self.ending.retain(|i| *i != id);
+        if let Some(item) = self.items.iter_mut().find(|d| d.id == id) {
             item.state = DownloadState::Running;
-            self.ending.retain(|i| *i != id);
         }
     }
 
     /// Takes the end report of a cancelled download, so it never lands on another one.
-    fn finish_cancelled(&mut self, url: &str, path: Option<&Path>) -> bool {
+    /// A failure confirms the cancel, so the partial goes. A success means the file is whole:
+    /// it stays and the download is done.
+    fn finish_cancelled(&mut self, url: &str, path: Option<&Path>, ok: bool) -> bool {
         let found = self.ending.iter().position(|id| {
             self.items.iter().any(|d| d.id == *id && d.url == url && path.is_none_or(|p| Path::new(&d.file) == p))
         });
         let Some(index) = found else { return false };
         let id = self.ending.remove(index);
-        if let Some(item) = self.items.iter().find(|d| d.id == id) {
-            // The engine may have held the file open during `cancel`.
-            remove_partial(&item.file);
+        if let Some(item) = self.items.iter_mut().find(|d| d.id == id) {
+            if ok {
+                item.state = DownloadState::Done;
+            } else {
+                remove_partial(&item.file);
+            }
         }
         true
     }
 
     /// Marks the matching running download as finished. True when one matched.
     pub fn finish(&mut self, url: &str, path: Option<&Path>, ok: bool) -> bool {
-        if !ok && self.finish_cancelled(url, path) {
-            return false;
+        if self.finish_cancelled(url, path, ok) {
+            return ok;
         }
         let matches = |d: &Download| {
             d.state == DownloadState::Running
@@ -670,13 +677,25 @@ mod tests {
         assert!(cancel(&d, 1));
         assert_eq!(d.borrow().items()[0].state, DownloadState::Cancelled);
         assert!(!d.borrow().items()[0].cancelable);
-        assert!(!a.exists() && b.exists());
-        assert_eq!(std::fs::read(dir.join("x.zip")).unwrap(), b"user file");
+        assert!(a.exists(), "the file stays until the engine confirms");
         // The engine's end report for the cancelled one must not fail its twin.
         d.borrow_mut().finish("https://a/x.zip", None, false);
+        assert!(!a.exists() && b.exists());
+        assert_eq!(std::fs::read(dir.join("x.zip")).unwrap(), b"user file");
         assert_eq!(d.borrow().items()[0].state, DownloadState::Cancelled);
         assert_eq!(d.borrow().items()[1].state, DownloadState::Running);
         assert!(!cancel(&d, 1) && !cancel(&d, 2) && !cancel(&d, 99));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn success_reported_after_cancel_keeps_the_file() {
+        let (d, dir, a, _) = two_running("raced", true);
+        assert!(cancel(&d, 1));
+        assert!(d.borrow_mut().finish("https://a/x.zip", Some(&a), true));
+        assert_eq!(d.borrow().items()[0].state, DownloadState::Done);
+        assert_eq!(d.borrow().items()[1].state, DownloadState::Running);
+        assert!(a.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
