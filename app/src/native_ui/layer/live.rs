@@ -101,9 +101,32 @@ fn scene() -> (HWND, LayerHost<Probe>) {
     }
 }
 
-fn send(hwnd: HWND, msg: u32, wparam: usize) {
+/// Queued like real input, so it carries its own message time.
+fn post(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     // SAFETY: live window of this thread.
-    unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(0))) };
+    unsafe { PostMessageW(Some(hwnd), msg, WPARAM(wparam), LPARAM(lparam)).unwrap() };
+}
+
+/// Only that message: no paint and no `TranslateMessage` in between.
+fn take(hwnd: HWND, msg: u32) {
+    // SAFETY: local out pointer, window of this thread.
+    unsafe {
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, Some(hwnd), msg, msg, PM_REMOVE).as_bool() {
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+fn send(hwnd: HWND, msg: u32, wparam: usize) {
+    post(hwnd, msg, wparam, 0);
+    take(hwnd, msg);
+}
+
+/// Painted and past the permission guard.
+fn ready() {
+    pump();
+    std::thread::sleep(std::time::Duration::from_millis(550));
 }
 
 fn end(owner: HWND, host: LayerHost<Probe>) {
@@ -178,7 +201,7 @@ pub fn permission() {
     };
     answer();
     assert_eq!(host.take_events(), vec![], "too soon");
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    ready();
     answer();
     assert_eq!(host.take_events().len(), 5);
     send(hwnd, WM_KEYDOWN, 0x1B);
@@ -192,7 +215,6 @@ pub fn permission() {
 pub fn stale_press() {
     let (owner, host) = scene();
     let open = || host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
-    let ready = || std::thread::sleep(std::time::Duration::from_millis(550));
     let p = open();
     pump();
     let hwnd = host.hwnd(p).unwrap();
@@ -220,10 +242,129 @@ pub fn stale_press() {
     assert_eq!(ups(), 1);
 
     // Space held since before: its repeats also arrive as characters.
-    // SAFETY: live window of this thread.
-    unsafe { SendMessageW(hwnd, WM_CHAR, Some(WPARAM(0x20)), Some(LPARAM(1 << 30))) };
+    post(hwnd, WM_CHAR, 0x20, 1 << 30);
+    take(hwnd, WM_CHAR);
     assert_eq!(host.take_events(), vec![], "held space");
     end(owner, host);
+}
+
+/// What could approve a permission request, and whether any of it got through.
+fn approves(host: &LayerHost<Probe>, hwnd: HWND) -> usize {
+    host.take_events();
+    for vk in [0x0D, 0x09, 0x25, 0x26, 0x27, 0x28] {
+        send(hwnd, WM_KEYDOWN, vk);
+    }
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    send(hwnd, WM_LBUTTONUP, 0);
+    host.take_events().len()
+}
+
+/// The guard counts from the paint of what is on screen, not from `open`.
+pub fn guard_from_paint() {
+    let (owner, host) = scene();
+    let at = Place::TopCenter(40.0);
+    let open = || host.open(Kind::Permission, at, (320.0, 140.0), Probe::default()).unwrap();
+    let p = open();
+    let hwnd = host.hwnd(p).unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert_eq!(approves(&host, hwnd), 0, "never painted");
+    ready();
+    assert_eq!(approves(&host, hwnd), 8);
+
+    open();
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert_eq!(approves(&host, hwnd), 0, "the next request is not on screen yet");
+
+    // Typed while the request was new, handled late by a busy thread.
+    pump();
+    post(hwnd, WM_KEYDOWN, 0x0D, 0);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    host.take_events();
+    take(hwnd, WM_KEYDOWN);
+    assert_eq!(host.take_events(), vec![], "queued before the guard ended");
+
+    let rearmed = |what: &str| {
+        assert_eq!(approves(&host, hwnd), 0, "{what}: not repainted");
+        pump();
+        assert_eq!(approves(&host, hwnd), 0, "{what}: just repainted");
+        ready();
+        assert_eq!(approves(&host, hwnd), 8, "{what}: armed again");
+    };
+    ready();
+    // SAFETY: test window of this thread.
+    unsafe { SendMessageW(owner, WM_ACTIVATEAPP, Some(WPARAM(1)), Some(LPARAM(0))) };
+    rearmed("app activated");
+    // SAFETY: as above.
+    unsafe { SendMessageW(owner, WM_ACTIVATE, Some(WPARAM(1)), Some(LPARAM(0))) };
+    rearmed("window activated");
+    // SAFETY: as above.
+    unsafe {
+        SetWindowPos(owner, None, 150, 130, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+    }
+    rearmed("moved");
+    // SAFETY: as above.
+    unsafe {
+        let _ = ShowWindow(owner, SW_HIDE);
+        let _ = ShowWindow(owner, SW_SHOWNA);
+    }
+    rearmed("shown again");
+
+    // A press held across a rearm is no longer a click.
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    // SAFETY: as above.
+    unsafe { SendMessageW(owner, WM_ACTIVATEAPP, Some(WPARAM(1)), Some(LPARAM(0))) };
+    ready();
+    host.take_events();
+    send(hwnd, WM_LBUTTONUP, 0);
+    assert_eq!(host.take_events(), vec![], "press from before the rearm");
+    end(owner, host);
+}
+
+pub fn same_button() {
+    let (owner, host) = scene();
+    let p = host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
+    let hwnd = host.hwnd(p).unwrap();
+    ready();
+    let taken = || host.take_events().into_iter().map(|(_, e)| e).collect::<Vec<_>>();
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    taken();
+    send(hwnd, WM_RBUTTONDOWN, 0);
+    send(hwnd, WM_RBUTTONUP, 0);
+    send(hwnd, WM_MBUTTONUP, 0);
+    assert_eq!(taken(), vec![], "other buttons while the left one is held");
+    send(hwnd, WM_LBUTTONUP, 0);
+    assert_eq!(taken(), vec![Event::Up(Button::Left, 0.0, 0.0)]);
+    end(owner, host);
+}
+
+/// The consumer may drop the host from `wake`, inside a layer's procedure.
+pub fn dropped_inside_layer_procedure() {
+    let (owner, first) = scene();
+    drop(first);
+    let slot: Rc<RefCell<Option<LayerHost<Probe>>>> = Rc::default();
+    let shared: Rc<RefCell<std::rc::Weak<state::Shared<Probe>>>> = Rc::default();
+    let alive = Rc::new(Cell::new(usize::MAX));
+    let (s, w, a) = (slot.clone(), shared.clone(), alive.clone());
+    let host = LayerHost::<Probe>::new(owner, 1.0, move || {
+        // Locals first: without the fix the closure itself is freed by the drop.
+        let (w, a) = (w.clone(), a.clone());
+        let host = s.borrow_mut().take();
+        if host.is_some() {
+            drop(host);
+            a.set(w.borrow().strong_count());
+        }
+    });
+    let t = host.open(Kind::Toast, Place::At(0.0, 0.0), (10.0, 10.0), Probe::default()).unwrap();
+    let hwnd = host.hwnd(t).unwrap();
+    *shared.borrow_mut() = Rc::downgrade(&host.shared);
+    *slot.borrow_mut() = Some(host);
+    send(hwnd, WM_LBUTTONDOWN, 0);
+    assert_eq!(alive.get(), 1, "the layer procedure keeps its state alive");
+    assert_eq!(shared.borrow().strong_count(), 0, "and lets go afterwards");
+    assert_eq!(layer_windows(), 0);
+    // SAFETY: test window of this thread.
+    unsafe { DestroyWindow(owner).unwrap() };
 }
 
 struct Dropper {
