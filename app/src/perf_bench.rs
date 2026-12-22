@@ -54,6 +54,7 @@ fn sample_lists() -> Lists {
         ads: Some(ads),
         privacy: Some(privacy),
         ubo: vec![ubo],
+        user: Vec::new(),
         fallback: "||fallback.example^\n".into(),
     }
 }
