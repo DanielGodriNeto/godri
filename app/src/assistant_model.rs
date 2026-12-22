@@ -6,8 +6,9 @@
 //! panel tells the user so and nothing leaves the machine.
 
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 
-use crate::ai_chat::{self, AiError, ChatRequest, Message, Role, UserMessage};
+use crate::ai_chat::{self, AiError, ChatRequest, Flow, Message, Role, StreamEnd, UserMessage};
 use crate::ai_provider::ProviderConfig;
 
 /// Longest answer asked from the model.
@@ -43,6 +44,37 @@ pub fn ask_model(config: Option<&ProviderConfig>, system: &str, user: &str) -> R
     ask_with(config, system, user, ai_chat::complete)
 }
 
+fn request_for(system: &str, user: &str) -> ChatRequest {
+    ChatRequest {
+        messages: vec![Message { role: Role::System, content: system.to_string() }, Message { role: Role::User, content: user.to_string() }],
+        max_tokens: MAX_ANSWER_TOKENS,
+    }
+}
+
+/// Streaming counterpart of `ask_model`: calls `on_delta` with each new piece of text and
+/// returns the whole answer plus whether it finished or was stopped. A provider without
+/// streaming falls back to the non-streaming call inside `ai_chat::complete_stream`.
+pub fn ask_model_stream(
+    config: Option<&ProviderConfig>,
+    system: &str,
+    user: &str,
+    cancel: &AtomicBool,
+    on_delta: &mut dyn FnMut(&str) -> Flow,
+) -> Result<(String, StreamEnd), ModelError> {
+    let config = config.ok_or(ModelError::NotConfigured)?;
+    let request = request_for(system, user);
+    let mut text = String::new();
+    let mut collect = |delta: &str| -> Flow {
+        text.push_str(delta);
+        on_delta(delta)
+    };
+    let end = ai_chat::complete_stream(config, &request, cancel, &mut collect).map_err(|e| match e {
+        AiError::NoProvider => ModelError::NotConfigured,
+        other => ModelError::Provider(other),
+    })?;
+    Ok((text, end))
+}
+
 fn ask_with(
     config: Option<&ProviderConfig>,
     system: &str,
@@ -50,10 +82,7 @@ fn ask_with(
     send: impl FnOnce(&ProviderConfig, &ChatRequest) -> Result<String, AiError>,
 ) -> Result<String, ModelError> {
     let config = config.ok_or(ModelError::NotConfigured)?;
-    let request = ChatRequest {
-        messages: vec![Message { role: Role::System, content: system.to_string() }, Message { role: Role::User, content: user.to_string() }],
-        max_tokens: MAX_ANSWER_TOKENS,
-    };
+    let request = request_for(system, user);
     send(config, &request).map_err(|e| match e {
         AiError::NoProvider => ModelError::NotConfigured,
         other => ModelError::Provider(other),
