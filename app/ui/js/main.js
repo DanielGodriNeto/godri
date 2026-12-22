@@ -40,6 +40,7 @@
       onThumb: (id, url) => T.thumbs.onThumb(id, url),
       onReader: (id, article) => T.reader.onReader(id, article),
       onAssistant: (res) => T.assistant.onAssistant(res),
+      onAssistantPlan: (res) => T.assistant.onAssistantPlan(res),
       onObscura: (res) => T.obscura.onObscura(res),
       onTranslate: (res) => T.translate.onTranslate(res),
       onAiTest: (res) => T.aiSettings.onAiTest(res),
