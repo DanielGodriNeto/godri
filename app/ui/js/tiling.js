@@ -9,10 +9,25 @@
   const GAP = 6;
   const MIN_SHARE = 0.15;
   const FRAME = 2;
+  const ZONES = ["left", "right", "top", "bottom", "center"];
+  const ZONE_NAMES = { left: "Esquerda", right: "Direita", top: "Topo", bottom: "Base", center: "Centro" };
   let picked = [];
   let layer = null, drag = null, raf = 0;
+  let dropLayer = null;
 
   const isPicked = (id) => picked.includes(id);
+
+  /* Same rule as tile::apply in the core: zone + tab id + visible panes -> new order, or null (cancel). */
+  function apply(zone, tab, current) {
+    if (!ZONES.includes(zone) || !Array.isArray(current) || !current.length || current.length > MAX) return null;
+    if (new Set(current).size !== current.length) return null;
+    const ids = current.filter((id) => id !== tab);
+    const count = ids.length + 1;
+    if (count < 2 || count > MAX) return null;
+    const at = zone === "center" ? Math.floor(count / 2) : (zone === "left" || zone === "top") ? 0 : ids.length;
+    ids.splice(at, 0, tab);
+    return ids;
+  }
 
   function toggle(id) {
     picked = isPicked(id) ? picked.filter((x) => x !== id) : picked.concat(id);
@@ -33,6 +48,91 @@
   }
 
   function untile() { T.ipc.send("untile"); }
+
+  /* Visible panes, like the core: the tiled set when the active tab is in it, else the active tab. */
+  function panes() {
+    const tile = S.get().tile, active = S.activeTab();
+    if (tile) return tile.ids.slice();
+    return active ? [active.id] : [];
+  }
+
+  const dragId = () => (T.tabs && T.tabs.dragging ? T.tabs.dragging() : null);
+
+  /* Pointer over the page area: left/right/top/bottom borders (25%) or the center. */
+  function zoneAt(e, box) {
+    const x = (e.clientX - box.left) / box.width, y = (e.clientY - box.top) / box.height;
+    if (x < 0.25) return "left";
+    if (x > 0.75) return "right";
+    if (y < 0.25) return "top";
+    if (y > 0.75) return "bottom";
+    return "center";
+  }
+
+  function ensureDropLayer(content) {
+    if (dropLayer && dropLayer.parentNode === content) return dropLayer;
+    const zones = ZONES.map((z) => h("div", { class: "tile-zone " + z, dataset: { zone: z, label: ZONE_NAMES[z] } }));
+    dropLayer = h("div", { id: "tile-drop", "aria-hidden": "true" }, zones, h("div", { class: "tile-panes" }));
+    content.appendChild(dropLayer);
+    return dropLayer;
+  }
+
+  function clearDrop() {
+    if (!dropLayer) return;
+    dropLayer.classList.remove("on");
+    dropLayer.removeAttribute("data-zone");
+    dropLayer.querySelectorAll(".tile-zone.active").forEach((n) => n.classList.remove("active"));
+    const panesEl = dropLayer.querySelector(".tile-panes");
+    if (panesEl) panesEl.replaceChildren();
+  }
+
+  function showDrop(content, zone, ids) {
+    const layer = ensureDropLayer(content);
+    layer.dataset.zone = zone;
+    layer.classList.add("on");
+    layer.querySelectorAll(".tile-zone").forEach((n) => n.classList.toggle("active", n.dataset.zone === zone));
+    const n = ids.length, cols = gridOf(n).cols;
+    const split = { ids, cols: Array(cols).fill(1 / cols), row: 0.5 };
+    const w = content.clientWidth, hgt = content.clientHeight;
+    layer.querySelector(".tile-panes").replaceChildren(...rects(split, w, hgt).map((r) => {
+      const p = h("div", { class: "tile-pane", dataset: { id: String(r.id) } });
+      place(p, r.x, r.y, r.w, r.h);
+      return p;
+    }));
+  }
+
+  /* Sends a zone drop to the core; false (nothing sent) when the zone or layout is invalid. */
+  function drop(zone, tab) {
+    const id = Number(tab);
+    if (!Number.isInteger(id)) return false;
+    const ids = apply(zone, id, panes());
+    if (!ids) return false;
+    T.ipc.send("tile_drop", { zone, id });
+    return true;
+  }
+
+  let dropWired = false;
+  function wireDrop(content) {
+    if (dropWired) return;
+    dropWired = true;
+    content.addEventListener("dragover", (e) => {
+      const id = dragId();
+      if (id == null) return;
+      const zone = zoneAt(e, content.getBoundingClientRect());
+      const ids = apply(zone, id, panes());
+      if (!ids) { clearDrop(); return; }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      showDrop(content, zone, ids);
+    });
+    content.addEventListener("dragleave", (e) => { if (!content.contains(e.relatedTarget)) clearDrop(); });
+    content.addEventListener("drop", (e) => {
+      if (dragId() == null) return;
+      e.preventDefault();
+      drop(zoneAt(e, content.getBoundingClientRect()), dragId());
+      clearDrop();
+    });
+    document.addEventListener("dragend", clearDrop, true);
+  }
 
   /* Keeps the tiles on screen as a named layout of the active workspace. */
   async function saveLayout() {
@@ -155,6 +255,7 @@
   function render() {
     const content = document.getElementById("content");
     if (!content) return;
+    wireDrop(content);
     if (!layer) {
       layer = h("div", { id: "tile-layer", "aria-hidden": "true" });
       content.appendChild(layer);
@@ -177,5 +278,5 @@
     dividers(tile, w, hgt).forEach((d) => layer.appendChild(divider(d)));
   }
 
-  T.tiling = { toggle, arrange, untile, isPicked, prune, render, rects, saveLayout, applyLayout, deleteLayout };
+  T.tiling = { toggle, arrange, untile, isPicked, prune, render, rects, saveLayout, applyLayout, deleteLayout, apply, drop };
 })((window.T = window.T || {}));
