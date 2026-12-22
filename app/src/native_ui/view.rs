@@ -87,9 +87,10 @@ impl NativeChrome {
         let (w, h) = self.logical_size();
         let tb_h = self.theme.tabbar_h();
         let nav_h = self.theme.toolbar_h();
-        // Hover changes are events, not frames: the v4 shell repaints the window.
-        if self.state.shell == layout::Shell::V4 && !matches!(target, HitTarget::None | HitTarget::Part(..)) {
-            return Rect::new(0.0, 0.0, w, h);
+        let own_path = matches!(target, HitTarget::None | HitTarget::Part(..) | HitTarget::MenuItem(_));
+        if self.state.shell == layout::Shell::V4 && !own_path {
+            let at = self.state.regions(w, h, &self.theme);
+            return shell_v4::hover_rect(&self.state, &at, &self.theme, target).unwrap_or(Rect::new(0.0, 0.0, w, h));
         }
         match target {
             HitTarget::WinMin | HitTarget::WinMax | HitTarget::WinClose | HitTarget::LogoMenu
