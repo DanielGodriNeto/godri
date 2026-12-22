@@ -14,6 +14,18 @@ T_TEST(async () => {
   w.addEventListener('error', (e) => errs.push(e.message));
   assert(T && T.themeEditor && T.annotate, 'new modules loaded');
   assert(typeof T.shortcuts.conflictOf === 'function', 'chords loaded');
+
+  // Light hover callback: onHover updates only the status bar link (no full state push).
+  assert(typeof w.godri.onHover === 'function', 'hover channel wired');
+  w.godri.onHover('https://hover.test/a');
+  assert(T.store.activeTab() && T.store.activeTab().hoverUrl === 'https://hover.test/a', 'onHover updates the active tab');
+  T.statusbar.render();
+  const hoverEl = d.querySelector('#statusbar .st-hover');
+  assert(hoverEl && hoverEl.textContent === 'https://hover.test/a' && hoverEl.classList.contains('on'), 'status bar shows the hover link: ' + (hoverEl && hoverEl.outerHTML));
+  w.godri.onHover(null);
+  assert(!(T.store.activeTab().hoverUrl || ''), 'onHover null clears the active tab link');
+  T.statusbar.render();
+  assert(!d.querySelector('#statusbar .st-hover').classList.contains('on'), 'hover clear hides the link');
   T.themeEditor.open();
   await wait(200);
   assert(d.querySelector('.te-panel'), 'theme editor shows');
