@@ -3,7 +3,6 @@
 
 use std::time::Instant;
 
-use super::layout::{compute, Layout, LayoutKey};
 use super::*;
 
 /// What `ChromeState` keeps for one slice.
@@ -12,16 +11,6 @@ pub struct Part<S, L, A> {
     pub own: S,
     l: L,
     pub anim: A,
-}
-
-fn regions(state: &ChromeState, width: f64, height: f64, theme: &Theme) -> Layout {
-    compute(LayoutKey {
-        width,
-        height,
-        compact: theme.compact,
-        drawer_w: sidebar::panel_width(state),
-        ..LayoutKey::default()
-    })
 }
 
 /// Clicks of the files that predate the contract. Each owner handles its own targets.
@@ -109,7 +98,7 @@ macro_rules! slices {
             if state.parts.key == key {
                 return;
             }
-            let at = regions(state, width, height, theme);
+            let at = state.regions(width, height, theme);
             let window = Rect::new(0.0, 0.0, width, height);
             $(
                 let l = {
