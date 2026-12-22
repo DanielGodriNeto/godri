@@ -366,8 +366,12 @@ fn valid_shortcut(rel: &str) -> bool {
 }
 
 fn load_registry(data_dir: &Path) -> Vec<WebApp> {
-    let Ok(text) = std::fs::read_to_string(data_dir.join(FILE)) else { return Vec::new() };
-    let Ok(list) = serde_json::from_str::<Vec<WebApp>>(&text) else { return Vec::new() };
+    let file = data_dir.join(FILE);
+    let Some(text) = crate::store::read_text(&file) else { return Vec::new() };
+    let Ok(list) = serde_json::from_str::<Vec<WebApp>>(&text) else {
+        crate::store::set_aside(&file);
+        return Vec::new();
+    };
     list.into_iter()
         .filter(|w| valid_shortcut(&w.shortcut) && Url::parse(&w.start_url).ok().is_some_and(|u| is_web(&u)))
         .collect()
@@ -467,6 +471,25 @@ pub fn error_json(message: &str) -> String { serde_json::json!({"status": "error
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_registry_that_cannot_be_read_or_parsed_is_kept() {
+        let dir = std::env::temp_dir().join(format!("godri-pwa-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE);
+        std::fs::write(&file, "[]").unwrap();
+        let held = crate::store::hold(&file, 0);
+        assert!(load_registry(&dir).is_empty());
+        drop(held);
+        assert!(crate::store::write_atomic(&file, b"new").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"[]");
+        let other = dir.join("broken");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(FILE), "{broken").unwrap();
+        assert!(load_registry(&other).is_empty());
+        assert!(other.join(format!("{FILE}.corrupt")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn page(url: &str, title: &str, manifest: Option<&str>) -> PageData {
         match manifest {
