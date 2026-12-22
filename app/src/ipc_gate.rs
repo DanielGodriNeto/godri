@@ -42,6 +42,7 @@ impl UiCommand {
             | C::Reader { .. }
             | C::Mute { .. }
             | C::Tile { .. }
+            | C::TileDrop { .. }
             | C::TileSave { .. }
             | C::TileApply { .. }
             | C::TileDelete { .. }
@@ -199,6 +200,7 @@ mod tests {
         r#"{"cmd":"note_save","text":"t"}"#,
         r#"{"cmd":"note_remove","id":1}"#,
         r#"{"cmd":"tile_save","name":"n"}"#,
+        r#"{"cmd":"tile_drop","zone":"left","id":1}"#,
         r#"{"cmd":"bookmark_add","url":"https://a.test","title":"a"}"#,
         r#"{"cmd":"bookmark_remove","id":1}"#,
         r#"{"cmd":"feed_add","url":"https://a.test/feed"}"#,
