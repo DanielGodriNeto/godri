@@ -33,7 +33,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `swap` | | active tab to the other engine |
 | `back` / `forward` / `reload` / `stop` | | active tab |
 | `zoom` | `level` (0.25–5.0) | active tab; also saved for the tab's site (`site_prefs.json`), so the site opens with it next time |
-| `site_pref` | `images?, scripts?, never_hibernate?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `never_hibernate` true keeps the site's tabs from being hibernated, `reset` clears zoom and all switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
+| `site_pref` | `images?, scripts?, never_hibernate?, block_level?, reset?` | page actions for the site of the active tab: `images` false drops its image requests (both engines), `scripts` false turns JavaScript off (Chromium only; Servo tabs get a toast), `never_hibernate` true keeps the site's tabs from being hibernated, `block_level` is `light` (trackers only), `default` (follows `adblock`) or `strict` (ads+trackers and third-party scripts), `reset` clears zoom and all switches. The tab reloads. Only http(s) hosts are stored, at most 500 sites |
 | `pick_downloads_dir` | | opens the system folder picker; the choice reaches the core only (never as text from the UI), is checked again and saved as `downloadDir`, and a toast says where downloads go |
 | `find` | `text, backwards?, clear?` | find in page, active tab. Chromium uses `window.find`; Servo walks the text and wraps matches in `<mark>` (a match split across elements is missed). Hibernated and internal tabs get a toast. `clear` drops the selection and the marks |
 | `reader` | `on?` | reader view of the active tab; `on` omitted toggles. Chromium only with a page open: others get a toast. Asks the page for its article (validated in `reader.rs`), then pushes `onReader` |
@@ -106,6 +106,9 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `profile_create` | `name?` | creates a named profile in `%APPDATA%\Godri\profiles.json` (display name optional, default `Perfil N`; slug generated from the name; data folder `%APPDATA%\Godri\profiles\<slug>`, local folder `%LOCALAPPDATA%\Godri\profiles\<slug>`). Toast with the result; state is pushed with the updated list |
 | `profile_open` | `slug` | opens the profile in a new process/window (`current_exe --profile <slug>`); the current window stays on its profile. Refuses the active profile with a toast; never changes this process's roots |
 | `profile_color_cycle` | | cycles the color of the active named profile in the registry (default profile has no own color; toast says so) |
+| `blocker_list_add_url` | `url` | downloads a user filter list over HTTPS with `pinned_get` (no redirects, 5 MiB cap, public addresses only), validates it with line errors and stores it (max 5 lists, 20k rules). Silent; answer is `onBlockerList` |
+| `blocker_list_add_file` | `name?, text` | validates and stores a user filter list sent by the UI (local file, max 5 MiB/20k rules, no scriptlets). Silent; answer is `onBlockerList` |
+| `blocker_list_remove` | `id` | removes a stored user list and rebuilds the rules. Silent; answer is `onBlockerList` |
 
 ### Janela (frameless; the core handles these, the model never sees them)
 
@@ -141,7 +144,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 - `window.godri.onPwa({status, ...})` - answer to `pwa_install`. `status` is `ok` (`name`, `start_url`, `shortcut`, `path`, `display`, `theme_color`, `icon`, `message`) or `error` (`message`). `shortcut` is relative to the profile data folder (`webapps/<slug>.lnk`); `path` is the full file path.
 - `window.godri.onTranslate({req, status, ...})` — answer to `translate`. `status` is `done` (`lang`, `url`, `title`, `paragraphs`, `truncated`), `consent` (`tabs`) or `error` (`message`). The UI shows the text in a reading dialog with `textContent`; the page DOM is not rewritten.
 - `window.godri.onObscura({req, status, ...})` — answer to `obscura_run` (same `req`). `status` is `done` (`text`, plain text written by the model from web pages: the UI draws it with text nodes only), `captcha` (`message`: a site asked for a CAPTCHA and the task stopped) or `error` (`message`). `state.obscura` is `{stealth, needsNotice, noticeVersion, noticeText, binary}` with `binary` one of `ready`, `missing` or `unpinned`.
-- `window.godri.onReader(id, article)` — article for the reader view of tab `id`: `{title, byline, site, lang, minutes, blocks}`, blocks being `{t:"h2"|"h3"|"p"|"li"|"quote"|"pre", x}` or `{t:"img", src, alt}` (https only). Without an article the core sends a toast and no `onReader`. The UI draws it with `textContent` only.
+- `window.godri.onReader(id, article)` - article for the reader view of tab `id`: `{title, byline, site, lang, minutes, blocks}`, blocks being `{t:"h2"|"h3"|"p"|"li"|"quote"|"pre", x}` or `{t:"img", src, alt}` (https only). Without an article the core sends a toast and no `onReader`. The UI draws it with `textContent` only.
+- `window.godri.onBlockerList({ok, message})` - answer to `blocker_list_add_url`, `blocker_list_add_file` and `blocker_list_remove`. `message` is a fixed sentence or the parser error (`Lista inválida: linha N: ...`); draw with `textContent`. The list itself appears in `state.blocker.lists` after the state push.
 
 ```jsonc
 {
@@ -172,7 +176,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "reading": [{ "id": 1, "url": "", "title": "", "time": 0 }],
   "sessions": [{ "id": 1, "name": "Pesquisa", "time": 1765100000, "tabs": 6, "workspaces": ["Geral"] }],   // named sessions, newest first
   "downloads": [{ "id": 1, "url": "", "file": "C:\\…\\x.zip", "state": "running" | "done" | "failed" }],
-  "blocker": { "mode": "off" | "trackers" | "ads", "ready": true },   // ready = rules loaded; until then nothing is blocked
+  "blocker": { "mode": "off" | "trackers" | "ads", "ready": true, "lists": [{ "id": 1, "name": "minha.txt", "source": "url" | "file", "rules": 42 }] },   // ready = rules loaded; until then nothing is blocked
   "webPanels": [{ "id": 1, "title": "Chat", "url": "https://…", "zoom": 1.0, "mobile": false }],   // sites pinned to the side panel
   "webPanel": 1 | null,                // web panel open now
   "panelUnread": { "1": 3 },          // panel id to the count at the start of its page title, "(3) Chat"; absent when 0
@@ -183,7 +187,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "ai": { "configured": false, "ready": false, "kind": null, "baseUrl": null, "model": null, "needsKey": false, "keyHints": { "openai": "••••1234" } },   // never a key, only masks
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
-  "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
+  "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true, "blockLevel": "light" | "default" | "strict" },   // page actions of the active tab; zoom is null when unset
   "profile": { "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true },   // active profile of this process
   "profiles": [{ "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true }],   // registry list, default first
   "settings": { /* see below */ }
