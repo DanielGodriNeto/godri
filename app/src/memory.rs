@@ -245,14 +245,22 @@ pub fn run_refresh_worker(gate: &RefreshGate, mut sample: impl FnMut() -> u64) {
 static REFRESH_GATE: RefreshGate = RefreshGate::new();
 
 /// Asks for a fresh tree sample without blocking the caller (a tab or navigation event).
+/// `done` receives each new sample on the worker thread. A request made while a worker runs is served
+/// by that worker and its `done`, so every caller must pass an equivalent one.
 /// Returns false when the worker could not start; the request then stays pending for the next one.
-pub fn request_tree_refresh() -> bool {
+pub fn request_tree_refresh(done: impl Fn(u64) + Send + 'static) -> bool {
     if !REFRESH_GATE.request() {
         return true;
     }
     let spawned = std::thread::Builder::new()
         .name("godri-memory".into())
-        .spawn(|| run_refresh_worker(&REFRESH_GATE, refresh_tree_megabytes));
+        .spawn(move || {
+            run_refresh_worker(&REFRESH_GATE, || {
+                let mb = refresh_tree_megabytes();
+                done(mb);
+                mb
+            })
+        });
     if spawned.is_err() {
         REFRESH_GATE.abort();
         return false;
@@ -609,5 +617,16 @@ mod tests {
         let per_sample = start.elapsed().as_secs_f64() / f64::from(runs);
         eprintln!("servo memory report parse: {:.3} ms/sample", per_sample * 1000.0);
         assert!(per_sample < SAMPLE_INTERVAL.as_secs_f64() * 0.01, "parse cost must stay below 1% of the 5 s interval");
+    }
+
+    #[test]
+    fn a_requested_sample_runs_off_the_calling_thread_and_reports_back() {
+        let (send, receive) = std::sync::mpsc::channel();
+        assert!(request_tree_refresh(move |mb| {
+            let _ = send.send((std::thread::current().id(), mb));
+        }));
+        let (worker, mb) = receive.recv_timeout(Duration::from_secs(10)).expect("a sample");
+        assert_ne!(worker, std::thread::current().id());
+        assert!(mb > 0, "the tree holds at least this process");
     }
 }
