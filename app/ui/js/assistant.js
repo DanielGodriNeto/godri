@@ -1,6 +1,7 @@
 /* Assistant panel: chat about the current page or several selected tabs (docs/IPC.md, assistant_ask / onAssistant).
-   Page text and model text are untrusted. Every piece of it reaches the DOM through text nodes (dom.js h/append),
-   never as HTML, and a citation opens only when the core's link is http(s). The thread lives in memory only. */
+   Page text and model text are untrusted. Every piece of it reaches the DOM through text nodes (dom.js h/append) or the
+   safe markdown renderer (markdown.js), never as HTML, and a citation opens only when the core's link is http(s).
+   The thread lives in memory only. */
 (function (T) {
   "use strict";
   const { h, mount } = T.dom, S = T.store;
@@ -111,9 +112,36 @@
     return out;
   }
 
+  function citationNodes(text, byN) {
+    return withCitations(text, byN).map((x) => (x instanceof Node ? x : document.createTextNode(String(x))));
+  }
+
+  /* Markdown renders through markdown.js; citation markers inside its text nodes become buttons. */
+  function applyCitations(node, byN) {
+    for (const k of Array.from(node.childNodes)) {
+      if (k.nodeType === 3) {
+        if (!/\[\d{1,4}\]/.test(k.nodeValue)) continue;
+        const frag = document.createDocumentFragment();
+        citationNodes(k.nodeValue, byN).forEach((x) => frag.appendChild(x));
+        k.replaceWith(frag);
+      } else if (k.nodeType === 1 && k.tagName !== "CODE" && k.tagName !== "PRE" && k.tagName !== "A") {
+        applyCitations(k, byN);
+      }
+    }
+  }
+
+  function answerBody(text, byN) {
+    if (typeof T.markdown !== "function") {
+      return h("div", null, text.split(/\n{2,}/).filter((p) => p.trim()).map((p) => h("p", { class: "as-p" }, withCitations(p.trim(), byN))));
+    }
+    const frag = T.markdown(text);
+    applyCitations(frag, byN);
+    return frag;
+  }
+
   function answerNodes(m) {
     const byN = new Map(m.citations.map((c) => [Number(c.n), c]));
-    const paras = m.text.split(/\n{2,}/).filter((p) => p.trim()).map((p) => h("p", { class: "as-p" }, withCitations(p.trim(), byN)));
+    const paras = answerBody(m.text, byN);
     const used = m.citations.filter((c) => webLink(c.url));
     const sources = used.length ? h("div", { class: "as-src" }, used.map((c) => h("button", { title: c.url, onClick: () => T.actions.navigate(c.url, true) }, h("i", { class: "as-n" }, String(c.n)), h("span", null, String(c.title || T.util.host(c.url) || c.url))))) : null;
     const skipped = (m.skipped || []).map((id) => tabById(id)).filter(Boolean);
