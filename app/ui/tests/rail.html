@@ -22,7 +22,7 @@ T_TEST(async () => {
   assert(Math.abs(btn.left + btn.width / 2 - rail.getBoundingClientRect().width / 2) <= 1, 'buttons centred in the rail');
   assert(Math.round(rail.querySelector('.rail-btn .ico').getBoundingClientRect().width) === 16, '16px icons');
   const t = titles();
-  const order = ['Favoritos', 'Downloads', 'Histórico', 'Notas', 'Lista de leitura', 'Feeds', 'Janelas e abas', 'Assistente', 'Pesquisa'];
+  const order = ['Favoritos', 'Downloads', 'Histórico', 'Arquivo', 'Notas', 'Lista de leitura', 'Feeds', 'Janelas e abas', 'Assistente', 'Pesquisa'];
   order.forEach((n, i) => assert(t[i] && t[i].indexOf(n) === 0, 'order #' + i + ' is ' + n + ', got ' + t[i]));
   assert(t[0] === 'Favoritos (Ctrl+B)', 'tooltip has name and shortcut: ' + t[0]);
   assert(t.every((x) => x), 'every button has a tooltip');
@@ -38,11 +38,11 @@ T_TEST(async () => {
   Array.from(rail.querySelectorAll('.rail-btn')).find((b) => b.title === 'Personalizar a barra lateral').click();
   await wait(200);
   const rows = Array.from(d.querySelectorAll('.cz-row'));
-  assert(rows.length === 9 + 2, 'rows for 9 panels and 2 web panels: ' + rows.length);
+  assert(rows.length === 10 + 2, 'rows for 10 panels and 2 web panels: ' + rows.length);
   rows[0].querySelector('.toggle').click();
   await wait(100); T.panels.render();
   assert(titles()[0].indexOf('Favoritos') !== 0, 'toggled-off panel leaves the rail');
-  rows[9].querySelector('.toggle').click();
+  rows[10].querySelector('.toggle').click();
   await wait(100); T.panels.render();
   assert(!titles().some((x) => x.indexOf('Chat') === 0), 'toggled-off web panel leaves the rail');
 });
