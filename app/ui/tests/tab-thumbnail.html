@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1400px;height:800px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Tab hover thumbnail (#52): 400 ms delay, stored thumbnails reused, no network,
+// private tabs never get a thumbnail (not even through the tab_thumbnail command).
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const refresh = async () => { T.tabs.render(); await wait(40); };
+  const tabNode = (id) => d.querySelector('.tab[data-id="' + id + '"]');
+  const card = () => d.querySelector('.hovercard');
+  const over = (el) => el.dispatchEvent(new w.PointerEvent('pointerover', { bubbles: true }));
+  const picture = () => {
+    const c = d.createElement('canvas');
+    c.width = 320; c.height = 200;
+    const g = c.getContext('2d');
+    g.fillStyle = '#4fa3a5'; g.fillRect(0, 0, 320, 200);
+    return c.toDataURL('image/jpeg', 0.8);
+  };
+  const sends = [];
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sends.push(cmd); return realSend(cmd, fields); };
+
+  let net = 0;
+  const origFetch = w.fetch;
+  w.fetch = function () { net++; return origFetch.apply(this, arguments); };
+  const OrigXHR = w.XMLHttpRequest;
+  w.XMLHttpRequest = function () { net++; return new OrigXHR(); };
+
+  assert(T.thumbs && T.hovercard && T.thumbs.MAX === 40, 'thumbnail and hover card modules loaded');
+  const normal = S.get().tabs.find((t) => t.id === 3);
+  assert(normal && normal.engine === 'chromium' && !normal.private, 'normal Chromium tab exists');
+
+  // A stored thumbnail is reused by the card and never touches localStorage.
+  w.godri.onThumb(normal.id, picture());
+  await wait(150);
+  assert(T.thumbs.get(normal), 'stored thumbnail is kept in memory');
+  const stored = Object.keys(w.localStorage).map((k) => w.localStorage.getItem(k) || '').join('\n');
+  assert(!/data:image/.test(stored), 'thumbnail is not written to localStorage');
+
+  T.hovercard.hide();
+  sends.length = 0;
+  const n3 = tabNode(normal.id);
+  assert(n3, 'normal tab is rendered');
+  over(n3);
+  await wait(250);
+  assert(!card(), 'card waits for the 400 ms hover delay');
+  await wait(250);
+  const c = card();
+  assert(c && /servo\/servo/.test(c.querySelector('.hc-t').textContent), 'card shows the tab title after hovering');
+  const img = c.querySelector('.hc-img');
+  assert(img && img.src.startsWith('data:image/'), 'card shows the stored thumbnail as a data URL');
+  assert(!sends.includes('tab_thumbnail'), 'a stored thumbnail does not ask the core again');
+  assert(net === 0, 'hover card makes no network request');
+  const net0 = net;
+  T.hovercard.hide();
+  await wait(80);
+
+  // No stored picture yet: the card asks the core through tab_thumbnail.
+  const uncached = S.get().tabs.find((t) => t.id === 11);
+  assert(uncached && uncached.engine === 'chromium' && !uncached.private, 'second Chromium tab exists');
+  sends.length = 0;
+  over(tabNode(uncached.id));
+  await wait(500);
+  assert(sends.includes('tab_thumbnail'), 'hover asks the core for a missing thumbnail');
+  await wait(150);
+  const c2 = card();
+  assert(c2 && c2.querySelector('.hc-img'), 'card receives the thumbnail from the command');
+  assert(net === net0, 'thumbnail command makes no network request');
+  T.hovercard.hide();
+  await wait(80);
+
+  // Private tabs never get a thumbnail: not from onThumb, not from tab_thumbnail, not on hover.
+  T.ipc.send('new_private_tab', {});
+  await wait(150);
+  await refresh();
+  const priv = S.activeTab();
+  assert(priv && priv.private, 'private tab was opened');
+  const sizeBefore = T.thumbs.size();
+  sends.length = 0;
+  w.godri.onThumb(priv.id, picture());
+  await wait(120);
+  assert(T.thumbs.get(priv) === null, 'onThumb refuses a private tab');
+  assert(T.thumbs.size() === sizeBefore, 'private thumbnail is not cached');
+  T.ipc.send('tab_thumbnail', { id: priv.id });
+  await wait(150);
+  assert(T.thumbs.get(priv) === null, 'tab_thumbnail refuses a private tab');
+  sends.length = 0;
+  const netBefore = net;
+  T.hovercard.hide();
+  over(tabNode(priv.id));
+  await wait(500);
+  const pc = card();
+  assert(pc, 'private tab still gets a card');
+  assert(!pc.querySelector('.hc-img'), 'private card has no thumbnail');
+  assert(!sends.includes('tab_thumbnail'), 'hover does not request a private thumbnail');
+  assert(net === netBefore, 'private hover card makes no network request');
+
+  const after = Object.keys(w.localStorage).map((k) => w.localStorage.getItem(k) || '').join('\n');
+  assert(!/data:image/.test(after), 'no thumbnail reaches disk storage');
+});
+</script>
+</body></html>
