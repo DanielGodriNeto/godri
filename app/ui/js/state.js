@@ -20,24 +20,32 @@
     },
   };
 
-  const store = (() => { try { return window.localStorage; } catch (e) { return null; } })();
-  /* The "tandem." key prefix is the product's old name, kept so saved UI preferences survive the rename. */
-  const saved = (k, d) => { try { return JSON.parse(store.getItem("tandem." + k)) ?? d; } catch (e) { return d; } };
-  const persist = (k, v) => { try { store.setItem("tandem." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
-  const savedTyped = (() => {
-    const raw = saved("typed", {}), out = Object.create(null);
+  /* Persistence goes to the core (settings.json -> uiState) through IPC. */
+  const persist = (k, v) => { T.uiState.set(k, v); };
+  const typedFrom = (raw) => {
+    const out = Object.create(null);
     if (raw && typeof raw === "object" && !Array.isArray(raw)) Object.keys(raw).forEach((k) => { if (Number.isInteger(raw[k]) && raw[k] > 0) out[k] = raw[k]; });
     return out;
-  })();
-  const savedCollapsed = (() => { const raw = saved("collapsed", []); return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []; })();
+  };
+  const hasOwnTyped = (host) => Object.prototype.hasOwnProperty.call(ui.typed, host);
 
   const ui = {
     workspace: null, lastActiveId: null, lastActiveWs: null, lastActiveByWs: {}, known: new Set(), pendingWs: null, localWs: [],
-    panel: saved("panel", null), panelW: saved("panelW", 300),
-    collapsed: new Set(savedCollapsed), typed: savedTyped, suggestDismissed: saved("suggestDismissed", false), settingsCat: "geral", startGroup: null,
+    panel: null, panelW: 300, collapsed: new Set(), typed: Object.create(null), suggestDismissed: false, settingsCat: "geral", startGroup: null,
   };
 
-  let state = emptyState(), hasState = false;
+  let state = emptyState(), hasState = false, uiHydrated = false;
+
+  function syncUi(data) {
+    ui.panel = data.panel;
+    ui.panelW = data.panelW;
+    ui.collapsed = new Set(data.collapsed || []);
+    ui.typed = typedFrom(data.typed);
+    ui.suggestDismissed = data.suggestDismissed === true;
+    if (hasState && state.settings) state.settings.uiState = T.uiState.all();
+  }
+  T.uiState.subscribe(syncUi);
+  syncUi(T.uiState.defaults());
   const subs = new Set();
   const closingIds = new Map(); // id -> expiry timestamp (ms) to ignore stale in-flight snapshots
 
@@ -86,8 +94,14 @@
   }
 
   function setState(raw) {
+    const rawSettings = raw.settings || {};
+    if (!uiHydrated && rawSettings.uiState !== undefined) {
+      uiHydrated = true;
+      T.uiState.hydrate(rawSettings.uiState);
+    }
     const s = Object.assign(emptyState(), raw);
-    s.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
+    s.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, rawSettings));
+    s.settings.uiState = T.uiState.all();
     s.tabs = filterClosing(s.tabs);
     state = s;
     hasState = true;
@@ -108,7 +122,13 @@
         next.tabs = filterClosing(raw.tabs);
         changed.tabs = true;
       } else if (k === "settings") {
-        next.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, raw.settings || {}));
+        const rawSettings = raw.settings || {};
+        if (!uiHydrated && rawSettings.uiState !== undefined) {
+          uiHydrated = true;
+          T.uiState.hydrate(rawSettings.uiState);
+        }
+        next.settings = U.clone(U.deepMerge(DEFAULT_SETTINGS, rawSettings));
+        next.settings.uiState = T.uiState.all();
         changed.settings = true;
       } else {
         next[k] = raw[k];
@@ -171,15 +191,24 @@
   function bumpTyped(url) {
     const host = U.host(url);
     if (!host) return;
-    ui.typed[host] = (ui.typed[host] || 0) + 1;
+    ui.typed[host] = (hasOwnTyped(host) ? ui.typed[host] : 0) + 1;
     const keys = Object.keys(ui.typed);
     if (keys.length > TYPED_MAX) keys.sort((a, b) => ui.typed[a] - ui.typed[b]).slice(0, keys.length - TYPED_MAX).forEach((k) => delete ui.typed[k]);
     persist("typed", ui.typed);
   }
-  const typedCount = (url) => ui.typed[U.host(url)] || 0;
+  const typedCount = (url) => { const h = U.host(url); return h && hasOwnTyped(h) ? ui.typed[h] : 0; };
+
+  /* Applies a UI state received from the core (legacy migration reply or import). */
+  function applyUiState(raw) {
+    if (raw === undefined) return;
+    uiHydrated = true;
+    T.uiState.hydrate(raw);
+    if (hasState && state.settings) state.settings.uiState = T.uiState.all();
+    subs.forEach((fn) => fn(state, { settings: true }));
+  }
 
   T.store = {
-    ui, PANEL_IDS, DEFAULT_SETTINGS, persist,
+    ui, PANEL_IDS, DEFAULT_SETTINGS, persist, applyUiState,
     get: () => state,
     settings: () => state.settings,
     subscribe: (fn) => { subs.add(fn); },
