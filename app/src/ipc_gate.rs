@@ -66,6 +66,7 @@ impl UiCommand {
             | C::SessionOpen { .. }
             | C::SessionDelete { .. }
             | C::Hibernate { .. }
+            | C::TabThumbnail { .. }
             | C::FreeMemory
             | C::SettingsSet { .. }
             | C::BookmarkAdd { .. }
@@ -191,6 +192,7 @@ mod tests {
         r#"{"cmd":"download_open","id":1}"#,
         r#"{"cmd":"pick_downloads_dir"}"#,
         r#"{"cmd":"capture"}"#,
+        r#"{"cmd":"tab_thumbnail","id":1}"#,
         r#"{"cmd":"capture_save","png":"x"}"#,
         r#"{"cmd":"print"}"#,
         r#"{"cmd":"save_pdf"}"#,
