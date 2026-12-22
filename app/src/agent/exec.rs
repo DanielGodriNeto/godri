@@ -45,6 +45,8 @@ pub struct AgentJob {
     pub reply: Sender<Response>,
     /// False once agent mode is turned off or revoked: queued jobs are dropped.
     pub live: Arc<AtomicBool>,
+    /// Wakes `wait` when a page script this job runs finishes (not for wait probes).
+    pub(super) wake: Option<super::WaitSignal>,
 }
 
 /// What a job changed besides its answer.
@@ -73,47 +75,47 @@ impl fmt::Debug for AgentJob {
 
 /// Executes one job on the event loop.
 pub fn execute(tabs: &mut Tabs, settings: &mut Settings, job: AgentJob, now: i64) -> Effects {
-    let AgentJob { op, reply, live } = job;
+    let AgentJob { op, reply, live, wake } = job;
     if !live.load(Ordering::SeqCst) {
         send(&reply, Response::err("cancelled"));
         return Effects::default();
     }
-    match op {
-        Op::Cmd(cmd) => Effects::changed(run_cmd(tabs, settings, cmd, &reply, now)),
+    let effects = match op {
+        Op::Cmd(cmd) => Effects::changed(run_cmd(tabs, settings, cmd, &reply, now, wake.as_ref())),
         Op::TypeFind { id, selector, nonce } => {
             note(tabs, now, "type", Some(id));
-            eval_on(tabs, id, script::type_find(&selector, nonce), &reply, script::shape_facts);
+            eval_on(tabs, id, script::type_find(&selector, nonce), &reply, script::shape_facts, wake.as_ref());
             Effects::default()
         }
         Op::TypeApply { id, nonce, text } => {
-            eval_on(tabs, id, script::type_apply(nonce, &text), &reply, script::shape_action);
+            eval_on(tabs, id, script::type_apply(nonce, &text), &reply, script::shape_action, wake.as_ref());
             Effects::default()
         }
         Op::TypeAbort { id, nonce } => {
-            eval_on(tabs, id, script::type_abort(nonce), &reply, script::shape_action);
+            eval_on(tabs, id, script::type_abort(nonce), &reply, script::shape_action, wake.as_ref());
             Effects::default()
         }
         Op::ClickFind { id, selector, nonce } => {
             note(tabs, now, "click", Some(id));
-            eval_on(tabs, id, script::click_find(&selector, nonce), &reply, script::shape_facts);
+            eval_on(tabs, id, script::click_find(&selector, nonce), &reply, script::shape_facts, wake.as_ref());
             Effects::default()
         }
         Op::ClickApply { id, nonce, fp } => {
-            eval_on(tabs, id, script::click_apply(nonce, &fp), &reply, script::shape_action);
+            eval_on(tabs, id, script::click_apply(nonce, &fp), &reply, script::shape_action, wake.as_ref());
             Effects::default()
         }
         Op::ClickAbort { id, nonce } => {
-            eval_on(tabs, id, script::click_abort(nonce), &reply, script::shape_action);
+            eval_on(tabs, id, script::click_abort(nonce), &reply, script::shape_action, wake.as_ref());
             Effects::default()
         }
         Op::Detect { id } => {
-            detect(tabs, id, &reply);
+            detect(tabs, id, &reply, wake.as_ref());
             Effects::default()
         }
         Op::Decide { id, codes, href } => decide(tabs, id, &codes, &href, &reply),
         Op::Eval { id, js, host, secrets } => {
             note(tabs, now, "eval", Some(id));
-            eval_checked(tabs, id, &js, (&host, secrets), &reply);
+            eval_checked(tabs, id, &js, (&host, secrets), &reply, wake.as_ref());
             Effects::default()
         }
         Op::Quarantine { id } => {
@@ -129,10 +131,14 @@ pub fn execute(tabs: &mut Tabs, settings: &mut Settings, job: AgentJob, now: i64
             probe(tabs, id, &target, &reply);
             Effects::default()
         }
+    };
+    if let Some(wake) = &wake {
+        wake.notify();
     }
+    effects
 }
 
-fn run_cmd(tabs: &mut Tabs, settings: &Settings, cmd: Cmd, reply: &Sender<Response>, now: i64) -> bool {
+fn run_cmd(tabs: &mut Tabs, settings: &Settings, cmd: Cmd, reply: &Sender<Response>, now: i64, wake: Option<&super::WaitSignal>) -> bool {
     if let Cmd::Open { url } = &cmd {
         return open(tabs, settings, url, reply, now);
     }
@@ -149,7 +155,7 @@ fn run_cmd(tabs: &mut Tabs, settings: &Settings, cmd: Cmd, reply: &Sender<Respon
             tabs.agent_load(id, &url);
             send(reply, Response::ok(json!({ "id": id })));
         }
-        Cmd::Read { id } => eval_on(tabs, id, script::read(), reply, script::shape_read),
+        Cmd::Read { id } => eval_on(tabs, id, script::read(), reply, script::shape_read, wake),
         Cmd::Wait { id, target, .. } => probe(tabs, id, &WaitTarget::parse(&target), reply),
         Cmd::Screenshot { id, file, force } => screenshot(tabs, id, file.as_deref(), force.unwrap_or(false), reply),
         Cmd::Close { id } => {
@@ -225,12 +231,12 @@ fn open(tabs: &mut Tabs, settings: &Settings, url: &str, reply: &Sender<Response
 /// Runs a script the user approved (the gateway asked, with the code). `host` is the host of
 /// the page's real location when the gateway looked; the script itself refuses
 /// to run if the page has moved to another host since.
-fn eval_checked(tabs: &Tabs, id: u32, js: &str, (host, secrets): (&str, bool), reply: &Sender<Response>) {
+fn eval_checked(tabs: &Tabs, id: u32, js: &str, (host, secrets): (&str, bool), reply: &Sender<Response>, wake: Option<&super::WaitSignal>) {
     if let Err(refusal) = check_tab(tabs, id, &Cmd::Eval { id, js: String::new() }) {
         send(reply, refusal);
         return;
     }
-    eval_on(tabs, id, script::eval(js, host, secrets), reply, script::shape_eval);
+    eval_on(tabs, id, script::eval(js, host, secrets), reply, script::shape_eval, wake);
 }
 
 /// Scope check for every tab-bound command: user tabs look like missing ones,
@@ -279,14 +285,14 @@ fn view(info: &AgentInfo) -> Value {
 
 /// Asks the page what needs a human and where it really is; the gateway
 /// follows with `Decide`. A tab the human already holds refuses.
-fn detect(tabs: &Tabs, id: u32, reply: &Sender<Response>) {
+fn detect(tabs: &Tabs, id: u32, reply: &Sender<Response>, wake: Option<&super::WaitSignal>) {
     let Some(info) = tabs.agent_info(id) else {
         send(reply, Response::err("no_such_tab"));
         return;
     };
     match info.waiting {
         Some(reason) => send(reply, Response::err_with("waiting_human", json!({ "reason": reason }))),
-        None => eval_on(tabs, id, script::detect(), reply, script::shape_detect),
+        None => eval_on(tabs, id, script::detect(), reply, script::shape_detect, wake),
     }
 }
 
@@ -323,17 +329,33 @@ fn probe(tabs: &Tabs, id: u32, target: &WaitTarget, reply: &Sender<Response>) {
         send(reply, Response::ok(json!({ "ready": false })));
         return;
     }
-    eval_on(tabs, id, script::probe(target), reply, script::shape_probe);
+    eval_on(tabs, id, script::probe(target), reply, script::shape_probe, None);
 }
 
 /// Runs `js` in the agent tab; `shape` turns the page's answer into the reply.
-fn eval_on(tabs: &Tabs, id: u32, js: String, reply: &Sender<Response>, shape: fn(&str) -> Response) {
+fn eval_on(
+    tabs: &Tabs,
+    id: u32,
+    js: String,
+    reply: &Sender<Response>,
+    shape: fn(&str) -> Response,
+    wake: Option<&super::WaitSignal>,
+) {
     let Some(engine) = tabs.agent_engine(id) else {
         send(reply, Response::err("no_such_tab"));
         return;
     };
     let answer = reply.clone();
-    let started = engine.eval(&js, Box::new(move |raw| send(&answer, shape(&raw))));
+    let notify = wake.cloned();
+    let started = engine.eval(
+        &js,
+        Box::new(move |raw| {
+            send(&answer, shape(&raw));
+            if let Some(signal) = &notify {
+                signal.notify();
+            }
+        }),
+    );
     if !started {
         send(reply, Response::err("eval_failed"));
     }
