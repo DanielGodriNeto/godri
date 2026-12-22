@@ -4,8 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::blocker::ImageMode;
 use crate::store;
 
 const FILE: &str = "site_prefs.json";
@@ -19,22 +20,47 @@ pub struct SitePref {
     /// Remembered page zoom; `None` leaves the tab's own zoom alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<f64>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_images: bool,
+    /// Per-site image mode; `None` follows the global default in Settings.
+    #[serde(default, deserialize_with = "de_opt_image_mode", skip_serializing_if = "Option::is_none")]
+    pub images: Option<ImageMode>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_scripts: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub never_hibernate: bool,
+    /// Old file marker `no_images: true`; read as `images: all`, never written again.
+    #[serde(default, rename = "no_images", skip_serializing)]
+    legacy_no_images: bool,
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Reads a saved image mode without failing the whole file on an unknown value.
+fn de_opt_image_mode<'de, D>(deserializer: D) -> Result<Option<ImageMode>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.as_ref().and_then(|v| v.as_str()).and_then(ImageMode::from_name))
+}
+
 impl SitePref {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
+
+    fn normalized(mut self) -> Self {
+        if self.legacy_no_images && self.images.is_none() {
+            self.images = Some(ImageMode::All);
+        }
+        self.legacy_no_images = false;
+        self
+    }
+}
+
+fn counts_image(pref: &SitePref) -> bool {
+    pref.images.is_some_and(|mode| mode != ImageMode::Load)
 }
 
 /// The key for the page at `url`: its host, lowercase, without `www.`. `None` for anything
@@ -79,24 +105,47 @@ pub struct SitePrefs {
     sites: BTreeMap<String, SitePref>,
     /// Zoom of a site without its own (from Settings, not saved here); 0.0 until set means 100%.
     default_zoom: f64,
-    no_images_count: usize,
+    /// Images mode of a site without its own (from Settings, not saved here).
+    default_images: ImageMode,
+    images_count: usize,
     no_scripts_count: usize,
 }
 
 impl SitePrefs {
     /// Keeps only entries with a valid key and no default values, and at most `MAX_SITES`.
     fn from_map(map: BTreeMap<String, SitePref>) -> Self {
-        let valid = |(key, pref): &(String, SitePref)| {
-            crate::settings::is_host_name(key) && !key.starts_with("www.") && !pref.is_default() && pref.zoom.is_none_or(|z| clamp_zoom(z) == Some(z))
-        };
-        let sites: BTreeMap<String, SitePref> = map.into_iter().filter(valid).take(MAX_SITES).collect();
-        let no_images_count = sites.values().filter(|p| p.no_images).count();
+        let sites: BTreeMap<String, SitePref> = map
+            .into_iter()
+            .filter_map(|(key, pref)| {
+                let valid_key = crate::settings::is_host_name(&key) && !key.starts_with("www.");
+                let pref = pref.normalized();
+                (valid_key && !pref.is_default() && pref.zoom.is_none_or(|z| clamp_zoom(z) == Some(z))).then_some((key, pref))
+            })
+            .take(MAX_SITES)
+            .collect();
+        let images_count = sites.values().filter(|p| counts_image(p)).count();
         let no_scripts_count = sites.values().filter(|p| p.no_scripts).count();
-        Self { sites, default_zoom: 1.0, no_images_count, no_scripts_count }
+        Self { sites, default_zoom: 1.0, default_images: ImageMode::Load, images_count, no_scripts_count }
     }
 
-    pub fn has_no_images(&self) -> bool {
-        self.no_images_count > 0
+    /// True when any page may drop images (global default or a site override).
+    pub fn has_image_rules(&self) -> bool {
+        self.default_images != ImageMode::Load || self.images_count > 0
+    }
+
+    /// Sets the global image mode used by sites without their own choice.
+    pub fn set_default_images(&mut self, mode: ImageMode) {
+        self.default_images = mode;
+    }
+
+    pub fn default_images(&self) -> ImageMode {
+        self.default_images
+    }
+
+    /// The image mode the page at `url` gets: the site's own or the global default.
+    /// Pages that are not http(s) always load images.
+    pub fn image_mode(&self, url: &str) -> ImageMode {
+        with_key_of(url, |key| self.sites.get(key).and_then(|p| p.images).unwrap_or(self.default_images)).unwrap_or(ImageMode::Load)
     }
 
     pub fn has_no_scripts(&self) -> bool {
@@ -150,8 +199,8 @@ impl SitePrefs {
         let mut pref = old.clone().unwrap_or_default();
         change(&mut pref);
         if let Some(prev) = old {
-            if prev.no_images {
-                self.no_images_count = self.no_images_count.saturating_sub(1);
+            if counts_image(&prev) {
+                self.images_count = self.images_count.saturating_sub(1);
             }
             if prev.no_scripts {
                 self.no_scripts_count = self.no_scripts_count.saturating_sub(1);
@@ -160,8 +209,8 @@ impl SitePrefs {
         if pref.is_default() {
             self.sites.remove(key);
         } else {
-            if pref.no_images {
-                self.no_images_count += 1;
+            if counts_image(&pref) {
+                self.images_count += 1;
             }
             if pref.no_scripts {
                 self.no_scripts_count += 1;
@@ -181,8 +230,8 @@ impl SitePrefs {
     /// Forgets everything about the site.
     pub fn reset(&mut self, key: &str) {
         if let Some(prev) = self.sites.remove(key) {
-            if prev.no_images {
-                self.no_images_count = self.no_images_count.saturating_sub(1);
+            if counts_image(&prev) {
+                self.images_count = self.images_count.saturating_sub(1);
             }
             if prev.no_scripts {
                 self.no_scripts_count = self.no_scripts_count.saturating_sub(1);
@@ -240,9 +289,9 @@ mod tests {
     #[test]
     fn defaults_leave_no_entry() {
         let mut prefs = SitePrefs::default();
-        assert!(prefs.update("a.com", |p| p.no_images = true));
+        assert!(prefs.update("a.com", |p| p.images = Some(ImageMode::All)));
         assert_eq!(prefs.len(), 1);
-        assert!(prefs.update("a.com", |p| p.no_images = false));
+        assert!(prefs.update("a.com", |p| p.images = None));
         assert_eq!(prefs.len(), 0);
         assert_eq!(prefs.get("a.com"), SitePref::default());
     }
@@ -268,7 +317,7 @@ mod tests {
             assert!(prefs.update(&format!("s{n}.example"), |p| p.no_scripts = true));
         }
         assert!(!prefs.update("new.example", |p| p.no_scripts = true));
-        assert!(prefs.update("s0.example", |p| p.no_images = true));
+        assert!(prefs.update("s0.example", |p| p.images = Some(ImageMode::All)));
         prefs.reset("s1.example");
         assert!(prefs.update("new.example", |p| p.no_scripts = true));
         assert_eq!(prefs.len(), MAX_SITES);
@@ -277,10 +326,51 @@ mod tests {
     #[test]
     fn the_preference_follows_the_page_address() {
         let mut prefs = SitePrefs::default();
-        prefs.update("example.com", |p| p.no_images = true);
-        assert!(prefs.for_url("https://www.example.com/x").no_images);
-        assert!(!prefs.for_url("https://other.com/").no_images);
+        prefs.update("example.com", |p| p.images = Some(ImageMode::ThirdParty));
+        assert_eq!(prefs.for_url("https://www.example.com/x").images, Some(ImageMode::ThirdParty));
+        assert_eq!(prefs.image_mode("https://www.example.com/x"), ImageMode::ThirdParty);
+        assert_eq!(prefs.image_mode("https://other.com/"), ImageMode::Load);
+        assert_eq!(prefs.for_url("https://other.com/").images, None);
         assert_eq!(prefs.for_url("godri://start"), SitePref::default());
+    }
+
+    #[test]
+    fn images_follow_the_global_default_and_the_site_override() {
+        let mut prefs = SitePrefs::default();
+        assert_eq!(prefs.default_images(), ImageMode::Load);
+        assert_eq!(prefs.image_mode("https://example.com/"), ImageMode::Load);
+        assert!(!prefs.has_image_rules());
+        prefs.set_default_images(ImageMode::ThirdParty);
+        assert_eq!(prefs.default_images(), ImageMode::ThirdParty);
+        assert_eq!(prefs.image_mode("https://example.com/"), ImageMode::ThirdParty);
+        assert_eq!(prefs.image_mode("godri://start"), ImageMode::Load, "internal pages keep loading");
+        assert!(prefs.has_image_rules());
+        assert!(prefs.update("example.com", |p| p.images = Some(ImageMode::All)));
+        assert_eq!(prefs.image_mode("https://www.example.com/x"), ImageMode::All);
+        assert_eq!(prefs.image_mode("https://other.com/"), ImageMode::ThirdParty);
+        assert!(prefs.update("example.com", |p| p.images = Some(ImageMode::Load)));
+        assert_eq!(prefs.image_mode("https://example.com/"), ImageMode::Load);
+        assert!(prefs.has_image_rules(), "default still blocks third-party images");
+        prefs.reset("example.com");
+        assert_eq!(prefs.image_mode("https://example.com/"), ImageMode::ThirdParty);
+        prefs.set_default_images(ImageMode::Load);
+        assert!(!prefs.has_image_rules());
+    }
+
+    #[test]
+    fn images_serialize_as_modes_and_legacy_no_images_reads_as_all() {
+        let mut prefs = SitePrefs::default();
+        assert!(prefs.update("a.com", |p| p.images = Some(ImageMode::ThirdParty)));
+        assert_eq!(serde_json::to_string(&prefs.sites).unwrap(), r#"{"a.com":{"images":"third-party"}}"#);
+        let old: BTreeMap<String, SitePref> = serde_json::from_str(
+            r#"{"b.com":{"no_images":true},"c.com":{"images":"all"},"d.com":{"images":"nope"}}"#,
+        )
+        .unwrap();
+        let prefs = SitePrefs::from_map(old);
+        assert_eq!(prefs.image_mode("https://b.com/"), ImageMode::All);
+        assert_eq!(prefs.image_mode("https://c.com/"), ImageMode::All);
+        assert_eq!(prefs.len(), 2, "an invalid mode leaves no entry behind");
+        assert_eq!(serde_json::to_string(&prefs.sites).unwrap(), r#"{"b.com":{"images":"all"},"c.com":{"images":"all"}}"#);
     }
 
     #[test]
