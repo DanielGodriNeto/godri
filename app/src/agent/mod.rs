@@ -33,6 +33,8 @@ use crate::UserEvent;
 const RATE_PER_SECOND: u32 = 20;
 /// Longest a single step may take on the event loop.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an egress approval box waits for the human before answering No.
+pub const EGRESS_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Authenticates requests on the pipe threads and forwards them to the event loop.
 pub struct Gateway {
@@ -298,6 +300,31 @@ impl Gateway {
     fn ask(&self, caption: &str, text: &str) -> bool {
         let _one_at_a_time = self.asking.lock();
         winsec::confirm(caption, text)
+    }
+
+    /// Decides one request made by an agent tab against the task's sites (`guard::egress_verdict`).
+    pub fn egress_verdict(&self, method: &str, req_url: &str, page_url: &str) -> guard::EgressVerdict {
+        let Ok(task) = self.task.lock() else { return guard::EgressVerdict::Deny };
+        guard::egress_verdict(method, &log::host_of(req_url), &log::host_of(page_url), &task)
+    }
+
+    /// Asks the human before an agent tab sends a request that needs approval. The box is native,
+    /// defaults to No and times out as No after 45 s; the log holds only the kind of action and
+    /// the host, never the URL, query, body or page text. One box at a time.
+    pub fn confirm_egress(&self, effect: guard::SideEffect, method: &str, host: &str) -> bool {
+        let question = guard::egress_question(effect, method, host);
+        let yes = {
+            let _one_at_a_time = self.asking.lock();
+            if self.halted().is_some() {
+                false
+            } else {
+                guard::ask_within(EGRESS_TIMEOUT, move || {
+                    winsec::confirm_timeout("Godri: a IA quer acessar a rede", &question, EGRESS_TIMEOUT)
+                })
+            }
+        };
+        log::append(&Entry { unix: unix_now(), cmd: effect.log_word(yes), tab: None, host });
+        yes
     }
 
     /// Stops the agent for good: the token is replaced, the pipe closes, and
