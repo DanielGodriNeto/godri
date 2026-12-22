@@ -76,6 +76,11 @@
       theme: "dark", adblock: "ads", adblockAllow: ["example.org"], accent: "#ef7d42", themeStyle: "koi", density: "comfortable", tabPosition: "top", panelSide: "left", showStatusBar: true,
       downloadDir: "C:\\Users\\exemplo\\Downloads", pdfOrientation: "portrait", pdfMargins: "normal", pdfPaper: "a4", pdfHeaderFooter: false, pdfBackgrounds: false,
       searchEngine: "duckduckgo", enginePolicy: "auto", hibernateMinutes: 10, autoGroup: true, gestures: true, rocker: true, passwords: true, restoreSession: true,
+      uiState: {
+        version: 1, panel: null, panelW: 300, collapsed: [], typed: {}, suggestDismissed: false,
+        startBg: null, themes: [], activeTheme: null, reader: { size: 3, serif: true }, paletteRecent: [],
+        mods: { enabled: [], custom: [] },
+      },
       startPage: {
         speedDial: [
           { title: "YouTube", url: "https://youtube.com" }, { title: "GitHub", url: "https://github.com" },
@@ -491,6 +496,28 @@
     },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
     settings_set(m) { S.settings = m.settings; },
+    ui_state_set(m) {
+      if (!S.settings.uiState) S.settings.uiState = {};
+      S.settings.uiState = Object.assign({}, S.settings.uiState, { [m.key]: m.value });
+    },
+    settings_import_legacy(m) {
+      const data = (m && m.data) || {};
+      const ui = (S.settings.uiState = S.settings.uiState || { defaultUi: true });
+      const json = (k) => { try { return JSON.parse(data[k]); } catch (e) { return undefined; } };
+      const setIf = (k, v) => { if (v !== undefined) S.settings.uiState[k] = v; };
+      if (ui.panel == null && data["tandem.panel"] != null) setIf("panel", json("tandem.panel"));
+      if ((ui.panelW == null || ui.panelW === 300) && data["tandem.panelW"] != null) setIf("panelW", json("tandem.panelW"));
+      if (!(ui.collapsed || []).length && data["tandem.collapsed"] != null) setIf("collapsed", json("tandem.collapsed"));
+      if (!Object.keys(ui.typed || {}).length && data["tandem.typed"] != null) setIf("typed", json("tandem.typed"));
+      if (!ui.suggestDismissed && data["tandem.suggestDismissed"] != null) setIf("suggestDismissed", json("tandem.suggestDismissed"));
+      if (ui.startBg == null && typeof data["godri.startBg"] === "string") setIf("startBg", data["godri.startBg"]);
+      if (!(ui.themes || []).length && data["godri.themes"] != null) setIf("themes", json("godri.themes"));
+      if (ui.activeTheme == null && data["godri.themes.active"] != null) setIf("activeTheme", data["godri.themes.active"]);
+      if ((!ui.reader || (ui.reader.size === 3 && ui.reader.serif === true)) && data["godri.reader"] != null) setIf("reader", json("godri.reader"));
+      if (!(ui.paletteRecent || []).length && data["godri.paletteRecent"] != null) setIf("paletteRecent", json("godri.paletteRecent"));
+      if (!(ui.mods && (ui.mods.enabled || []).length) && data["tandem.mods.v1"] != null) setIf("mods", json("tandem.mods.v1"));
+      queueMicrotask(() => window.godri && window.godri.onSettingsLegacy && window.godri.onSettingsLegacy({ ok: true, uiState: S.settings.uiState }));
+    },
     bookmark_add(m) { S.bookmarks.unshift(bm(nextId++, m.url, m.title, m.folder || "Favoritos")); toast("Adicionado aos favoritos"); },
     bookmark_remove(m) { S.bookmarks = S.bookmarks.filter((b) => b.id !== m.id); toast("Favorito removido"); },
     note_save(m) {
@@ -543,7 +570,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies", "ui_state_set", "settings_import_legacy"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
