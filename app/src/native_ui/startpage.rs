@@ -58,6 +58,16 @@ fn dial_cell_w(rect: Rect) -> f64 {
     if narrow { 86.0 } else { 112.0 }
 }
 
+/// Area a hover over `target` changes on the start page.
+pub fn hover_rect(rect: Rect, state: &ChromeState, target: &HitTarget) -> Option<Rect> {
+    let l = layout(rect, state);
+    match target {
+        HitTarget::StartSearch => Some(l.search),
+        HitTarget::SpeedDial(url) => dial_items().iter().zip(l.dial).find(|(i, _)| i.url == *url).map(|(_, r)| r),
+        _ => None,
+    }
+}
+
 fn layout(rect: Rect, _state: &ChromeState) -> Layout {
     let narrow = rect.w < 760.0;
     let pad_x = if narrow { 16.0 } else { 24.0 };
