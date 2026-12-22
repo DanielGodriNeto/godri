@@ -25,7 +25,7 @@
     const cur = sp().background || "default";
     const swatches = T.startpage.BGS.map(([v, n]) => h("button", { class: "bg-sw", dataset: { bg: v }, title: n, "aria-label": "Fundo " + n, "aria-pressed": String(cur === v), onClick: () => setPage("background", v) }));
     const own = h("button", { class: "btn", onClick: () => T.startpage.chooseBg() }, T.icon("paint", 14), "Usar minha imagem…");
-    const drop = localStorage.getItem(T.startpage.BG_KEY) ? h("button", { class: "btn ghost", onClick: () => T.startpage.removeBg() }, "Tirar a imagem") : null;
+    const drop = T.startpage.hasBg() ? h("button", { class: "btn ghost", onClick: () => T.startpage.removeBg() }, "Tirar a imagem") : null;
     return h("div", { class: "qs-sec" }, h("h3", null, "Fundo"), h("div", { class: "bg-opts" }, swatches), h("div", { class: "qs-acts" }, own, drop));
   }
 
