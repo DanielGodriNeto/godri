@@ -130,8 +130,9 @@
     const panelside = s.panelSide === "right" ? "right" : "left";
     const noStatus = !s.showStatusBar;
     const autohide = s.autoHideUi === true;
+    const focusMode = s.focusMode === true;
     const iconKey = `${(s && s.appIcon) || ""}|${(s && s.customAppIcon) || ""}`;
-    const key = [dark, style, density, accent, zoom, tabpos, panelside, noStatus, autohide, iconKey].join("|");
+    const key = [dark, style, density, accent, zoom, tabpos, panelside, noStatus, autohide, focusMode, iconKey].join("|");
     if (key === lastApplyKey) return;
     lastApplyKey = key;
     const root = document.documentElement;
@@ -146,6 +147,7 @@
     app.dataset.panelside = panelside;
     app.classList.toggle("no-status", noStatus);
     app.classList.toggle("autohide", autohide);
+    if (T.layout && T.layout.focus) T.layout.focus.sync();
     applyIcon(s);
   }
 
