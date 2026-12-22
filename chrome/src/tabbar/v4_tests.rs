@@ -1,6 +1,9 @@
+use std::cell::RefCell;
+
 use super::*;
+use crate::icons::Icon;
 use crate::state::ChromeState;
-use crate::surface::Rect;
+use crate::surface::{Align, Color, Font, Rect, Surface};
 use crate::theme::Theme;
 
 fn state(n: u32, pinned: u32, active: u32) -> ChromeState {
@@ -129,4 +132,61 @@ fn many_workspaces_never_push_the_row_out() {
     let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &Theme::sumi_dark());
     assert!(items(&l).iter().all(|i| i.rect.y >= 40.0 && i.rect.bottom() <= 78.0));
     assert!(shown(&l, 1).is_some());
+}
+
+#[test]
+fn the_collapsed_column_stacks_the_spaces_above_the_buttons() {
+    let mut s = state(3, 0, 1);
+    s.snap.workspaces = (0..30).map(|i| format!("Espaço {i}")).collect();
+    s.snap.workspaces.push("Trabalho".into());
+    let l = layout(Rect::new(0.0, 40.0, 48.0, 700.0), &s, &Theme::sumi_dark());
+    let chips: Vec<Rect> = l.spaces.iter().map(|&(_, r)| r).collect();
+    assert!(chips.len() > 1);
+    assert!(chips.windows(2).all(|w| w[0].bottom() <= w[1].y && w[0].x == w[1].x));
+    assert!(items(&l).iter().any(|i| i.target == HitTarget::WorkspaceBtn));
+    let list = items(&l).iter().find(|i| i.target == HitTarget::TabListBtn).expect("list").rect;
+    assert!(chips.iter().all(|r| r.x >= 0.0 && r.right() <= 48.0 && r.bottom() < list.y));
+    assert!(shown(&l, 1).is_some());
+}
+
+#[test]
+fn the_current_space_is_never_dropped_from_the_row() {
+    let mut s = state(2, 0, 1);
+    s.snap.workspaces = (0..30).map(|i| format!("Espaço {i}")).collect();
+    s.snap.workspaces.push("Trabalho".into());
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &Theme::sumi_dark());
+    let current = items(&l).iter().find(|i| i.target == HitTarget::WorkspaceBtn).expect("current");
+    assert!(current.rect.right() <= 400.0);
+    assert!(l.spaces.len() > 1);
+}
+
+#[derive(Default)]
+struct Rec(RefCell<Vec<String>>);
+
+impl Surface for Rec {
+    fn fill_rect(&self, _: Rect, _: Color) {}
+    fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
+    fn text(&self, _: Font, text: &str, _: Rect, _: Color, _: Align) {
+        self.0.borrow_mut().push(text.to_string());
+    }
+    fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+    fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
+    fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+    fn draw_icon(&self, _: Icon, _: Rect, _: Color) {}
+}
+
+#[test]
+fn the_narrow_summary_button_marks_a_private_tab() {
+    let theme = Theme::sumi_dark();
+    let mut s = state(3, 0, 2);
+    for private in [false, true] {
+        s.snap.tabs[1].private = private;
+        let l = layout(Rect::new(0.0, 40.0, 390.0, 38.0), &s, &theme);
+        let rec = Rec::default();
+        draw(&rec, &l, &s, &theme);
+        assert_eq!(rec.0.borrow().iter().any(|t| t == "P"), private);
+        assert_eq!(item_name(&l, &s, HitTarget::TabListBtn).contains("privada"), private);
+    }
 }
