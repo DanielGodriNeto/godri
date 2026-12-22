@@ -1,6 +1,8 @@
 //! Builds a rendering engine for a tab.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
+#[cfg(feature = "servo")]
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,15 +13,18 @@ use winit::window::Window;
 use crate::blocker::Blocker;
 use crate::chromium_engine::{allows_warm, ChromiumEngine, WarmView};
 use crate::downloads::Downloads;
+#[cfg(feature = "servo")]
 use crate::event_scope;
 use crate::engine::{Bounds, Engine, EngineKind};
 use crate::gesture::ViewRole;
+#[cfg(feature = "servo")]
 use crate::servo_engine::{ServoEngine, ServoHost};
 use crate::site_prefs::SitePrefs;
 use crate::UserEvent;
 
 /// The Servo host, built the first time a Servo tab needs it (about 330 ms the app does not
 /// pay at start when the first page is a Chromium or internal one).
+#[cfg(feature = "servo")]
 pub struct ServoSlot {
     host: OnceCell<Rc<ServoHost>>,
     window: Rc<Window>,
@@ -29,6 +34,10 @@ pub struct ServoSlot {
     https_only: Rc<Cell<bool>>,
 }
 
+#[cfg(not(feature = "servo"))]
+pub struct ServoSlot;
+
+#[cfg(feature = "servo")]
 impl ServoSlot {
     pub fn new(
         window: Rc<Window>,
@@ -72,6 +81,29 @@ impl ServoSlot {
         host.window.set_visible(false);
         let _ = self.host.set(host.clone());
         Some(host)
+    }
+}
+
+#[cfg(not(feature = "servo"))]
+impl ServoSlot {
+    pub fn new(
+        _window: Rc<Window>,
+        _proxy: EventLoopProxy<UserEvent>,
+        _blocker: Arc<Blocker>,
+        _sites: Rc<RefCell<SitePrefs>>,
+        _https_only: Rc<Cell<bool>>,
+    ) -> Self {
+        Self
+    }
+
+    /// No Servo engine in this build: nothing to prewarm and nothing to get.
+    pub fn prewarm(&self, _bounds: Bounds) -> bool {
+        false
+    }
+
+    /// True once the Servo host has been initialized.
+    pub fn is_warm(&self) -> bool {
+        false
     }
 }
 
@@ -180,11 +212,20 @@ impl EngineFactory {
     /// An error (WebView2 missing or out of resources) is returned, never a panic.
     pub fn create(&self, kind: EngineKind, url: &str, cookies: &[String], role: ViewRole) -> wry::Result<Box<dyn Engine>> {
         match kind {
-            EngineKind::Servo => match self.servo.ensure(self.bounds.get()) {
-                Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone()))),
-                // No event callback to build Servo in: the page opens in Chromium instead.
-                None => self.create(EngineKind::Chromium, url, cookies, role),
-            },
+            EngineKind::Servo => {
+                #[cfg(feature = "servo")]
+                {
+                    match self.servo.ensure(self.bounds.get()) {
+                        Some(host) => Ok(Box::new(ServoEngine::new(host, url, cookies, self.https_only.clone()))),
+                        // No event callback to build Servo in: the page opens in Chromium instead.
+                        None => self.create(EngineKind::Chromium, url, cookies, role),
+                    }
+                }
+                #[cfg(not(feature = "servo"))]
+                {
+                    self.create(EngineKind::Chromium, url, cookies, role)
+                }
+            }
             EngineKind::Chromium => {
                 if allows_warm(role) {
                     // Drop the RefCell guard before `request_prewarm` borrows `warm` again.
