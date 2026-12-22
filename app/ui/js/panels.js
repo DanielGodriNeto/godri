@@ -197,6 +197,22 @@
         return items.map(noteCard);
       },
     },
+    localnotes: {
+      title: "Notas locais", icon: "note", search: "Buscar notas locais",
+      listSig: () => JSON.stringify([S.get().localNotes, S.get().localNotesWarning]),
+      tools: localNoteComposer,
+      list(q) {
+        const out = [];
+        const warning = S.get().localNotesWarning;
+        if (warning) out.push(h("div", { class: "note-warn", role: "status" }, T.icon("warn", 14), h("span", null, warning)));
+        const items = (S.get().localNotes || []).filter((n) => pass(q, n.title, n.body));
+        if (!items.length) {
+          out.push(empty("note", q ? "Nada encontrado" : "Nenhuma nota local", q ? "Tente outro termo." : "Use a caixa acima para criar uma nota que fica só neste computador."));
+          return out;
+        }
+        return out.concat(items.map(localNoteCard));
+      },
+    },
     reading: {
       title: "Lista de leitura", icon: "reading", search: "Buscar na lista",
       listSig: () => JSON.stringify(S.get().reading),
@@ -300,6 +316,55 @@
       onClick: () => T.actions.selectTab(t.id),
       acts: [act("close", "Fechar aba", () => T.actions.closeTab(t.id))],
     });
+  }
+
+  /* ---------- local notes (saved only on this computer) ---------- */
+  function localNoteComposer() {
+    const title = h("input", { class: "field", type: "text", placeholder: "Título da nota", "aria-label": "Título da nova nota local", spellcheck: false, maxlength: "200" });
+    const body = h("textarea", { class: "field", rows: 3, placeholder: "Escreva a nota… (fica só neste computador)", "aria-label": "Texto da nova nota local" });
+    const save = () => {
+      const t = title.value.trim();
+      if (!t) { T.toast.show("A nota precisa de um título."); title.focus(); return; }
+      send("note_create", { title: t, body: body.value });
+      title.value = "";
+      body.value = "";
+    };
+    title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); body.focus(); } });
+    body.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } });
+    return h("div", { class: "note-new lnote-new" }, title, body,
+      h("div", { class: "row" }, h("span", { class: "hint" }, "Fica só neste computador"), h("button", { class: "btn primary sm", onClick: save }, "Salvar nota")));
+  }
+
+  function localNoteCard(n) {
+    const card = h("div", { class: "note lnote", "data-local-note-id": String(n.id) },
+      h("h3", { class: "lnote-title" }, n.title),
+      h("p", { class: "lnote-body" + (n.body ? "" : " empty") }, n.body || "Sem texto"),
+      h("div", { class: "meta" },
+        h("span", { class: "grow" }, "Atualizada " + U.dayLabel(n.updated_at) + " " + U.hhmm(n.updated_at)),
+        act("edit", "Editar nota local", () => editLocalNote(n, card)),
+        act("trash", "Excluir nota local", () => send("note_delete", { id: n.id }))));
+    return KEY(card, "lnote:" + n.id, [n.title, n.body, n.updated_at].join("\u0001"));
+  }
+
+  function editLocalNote(n, card) {
+    const title = h("input", { class: "field lnote-title-edit", type: "text", "aria-label": "Editar título da nota local", spellcheck: false, maxlength: "200" });
+    const body = h("textarea", { class: "field lnote-body-edit", rows: 4, "aria-label": "Editar texto da nota local" });
+    title.value = n.title;
+    body.value = n.body;
+    const cancel = () => card.replaceWith(localNoteCard(n));
+    const save = () => {
+      const t = title.value.trim();
+      if (!t) { T.toast.show("A nota precisa de um título."); title.focus(); return; }
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      send("note_update", { id: n.id, title: t, body: body.value });
+    };
+    title.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); cancel(); } else if (e.key === "Enter") { e.preventDefault(); body.focus(); } });
+    body.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); cancel(); } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } });
+    mount(card, title, body,
+      h("div", { class: "row" }, h("span", { class: "hint" }, "Ctrl+Enter salva · Esc cancela"),
+        h("button", { class: "btn ghost sm", title: "Cancelar edição", onClick: cancel }, "Cancelar"),
+        h("button", { class: "btn primary sm", title: "Salvar nota local", onClick: save }, "Salvar")));
+    title.focus();
   }
 
   /* ---------- notes ---------- */
