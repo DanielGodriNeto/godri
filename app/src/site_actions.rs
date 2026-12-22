@@ -1,7 +1,7 @@
 //! The page actions menu in the core: what the user chose for the site of the active tab
 //! (remembered zoom, images off, scripts off) and what the UI is told about it.
 
-use crate::blocker::{Kind, Load};
+use crate::blocker::{Kind, Level, Load};
 use crate::engine::EngineKind;
 use crate::model::Model;
 use crate::site_prefs::{self, key_of, SitePrefs};
@@ -41,19 +41,27 @@ impl Model {
     }
 
     /// Applies the choice to the site of the active tab: `images` and `scripts` say whether
-    /// the site may load them, `never_hibernate` keeps its tabs loaded, and `reset` forgets
-    /// everything about the site (zoom included). The page reloads when it has to, so the
-    /// choice shows. Returns a toast, if any.
-    pub fn site_pref(&mut self, images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, reset: bool) -> Option<String> {
+    /// the site may load them, `never_hibernate` keeps its tabs loaded, `block_level` picks
+    /// the blocking level for the site, and `reset` forgets everything about the site (zoom
+    /// included). The page reloads when it has to, so the choice shows. Returns a toast, if any.
+    pub fn site_pref(&mut self, images: Option<bool>, scripts: Option<bool>, never_hibernate: Option<bool>, block_level: Option<&str>, reset: bool) -> Option<String> {
         if let Some(refusal) = private_refusal(self.tabs.active_persists()) {
             return Some(refusal.into());
         }
+        let level = match block_level {
+            Some(raw) => match Level::parse(raw) {
+                Some(level) => Some(level),
+                None => return Some("Nível de bloqueio inválido.".into()),
+            },
+            None => None,
+        };
         let key = self.tabs.active_url().and_then(key_of);
         let Some(key) = key else { return Some(NO_SITE.into()) };
         if scripts == Some(false) && !can_switch_scripts(self.tabs.active_engine()) {
             return Some(SCRIPTS_CHROMIUM_ONLY.into());
         }
-        let reload = images.is_some() || scripts.is_some() || reset;
+        let reload = images.is_some() || scripts.is_some() || reset || level.is_some();
+        let before_level = self.sites.borrow().get(&key).block_level.clone();
         {
             let mut sites = self.sites.borrow_mut();
             if reset {
@@ -69,16 +77,24 @@ impl Model {
                 if let Some(keep) = never_hibernate {
                     pref.never_hibernate = keep;
                 }
+                if let Some(level) = level {
+                    pref.block_level = (level != Level::Standard).then(|| level.name().to_string());
+                }
             });
             if !kept {
                 return Some("Limite de sites com ações próprias atingido. Redefina algum site.".into());
             }
         }
         site_prefs::save(&self.sites.borrow());
+        let level_changed = before_level != self.sites.borrow().get(&key).block_level;
         if reset {
             self.tabs.set_zoom(self.settings.default_zoom());
         }
-        self.tabs.sync_request_filters();
+        if level_changed {
+            self.sync_blocker();
+        } else {
+            self.tabs.sync_request_filters();
+        }
         if reload {
             self.tabs.with_active(|engine| engine.reload());
         }
@@ -95,6 +111,7 @@ impl Model {
             images: !pref.no_images,
             scripts: !pref.no_scripts,
             never_hibernate: pref.never_hibernate,
+            block_level: pref.level().name(),
             scripts_supported: can_switch_scripts(self.tabs.active_engine()),
         })
     }
