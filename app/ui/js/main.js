@@ -47,6 +47,7 @@
       onImport: (res) => T.settingsPage.setImport(res),
       onNlCommand: (res) => T.aiTools.onNlCommand(res),
       onMcpTest: (res) => T.aiTools.onMcpTest(res),
+      onBlockerList: (res) => T.settingsPage.setBlockerList(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
       onFeedCandidates: (d) => T.feeds.onCandidates(d),
       onCapture: (url, mode) => T.capture.onCapture(url, mode),
