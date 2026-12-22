@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Legacy localStorage config migrates once to the mock core (settings.json uiState) and is cleared.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  let w = f.contentWindow;
+  const legacy = {
+    "tandem.panel": JSON.stringify("history"),
+    "tandem.panelW": "340",
+    "tandem.collapsed": JSON.stringify(["notes"]),
+    "tandem.typed": JSON.stringify({ "example.com": 3 }),
+    "tandem.suggestDismissed": "true",
+    "godri.startBg": "data:image/png;base64,AAAA",
+    "godri.themes": JSON.stringify([{ name: "Tema", tokens: { background: "#101418", foreground: "#e8e6e0", accent: "#ff8844", highlight: "#2a3038", tabBar: "#0a0d10", panel: "#181d22", radius: 8 } }]),
+    "godri.themes.active": "Tema",
+    "godri.reader": JSON.stringify({ size: 4, serif: false }),
+    "godri.paletteRecent": JSON.stringify(["Ações|Recarregar"]),
+    "tandem.mods.v1": JSON.stringify({ enabled: ["taskbar-floating"], custom: [] }),
+  };
+  for (const [k, v] of Object.entries(legacy)) w.localStorage.setItem(k, v);
+  const loaded = new Promise((resolve) => f.addEventListener("load", () => resolve(true), { once: true }));
+  w.location.reload();
+  await loaded;
+  await wait(1200);
+  w = f.contentWindow;
+  const T = w.T, S = T.store;
+  const left = T.legacy.KEYS.filter((k) => w.localStorage.getItem(k) !== null);
+  assert(left.length === 0, "old localStorage keys cleared after core ack: " + left.join());
+  assert(S.ui.panel === "history" && S.ui.panelW === 340, "panel state restored: " + S.ui.panel + "/" + S.ui.panelW);
+  assert(S.ui.collapsed.has("notes") && S.ui.typed["example.com"] === 3 && S.ui.suggestDismissed === true, "layout/typed state restored");
+  assert(T.uiState.get("themes")[0].name === "Tema" && T.uiState.get("activeTheme") === "Tema", "themes restored");
+  assert(T.uiState.get("reader").size === 4 && T.uiState.get("reader").serif === false, "reader prefs restored");
+  assert(T.uiState.get("startBg") === "data:image/png;base64,AAAA" && T.uiState.get("mods").enabled[0] === "taskbar-floating", "bg and mods restored");
+
+  // New configuration is written through IPC, never localStorage.
+  S.setUi({ panel: "bookmarks" }, "panel");
+  await wait(100);
+  assert(S.settings().uiState.panel === "bookmarks", "core mocked ui_state_set updated settings.uiState");
+  const configKeys = Object.keys(w.localStorage).filter((k) => k.startsWith("tandem.") || k.startsWith("godri."));
+  assert(configKeys.length === 0, "no config keys written to localStorage: " + configKeys.join());
+});
+</script>
+</body></html>
