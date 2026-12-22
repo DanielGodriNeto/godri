@@ -181,6 +181,57 @@ fn navigation_handler(role: ViewRole, view_id: u64, https_only: Rc<Cell<bool>>, 
     }
 }
 
+/// Only agent tabs get the network egress filter (`on_agent_requests`); normal, private and
+/// panel views keep the ordinary blocker path or no request filter.
+fn agent_egress_enabled(role: ViewRole) -> bool {
+    role == ViewRole::Agent
+}
+
+/// Gates every request of an agent tab through `guard::egress_verdict`: safe reads of the page's
+/// own site or the task's sites pass, writes and safe reads of other sites ask the human in a
+/// native box (held with a WebView2 deferral, 45 s timeout = No). Other roles never call this.
+fn with_agent_egress(
+    view: &Rc<wry::WebView>,
+    agent: Option<Arc<crate::agent::Gateway>>,
+    info: Rc<RefCell<PageInfo>>,
+    proxy: EventLoopProxy<UserEvent>,
+    active: Rc<Cell<bool>>,
+) -> Option<Rc<crate::webview2_ext::RequestFilter>> {
+    let decide_agent = agent.clone();
+    let decide_info = info;
+    let ask_agent = agent;
+    crate::webview2_ext::on_agent_requests(
+        view,
+        proxy,
+        move || active.get(),
+        move |uri, method, page_uri| {
+            let page = if page_uri.is_empty() || page_uri == "about:blank" {
+                decide_info.borrow().url.clone().unwrap_or_default()
+            } else {
+                page_uri.to_string()
+            };
+            let verdict = match &decide_agent {
+                Some(gateway) => gateway.egress_verdict(method, uri, &page),
+                None => crate::agent::guard::egress_verdict(
+                    method,
+                    &crate::agent::log::host_of(uri),
+                    &crate::agent::log::host_of(&page),
+                    &crate::agent::guard::TaskSites::default(),
+                ),
+            };
+            match verdict {
+                crate::agent::guard::EgressVerdict::Allow => crate::webview2_ext::RequestAction::Pass,
+                crate::agent::guard::EgressVerdict::Ask(effect) => crate::webview2_ext::RequestAction::Ask(effect),
+                crate::agent::guard::EgressVerdict::Deny => crate::webview2_ext::RequestAction::Block,
+            }
+        },
+        move |effect, method, host| match &ask_agent {
+            Some(gateway) => gateway.confirm_egress(effect, method, host),
+            None => false,
+        },
+    )
+}
+
 /// Drops ad and tracker requests, hides ad elements and applies the site's choices (images
 /// and scripts off) in normal tabs. Agent tabs and web panels are never filtered.
 #[allow(clippy::too_many_arguments)]
@@ -474,6 +525,7 @@ impl ChromiumEngine {
             autofill,
             https_only,
             permissions,
+            None,
             false,
             active.clone(),
         )?;
@@ -529,6 +581,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        agent: Option<Arc<crate::agent::Gateway>>,
     ) -> wry::Result<Self> {
         let _span = crate::startup_trace::span("ChromiumEngine::new");
         let active = Rc::new(Cell::new(true));
@@ -546,6 +599,7 @@ impl ChromiumEngine {
             autofill,
             https_only,
             permissions,
+            agent,
             true,
             active,
         )
@@ -566,6 +620,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        agent: Option<Arc<crate::agent::Gateway>>,
         visible: bool,
         active: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
@@ -726,7 +781,11 @@ impl ChromiumEngine {
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
         let guard = Rc::new(PageGuard::default());
-        let request_filter = with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
+        let request_filter = if agent_egress_enabled(role) {
+            with_agent_egress(&view, agent, info.clone(), proxy.clone(), active.clone())
+        } else {
+            with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone())
+        };
         for raw in cookies {
             if let Ok(cookie) = cookie::Cookie::parse(raw.as_str()) {
                 let _ = view.set_cookie(&cookie);
@@ -1055,6 +1114,14 @@ mod tests {
 
         let bad_port = build_browser_args(Some("80"), None);
         assert!(!bad_port.contains("--remote-debugging-port"));
+    }
+
+    #[test]
+    fn only_agent_tabs_get_the_egress_filter() {
+        assert!(agent_egress_enabled(ViewRole::Agent));
+        for role in [ViewRole::Tab, ViewRole::Private, ViewRole::Panel] {
+            assert!(!agent_egress_enabled(role), "{role:?} must not get the agent egress filter");
+        }
     }
 
     #[test]
