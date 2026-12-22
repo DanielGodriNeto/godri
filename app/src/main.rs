@@ -51,6 +51,7 @@ mod find;
 mod folder_picker;
 mod form_guard;
 mod gesture;
+mod gestures;
 mod grouping;
 mod hover;
 mod tab_policy;
@@ -210,6 +211,8 @@ pub enum UserEvent {
     Gesture(u64, String),
     /// A two-button (rocker) gesture from the active page: sending view and fixed action.
     Rocker(u64, gesture::Gesture),
+    /// A native trackpad gesture: the gestureMap pattern key.
+    Trackpad(&'static str),
     /// The view of tab `id` took the keyboard focus (a click inside a tile).
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
@@ -517,6 +520,7 @@ impl Browser {
             .with_inner_size(LogicalSize::new(1400.0, 880.0));
         startup_trace::mark("resumed: creating main window");
         let window = Rc::new(event_loop.create_window(attrs).expect("main window"));
+        gestures::install(&window, proxy.clone());
         startup_trace::mark("main window created");
         let (ui, native, ui_hwnd, shared_env) = if use_native_ui() {
             match native_ui::NativeChrome::new(&window, &boot_settings) {
@@ -1319,6 +1323,37 @@ impl Browser {
         }
     }
 
+    /// The command a configured gesture asks for, or `None` when it cannot run now.
+    fn gesture_command(&self, gesture: gesture::Gesture) -> Option<UiCommand> {
+        use gesture::Gesture as G;
+        Some(match gesture {
+            G::Back => UiCommand::Back,
+            G::Forward => UiCommand::Forward,
+            G::Reload => UiCommand::Reload,
+            G::NewTab => UiCommand::NewTab { url: None },
+            G::CloseTab => UiCommand::Close { id: self.model.tabs.active_id()? },
+            G::NextTab | G::PrevTab => {
+                let views = self.model.tabs.view();
+                if views.len() < 2 {
+                    return None;
+                }
+                let cur = views.iter().position(|t| t.active)?;
+                let next = if matches!(gesture, G::NextTab) {
+                    (cur + 1) % views.len()
+                } else {
+                    (cur + views.len() - 1) % views.len()
+                };
+                UiCommand::Select { id: views[next].id }
+            }
+            G::ZoomIn | G::ZoomOut => {
+                let zoom = self.model.tabs.view().into_iter().find(|t| t.active)?.zoom;
+                let step = if matches!(gesture, G::ZoomIn) { 0.1 } else { -0.1 };
+                let level = ((zoom + step) * 100.0).round() / 100.0;
+                UiCommand::Zoom { level: level.clamp(0.25, 5.0) }
+            }
+        })
+    }
+
     /// Runs what a mouse gesture on the active page asks for.
     fn page_gesture(&mut self, sender: u64, strokes: &str) {
         let Some(gesture) = self.model.settings.gesture_action(strokes) else { return };
@@ -1326,16 +1361,18 @@ impl Browser {
         if !self.gestures.admit(on, sender, active, gesture, Instant::now()) {
             return;
         }
-        let command = match gesture {
-            gesture::Gesture::Back => UiCommand::Back,
-            gesture::Gesture::Forward => UiCommand::Forward,
-            gesture::Gesture::Reload => UiCommand::Reload,
-            gesture::Gesture::NewTab => UiCommand::NewTab { url: None },
-            gesture::Gesture::CloseTab => match self.model.tabs.active_id() {
-                Some(id) => UiCommand::Close { id },
-                None => return,
-            },
-        };
+        let Some(command) = self.gesture_command(gesture) else { return };
+        let _ = self.model.dispatch(command, unix_now());
+        self.push_state();
+    }
+
+    /// Runs a native trackpad gesture through the same map and rate limiter, when enabled.
+    fn page_trackpad(&mut self, key: &str) {
+        let Some(gesture) = self.model.settings.gesture_action(key) else { return };
+        if !self.model.tabs.gestures_on() || !self.gestures.admit(true, 0, Some(0), gesture, Instant::now()) {
+            return;
+        }
+        let Some(command) = self.gesture_command(gesture) else { return };
         let _ = self.model.dispatch(command, unix_now());
         self.push_state();
     }
@@ -1936,6 +1973,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
             UserEvent::Rocker(sender, gesture) => b.page_rocker(sender, gesture),
+            UserEvent::Trackpad(key) => b.page_trackpad(key),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
             UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),
