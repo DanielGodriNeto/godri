@@ -17,6 +17,7 @@ mod state;
 mod input;
 mod keys;
 mod view;
+mod slices;
 #[allow(dead_code)]
 mod palette;
 #[allow(dead_code)]
