@@ -17,6 +17,8 @@ pub struct Installed {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// Engine that can run the extension (`chromium`; Servo does not load extensions).
+    pub engine: &'static str,
 }
 
 fn profile(view: &wry::WebView) -> Option<ICoreWebView2Profile7> {
@@ -34,7 +36,9 @@ fn describe(extension: &ICoreWebView2BrowserExtension) -> Option<Installed> {
     let mut enabled = BOOL(0);
     // SAFETY: out-pointers to locals that live through each call.
     let (id, name, _) = unsafe { (text_of(|p| extension.Id(p)), text_of(|p| extension.Name(p)), extension.IsEnabled(&mut enabled)) };
-    Some(Installed { id: id?, name: name.unwrap_or_default(), enabled: enabled.as_bool() })
+    let id = id?;
+    let engine = crate::extensions::engine_for(&id).label();
+    Some(Installed { id, name: name.unwrap_or_default(), enabled: enabled.as_bool(), engine })
 }
 
 fn each(list: &ICoreWebView2BrowserExtensionList) -> Vec<ICoreWebView2BrowserExtension> {
