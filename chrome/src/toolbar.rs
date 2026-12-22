@@ -1,6 +1,8 @@
 //! Toolbar and address bar (omnibox): navigation, connection badge,
 //! suggestions dropdown, blocker/site pills and engine badge.
 
+pub mod v4;
+
 use crate::state::{ChromeState, HitTarget};
 use crate::surface::{Align, Color, Font, Rect, Surface};
 use crate::theme::Theme;
