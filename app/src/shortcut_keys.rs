@@ -69,7 +69,7 @@ pub fn translate(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<KeyPress
 pub fn swallow(press: &KeyPress) -> bool {
     let function = press.key.starts_with('F') && press.key.len() > 1;
     if function {
-        return matches!(press.key, "F2" | "F3" | "F4" | "F5" | "F9");
+        return matches!(press.key, "F2" | "F3" | "F4" | "F5" | "F9" | "F11");
     }
     if press.alt {
         return matches!(press.key, "ArrowLeft" | "ArrowRight" | "Enter");
@@ -130,6 +130,7 @@ mod tests {
         assert!(swallow(&press(0x78, false, false, false)));
         assert!(swallow(&press(0x73, false, false, false)), "F4 toggles the panel");
         assert!(swallow(&press(0x74, false, false, false)), "F5 reloads");
+        assert!(swallow(&press(0x7A, false, false, false)), "F11 toggles focus mode");
         assert!(swallow(&press(0x25, false, false, true)));
         assert!(swallow(&press(0x53, true, true, false)));
         assert!(swallow(&press(0x41, true, true, false)));
