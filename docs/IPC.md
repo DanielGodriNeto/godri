@@ -121,6 +121,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 
 - `window.godri.onState(state)` — full snapshot, sent on `ready`.
 - `window.godri.onStatePatch(patch)` — partial snapshot with only the top-level fields that changed since the last push (or `tabUpdates: [tab, ...]` when only a subset of existing tabs changed). Unchanged ticks emit nothing.
+- `window.godri.onHover(url)` — light hover update: the link under the mouse in the active tab (cleaned text, `null` when none). Sent on change through `UserEvent::Hover`, without a full `State` snapshot, `why()` or COM queries; the UI patches only the active tab's `hoverUrl` and re-renders the status bar.
 - `window.godri.onToast(text)` — short user message.
 - `window.godri.onWindowState({maximized})` — sent on every window resize; the UI switches the maximize/restore icon and hides the resize edges while maximized.
 - `window.godri.onThumb(id, dataUrl)` — page picture (JPEG data URL, full size) of the active Chromium tab, sent about a second after a page finishes loading or a tab is shown (at most every 4 s per tab). The UI shrinks it, keeps at most 40 in memory and never saves them.
