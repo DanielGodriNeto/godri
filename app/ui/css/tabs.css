@@ -141,3 +141,4 @@
 .wedge.ne{top:0;right:0;cursor:nesw-resize}.wedge.sw{bottom:0;left:0;cursor:nesw-resize}
 .wedge.nw{top:0;left:0;cursor:nwse-resize}.wedge.se{bottom:0;right:0;cursor:nwse-resize}
 [data-maximized=true] .wedge{display:none}
+@media (max-width:520px){#app[data-tabpos=top] #tabbar .ws-btn,#app[data-tabpos=top] #tabbar .tabs-pins,#app[data-tabpos=top] #tabbar .tab-search{display:none}}
