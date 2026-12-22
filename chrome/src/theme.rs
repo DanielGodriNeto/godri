@@ -31,6 +31,10 @@ pub struct Theme {
     /// Frame surfaces: toolbar strip and status bar (`chrome`), tab bar (`chrome2`).
     pub chrome: Color,
     pub chrome2: Color,
+    /// Text and glyphs drawn on `danger` (close hover).
+    pub on_accent: Color,
+    /// Agent indicator color.
+    pub agent: Color,
     pub compact: bool,
     pub contrast: bool,
 }
@@ -60,6 +64,8 @@ impl Theme {
             select_bg: rgb(0x2c, 0x45, 0x7d),
             chrome: rgb(0x20, 0x20, 0x20),
             chrome2: rgb(0x20, 0x20, 0x20),
+            on_accent: rgb(0xe6, 0xe6, 0xe6),
+            agent: rgb(0x8f, 0xb3, 0x6a),
             compact: false,
             contrast: false,
         }
@@ -89,6 +95,8 @@ impl Theme {
             select_bg: rgb(0x52, 0x2d, 0x1c),
             chrome: rgb(0x12, 0x0f, 0x0c),
             chrome2: rgb(0x12, 0x0f, 0x0c),
+            on_accent: rgb(0xec, 0xe4, 0xd8),
+            agent: rgb(0x8f, 0xb3, 0x6a),
             compact: false,
             contrast: false,
         }
@@ -119,6 +127,8 @@ impl Theme {
             select_bg: rgb(0x3a, 0x2a, 0x20),
             chrome: rgb(0x0e, 0x14, 0x18),
             chrome2: rgb(0x0e, 0x14, 0x18),
+            on_accent: rgb(0xed, 0xe8, 0xdf),
+            agent: rgb(0x8f, 0xb3, 0x6a),
             compact: false,
             contrast: false,
         }
@@ -142,20 +152,22 @@ impl Theme {
             chromium: rgb(0x58, 0xb0, 0xad),
             ok: rgb(0x8f, 0xb3, 0x6a),
             warn: rgb(0xe3, 0xb3, 0x41),
-            danger: rgb(0xa8, 0x31, 0x1f),
+            danger: rgb(0xeb, 0x58, 0x45),
             menu_bg: rgb(0x15, 0x19, 0x22),
             menu_hover: rgb(0x1c, 0x22, 0x2d),
             menu_sep: rgb(0x3d, 0x47, 0x59),
             select_bg: rgb(0x4a, 0x23, 0x20),
             chrome: rgb(0x15, 0x19, 0x22),
             chrome2: rgb(0x12, 0x16, 0x1d),
+            on_accent: rgb(0x0e, 0x11, 0x16),
+            agent: rgb(0x4f, 0xd1, 0xa1),
             compact: false,
             contrast: false,
         }
     }
 
     /// Washi: light paper surfaces, ink text, hanko red accent.
-    /// `danger` is only a fill behind `text` (close button), hence the light coral.
+    /// `danger` is the close-button hover fill (hanko red); its glyph uses `on_accent`.
     pub const fn washi_light() -> Self {
         Self {
             bg0: rgb(0xf4, 0xef, 0xe3),
@@ -173,13 +185,15 @@ impl Theme {
             chromium: rgb(0x1d, 0x64, 0x69),
             ok: rgb(0x3f, 0x64, 0x1f),
             warn: rgb(0x7a, 0x50, 0x00),
-            danger: rgb(0xe8, 0x80, 0x6f),
+            danger: rgb(0xbe, 0x31, 0x1d),
             menu_bg: rgb(0xfb, 0xf8, 0xf0),
             menu_hover: rgb(0xea, 0xe3, 0xd2),
             menu_sep: rgb(0xcb, 0xc2, 0xab),
             select_bg: rgb(0xf2, 0xcb, 0xc2),
             chrome: rgb(0xd2, 0xca, 0xb9),
             chrome2: rgb(0xe0, 0xd8, 0xc7),
+            on_accent: rgb(0xff, 0xff, 0xff),
+            agent: rgb(0x0a, 0x73, 0x55),
             compact: false,
             contrast: false,
         }
@@ -313,7 +327,12 @@ mod tests {
                 }
                 // Selected omnibox text and the hovered close button.
                 assert_readable(name, t.text, t.select_bg);
-                assert_readable(name, t.text, t.danger);
+                assert_readable(name, t.on_accent, t.danger);
+                // The agent indicator sits on the frame and the content surface: 3:1.
+                for bg in [t.chrome, t.chrome2, t.bg0] {
+                    let ratio = contrast(t.agent, bg);
+                    assert!(ratio >= 3.0, "{name} hc={} agent on {bg:06x}: {ratio:.3}", t.contrast);
+                }
             }
             // Colors painted as text or icons on the chrome surfaces, and `bg0` on the accent.
             for bg in [base.bg0, base.bg1, base.bg2, base.bg3] {
@@ -344,6 +363,9 @@ mod tests {
         assert_eq!(t.ok, parse_hex("#8fb36a").unwrap());
         assert_eq!(t.warn, parse_hex("#d9a441").unwrap());
         assert_eq!(t.danger, parse_hex("#e0604f").unwrap());
+        // Legacy themes keep the glyph color they had on the close hover.
+        assert_eq!(t.on_accent, t.text);
+        assert_eq!(t.agent, t.ok);
         assert_eq!(t.menu_bg, parse_hex("#19242b").unwrap());
         assert_eq!(t.menu_hover, parse_hex("#223039").unwrap());
         assert_eq!(t.menu_sep, parse_hex("#3d5260").unwrap());
@@ -366,6 +388,9 @@ mod tests {
         // color-mix(panel 62%, bg) from mockup-chrome.css, precomputed.
         assert_eq!(t.chrome, parse_hex("#151922").unwrap());
         assert_eq!(t.chrome2, parse_hex("#12161d").unwrap());
+        assert_eq!(t.agent, parse_hex("#4fd1a1").unwrap());
+        assert_eq!(t.danger, parse_hex("#eb5845").unwrap());
+        assert_eq!(t.on_accent, parse_hex("#0e1116").unwrap());
     }
 
     #[test]
@@ -385,6 +410,9 @@ mod tests {
         // color-mix(panel 86%, #3d3320) and color-mix(panel 94%, #3d3320).
         assert_eq!(t.chrome, parse_hex("#d2cab9").unwrap());
         assert_eq!(t.chrome2, parse_hex("#e0d8c7").unwrap());
+        assert_eq!(t.agent, parse_hex("#0a7355").unwrap());
+        assert_eq!(t.danger, parse_hex("#be311d").unwrap());
+        assert_eq!(t.on_accent, parse_hex("#ffffff").unwrap());
     }
 
     #[test]
