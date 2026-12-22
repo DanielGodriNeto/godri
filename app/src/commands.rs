@@ -17,7 +17,8 @@ use crate::tile_layouts;
 pub enum UiCommand {
     Ready,
     Layout { x: f64, y: f64, width: f64, height: f64 },
-    Navigate { text: String },
+    /// `tab`: the tab the text was typed in. Missing or not the active tab means the text is dropped.
+    Navigate { text: String, tab: Option<u32> },
     NewTab { url: Option<String> },
     NewPrivateTab { url: Option<String> },
     Select { id: u32 },
@@ -123,7 +124,7 @@ pub enum UiCommand {
     OmniboxTyped { url: String },
     /// Asks for the address bar rows and inline completion of `text`; the answer goes back
     /// with `onOmnibox(seq, answer)` and no state push.
-    OmniboxQuery { text: String, seq: u64 },
+    OmniboxQuery { text: String, seq: u64, tab: Option<u32> },
     /// Asks the search engine for suggestions for `text` (only with `searchSuggest` on); the
     /// answer goes back with `onSuggest(seq, phrases)`, and nothing at all when off.
     SuggestQuery { text: String, seq: u64 },
@@ -237,7 +238,18 @@ impl UiCommand {
     }
 }
 
+/// Decides `Model::owns_active`: a missing id never matches, and neither does an id from another tab.
+pub(crate) fn owns_tab(active: Option<u32>, tab: Option<u32>) -> bool {
+    tab.is_some() && tab == active
+}
+
 impl Model {
+    /// True when `tab` is the active tab. Text from the address bar carries the tab it was typed in, so
+    /// text typed in a tab that is no longer active (a switch is still on its way) is dropped, never navigated.
+    pub(crate) fn owns_active(&self, tab: Option<u32>) -> bool {
+        owns_tab(self.tabs.active_id(), tab)
+    }
+
     /// Applies one command. `now` is Unix seconds. Returns a toast, if any.
     pub fn dispatch(&mut self, cmd: UiCommand, now: i64) -> Option<String> {
         use UiCommand as C;
@@ -643,7 +655,11 @@ impl Model {
     fn page_command(&mut self, cmd: UiCommand) {
         use UiCommand as C;
         match cmd {
-            C::Navigate { text } => self.tabs.navigate(&text, &self.settings),
+            C::Navigate { text, tab } => {
+                if self.owns_active(tab) {
+                    self.tabs.navigate(&text, &self.settings);
+                }
+            }
             C::Swap => self.tabs.swap_engine(),
             C::Back => self.tabs.with_active(|e| e.back()),
             C::Forward => self.tabs.with_active(|e| e.forward()),
@@ -1056,5 +1072,28 @@ mod tests {
         let cmd = parse(r#"{"cmd":"overlay","open":false,"popups":[[1,2,30,40]]}"#).unwrap();
         let UiCommand::Overlay { popups, .. } = cmd else { panic!("not an overlay") };
         assert_eq!(popups, vec![[1.0, 2.0, 30.0, 40.0]]);
+    }
+}
+
+#[cfg(test)]
+mod owns_tab_tests {
+    use super::*;
+
+    #[test]
+    fn text_needs_the_active_tab() {
+        assert!(!owns_tab(Some(4), None), "a missing id is dropped");
+        assert!(!owns_tab(Some(4), Some(3)), "an old tab id is dropped");
+        assert!(!owns_tab(None, Some(3)), "no active tab drops it too");
+        assert!(owns_tab(Some(4), Some(4)), "the active tab id is kept");
+    }
+
+    #[test]
+    fn navigate_without_a_tab_parses_as_none() {
+        let tab = |body: &str| match UiCommand::parse(body) {
+            Some(UiCommand::Navigate { tab, .. }) => tab,
+            _ => panic!("not a navigate"),
+        };
+        assert_eq!(tab(r#"{"cmd":"navigate","text":"x"}"#), None);
+        assert_eq!(tab(r#"{"cmd":"navigate","text":"x","tab":7}"#), Some(7));
     }
 }

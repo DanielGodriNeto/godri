@@ -48,7 +48,7 @@ impl Browser {
                 Some(id) => cmds.push(C::Mute { id, muted: *muted }),
                 None => problem = Some("Não há aba ativa para silenciar.".into()),
             },
-            NlIntent::Open { text } => cmds.push(C::Navigate { text: text.clone() }),
+            NlIntent::Open { text } => cmds.push(C::Navigate { text: text.clone(), tab: active }),
         }
         if problem.is_none() {
             for cmd in cmds {

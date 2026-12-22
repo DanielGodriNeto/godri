@@ -733,7 +733,10 @@ impl Browser {
             }
             metrics::MeasureAction::Reload => self.run_ui_action(UiCommand::Reload, "reload"),
             metrics::MeasureAction::NewTab(url) => self.run_ui_action(UiCommand::NewTab { url }, "new_tab"),
-            metrics::MeasureAction::Navigate(url) => self.run_ui_action(UiCommand::Navigate { text: url }, "navigate"),
+            metrics::MeasureAction::Navigate(url) => {
+                let tab = self.model.tabs.active_id();
+                self.run_ui_action(UiCommand::Navigate { text: url, tab }, "navigate");
+            }
             metrics::MeasureAction::Select(id) => self.run_ui_action(UiCommand::Select { id }, "select"),
             metrics::MeasureAction::Close(id) => self.run_ui_action(UiCommand::Close { id }, "close"),
         }
@@ -1141,7 +1144,7 @@ impl Browser {
                 self.window.request_redraw();
                 return false;
             }
-            A::OpenPanelUrl(text) => UiCommand::Navigate { text },
+            A::OpenPanelUrl(text) => UiCommand::Navigate { text, tab: self.model.tabs.active_id() },
             A::CycleBlocker => {
                 let mut obj = self.model.settings.value().as_object().cloned().unwrap_or_default();
                 let next = match obj.get("adblock").and_then(|v| v.as_str()).unwrap_or("off") {
@@ -1194,7 +1197,7 @@ impl Browser {
             A::SelectTab(id) => UiCommand::Select { id },
             A::CloseTab(id) => UiCommand::Close { id },
             A::NewTab(url) => UiCommand::NewTab { url },
-            A::Navigate(text) => UiCommand::Navigate { text },
+            A::Navigate(text) => UiCommand::Navigate { text, tab: self.model.tabs.active_id() },
             A::Back => UiCommand::Back,
             A::Forward => UiCommand::Forward,
             A::Reload => UiCommand::Reload,
@@ -1752,7 +1755,10 @@ impl Browser {
             self.state_cache.reset();
             self.on_first_paint();
         }
-        if let UiCommand::OmniboxQuery { text, seq } = &cmd {
+        if let UiCommand::OmniboxQuery { text, seq, tab } = &cmd {
+            if !self.model.owns_active(*tab) {
+                return;
+            }
             if !text.is_empty() {
                 if self.model.settings.engine_policy() == crate::settings::EnginePolicy::Servo {
                     if self.model.tabs.needs_servo_prewarm() {
