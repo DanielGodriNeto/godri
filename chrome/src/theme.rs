@@ -28,6 +28,9 @@ pub struct Theme {
     pub menu_hover: Color,
     pub menu_sep: Color,
     pub select_bg: Color,
+    /// Frame surfaces: toolbar strip and status bar (`chrome`), tab bar (`chrome2`).
+    pub chrome: Color,
+    pub chrome2: Color,
     pub compact: bool,
     pub contrast: bool,
 }
@@ -55,6 +58,8 @@ impl Theme {
             menu_hover: rgb(0x38, 0x38, 0x38),
             menu_sep: rgb(0x5e, 0x5e, 0x5e),
             select_bg: rgb(0x2c, 0x45, 0x7d),
+            chrome: rgb(0x20, 0x20, 0x20),
+            chrome2: rgb(0x20, 0x20, 0x20),
             compact: false,
             contrast: false,
         }
@@ -82,6 +87,8 @@ impl Theme {
             menu_hover: rgb(0x36, 0x2e, 0x24),
             menu_sep: rgb(0x4a, 0x40, 0x34),
             select_bg: rgb(0x52, 0x2d, 0x1c),
+            chrome: rgb(0x12, 0x0f, 0x0c),
+            chrome2: rgb(0x12, 0x0f, 0x0c),
             compact: false,
             contrast: false,
         }
@@ -110,6 +117,8 @@ impl Theme {
             menu_hover: rgb(0x22, 0x30, 0x39),
             menu_sep: rgb(0x3d, 0x52, 0x60),
             select_bg: rgb(0x3a, 0x2a, 0x20),
+            chrome: rgb(0x0e, 0x14, 0x18),
+            chrome2: rgb(0x0e, 0x14, 0x18),
             compact: false,
             contrast: false,
         }
@@ -138,6 +147,8 @@ impl Theme {
             menu_hover: rgb(0x1c, 0x22, 0x2d),
             menu_sep: rgb(0x3d, 0x47, 0x59),
             select_bg: rgb(0x4a, 0x23, 0x20),
+            chrome: rgb(0x15, 0x19, 0x22),
+            chrome2: rgb(0x12, 0x16, 0x1d),
             compact: false,
             contrast: false,
         }
@@ -156,7 +167,7 @@ impl Theme {
             line_strong: rgb(0xb0, 0xa6, 0x8c),
             text: rgb(0x1f, 0x23, 0x28),
             text2: rgb(0x46, 0x4c, 0x54),
-            text3: rgb(0x58, 0x5e, 0x67),
+            text3: rgb(0x4f, 0x55, 0x5e),
             accent: rgb(0xbe, 0x31, 0x1d),
             servo: rgb(0xbe, 0x31, 0x1d),
             chromium: rgb(0x1d, 0x64, 0x69),
@@ -167,6 +178,8 @@ impl Theme {
             menu_hover: rgb(0xea, 0xe3, 0xd2),
             menu_sep: rgb(0xcb, 0xc2, 0xab),
             select_bg: rgb(0xf2, 0xcb, 0xc2),
+            chrome: rgb(0xd2, 0xca, 0xb9),
+            chrome2: rgb(0xe0, 0xd8, 0xc7),
             compact: false,
             contrast: false,
         }
@@ -190,6 +203,8 @@ impl Theme {
             self.menu_bg = rgb(0xff, 0xff, 0xff);
             self.menu_hover = rgb(0xd6, 0xd6, 0xd6);
             self.menu_sep = rgb(0x44, 0x44, 0x44);
+            self.chrome = self.bg0;
+            self.chrome2 = self.bg0;
             self.contrast = true;
             return self;
         }
@@ -204,6 +219,8 @@ impl Theme {
         self.text2 = rgb(0xe0, 0xe0, 0xe0);
         self.text3 = rgb(0xc8, 0xc8, 0xc8);
         self.menu_sep = rgb(0x8a, 0x8a, 0x8a);
+        self.chrome = self.bg0;
+        self.chrome2 = self.bg0;
         self.contrast = true;
         self
     }
@@ -224,6 +241,10 @@ impl Theme {
         40.0
     }
 }
+
+/// Accent swatches offered on Sumi and Washi, hanko red first (the default).
+pub const SUMI_ACCENTS: &[&str] = &["#eb5845", "#5e8ddb", "#d9718f"];
+pub const WASHI_ACCENTS: &[&str] = &["#be311d", "#3b56a5", "#8a5a00"];
 
 pub fn parse_hex(hex: &str) -> Option<Color> {
     let s = hex.strip_prefix('#').unwrap_or(hex);
@@ -277,10 +298,17 @@ mod tests {
     fn sumi_and_washi_text_meets_wcag_aa() {
         for (name, base) in [("sumi", Theme::sumi_dark()), ("washi", Theme::washi_light())] {
             for t in [base, base.high_contrast()] {
-                let surfaces = [t.bg0, t.bg1, t.bg2, t.bg3, t.bg4, t.menu_bg, t.menu_hover];
+                let surfaces = [t.bg0, t.bg1, t.bg2, t.bg3, t.bg4, t.menu_bg, t.menu_hover, t.chrome, t.chrome2];
                 for (i, bg) in surfaces.into_iter().enumerate() {
                     for (j, fg) in [t.text, t.text2, t.text3].into_iter().enumerate() {
                         assert_readable(&format!("{name} hc={} text{j} surface{i}", t.contrast), fg, bg);
+                    }
+                }
+                // Icons and borders on the frame (strip, tabs, status) need 3:1.
+                for bg in [t.chrome, t.chrome2] {
+                    for fg in [t.accent, t.servo, t.chromium, t.ok, t.warn] {
+                        let ratio = contrast(fg, bg);
+                        assert!(ratio >= 3.0, "{name} hc={} icon on chrome: {ratio:.3}", t.contrast);
                     }
                 }
                 // Selected omnibox text and the hovered close button.
@@ -322,6 +350,55 @@ mod tests {
         assert_eq!(t.select_bg, parse_hex("#3a2a20").unwrap());
         assert!(!t.compact);
         assert!(!t.contrast);
+    }
+
+    #[test]
+    fn sumi_dark_matches_tokens() {
+        let t = Theme::sumi_dark();
+        assert_eq!(t.bg0, parse_hex("#0e1116").unwrap());
+        assert_eq!(t.bg1, parse_hex("#151922").unwrap());
+        assert_eq!(t.bg3, parse_hex("#1c222d").unwrap());
+        assert_eq!(t.line, parse_hex("#2b3342").unwrap());
+        assert_eq!(t.text, parse_hex("#e8e3d8").unwrap());
+        assert_eq!(t.text2, parse_hex("#a9adb6").unwrap());
+        assert_eq!(t.accent, parse_hex("#eb5845").unwrap());
+        assert_eq!(t.warn, parse_hex("#e3b341").unwrap());
+        // color-mix(panel 62%, bg) from mockup-chrome.css, precomputed.
+        assert_eq!(t.chrome, parse_hex("#151922").unwrap());
+        assert_eq!(t.chrome2, parse_hex("#12161d").unwrap());
+    }
+
+    #[test]
+    fn washi_light_matches_tokens() {
+        let t = Theme::washi_light();
+        assert_eq!(t.bg0, parse_hex("#f4efe3").unwrap());
+        assert_eq!(t.bg1, parse_hex("#eae3d2").unwrap());
+        assert_eq!(t.bg3, parse_hex("#fbf8f0").unwrap());
+        assert_eq!(t.line, parse_hex("#cbc2ab").unwrap());
+        assert_eq!(t.text, parse_hex("#1f2328").unwrap());
+        assert_eq!(t.text2, parse_hex("#464c54").unwrap());
+        // Darker than the mockup mute (#5f656e) so it reads on the frame.
+        assert_eq!(t.text3, parse_hex("#4f555e").unwrap());
+        assert_eq!(t.accent, parse_hex("#be311d").unwrap());
+        // Darker than the mockup amber (#8a5a00) for the same reason as text3.
+        assert_eq!(t.warn, parse_hex("#7a5000").unwrap());
+        // color-mix(panel 86%, #3d3320) and color-mix(panel 94%, #3d3320).
+        assert_eq!(t.chrome, parse_hex("#d2cab9").unwrap());
+        assert_eq!(t.chrome2, parse_hex("#e0d8c7").unwrap());
+    }
+
+    #[test]
+    fn sumi_and_washi_swatches_start_with_hanko_and_stay_readable() {
+        for (base, list) in [(Theme::sumi_dark(), SUMI_ACCENTS), (Theme::washi_light(), WASHI_ACCENTS)] {
+            assert_eq!(parse_hex(list[0]), Some(base.accent));
+            for hex in list {
+                let c = parse_hex(hex).unwrap();
+                for bg in [base.bg0, base.bg1, base.bg3, base.chrome, base.chrome2] {
+                    let ratio = contrast(c, bg);
+                    assert!(ratio >= 3.0, "swatch {hex} on {bg:06x}: {ratio:.3}");
+                }
+            }
+        }
     }
 
     #[test]
