@@ -26,6 +26,7 @@ pub(super) mod tests {
             pinned: false,
             hibernated: false,
             loading: false,
+            loading_since: None,
             group: None,
             group_suggested: false,
             group_locked: false,
