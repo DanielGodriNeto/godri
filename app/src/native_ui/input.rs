@@ -91,6 +91,9 @@ impl ChromeState {
         if let Some(act) = slices::on_click(self, &target) {
             return act;
         }
+        if let Some(act) = slices::on_classic_click(self, &target, x, y, w) {
+            return act;
+        }
 
         match target {
             HitTarget::Tab(id) => NativeAction::SelectTab(id),
@@ -103,9 +106,6 @@ impl ChromeState {
             HitTarget::Forward => NativeAction::Forward,
             HitTarget::Reload => NativeAction::Reload,
             HitTarget::SwapEngine => NativeAction::SwapEngine,
-            HitTarget::ZoomMinus => NativeAction::Zoom((self.snap.zoom_pct.saturating_sub(10).max(25)) as f64 / 100.0),
-            HitTarget::ZoomPlus => NativeAction::Zoom((self.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
-            HitTarget::ZoomReset => NativeAction::Zoom(1.0),
             HitTarget::Omnibox => {
                 let now = std::time::Instant::now();
                 let dbl = matches!(
@@ -131,11 +131,6 @@ impl ChromeState {
                 self.omnibox.focus_with(&url);
                 NativeAction::FocusOmnibox
             }
-            HitTarget::StartSearch => {
-                let url = Self::display_url(&self.snap.active_url).to_owned();
-                self.omnibox.focus_with(&url);
-                NativeAction::FocusOmnibox
-            }
             HitTarget::SuggestItem(i) => {
                 if let Some(text) = self.suggestions.get(i).cloned() {
                     self.omnibox.blur_with(&text);
@@ -149,101 +144,6 @@ impl ChromeState {
             HitTarget::SiteActions => {
                 self.active_panel = Some(PanelKind::Settings);
                 NativeAction::LayoutChanged
-            }
-            HitTarget::SpeedDial(url) => NativeAction::Navigate(url),
-            HitTarget::RailToggle(kind) => {
-                self.active_panel = if self.active_panel == Some(kind) { None } else { Some(kind) };
-                self.panel_scroll = ScrollState::default();
-                self.open_menu = None;
-                NativeAction::LayoutChanged
-            }
-            HitTarget::PanelClose => {
-                self.active_panel = None;
-                self.panel_scroll = ScrollState::default();
-                NativeAction::LayoutChanged
-            }
-            HitTarget::PanelItem(idx) => {
-                if self.active_panel == Some(PanelKind::Settings) {
-                    if let Some(row) = settings::profile_action_at(self, idx) {
-                        let is_remove = matches!(&row, settings::ProfileRow::Remove(_));
-                        if !is_remove {
-                            self.profile_remove = None;
-                        }
-                        return match row {
-                            settings::ProfileRow::Open(slug) => NativeAction::OpenProfile(slug),
-                            settings::ProfileRow::Rename(slug) => {
-                                if let Some(view) = self.profiles.iter().find(|p| p.slug == slug).cloned() {
-                                    self.profile_editing = Some(slug);
-                                    self.profile_remove = None;
-                                    self.profile_name.focus_with(&view.name);
-                                }
-                                NativeAction::Redraw
-                            }
-                            settings::ProfileRow::Remove(slug) => {
-                                if self.profile_remove.as_deref() == Some(slug.as_str()) {
-                                    self.profile_remove = None;
-                                    NativeAction::RemoveProfile(slug)
-                                } else {
-                                    self.profile_remove = Some(slug);
-                                    NativeAction::Redraw
-                                }
-                            }
-                            settings::ProfileRow::CycleColor => NativeAction::CycleProfileColor,
-                            settings::ProfileRow::CopyDefault => {
-                                self.profile_copy = !self.profile_copy;
-                                NativeAction::Redraw
-                            }
-                            settings::ProfileRow::Create => {
-                                let switching = self.profile_editing.is_some();
-                                self.profile_editing = None;
-                                if switching || !self.profile_name.focused {
-                                    self.profile_name.focus_with("");
-                                }
-                                NativeAction::Redraw
-                            }
-                        };
-                    }
-                    NativeAction::ToggleSetting(idx)
-                } else if let Some(url) = sidebar::panel_item_url(self, idx) {
-                    NativeAction::OpenPanelUrl(url)
-                } else {
-                    NativeAction::Redraw
-                }
-            }
-            HitTarget::WorkspaceBtn => {
-                let menu = menus::workspace_menu_at(&self.snap.workspaces, &self.snap.workspace, x, y + 6.0);
-                self.menu_selected = menus::first_selectable(&menu);
-                self.open_menu = Some(menu);
-                NativeAction::Redraw
-            }
-            HitTarget::TabListBtn => {
-                let x = (w - 250.0).max(8.0);
-                if self.open_menu.is_some() {
-                    self.open_menu = None;
-                    self.menu_selected = None;
-                } else {
-                    let menu = menus::tabs_menu(&self.snap.tabs, x);
-                    self.menu_selected = menus::first_selectable(&menu);
-                    self.open_menu = Some(menu);
-                }
-                NativeAction::Redraw
-            }
-            HitTarget::LogoMenu => {
-                if self.open_menu.is_some() {
-                    self.open_menu = None;
-                    self.menu_selected = None;
-                } else {
-                    let menu = menus::main_menu();
-                    self.menu_selected = menus::first_selectable(&menu);
-                    self.open_menu = Some(menu);
-                }
-                NativeAction::Redraw
-            }
-            HitTarget::MenuItem(idx) => {
-                let act = self.open_menu.as_ref().map(|m| menus::activate(m, idx)).unwrap_or(NativeAction::Redraw);
-                self.open_menu = None;
-                self.menu_selected = None;
-                act
             }
             HitTarget::DragStrip => {
                 let now = std::time::Instant::now();
