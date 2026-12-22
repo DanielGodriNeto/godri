@@ -115,6 +115,18 @@
   const find = (id) => S.tabs.find((t) => t.id === id);
   const active = () => S.tabs.find((t) => t.active);
 
+  /* Same rule as tile::apply in the core: drop zone + dragged tab + visible panes -> order, or null. */
+  function tileApply(zone, tab, current) {
+    const zones = ["left", "right", "top", "bottom", "center"];
+    if (!zones.includes(zone) || !current.length || current.length > 4 || new Set(current).size !== current.length) return null;
+    const ids = current.filter((id) => id !== tab);
+    const count = ids.length + 1;
+    if (count < 2 || count > 4) return null;
+    const at = zone === "center" ? Math.floor(count / 2) : (zone === "left" || zone === "top") ? 0 : ids.length;
+    ids.splice(at, 0, tab);
+    return ids;
+  }
+
   function engineFor(url) {
     if (U.isInternal(url)) return "internal";
     const p = S.settings.enginePolicy;
@@ -352,6 +364,12 @@
       if (!m.ids.includes((active() || {}).id)) setActive(m.ids[0]);
       const cols = m.ids.length === 4 ? 2 : m.ids.length;
       tileSet = { ids: m.ids, cols: Array(cols).fill(1 / cols), row: 0.5 };
+    },
+    tile_drop(m) {
+      const act = active();
+      const current = tileSet && act && tileSet.ids.includes(act.id) ? tileSet.ids : (act ? [act.id] : []);
+      const ids = tileApply(m.zone, m.id, current);
+      if (ids) H.tile({ ids });
     },
     tile_resize(m) { if (tileSet) { tileSet.cols = m.cols; tileSet.row = m.row; } },
     tile_save(m) {
