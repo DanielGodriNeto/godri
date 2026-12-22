@@ -106,6 +106,8 @@ impl NativeChrome {
                     Rect::new(0.0, 0.0, w, h)
                 }
             }
+            // Slice parts get their damage from the slice dispatch; until then repaint all.
+            HitTarget::Part(..) => Rect::new(0.0, 0.0, w, h),
             HitTarget::None => Rect::default(),
         }
     }
