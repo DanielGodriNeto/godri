@@ -233,6 +233,18 @@ impl Default for Answer {
     }
 }
 
+/// A site (or proxy) asking for HTTP credentials: which origin, and whether it is the proxy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthPrompt {
+    pub id: u64,
+    pub origin: String,
+    pub for_proxy: bool,
+}
+
+/// Finishes one deferred HTTP authentication request. `None` cancels it (no credentials).
+pub type AuthResolve = Box<dyn FnOnce(Option<(String, String)>)>;
+
 /// Prompts waiting for an answer, each with the engine's handle `T` (the deferred request).
 #[derive(Debug)]
 pub struct Pending<T> {
@@ -295,6 +307,56 @@ impl<T> Pending<T> {
     }
 }
 
+/// HTTP authentication prompts waiting for the user; credentials are never stored.
+struct AuthPending {
+    next: u64,
+    items: Vec<(AuthPrompt, u64, AuthResolve, Instant)>,
+}
+
+impl Default for AuthPending {
+    fn default() -> Self {
+        Self { next: 1, items: Vec::new() }
+    }
+}
+
+impl AuthPending {
+    fn add(&mut self, origin: &str, view_id: u64, for_proxy: bool, resolve: AuthResolve, now: Instant) -> AuthPrompt {
+        let prompt = AuthPrompt { id: self.next, origin: origin.to_string(), for_proxy };
+        self.next += 1;
+        self.items.push((prompt.clone(), view_id, resolve, now));
+        prompt
+    }
+
+    fn take(&mut self, id: u64) -> Option<AuthResolve> {
+        let at = self.items.iter().position(|(p, _, _, _)| p.id == id)?;
+        Some(self.items.remove(at).2)
+    }
+
+    fn take_view(&mut self, view_id: u64) -> Vec<AuthResolve> {
+        let (hit, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|(_, id, _, _)| *id == view_id);
+        self.items = rest;
+        hit.into_iter().map(|(_, _, resolve, _)| resolve).collect()
+    }
+
+    fn next_expire(&self) -> Option<Instant> {
+        self.items.iter().map(|(_, _, _, at)| *at + ASK_TTL).min()
+    }
+
+    fn expire(&mut self, now: Instant) -> Vec<AuthResolve> {
+        let (old, fresh): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|(_, _, _, at)| now.duration_since(*at) >= ASK_TTL);
+        self.items = fresh;
+        old.into_iter().map(|(_, _, resolve, _)| resolve).collect()
+    }
+
+    fn drain(&mut self) -> Vec<AuthResolve> {
+        std::mem::take(&mut self.items).into_iter().map(|(_, _, resolve, _)| resolve).collect()
+    }
+
+    fn first(&self) -> Option<&AuthPrompt> {
+        self.items.first().map(|(p, _, _, _)| p)
+    }
+}
+
 /// Applies the user's answer for `prompt`: remembers it when asked to, and returns the decision
 /// for this one request.
 pub fn apply_answer(store: &mut Permissions, prompt: &Prompt, answer: Answer) -> Decision {
@@ -334,12 +396,13 @@ pub enum Outcome<T> {
 pub struct Hub<T> {
     store: Permissions,
     pending: Pending<(u64, T)>,
+    auth: AuthPending,
     file: Option<PathBuf>,
 }
 
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
-        Self { store, pending: Pending::default(), file }
+        Self { store, pending: Pending::default(), auth: AuthPending::default(), file }
     }
 
     /// Loads the store from the Godri data folder.
@@ -415,6 +478,76 @@ impl<T> Hub<T> {
 
     pub fn current_prompt(&self) -> Option<&Prompt> {
         self.pending.first()
+    }
+
+    /// A page asks for HTTP credentials. Non-http(s) origins are refused without a prompt.
+    pub fn auth_request(&mut self, view_id: u64, url: &str, for_proxy: bool, resolve: AuthResolve, now: Instant) -> Option<AuthPrompt> {
+        let Some(origin) = origin_key(url) else {
+            resolve(None);
+            return None;
+        };
+        Some(self.auth.add(&origin, view_id, for_proxy, resolve, now))
+    }
+
+    /// The user submitted credentials for auth prompt `id`. False for an unknown or already
+    /// answered prompt; the caller's resolver runs with `Some((username, password))`.
+    pub fn auth_answer(&mut self, id: u64, username: String, password: String) -> bool {
+        match self.auth.take(id) {
+            Some(resolve) => {
+                resolve(Some((username, password)));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The user dismissed auth prompt `id`; the caller's resolver runs with `None`.
+    pub fn auth_cancel(&mut self, id: u64) -> bool {
+        match self.auth.take(id) {
+            Some(resolve) => {
+                resolve(None);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn auth_next_expire(&self) -> Option<Instant> {
+        self.auth.next_expire()
+    }
+
+    /// Unanswered auth prompts older than `ASK_TTL` are cancelled. Returns how many.
+    pub fn auth_expire(&mut self, now: Instant) -> usize {
+        let expired = self.auth.expire(now);
+        let count = expired.len();
+        for resolve in expired {
+            resolve(None);
+        }
+        count
+    }
+
+    /// A view went away or left the page: cancels its auth prompts. Returns how many.
+    pub fn auth_drop_view(&mut self, view_id: u64) -> usize {
+        let dropped = self.auth.take_view(view_id);
+        let count = dropped.len();
+        for resolve in dropped {
+            resolve(None);
+        }
+        count
+    }
+
+    /// Everything still waiting (the app is quitting): cancels them. Returns how many.
+    pub fn auth_drain(&mut self) -> usize {
+        let dropped = self.auth.drain();
+        let count = dropped.len();
+        for resolve in dropped {
+            resolve(None);
+        }
+        count
+    }
+
+    pub fn auth_current_prompt(&self) -> Option<&AuthPrompt> {
+        self.auth.first()
     }
 
     pub fn entries(&self) -> Vec<Entry> {
@@ -724,5 +857,80 @@ mod tests {
     fn a_private_tab_is_still_refused_for_origins_nobody_may_ask_for() {
         let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
         assert!(matches!(hub.request(Asker::Private, 2, "file:///c:/a.html", Kind::Camera, 0, Instant::now()), Outcome::Now(Decision::Block, _)));
+    }
+
+    fn recording_auth() -> (AuthResolve, std::rc::Rc<RefCell<Option<Option<(String, String)>>>>) {
+        let slot: std::rc::Rc<RefCell<Option<Option<(String, String)>>>> = std::rc::Rc::new(RefCell::new(None));
+        let done = slot.clone();
+        let resolve: AuthResolve = Box::new(move |creds| {
+            *done.borrow_mut() = Some(creds);
+        });
+        (resolve, slot)
+    }
+
+    #[test]
+    fn auth_prompt_serializes_for_the_ui_without_credentials() {
+        let prompt = AuthPrompt { id: 5, origin: "https://a.com".into(), for_proxy: false };
+        assert_eq!(
+            serde_json::to_string(&prompt).unwrap(),
+            r#"{"id":5,"origin":"https://a.com","forProxy":false}"#
+        );
+    }
+
+    #[test]
+    fn auth_defaults_to_asking_and_non_web_origins_are_dropped_without_a_prompt() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let t0 = Instant::now();
+        let (resolve, got) = recording_auth();
+        assert!(hub.auth_request(1, "file:///C:/a.html", false, resolve, t0).is_none());
+        assert_eq!(*got.borrow(), Some(None), "no prompt and no credentials");
+        assert!(hub.auth_current_prompt().is_none());
+
+        let (resolve, got) = recording_auth();
+        let prompt = hub.auth_request(1, "https://a.com:8443/login?x=1", false, resolve, t0).expect("asks");
+        assert_eq!(prompt.origin, "https://a.com:8443");
+        assert!(!prompt.for_proxy);
+        assert_eq!(hub.auth_current_prompt(), Some(&prompt));
+        assert_eq!(hub.auth_next_expire(), Some(t0 + ASK_TTL));
+        // No answer within 45 s: the request ends with no credentials.
+        assert_eq!(hub.auth_expire(t0 + Duration::from_secs(44)), 0);
+        assert_eq!(hub.auth_expire(t0 + ASK_TTL), 1);
+        assert_eq!(*got.borrow(), Some(None));
+        assert!(hub.auth_current_prompt().is_none());
+    }
+
+    #[test]
+    fn auth_answer_hands_credentials_once_and_cancel_drops_them() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let t0 = Instant::now();
+        let (resolve, got) = recording_auth();
+        let prompt = hub.auth_request(7, "https://a.com/login", false, resolve, t0).unwrap();
+        assert!(hub.auth_answer(prompt.id, "ana".into(), "senha-teste".into()));
+        assert_eq!(*got.borrow(), Some(Some(("ana".to_string(), "senha-teste".to_string()))));
+        assert!(!hub.auth_answer(prompt.id, "x".into(), "y".into()), "answered once");
+
+        let (resolve, got) = recording_auth();
+        let prompt = hub.auth_request(7, "https://b.com/", true, resolve, t0).unwrap();
+        assert!(prompt.for_proxy);
+        assert!(hub.auth_cancel(prompt.id));
+        assert_eq!(*got.borrow(), Some(None));
+        assert!(!hub.auth_cancel(prompt.id));
+    }
+
+    #[test]
+    fn closing_a_view_or_quitting_drops_its_auth_prompts() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let t0 = Instant::now();
+        let (resolve, got1) = recording_auth();
+        let p1 = hub.auth_request(1, "https://a.com/", false, resolve, t0).unwrap();
+        let (resolve, got2) = recording_auth();
+        let p2 = hub.auth_request(2, "https://b.com/", false, resolve, t0).unwrap();
+        assert_eq!(hub.auth_drop_view(1), 1);
+        assert_eq!(*got1.borrow(), Some(None));
+        assert_eq!(hub.auth_current_prompt(), Some(&p2));
+        assert_eq!(p1.id + 1, p2.id);
+        assert_eq!(hub.auth_drain(), 1);
+        assert_eq!(*got2.borrow(), Some(None));
+        assert!(hub.auth_current_prompt().is_none());
     }
 }
