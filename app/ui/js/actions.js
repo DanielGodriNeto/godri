@@ -226,6 +226,7 @@
     { id: "feed-refresh", label: "Atualizar os feeds", icon: "reload", run: () => T.feeds.refresh() },
     { id: "panel-bookmarks", label: "Painel de favoritos", icon: "bookmark", kbd: "Ctrl+B", run: () => togglePanel("bookmarks") },
     { id: "panel-history", label: "Painel de histórico", icon: "history", kbd: "Ctrl+H", run: () => togglePanel("history") },
+    { id: "panel-archive", label: "Painel de arquivo", icon: "file", run: () => togglePanel("archive") },
     { id: "panel-downloads", label: "Painel de downloads", icon: "download", kbd: "Ctrl+J", run: () => togglePanel("downloads") },
     { id: "panel-notes", label: "Painel de notas", icon: "note", kbd: "Ctrl+Shift+O", run: () => togglePanel("notes") },
     { id: "panel-reading", label: "Lista de leitura", icon: "reading", kbd: "Ctrl+Shift+L", run: () => togglePanel("reading") },
