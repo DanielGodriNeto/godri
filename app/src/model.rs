@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use crate::agent::Gateway;
 use crate::blocker::{self, Blocker};
+use crate::boosts::Boosts;
 use crate::filter_lists;
 use crate::downloads::Downloads;
 use crate::library::{self, Dirty, Library};
@@ -35,6 +36,7 @@ pub struct ModelParts {
     pub tile_layouts: TileLayouts,
     pub downloads: Rc<RefCell<Downloads>>,
     pub sites: Rc<RefCell<SitePrefs>>,
+    pub boosts: Rc<RefCell<Boosts>>,
     pub permissions: crate::permissions::Shared,
     pub agent: Option<Arc<Gateway>>,
     pub blocker: Arc<Blocker>,
@@ -54,6 +56,8 @@ pub struct Model {
     pub downloads: Rc<RefCell<Downloads>>,
     /// Per-site preferences, shared with the tabs.
     pub sites: Rc<RefCell<SitePrefs>>,
+    /// Per-site Boosts, shared with the Chromium views.
+    pub boosts: Rc<RefCell<Boosts>>,
     /// Remembered site permissions and the prompts waiting for the user.
     pub permissions: crate::permissions::Shared,
     /// `None` when the pipe could not start (for example another Godri owns it).
@@ -128,13 +132,13 @@ impl Model {
     }
 
     pub fn new(parts: ModelParts) -> Self {
-        let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy } = parts;
+        let ModelParts { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, boosts, permissions, agent, blocker, proxy } = parts;
         // Key hints come from the Credential Manager on a worker thread only when the settings
         // page asks for them (`UserEvent::AiKeyHints`), never on the startup path.
         let ai_key_hints = std::collections::BTreeMap::new();
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
-        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, boosts, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
         model.sync_blocker();
         model.sync_download_dir();
         model
