@@ -36,9 +36,25 @@ T_TEST(async () => {
   sel.value = 'manual';
   change(sel);
   assert(T.store.settings().proxyMode === 'manual', 'manual mode saved');
+  input.value = 'https://proxy.example:443';
+  change(input);
+  assert(T.store.settings().proxyServer === 'https://proxy.example:443', 'https scheme saved');
+  const warn = main.querySelector('.net-warn');
+  assert(warn && warn.textContent.includes('não suportado no Servo'), 'https unsupported warning');
+  assert(warn.textContent.includes('https'), 'warning shows scheme');
+  input.value = 'socks5://proxy.example:1080';
+  change(input);
+  assert(T.store.settings().proxyServer === 'socks5://proxy.example:1080', 'socks5 scheme saved');
+  assert(main.querySelector('.net-warn').textContent.includes('socks5'), 'socks5 warning shows scheme');
+  assert(main.querySelector('.net-warn').textContent.includes('não suportado no Servo'), 'socks5 unsupported warning');
+  input.value = 'http://proxy.example:3128';
+  change(input);
+  assert(T.store.settings().proxyServer === 'http://proxy.example:3128', 'http scheme saved');
+  assert(main.querySelector('.net-warn').textContent.includes('http'), 'http warning shows scheme');
   input.value = 'bad address';
   change(input);
   assert(T.store.settings().proxyMode !== 'manual', 'manual mode is dropped while the address is invalid');
+  assert(main.querySelector('.net-warn').textContent === '', 'warning cleared on invalid address');
 });
 </script>
 </body></html>
