@@ -1,6 +1,7 @@
 //! Window procedures: the owner subclass, painting and input.
 
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::time::Duration;
 
 use godri_chrome::Rect;
@@ -35,11 +36,14 @@ pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
     data: usize,
 ) -> LRESULT {
     // SAFETY: `data` is the live `Shared`: the subclass is removed before it is freed.
-    let shared = &*(data as *const Shared<P>);
+    // The extra count keeps it so if the app drops the host inside `DefSubclassProc`.
+    Rc::increment_strong_count(data as *const Shared<P>);
+    let shared = Rc::from_raw(data as *const Shared<P>);
+    let shared = &*shared;
     let result = DefSubclassProc(hwnd, msg, wparam, lparam);
     match msg {
         WM_WINDOWPOSCHANGED | WM_SHOWWINDOW => sync(shared),
-        WM_DPICHANGED => {
+        WM_DPICHANGED if shared.inner.borrow().owner_alive => {
             let old = {
                 let mut inner = shared.inner.borrow_mut();
                 inner.scale = (wparam.0 & 0xFFFF) as f64 / 96.0;
@@ -196,19 +200,23 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             if !too_soon(kind, age(shared, kind)) {
-                shared.inner.borrow_mut().slots[kind as usize].pressed = true;
+                // Capture first: taking it may report the previous one as lost.
                 SetCapture(hwnd);
+                shared.inner.borrow_mut().slots[kind as usize].pressed = true;
                 emit(shared, h, Event::Down(button(msg), low, high));
             }
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            let _ = ReleaseCapture();
+            // Taken first: releasing reports the capture as lost.
             let pressed = std::mem::take(&mut shared.inner.borrow_mut().slots[kind as usize].pressed);
+            let _ = ReleaseCapture();
             // An ignored press must not answer a permission through its release.
             if pressed || kind != Kind::Permission {
                 emit(shared, h, Event::Up(button(msg), low, high));
             }
         }
+        // Alt+Tab, a dialog: the release, if any, is no longer a click.
+        WM_CAPTURECHANGED => shared.inner.borrow_mut().slots[kind as usize].pressed = false,
         WM_MOUSEWHEEL => {
             let notches = ((wparam.0 >> 16) & 0xFFFF) as i16 as f64 / 120.0;
             emit(shared, h, Event::Wheel(notches));
@@ -229,8 +237,9 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         }
         WM_CHAR => {
             let c = decode_utf16(&mut shared.inner.borrow_mut().slots[kind as usize].high_surrogate, wparam.0 as u16);
-            let early = c == Some(' ') && too_soon(kind, age(shared, kind));
-            if let Some(c) = c.filter(|c| !c.is_control() && !early) {
+            let repeat = lparam.0 & (1 << 30) != 0;
+            let swallowed = c == Some(' ') && swallow_key(kind, 0x20, repeat, age(shared, kind));
+            if let Some(c) = c.filter(|c| !c.is_control() && !swallowed) {
                 emit(shared, h, Event::Char(c));
             }
         }
