@@ -115,8 +115,84 @@ impl Theme {
         }
     }
 
-    /// Raises text/line contrast and darkens surfaces for accessibility.
+    /// Sumi: blue-black ink surfaces, warm paper text, hanko red accent.
+    pub const fn sumi_dark() -> Self {
+        Self {
+            bg0: rgb(0x0e, 0x11, 0x16),
+            bg1: rgb(0x15, 0x19, 0x22),
+            bg2: rgb(0x15, 0x19, 0x22),
+            bg3: rgb(0x1c, 0x22, 0x2d),
+            bg4: rgb(0x23, 0x2a, 0x37),
+            line: rgb(0x2b, 0x33, 0x42),
+            line_strong: rgb(0x3d, 0x47, 0x59),
+            text: rgb(0xe8, 0xe3, 0xd8),
+            text2: rgb(0xa9, 0xad, 0xb6),
+            text3: rgb(0x8a, 0x91, 0xa0),
+            accent: rgb(0xeb, 0x58, 0x45),
+            servo: rgb(0xeb, 0x58, 0x45),
+            chromium: rgb(0x58, 0xb0, 0xad),
+            ok: rgb(0x8f, 0xb3, 0x6a),
+            warn: rgb(0xe3, 0xb3, 0x41),
+            danger: rgb(0xa8, 0x31, 0x1f),
+            menu_bg: rgb(0x15, 0x19, 0x22),
+            menu_hover: rgb(0x1c, 0x22, 0x2d),
+            menu_sep: rgb(0x3d, 0x47, 0x59),
+            select_bg: rgb(0x4a, 0x23, 0x20),
+            compact: false,
+            contrast: false,
+        }
+    }
+
+    /// Washi: light paper surfaces, ink text, hanko red accent.
+    /// `danger` is only a fill behind `text` (close button), hence the light coral.
+    pub const fn washi_light() -> Self {
+        Self {
+            bg0: rgb(0xf4, 0xef, 0xe3),
+            bg1: rgb(0xea, 0xe3, 0xd2),
+            bg2: rgb(0xea, 0xe3, 0xd2),
+            bg3: rgb(0xfb, 0xf8, 0xf0),
+            bg4: rgb(0xdf, 0xd8, 0xc6),
+            line: rgb(0xcb, 0xc2, 0xab),
+            line_strong: rgb(0xb0, 0xa6, 0x8c),
+            text: rgb(0x1f, 0x23, 0x28),
+            text2: rgb(0x46, 0x4c, 0x54),
+            text3: rgb(0x58, 0x5e, 0x67),
+            accent: rgb(0xbe, 0x31, 0x1d),
+            servo: rgb(0xbe, 0x31, 0x1d),
+            chromium: rgb(0x1d, 0x64, 0x69),
+            ok: rgb(0x3f, 0x64, 0x1f),
+            warn: rgb(0x7a, 0x50, 0x00),
+            danger: rgb(0xe8, 0x80, 0x6f),
+            menu_bg: rgb(0xfb, 0xf8, 0xf0),
+            menu_hover: rgb(0xea, 0xe3, 0xd2),
+            menu_sep: rgb(0xcb, 0xc2, 0xab),
+            select_bg: rgb(0xf2, 0xcb, 0xc2),
+            compact: false,
+            contrast: false,
+        }
+    }
+
+    /// Raises text/line contrast and pushes surfaces to the extreme for accessibility:
+    /// towards black for dark themes, towards white for light ones.
     pub fn high_contrast(mut self) -> Self {
+        // Red channel of the base surface tells light from dark.
+        if self.bg0 & 0xff > 0x80 {
+            self.bg0 = rgb(0xff, 0xff, 0xff);
+            self.bg1 = rgb(0xf4, 0xf4, 0xf4);
+            self.bg2 = rgb(0xea, 0xea, 0xea);
+            self.bg3 = rgb(0xd6, 0xd6, 0xd6);
+            self.bg4 = rgb(0xc8, 0xc8, 0xc8);
+            self.line = rgb(0x77, 0x77, 0x77);
+            self.line_strong = rgb(0x44, 0x44, 0x44);
+            self.text = rgb(0x00, 0x00, 0x00);
+            self.text2 = rgb(0x11, 0x11, 0x11);
+            self.text3 = rgb(0x22, 0x22, 0x22);
+            self.menu_bg = rgb(0xff, 0xff, 0xff);
+            self.menu_hover = rgb(0xd6, 0xd6, 0xd6);
+            self.menu_sep = rgb(0x44, 0x44, 0x44);
+            self.contrast = true;
+            return self;
+        }
         self.bg0 = rgb(0x00, 0x00, 0x00);
         self.bg1 = rgb(0x0a, 0x0a, 0x0a);
         self.bg2 = rgb(0x14, 0x14, 0x14);
@@ -179,6 +255,47 @@ pub fn group_color(name: &str) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let lum = |c: Color| {
+            let ch = |shift: u32| {
+                let v = f64::from((c >> shift) & 0xff) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(0) + 0.7152 * ch(8) + 0.0722 * ch(16)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    fn assert_readable(label: &str, fg: Color, bg: Color) {
+        let ratio = contrast(fg, bg);
+        assert!(ratio >= 4.5, "{label}: {ratio:.3} (fg {fg:06x}, bg {bg:06x})");
+    }
+
+    #[test]
+    fn sumi_and_washi_text_meets_wcag_aa() {
+        for (name, base) in [("sumi", Theme::sumi_dark()), ("washi", Theme::washi_light())] {
+            for t in [base, base.high_contrast()] {
+                let surfaces = [t.bg0, t.bg1, t.bg2, t.bg3, t.bg4, t.menu_bg, t.menu_hover];
+                for (i, bg) in surfaces.into_iter().enumerate() {
+                    for (j, fg) in [t.text, t.text2, t.text3].into_iter().enumerate() {
+                        assert_readable(&format!("{name} hc={} text{j} surface{i}", t.contrast), fg, bg);
+                    }
+                }
+                // Selected omnibox text and the hovered close button.
+                assert_readable(name, t.text, t.select_bg);
+                assert_readable(name, t.text, t.danger);
+            }
+            // Colors painted as text or icons on the chrome surfaces, and `bg0` on the accent.
+            for bg in [base.bg0, base.bg1, base.bg2, base.bg3] {
+                for fg in [base.accent, base.servo, base.chromium, base.ok, base.warn] {
+                    assert_readable(name, fg, bg);
+                }
+            }
+            assert_readable(name, base.bg0, base.accent);
+        }
+    }
 
     #[test]
     fn koi_dark_matches_tokens() {
