@@ -20,6 +20,21 @@ núcleo: checa pergunta e abas ──> consentimento? ──> lê cada aba (read
 - Limites: 6 abas, 24 mil caracteres por aba, 60 mil no total, 1200 por trecho; uma chamada ao modelo por vez (trava solta após 120 s).
 - A conversa fica só na memória da UI (limite de 60 mensagens); "Limpar" apaga.
 
+## Comandos de abas em linguagem natural
+```
+UI  --assistant_tabs_plan{req,text}-->  núcleo: monta a lista (id, título e host) das abas do workspace
+        --> assistant_model::ask_model (thread) --> assistant::parse_plan (valida tudo)
+        --> onAssistantPlan{req,status:"plan",ops,cloud}  (nada muda ainda)
+UI  --assistant_tabs_apply{req,confirm?}-->  núcleo revalida, tira snapshot, executa por UiCommand de aba
+        --> onAssistantPlan{req,status:"applied"} + onState
+UI  --assistant_tabs_undo{req}-->  Tabs::restore_snapshot --> onAssistantPlan{req,status:"undone"} + onState
+```
+- `assistant_tabs_plan` vê só `id`, título e host (sem caminho, query ou corpo) de até 80 abas do workspace ativo; abas privadas e de agente nunca entram. Títulos e hosts vão dentro do cercado `<<<DATA nonce>>>` com nonce novo; o pedido do usuário fica fora. O modelo devolve só um array JSON `[{op,ids,arg}]`.
+- `assistant::parse_plan`/`check_steps`: operações fixas `group`, `name_group`, `move_workspace`, `pin`, `close`; cada `id` precisa existir entre as abas enviadas. Operação desconhecida, id inexistente ou argumento inválido descarta o plano inteiro. `archive` é reconhecido mas recusado enquanto a issue #83 não existir (nada é aplicado).
+- Nada roda até "Aplicar": o plano fica pendente no núcleo e é revalidado contra as abas vivas antes de executar. Fechar mais de 10 abas exige `confirm: true` (segunda confirmação na UI e no núcleo).
+- Antes de aplicar, o núcleo tira `Tabs::snapshot` (campos de organização das abas, workspaces, modelo de agrupamento e pilha de fechadas). "Desfazer" restaura tudo na mesma sessão, inclusive reabrindo abas fechadas.
+- Provedor em outro computador (`ProviderConfig::is_cloud`) devolve `cloud: true` e a UI mostra o aviso de que títulos e endereços saem da máquina; com provedor local (Ollama/LM Studio/loopback) o aviso não aparece. Sem provedor, nada sai e a UI orienta abrir as configurações de IA.
+
 ## Limites conhecidos
 - O texto vem do extrator do modo leitura: páginas sem artigo claro (apps, painéis) podem sair vazias ou parciais.
 - O link com `#:~:text=` depende de o trecho existir igual na página; se a página mudou, abre sem destacar.
