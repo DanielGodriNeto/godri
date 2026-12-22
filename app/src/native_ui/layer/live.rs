@@ -194,7 +194,9 @@ pub fn permission() {
     host.take_events();
     let answer = || {
         send(hwnd, WM_KEYDOWN, 0x0D);
+        send(hwnd, WM_KEYUP, 0x0D);
         send(hwnd, WM_KEYDOWN, 0x20);
+        send(hwnd, WM_KEYUP, 0x20);
         send(hwnd, WM_CHAR, 0x20);
         send(hwnd, WM_LBUTTONDOWN, 0);
         send(hwnd, WM_LBUTTONUP, 0);
@@ -206,6 +208,8 @@ pub fn permission() {
     answer();
     assert_eq!(host.take_events().len(), 5);
     send(hwnd, WM_KEYDOWN, 0x1B);
+    assert_eq!(host.take_events(), vec![], "answered on release");
+    send(hwnd, WM_KEYUP, 0x1B);
     pump();
     assert_eq!(host.take_events(), vec![(p, Event::Dismissed(Reason::Esc))]);
     // SAFETY: plain query.
@@ -254,6 +258,7 @@ fn approves(host: &LayerHost<Probe>, hwnd: HWND) -> usize {
     host.take_events();
     for vk in [0x0D, 0x09, 0x25, 0x26, 0x27, 0x28] {
         send(hwnd, WM_KEYDOWN, vk);
+        send(hwnd, WM_KEYUP, vk);
     }
     send(hwnd, WM_LBUTTONDOWN, 0);
     send(hwnd, WM_LBUTTONUP, 0);
