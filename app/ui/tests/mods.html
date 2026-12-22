@@ -10,7 +10,6 @@ T_TEST(async () => {
   await wait(1500);
   const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
 
-  w.localStorage.removeItem('tandem.mods.v1');
   T.mods.disableAll();
 
   const items = T.mods.list();
