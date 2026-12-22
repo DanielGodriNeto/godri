@@ -193,22 +193,20 @@ pub(crate) fn erase_at_checked(file: &std::path::Path) -> bool {
 
 /// The disk part of `erase_at_checked`, which the writer thread uses.
 pub(crate) fn erase_copies(file: &std::path::Path) -> bool {
-    let mut corrupt = file.as_os_str().to_owned();
-    corrupt.push(".corrupt");
     let main = gone(file);
-    let aside = gone(std::path::Path::new(&corrupt));
-    remove_tmps(file) && main && aside
+    remove_copies(file) && main
 }
 
-fn gone(path: &std::path::Path) -> bool {
+pub(crate) fn gone(path: &std::path::Path) -> bool {
     match std::fs::remove_file(path) {
         Ok(()) => true,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
-/// Removes `<file>.tmp` and every `<file>.*.tmp` a crash left behind. True when none remains.
-pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
+/// Removes every set-aside (`.corrupt`, `.corrupt.N`) and temp (`.tmp`, `.*.tmp`) copy of
+/// `file`. True when none remains.
+pub(crate) fn remove_copies(file: &std::path::Path) -> bool {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else { return false };
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -222,11 +220,21 @@ pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
         };
         let found = entry.file_name();
         let rest = found.to_str().and_then(|f| f.strip_prefix(name));
-        if rest.is_some_and(|r| r.starts_with('.') && r.ends_with(".tmp")) {
+        if rest.is_some_and(is_copy) {
             all &= gone(&entry.path());
         }
     }
     all
+}
+
+/// Whether `<file><rest>` is a copy of `<file>`.
+fn is_copy(rest: &str) -> bool {
+    let numbered = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (rest.starts_with('.') && rest.ends_with(".tmp")) || rest == ".corrupt" || rest.strip_prefix(".corrupt.").is_some_and(numbered)
+}
+
+pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
+    remove_copies(file)
 }
 
 /// Removes the temp files that interrupted saves left in `dir`. Only call while no other
