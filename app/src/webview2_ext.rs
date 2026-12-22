@@ -663,6 +663,30 @@ pub fn on_cosmetics(
     let _ = unsafe { core.add_NavigationCompleted(&loaded, &mut token) };
 }
 
+/// WebMessageReceived for the boost zap picker: posts `godri.boost.zap:<selector>` from the
+/// page, and the handler reports the current page URI and the selector. Runs on the event-loop thread.
+pub fn on_boost_pick(view: &wry::WebView, picked: impl Fn(String, String) + 'static) {
+    let core = view.webview();
+    let page = core.clone();
+    let picked = std::rc::Rc::new(picked);
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut text = PWSTR::null();
+        // SAFETY: out-parameter read on the event args; take_pwstr frees the string.
+        let message = unsafe { args.TryGetWebMessageAsString(&mut text) }.ok().map(|()| take_pwstr(text));
+        let Some(selector) = message.as_deref().and_then(crate::boosts::parse_zap_message).map(str::to_string) else {
+            return Ok(());
+        };
+        if let Some(uri) = current_uri(&page) {
+            picked(uri, selector);
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: the handler is reference counted by WebView2 for the life of the view.
+    let _ = unsafe { core.add_WebMessageReceived(&handler, &mut token) };
+}
+
 fn read_text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> Option<String> {
     let mut raw = PWSTR::null();
     read(&mut raw).ok()?;
