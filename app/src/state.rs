@@ -69,6 +69,8 @@ pub struct SiteView {
     pub never_hibernate: bool,
     /// The active tab's engine can run a page without scripts (Chromium only).
     pub scripts_supported: bool,
+    /// Known cookie notices are hidden on this site (the site's choice, else the global one).
+    pub hide_cookie_notices: bool,
 }
 
 /// Tabs shown side by side, in screen order, and how they share the content area.
@@ -318,12 +320,13 @@ mod tests {
 
     #[test]
     fn site_view_uses_the_documented_names() {
-        let view = SiteView { host: "a.com".into(), zoom: Some(1.25), images: false, scripts: true, never_hibernate: true, scripts_supported: false };
+        let view = SiteView { host: "a.com".into(), zoom: Some(1.25), images: false, scripts: true, never_hibernate: true, scripts_supported: false, hide_cookie_notices: true };
         let json = serde_json::to_value(view).unwrap();
         assert_eq!(json["host"], "a.com");
         assert_eq!(json["zoom"], 1.25);
         assert_eq!((json["images"].as_bool(), json["scripts"].as_bool(), json["scriptsSupported"].as_bool()), (Some(false), Some(true), Some(false)));
         assert_eq!(json["neverHibernate"], true);
+        assert_eq!(json["hideCookieNotices"], true);
     }
 
     #[test]
