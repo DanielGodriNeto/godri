@@ -97,16 +97,17 @@ fn draw_tab<S: Surface + ?Sized>(c: &S, l: &L, e: &Entry, tab: &ChromeTab, state
     let icon_only = tab.pinned || l.form == Form::Icons || r.w < 54.0;
     let fav_x = if icon_only { r.x + (r.w - 16.0) / 2.0 } else { r.x + 8.0 };
     let fav = Rect::new(fav_x, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
-    if tab.loading {
+    if tab.private {
+        c.round_rect(fav, 3.0, theme.line_strong, None);
+        c.draw_icon(Icon::Lock, Rect::new(fav.x + 2.0, fav.y + 2.0, 12.0, 12.0), theme.text);
+        if tab.loading {
+            c.circle(fav.x + 8.0, fav.y + 8.0, 10.0, None, Some((theme.text3, 1.5)));
+        }
+    } else if tab.loading {
         c.circle(fav.x + 8.0, fav.y + 8.0, 6.0, None, Some((theme.text3, 1.5)));
     } else {
-        let fill = if tab.private { theme.line_strong } else { theme.bg4 };
-        c.round_rect(fav, 3.0, fill, None);
-        if tab.private {
-            c.draw_icon(Icon::Lock, Rect::new(fav.x + 2.0, fav.y + 2.0, 12.0, 12.0), theme.text);
-        } else {
-            c.text(Font::Small, &e.letter, fav, theme.text, Align::Center);
-        }
+        c.round_rect(fav, 3.0, theme.bg4, None);
+        c.text(Font::Small, &e.letter, fav, theme.text, Align::Center);
     }
     let dot = state.snap.ui.agent_tab == Some(e.id);
     if icon_only {
