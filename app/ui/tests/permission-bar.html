@@ -31,6 +31,32 @@ T_TEST(async () => {
   assert(downloads === 'https://a.example quer baixar vários arquivos', 'downloads label: ' + downloads);
   const notif = await ask({ id: 903, origin: 'https://b.example', kind: 'notifications', canRemember: true });
   assert(notif === 'https://b.example quer enviar notificações', 'no doubled verb: ' + notif);
+
+  // A long host stays whole (its end is what tells the site), and the page moves down.
+  const long = 'https://accounts.google.com.' + 'login-seguro.'.repeat(16) + 'evil.example';
+  await ask({ id: 904, origin: long, kind: 'camera', canRemember: true });
+  const msg = d.querySelector('.perm .ab-msg'), label = d.querySelector('.perm .ab-note');
+  assert(msg.scrollWidth <= msg.clientWidth + 1, 'long origin is cut: ' + msg.scrollWidth + ' > ' + msg.clientWidth);
+  assert(label.scrollWidth <= label.clientWidth + 1, '"Lembrar" is squeezed: ' + label.scrollWidth + ' > ' + label.clientWidth);
+  const bar = d.getElementById('agentbar').getBoundingClientRect();
+  assert(msg.getBoundingClientRect().right <= 1000, 'origin runs off the window: ' + msg.getBoundingClientRect().right + ', msg ' + msg.clientWidth + ', bar ' + bar.width);
+  assert(bar.height > 40, 'the bar grows: ' + bar.height);
+  assert(d.getElementById('content').getBoundingClientRect().top >= bar.bottom - 1, 'the page starts below the bar');
+  for (const b of d.querySelectorAll('.perm .btn')) assert(b.getBoundingClientRect().right <= 1000, 'button off screen');
+
+  // The next question takes the same place: a double click must not answer it.
+  const sent = [];
+  w.T.ipc.send = (cmd, body) => { if (cmd === 'permission_answer') sent.push(body.id + ':' + body.allow); };
+  const press = (label) => [...d.querySelectorAll('.perm button')].find((b) => b.textContent === label).click();
+  await ask({ id: 905, origin: 'https://c.example', kind: 'camera', canRemember: false });
+  press('Permitir'); press('Bloquear');
+  assert(sent.length === 0, 'answered as soon as shown: ' + sent);
+  await wait(700);
+  press('Permitir');
+  assert(sent.join() === '905:true', 'answers after the pause: ' + sent);
+  await ask({ id: 906, origin: 'https://d.example', kind: 'microphone', canRemember: false });
+  press('Permitir');
+  assert(sent.join() === '905:true', 'the second click approved the next request: ' + sent);
 });
 </script>
 </body></html>
