@@ -205,7 +205,12 @@ pub fn save(index: &EmbedIndex) {
 
 pub fn erase() {
     let Some(path) = store::path(FILE) else { return };
-    crate::writer::delete(&path, |_| {});
+    let failed = path.clone();
+    crate::writer::delete(&path, move |ok| {
+        if !ok {
+            crate::writer::log_failure(&failed, true);
+        }
+    });
 }
 
 /// Collapses whitespace, drops control characters and bounds the length.
