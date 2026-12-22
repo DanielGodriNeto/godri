@@ -151,11 +151,7 @@ pub fn load() -> Rules {
 }
 
 pub fn save(rules: &Rules) {
-    let Some(path) = rules_path() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = crate::store::write_atomic(&path, rules.to_json().as_bytes());
+    crate::store::save_bytes(FILE, rules.to_json().as_bytes());
 }
 
 #[cfg(test)]
