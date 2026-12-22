@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use servo::profile_traits::mem::MemoryReportResult;
@@ -176,11 +176,78 @@ pub fn tree_megabytes() -> u64 {
     to_megabytes(own_bytes.saturating_add(children))
 }
 
-/// Refreshes the cached tree sample and returns it (called from the ticker thread).
+/// Refreshes the cached tree sample and returns it. Runs on the worker thread, never on the UI thread.
 pub fn refresh_tree_megabytes() -> u64 {
     let mb = tree_megabytes();
     CACHED_TREE_MB.store(mb, Ordering::Relaxed);
     mb
+}
+
+/// Coalesces tree-sample requests: at most one worker runs, and requests that arrive while it
+/// runs collapse into one more sample. No timer is involved; an idle gate does nothing.
+#[derive(Debug)]
+pub struct RefreshGate {
+    running: AtomicBool,
+    pending: AtomicBool,
+}
+
+impl RefreshGate {
+    pub const fn new() -> Self {
+        Self { running: AtomicBool::new(false), pending: AtomicBool::new(false) }
+    }
+
+    /// Records a request. True when the caller must start a worker; false when one already runs.
+    pub fn request(&self) -> bool {
+        self.pending.store(true, Ordering::Release);
+        !self.running.swap(true, Ordering::AcqRel)
+    }
+
+    /// Worker: consumes a pending request. False when none is waiting.
+    pub fn take_pending(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// Worker: gives up the slot. True when a request arrived meanwhile and the worker must go on
+    /// (it re-claims the slot); false when the worker must stop.
+    pub fn release(&self) -> bool {
+        self.running.store(false, Ordering::Release);
+        self.pending.load(Ordering::Acquire) && !self.running.swap(true, Ordering::AcqRel)
+    }
+
+    /// Frees the slot after a worker could not start.
+    pub fn abort(&self) {
+        self.running.store(false, Ordering::Release);
+    }
+}
+
+/// Worker loop: one sample per consumed request, until no request is left.
+pub fn run_refresh_worker(gate: &RefreshGate, mut sample: impl FnMut() -> u64) {
+    loop {
+        while gate.take_pending() {
+            sample();
+        }
+        if !gate.release() {
+            return;
+        }
+    }
+}
+
+static REFRESH_GATE: RefreshGate = RefreshGate::new();
+
+/// Asks for a fresh tree sample without blocking the caller (a tab or navigation event).
+/// Returns false when the worker could not start; the request then stays pending for the next one.
+pub fn request_tree_refresh() -> bool {
+    if !REFRESH_GATE.request() {
+        return true;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("godri-memory".into())
+        .spawn(|| run_refresh_worker(&REFRESH_GATE, refresh_tree_megabytes));
+    if spawned.is_err() {
+        REFRESH_GATE.abort();
+        return false;
+    }
+    true
 }
 
 /// Last sampled tree size in MB; cheap to read on the event loop.
@@ -372,6 +439,75 @@ mod tests {
         let procs = [(10, 20), (20, 10), (30, 30)];
         assert_eq!(descendants(10, &procs), vec![20]);
         assert!(descendants(99, &procs).is_empty());
+    }
+
+    #[test]
+    fn idle_gate_starts_no_worker_and_takes_nothing() {
+        let gate = RefreshGate::new();
+        assert!(!gate.take_pending(), "no request, no sample");
+        assert!(!gate.release(), "idle release stops at once");
+    }
+
+    #[test]
+    fn requests_while_a_worker_runs_coalesce_into_one_start() {
+        let gate = RefreshGate::new();
+        assert!(gate.request(), "first request starts the worker");
+        assert!(!gate.request(), "second request does not start another");
+        assert!(!gate.request(), "third request does not start another");
+    }
+
+    #[test]
+    fn a_burst_of_events_costs_one_sample_plus_one_for_the_burst() {
+        let gate = RefreshGate::new();
+        let cache = AtomicU64::new(0);
+        let mut next = 0u64;
+        assert!(gate.request());
+        let mut calls = 0u32;
+        run_refresh_worker(&gate, || {
+            calls += 1;
+            next += 1;
+            if calls == 1 {
+                // Events arrive while the first sample runs.
+                for _ in 0..50 {
+                    gate.request();
+                }
+            }
+            cache.store(next, Ordering::Relaxed);
+            next
+        });
+        assert_eq!(calls, 2, "50 events during a sample = one more sample");
+        assert_eq!(cache.load(Ordering::Relaxed), 2);
+        assert!(!gate.take_pending(), "nothing pending after the worker stops");
+    }
+
+    #[test]
+    fn after_an_event_the_cached_value_changes() {
+        let gate = RefreshGate::new();
+        let cache = AtomicU64::new(0);
+        assert_eq!(cache.load(Ordering::Relaxed), 0);
+        assert!(gate.request());
+        run_refresh_worker(&gate, || {
+            cache.store(480, Ordering::Relaxed);
+            480
+        });
+        assert_eq!(cache.load(Ordering::Relaxed), 480);
+    }
+
+    #[test]
+    fn a_stopped_worker_leaves_the_gate_ready_for_the_next_event() {
+        let gate = RefreshGate::new();
+        assert!(gate.request());
+        run_refresh_worker(&gate, || 1);
+        assert!(gate.request(), "after the worker stops, the next event starts a new one");
+        run_refresh_worker(&gate, || 2);
+    }
+
+    #[test]
+    fn abort_frees_the_slot_when_the_thread_cannot_start() {
+        let gate = RefreshGate::new();
+        assert!(gate.request());
+        gate.abort();
+        assert!(gate.request(), "slot is free again");
     }
 
     #[test]
