@@ -237,6 +237,11 @@ impl Floating {
         }
     }
 
+    /// Whether a permission request on screen needs text measures this turn.
+    pub(super) fn measures_ask(state: &ChromeState, minimized: bool) -> bool {
+        state.permission_prompt.is_some() && !minimized
+    }
+
     /// The same for the permission request. `top`: where it goes, under the toolbar.
     /// A minimized window hides it, unanswered.
     pub(super) fn sync_ask(
@@ -380,14 +385,19 @@ impl NativeChrome {
             } else {
                 0.0
             };
-            // SAFETY: a measuring DC of our own window, released below.
-            let dc = unsafe { GetDC(Some(self.hwnd)) };
-            let canvas = Canvas { dc, fonts: &self.fonts, scale: self.scale, cache: &self.cache };
-            let measure = |s: &str| canvas.text_width(canvas.fonts.ui, s);
-            floating.sync_ask(&self.state, &self.theme, minimized, room, top, &measure);
-            // SAFETY: the DC taken above.
-            unsafe {
-                let _ = ReleaseDC(Some(self.hwnd), dc);
+            if Floating::measures_ask(&self.state, minimized) {
+                // SAFETY: a measuring DC of our own window, released below.
+                let dc = unsafe { GetDC(Some(self.hwnd)) };
+                let canvas = Canvas { dc, fonts: &self.fonts, scale: self.scale, cache: &self.cache };
+                let measure = |s: &str| canvas.text_width(canvas.fonts.ui, s);
+                floating.sync_ask(&self.state, &self.theme, minimized, room, top, &measure);
+                // SAFETY: the DC taken above.
+                unsafe {
+                    let _ = ReleaseDC(Some(self.hwnd), dc);
+                }
+            } else {
+                // No request on screen: nothing to measure, so no DC is taken.
+                floating.sync_ask(&self.state, &self.theme, minimized, room, top, &|_: &str| 0.0);
             }
         }
     }
