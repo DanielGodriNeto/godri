@@ -12,6 +12,7 @@
   /* ---------- skeleton ---------- */
   function build() {
     const search = h("input", { type: "text", placeholder: "Pesquisar na web ou digitar um endereço", "aria-label": "Pesquisar", spellcheck: false });
+    S.registerTabField(() => { search.value = ""; });
     search.addEventListener("keydown", (e) => { if (e.key === "Enter" && search.value.trim()) { T.actions.navigate(search.value.trim(), e.altKey); search.value = ""; } });
     slots.search = h("div", { class: "st-search" }, T.icon("search", 18), search);
     slots.priv = h("div");
@@ -434,7 +435,7 @@
       if (!file) return;
       try {
         const url = await pickBg(file);
-        localStorage.setItem(BG_KEY, url);
+        T.store.writeStorage(BG_KEY, url);
         setBg("custom");
       } catch (e) {
         T.toast.show(e.message || "Não consegui usar essa imagem.");
@@ -444,7 +445,7 @@
   }
 
   function removeBg() {
-    localStorage.removeItem(BG_KEY);
+    T.store.removeStorage(BG_KEY);
     setBg("default");
   }
 
