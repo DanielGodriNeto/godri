@@ -208,7 +208,8 @@
     inlined = false;
     const q = typed.trim();
     if (!q) { coreItems = []; T.suggest.reset(); rows = recent(); sel = -1; return rows.length ? paintDD() : closeDD(); }
-    send("omnibox_query", { text: typed, seq: ++seq });
+    const cur = S.activeTab();
+    send("omnibox_query", { text: typed, seq: ++seq, tab: cur ? cur.id : null });
     T.suggest.ask(typed);
     rows = buildRows(q, null);
     sel = 0;
