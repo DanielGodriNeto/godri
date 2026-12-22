@@ -180,12 +180,75 @@
 
   /* Per-site choices, as the core keeps them (site_prefs.rs): host without "www." to {zoom, images, scripts, never_hibernate}. */
   const sitePrefs = {};
+  /* Per-site Boosts (boosts.rs): host without "www." to {host, tint, font, dark, zapped, css}. */
+  const boosts = {};
+  function mockCss(raw) {
+    if (raw == null) return { ok: true, css: null };
+    const text = String(raw).trim();
+    if (!text) return { ok: true, css: null };
+    if (text.length > 16384) return { ok: false, message: "CSS acima do limite de 16 KiB." };
+    const compact = text.toLowerCase().replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
+    for (const bad of ["@import", "url(", "expression(", "</style", "javascript:", "vbscript:", "-moz-binding", "behavior:", "http:", "https:", "data:", "blob:", "file:", "ftp:", "//", "\\", "image-set("]) {
+      if (compact.includes(bad)) return { ok: false, message: "CSS recusado: sem @import, url(), expressões, endereços remotos ou </style>." };
+    }
+    return { ok: true, css: text };
+  }
+  function mockSelector(s) {
+    if (typeof s !== "string") return false;
+    const text = s.trim();
+    if (!text || text.length > 240 || text.includes("/*")) return false;
+    for (const ch of "{};@<>`,\\") if (text.includes(ch)) return false;
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 32) return false;
+    return /[A-Za-z0-9#.*:\[]/.test(text);
+  }
+  function normBoost(host, raw) {
+    const b = raw && typeof raw === "object" ? raw : {};
+    let tint = null;
+    if (b.tint && [b.tint.h, b.tint.s, b.tint.l].every((v) => typeof v === "number" && isFinite(v))) {
+      tint = { h: ((b.tint.h % 360) + 360) % 360, s: U.clamp(b.tint.s, 0, 100), l: U.clamp(b.tint.l, 0, 100) };
+    }
+    const font = typeof b.font === "string" && b.font.trim() ? b.font.trim().slice(0, 80) : null;
+    const zapped = [];
+    for (const s of Array.isArray(b.zapped) ? b.zapped : []) {
+      if (zapped.length >= 200) break;
+      if (mockSelector(s) && !zapped.includes(s.trim())) zapped.push(s.trim());
+    }
+    const css = typeof b.css === "string" && b.css.trim() ? b.css.trim() : null;
+    return { host, tint, font, dark: !!b.dark, zapped, css };
+  }
+  function mockBoostCss(b) {
+    if (!b) return "";
+    let css = "";
+    if (b.tint) { const c = "hsl(" + Math.round(b.tint.h) + " " + Math.round(b.tint.s) + "% " + Math.round(b.tint.l) + "%)"; css += ":root{--godri-boost-tint:" + c + ";accent-color:" + c + "!important}\n"; }
+    if (b.font) css += "body,body *{font-family:" + b.font + "!important}\n";
+    if (b.dark) css += "html{color-scheme:dark!important}\n";
+    for (const sel of b.zapped || []) css += sel + "{display:none!important}\n";
+    if (b.css) css += b.css + "\n";
+    return css;
+  }
+  function applyMockBoost(key, b) {
+    const t = active();
+    if (!t || t.private || t.agent || siteKey(t) !== key) return;
+    let el = document.getElementById("mock-boost-style");
+    if (!b || !(b.tint || b.font || b.dark || (b.zapped && b.zapped.length) || b.css)) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement("style"); el.id = "mock-boost-style"; document.head.appendChild(el); }
+    el.textContent = mockBoostCss(b);
+  }
+  function boostSite() {
+    const t = active();
+    if (!t || t.private || t.agent) return { error: "Aba privada ou do agente: Boosts não são aplicados aqui." };
+    if (U.isInternal(t.url)) return { error: "Esta página não tem Boost." };
+    const key = siteKey(t);
+    if (!key) return { error: "Esta página não tem Boost." };
+    return { key, supported: t.engine === "chromium" };
+  }
+  function replyBoost(r) { setTimeout(() => window.godri && window.godri.onBoost && window.godri.onBoost(r), 0); }
   const siteKey = (t) => (t && !T.util.isInternal(t.url) ? T.util.host(t.url).replace(/^www\./, "") : null);
   function siteView(t) {
     const key = siteKey(t);
     if (!key) return null;
     const p = sitePrefs[key] || {};
-    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium" };
+    return { host: key, zoom: p.zoom == null ? null : p.zoom, images: p.images !== false, scripts: p.scripts !== false, neverHibernate: p.never_hibernate === true, scriptsSupported: t.engine === "chromium", boost: !!boosts[key] };
   }
 
   function recompute() {
@@ -489,6 +552,45 @@
       if (m.never_hibernate != null) p.never_hibernate = m.never_hibernate;
       load(t);
     },
+    boost_get() {
+      const s = boostSite();
+      if (s.error) return replyBoost({ status: "error", message: s.error });
+      const b = boosts[s.key] || normBoost(s.key, {});
+      replyBoost({ status: "ok", host: s.key, boost: b, supported: s.supported });
+    },
+    boost_set(m) {
+      const s = boostSite();
+      if (s.error) return replyBoost({ status: "error", message: s.error });
+      const raw = m && m.boost;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return replyBoost({ status: "error", message: "Boost inválido." });
+      if (raw.font != null && typeof raw.font === "string" && raw.font.trim()) {
+        const f = raw.font.trim();
+        if (f.length > 80 || !/^[A-Za-z0-9 _.,-]+$/.test(f)) return replyBoost({ status: "error", message: "Fonte inválida: use só letras, números, espaços, vírgulas, pontos e hífens." });
+      }
+      const css = mockCss(raw.css);
+      if (!css.ok) return replyBoost({ status: "error", message: css.message });
+      const b = normBoost(s.key, Object.assign({}, raw, { css: css.css }));
+      const empty = !b.tint && !b.font && !b.dark && !b.zapped.length && !b.css;
+      if (empty) delete boosts[s.key]; else boosts[s.key] = b;
+      applyMockBoost(s.key, boosts[s.key] || null);
+      const reply = { status: "ok", host: s.key, boost: boosts[s.key] || normBoost(s.key, {}), supported: s.supported };
+      if (!s.supported) reply.message = "Boost salvo, mas só é aplicado em abas Chromium na v1.";
+      replyBoost(reply);
+    },
+    boost_zap_start() {
+      const s = boostSite();
+      if (s.error) return replyBoost({ status: "error", message: s.error });
+      if (!s.supported) return replyBoost({ status: "error", message: "O modo zap só funciona em abas Chromium abertas. Troque o motor da aba." });
+      replyBoost({ status: "ok", host: s.key, boost: boosts[s.key] || normBoost(s.key, {}), supported: true, message: "Clique em um elemento da página para escondê-lo. Esc cancela." });
+      setTimeout(() => {
+        const cur = boosts[s.key] || normBoost(s.key, {});
+        if (!cur.zapped.includes("#ad")) cur.zapped.push("#ad");
+        boosts[s.key] = cur;
+        applyMockBoost(s.key, cur);
+        emit();
+        replyBoost({ status: "ok", host: s.key, boost: cur, supported: true });
+      }, 40);
+    },
     hibernate(m) { const t = find(m.id); if (t && !t.active) { t.hibernated = true; toast("Aba hibernada"); } else toast("A aba ativa não pode hibernar"); },
     settings_set(m) { S.settings = m.settings; },
     bookmark_add(m) { S.bookmarks.unshift(bm(nextId++, m.url, m.title, m.folder || "Favoritos")); toast("Adicionado aos favoritos"); },
@@ -543,7 +645,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies", "boost_get", "boost_zap_start"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
