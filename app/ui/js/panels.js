@@ -187,6 +187,28 @@
         return out;
       },
     },
+    privacy: {
+      title: "Privacidade", icon: "shield", search: null,
+      listSig: () => JSON.stringify(S.get().privacy || { total: 0, weeks: [] }),
+      actions: () => [act("trash", "Limpar relatório de privacidade", () => clearPrivacy())],
+      list() {
+        const p = S.get().privacy || { total: 0, weeks: [] };
+        const dayStr = (d) => new Date(d * 86400000).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+        if (!p.total) return empty("shield", "Nenhum bloqueio registrado", "Quando o bloqueador derrubar rastreadores, o resumo por semana aparece aqui. Abas privadas não contam.");
+        const out = [
+          KEY(h("div", { class: "p-group" }, "Resumo dos últimos 30 dias"), "priv-total", String(p.total)),
+          li({ key: "priv-sum", lead: T.icon("shield", 16), title: p.total + (p.total === 1 ? " pedido bloqueado" : " pedidos bloqueados"), sub: "contagem local e agregada, só neste computador" }),
+        ];
+        p.weeks.forEach((w) => {
+          out.push(KEY(h("div", { class: "p-group" }, "Semana de " + dayStr(w.startDay) + " · " + w.total), "priv-week:" + w.startDay, w.startDay + ":" + w.total));
+          w.hosts.slice(0, 10).forEach((h) => out.push(li({
+            key: "priv:" + w.startDay + ":" + h.host,
+            lead: T.icon("shield", 14), title: h.host, sub: h.count + (h.count === 1 ? " bloqueio" : " bloqueios"),
+          })));
+        });
+        return out;
+      },
+    },
     notes: {
       title: "Notas", icon: "note", search: "Buscar notas",
       listSig: () => JSON.stringify(S.get().notes),
@@ -392,6 +414,11 @@
   async function clearHistory() {
     const ok = await T.dialog.confirm({ title: "Limpar histórico", text: "Isso apaga todo o histórico de navegação. Não dá para desfazer.", ok: "Limpar tudo" });
     if (ok) send("history_clear");
+  }
+
+  async function clearPrivacy() {
+    const ok = await T.dialog.confirm({ title: "Limpar relatório de privacidade", text: "Isso apaga os contadores de rastreadores bloqueados guardados neste computador. Não dá para desfazer.", ok: "Limpar tudo" });
+    if (ok) send("privacy_clear");
   }
 
   /* ---------- panel shell ---------- */
