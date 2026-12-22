@@ -167,6 +167,7 @@ fn prop_ipc_gate_refuses_all_foreign_origins_and_ui_origin_is_strict() {
         r#"{"cmd":"settings_set","settings":{}}"#,
         r#"{"cmd":"obscura_stealth","on":true}"#,
         r#"{"cmd":"permission_answer","id":1,"allow":true}"#,
+        r#"{"cmd":"auth_answer","id":1,"username":"u","password":"p"}"#,
         r#"{"cmd":"ext_install","text":"x"}"#,
         r#"{"cmd":"window_close"}"#,
         r#"{"cmd":"agent_stop"}"#,
