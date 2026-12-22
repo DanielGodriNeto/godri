@@ -59,18 +59,29 @@
     return i;
   }
 
-  /* Same rule as net_proxy.rs: host:port or http://host:port, no user name, password or path. */
-  const PROXY_RE = /^(?:http:\/\/)?([a-z0-9][a-z0-9.-]*):([1-9][0-9]{0,4})$/i;
-  const validProxy = (text) => { const m = PROXY_RE.exec(text); return !!m && Number(m[2]) <= 65535 && !m[1].endsWith(".") && !m[1].endsWith("-"); };
+  /* Same rule as net_proxy.rs: host:port (http) or http/https/socks5 scheme, no user name, password or path. */
+  const PROXY_RE = /^(?:(https?|socks5?):\/\/)?([a-z0-9][a-z0-9.-]*):([1-9][0-9]{0,4})$/i;
+  const validProxy = (text) => { const m = PROXY_RE.exec(text); return !!m && Number(m[3]) <= 65535 && !m[2].endsWith(".") && !m[2].endsWith("-"); };
+  const proxyScheme = (text) => { const m = PROXY_RE.exec(text.trim()); return m && m[1] ? m[1].toLowerCase() : "http"; };
 
   function proxyCtl() {
     const sel = h("select", { class: "field", "aria-label": "Proxy" }, [["system", "Usar o proxy do Windows"], ["none", "Sem proxy"], ["manual", "Proxy manual"]].map(([v, l]) => h("option", { value: v }, l)));
     sel.value = get("proxyMode") || "system";
-    const input = h("input", { class: "field", style: { width: "14rem" }, value: get("proxyServer") || "", placeholder: "proxy.empresa.com:8080", "aria-label": "Endereço do proxy", spellcheck: false });
+    const input = h("input", { class: "field", style: { width: "14rem" }, value: get("proxyServer") || "", placeholder: "proxy.empresa.com:8080 ou socks5://proxy.empresa.com:1080", "aria-label": "Endereço do proxy", spellcheck: false });
     const err = h("span", { class: "net-err", role: "alert" });
+    const warn = h("span", { class: "net-warn", role: "status" });
+    const paintWarn = () => {
+      const text = input.value.trim();
+      if (!text || !validProxy(text)) { warn.textContent = ""; return; }
+      const scheme = proxyScheme(text);
+      warn.textContent = scheme === "http"
+        ? "Esquema http://: páginas https usam o Servo; páginas http usam o Chromium."
+        : "Esquema " + scheme + ":// não suportado no Servo; as abas web usam o Chromium.";
+    };
     const check = () => {
       const text = input.value.trim();
-      err.textContent = text && !validProxy(text) ? "Use endereço:porta, sem usuário, senha ou caminho." : "";
+      err.textContent = text && !validProxy(text) ? "Use endereço:porta ou http://, https://, socks5://, sem usuário, senha ou caminho." : "";
+      paintWarn();
       return !err.textContent;
     };
     input.addEventListener("change", () => {
@@ -81,7 +92,8 @@
       if (sel.value === "manual" && (!input.value.trim() || !check())) { sel.value = "system"; err.textContent = err.textContent || "Digite o endereço do proxy primeiro."; return set("proxyMode", "system"); }
       set("proxyMode", sel.value);
     });
-    return h("div", { class: "ctl", style: { display: "flex", gap: ".5rem", alignItems: "center", flexWrap: "wrap" } }, sel, input, err);
+    check();
+    return h("div", { class: "ctl", style: { display: "flex", gap: ".5rem", alignItems: "center", flexWrap: "wrap" } }, sel, input, err, warn);
   }
 
   function optsCtl(r) {
@@ -696,8 +708,8 @@
       R({ label: "Ícones dos sites", desc: "Os favicons vêm do DuckDuckGo (icons.duckduckgo.com), que recebe o domínio de cada site que você abre. O clima, se ativo, envia a cidade ao Open-Meteo.", type: "info" }),
     ] },
     { id: "rede", title: "Rede", icon: "shield", lead: "Como o Godri chega à internet.", rows: [
-      R({ label: "Proxy", desc: "Escolha o proxy do Windows (padrão), nenhum, ou um proxy HTTP seu. Vale para as abas Chromium e Servo, para sugestões e para listas. Você precisa reiniciar o Godri para a mudança valer. Endereços locais não passam pelo proxy.", type: "custom", col: true, kw: "proxy rede http empresa escola vpn", render: proxyCtl }),
-      R({ label: "Aviso", desc: "Com um proxy manual, todo o seu tráfego passa por quem o administra, que pode ver os sites que você abre. Use só um proxy em que você confia. Usuário e senha de proxy não são aceitos aqui.", type: "info" }),
+      R({ label: "Proxy", desc: "Escolha o proxy do Windows (padrão), nenhum, ou um proxy seu (http://, https:// ou socks5://). Vale para as abas Chromium e Servo, para sugestões e para listas. Você precisa reiniciar o Godri para a mudança valer. Endereços locais não passam pelo proxy.", type: "custom", col: true, kw: "proxy rede http https socks empresa escola vpn", render: proxyCtl }),
+      R({ label: "Aviso", desc: "Com um proxy manual, todo o seu tráfego passa por quem o administra, que pode ver os sites que você abre. Use só um proxy em que você confia. Usuário e senha de proxy não são aceitos aqui. Esquemas que o Servo não suporta (https:// e socks5://) usam o Chromium; páginas http:// com proxy HTTP também usam o Chromium.", type: "info" }),
     ] },
     { id: "modelo-ia", title: "Modelo de IA", icon: "bolt", lead: "Escolha o modelo que responde no assistente, na tradução e na pesquisa. Sem escolha, a IA fica desligada e nada sai do seu computador.", rows: [
       R({ label: "Provedor, modelo e chave", type: "custom", col: true, kw: "ia modelo provedor chave api openai anthropic ollama lm studio assistente", render: () => T.aiSettings.build() }),
