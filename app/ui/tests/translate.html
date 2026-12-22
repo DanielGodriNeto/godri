@@ -35,6 +35,14 @@ T_TEST(async () => {
   T.translate.start();
   assert(!sent.length && toasts.length === 1, 'an internal page sends nothing');
 
+  /* a private tab: nothing is sent, no consent is asked */
+  toasts.length = 0;
+  tabs = [{ id: 2, url: "https://secret.example.com/", title: "Privada", active: true, private: true }];
+  T.translate.start();
+  assert(!sent.length, 'a private tab sends nothing');
+  assert(toasts[toasts.length - 1] === 'Tradução indisponível em aba privada: o texto sairia do seu computador.', 'says why');
+  assert(!T.translate.busy(), 'a private tab leaves nothing waiting');
+
   /* a normal request */
   tabs = [{ id: 1, url: "https://a.example.com/", title: "Página A", active: true }];
   T.translate.start();
