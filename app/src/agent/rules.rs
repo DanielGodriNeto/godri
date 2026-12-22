@@ -151,6 +151,14 @@ pub const CARD_HINTS: &[&str] = &[
     "cardnumber", "cardnum", "creditcard", "cardholder", "ccnum", "securitycode", "expirydate", "expirationdate",
     "expdate", "cvv", "cvc", "cartao", "validade", "tarjeta", "codigodeseguranca",
 ];
+/// Names that mark an identity/document field, accents and separators removed.
+pub const DOCUMENT_HINTS: &[&str] = &[
+    "cpf", "cnpj", "cnh", "documento", "passaporte", "passport", "dni", "cedula", "identidade", "identitycard",
+    "identitynumber", "socialsecurity", "ssn", "nif", "tituloeleitor", "titulodeeleitor", "reservista",
+];
+/// Short document hints matched only at the start or end of a folded name, so
+/// unrelated words like "cargo" or "organization" are not taken for documents.
+pub const DOCUMENT_SHORT_HINTS: &[&str] = &["rg"];
 /// `autocomplete` tokens that mark a password or one-time code.
 pub const PASSWORD_AUTOCOMPLETE: &[&str] = &["current-password", "new-password", "one-time-code"];
 
@@ -175,10 +183,11 @@ pub fn fold(text: &str) -> String {
 pub enum Sensitive {
     Password,
     Card,
+    Document,
 }
 
-/// Is this a password or card field? Decided from its type, `autocomplete`,
-/// and its name, id, aria-label and placeholder.
+/// Is this a password, card or document field? Decided from its type,
+/// `autocomplete`, and its name, id, aria-label and placeholder.
 pub fn sensitive_kind(f: &ElementFacts) -> Option<Sensitive> {
     if f.kind.trim().eq_ignore_ascii_case("password") {
         return Some(Sensitive::Password);
@@ -196,7 +205,16 @@ pub fn sensitive_kind(f: &ElementFacts) -> Option<Sensitive> {
     if hit(PASSWORD_HINTS) {
         return Some(Sensitive::Password);
     }
-    hit(CARD_HINTS).then_some(Sensitive::Card)
+    if hit(CARD_HINTS) {
+        return Some(Sensitive::Card);
+    }
+    let doc = hit(DOCUMENT_HINTS)
+        || names.iter().any(|n| {
+            DOCUMENT_SHORT_HINTS.iter().any(|h| {
+                n == h || n.starts_with(h) || (n.ends_with(h) && n != "org")
+            })
+        });
+    doc.then_some(Sensitive::Document)
 }
 
 /// Why `type` must refuse this element, if it must.
@@ -207,6 +225,7 @@ pub fn refuse_type(f: &ElementFacts) -> Option<&'static str> {
     match sensitive_kind(f) {
         Some(Sensitive::Password) => return Some("refused_password_field"),
         Some(Sensitive::Card) => return Some("refused_card_field"),
+        Some(Sensitive::Document) => return Some("refused_document_field"),
         None => {}
     }
     (!f.editable).then_some("not_editable")
@@ -380,6 +399,63 @@ mod tests {
         f.autocomplete = "email".into();
         f.name = "discard-note".into();
         assert_eq!(refuse_type(&f), None);
+    }
+
+    #[test]
+    fn sensitive_kind_follows_type_and_autocomplete_tokens() {
+        assert_eq!(sensitive_kind(&input("password")), Some(Sensitive::Password));
+        assert_eq!(sensitive_kind(&input("PASSWORD")), Some(Sensitive::Password));
+        let mut f = input("text");
+        f.autocomplete = "section-a email".into();
+        assert_eq!(sensitive_kind(&f), None, "autocomplete email is not sensitive");
+        f.autocomplete = "section-a current-password".into();
+        assert_eq!(sensitive_kind(&f), Some(Sensitive::Password));
+        f.autocomplete = "new-password".into();
+        assert_eq!(sensitive_kind(&f), Some(Sensitive::Password));
+        f.autocomplete = "one-time-code".into();
+        assert_eq!(sensitive_kind(&f), Some(Sensitive::Password));
+        f.autocomplete = "billing cc-number".into();
+        assert_eq!(sensitive_kind(&f), Some(Sensitive::Card));
+        f.autocomplete = "cc-csc".into();
+        assert_eq!(sensitive_kind(&f), Some(Sensitive::Card));
+        f.autocomplete = "cc-exp".into();
+        assert_eq!(sensitive_kind(&f), Some(Sensitive::Card));
+        f.autocomplete = "off".into();
+        assert_eq!(sensitive_kind(&f), None);
+    }
+
+    #[test]
+    fn document_fields_are_refused_in_any_spelling() {
+        for (name, id, aria, placeholder) in [
+            ("cpf", "", "", ""),
+            ("", "cpf_cnpj", "", ""),
+            ("", "", "Número do CPF", ""),
+            ("", "", "", "CPF ou CNPJ"),
+            ("rg", "", "", ""),
+            ("", "numero_rg", "", ""),
+            ("", "", "RG", ""),
+            ("", "", "", "RG do responsável"),
+            ("cnh", "", "", ""),
+            ("", "documento_identidade", "", ""),
+            ("", "", "Documento", ""),
+            ("", "", "", "Passaporte"),
+            ("passport", "", "", ""),
+            ("", "dni", "", ""),
+            ("", "", "Cédula de identidade", ""),
+            ("ssn", "", "", ""),
+            ("", "titulo_eleitor", "", ""),
+        ] {
+            let mut f = input("text");
+            (f.name, f.id, f.aria_label, f.placeholder) =
+                (name.into(), id.into(), aria.into(), placeholder.into());
+            assert_eq!(refuse_type(&f), Some("refused_document_field"), "{name}|{id}|{aria}|{placeholder}");
+        }
+        let mut ok = input("text");
+        ok.name = "cargo".into();
+        ok.id = "organization".into();
+        assert_eq!(sensitive_kind(&ok), None, "unrelated words that contain rg are not documents");
+        assert_eq!(sensitive_kind(&input("email")), None);
+        assert_eq!(sensitive_kind(&input("tel")), None);
     }
 
     #[test]
