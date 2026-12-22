@@ -370,7 +370,13 @@ pub enum Action {
 }
 
 /// An agent tab is denied everything; nobody gets a type Godri does not know.
-pub fn rule(who: Asker, request: EngineRequest) -> Action {
+///
+/// `from_frame`: the request came from any iframe. WebView2 then reports the top page's URL, not
+/// the frame's, so what is remembered for the page would reach the frame: it is denied instead.
+pub fn rule(who: Asker, request: EngineRequest, from_frame: bool) -> Action {
+    if from_frame {
+        return Action::Deny;
+    }
     match (who, request) {
         (Asker::Agent, _) | (_, EngineRequest::Unknown) => Action::Deny,
         (_, EngineRequest::Ask(kind)) => Action::Ask(kind),
@@ -401,11 +407,13 @@ pub struct Hub<T> {
     file: Option<PathBuf>,
     /// Views that had a request of an unknown type denied, until the UI reads it.
     unknown: BTreeSet<u64>,
+    /// Views where a frame's request was denied, until the UI reads it.
+    blocked_frames: BTreeSet<u64>,
 }
 
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
-        Self { store, pending: Pending::default(), file, unknown: BTreeSet::new() }
+        Self { store, pending: Pending::default(), file, unknown: BTreeSet::new(), blocked_frames: BTreeSet::new() }
     }
 
     /// Loads the store from the Godri data folder.
@@ -487,6 +495,16 @@ impl<T> Hub<T> {
         self.unknown.insert(view_id);
     }
 
+    /// A frame's request was denied in `view_id`.
+    pub fn note_frame_blocked(&mut self, view_id: u64) {
+        self.blocked_frames.insert(view_id);
+    }
+
+    /// True once after `note_frame_blocked`: the UI shows the block.
+    pub fn take_frame_blocked(&mut self, view_id: u64) -> bool {
+        self.blocked_frames.remove(&view_id)
+    }
+
     /// True once after `note_unknown`: the UI warns the user.
     pub fn take_unknown(&mut self, view_id: u64) -> bool {
         self.unknown.remove(&view_id)
@@ -505,6 +523,7 @@ impl<T> Hub<T> {
     /// A view went away or left the page: the handles of its prompts, to deny.
     pub fn drop_view(&mut self, view_id: u64) -> Vec<T> {
         self.unknown.remove(&view_id);
+        self.blocked_frames.remove(&view_id);
         self.pending.take_where(|(id, _)| *id == view_id).into_iter().map(|(_, (_, h))| h).collect()
     }
 
@@ -1019,18 +1038,18 @@ mod tests {
     #[test]
     fn an_agent_is_denied_every_type() {
         for request in every_request() {
-            assert_eq!(rule(Asker::Agent, request), Action::Deny, "{request:?}");
+            assert_eq!(rule(Asker::Agent, request, false), Action::Deny, "{request:?}");
         }
-        assert_eq!(rule(Asker::Agent, EngineRequest::EngineDefault), Action::Deny);
-        assert_eq!(rule(Asker::Agent, EngineRequest::Unknown), Action::Deny);
+        assert_eq!(rule(Asker::Agent, EngineRequest::EngineDefault, false), Action::Deny);
+        assert_eq!(rule(Asker::Agent, EngineRequest::Unknown, false), Action::Deny);
     }
 
     #[test]
     fn people_are_asked_follow_the_engine_or_are_denied_the_unknown() {
         for who in [Asker::Tab, Asker::Panel, Asker::Private] {
-            assert_eq!(rule(who, EngineRequest::Ask(Kind::Camera)), Action::Ask(Kind::Camera));
-            assert_eq!(rule(who, EngineRequest::EngineDefault), Action::FollowEngine);
-            assert_eq!(rule(who, EngineRequest::Unknown), Action::Deny);
+            assert_eq!(rule(who, EngineRequest::Ask(Kind::Camera), false), Action::Ask(Kind::Camera));
+            assert_eq!(rule(who, EngineRequest::EngineDefault, false), Action::FollowEngine);
+            assert_eq!(rule(who, EngineRequest::Unknown, false), Action::Deny);
         }
     }
 
@@ -1038,7 +1057,7 @@ mod tests {
     fn a_private_or_agent_tab_never_saves_in_the_engine_profile() {
         for who in [Asker::Private, Asker::Agent] {
             for request in every_request() {
-                assert!(!engine_may_save(who, rule(who, request)), "{who:?} {request:?}");
+                assert!(!engine_may_save(who, rule(who, request, false)), "{who:?} {request:?}");
             }
             assert!(!engine_may_save(who, Action::FollowEngine));
         }
@@ -1051,5 +1070,31 @@ mod tests {
             assert!(!engine_may_save(who, Action::Ask(Kind::Camera)));
             assert!(!engine_may_save(who, Action::Deny));
         }
+    }
+
+    /// WebView2 reports the top page's URL for a frame's request, so the frame cannot be told apart
+    /// by origin: it gets nothing, and nothing remembered for the page reaches it.
+    #[test]
+    fn a_request_from_a_frame_is_denied_and_never_saved() {
+        for who in [Asker::Tab, Asker::Panel, Asker::Agent, Asker::Private] {
+            for request in every_request() {
+                let action = rule(who, request, true);
+                assert_eq!(action, Action::Deny, "{who:?} {request:?}");
+                assert!(!engine_may_save(who, action));
+            }
+        }
+    }
+
+    #[test]
+    fn a_blocked_frame_is_reported_once_and_forgotten_with_the_view() {
+        let (mut hub, _) = hub("frame-note");
+        hub.note_frame_blocked(1);
+        assert!(!hub.take_frame_blocked(2));
+        assert!(!hub.take_unknown(1));
+        assert!(hub.take_frame_blocked(1));
+        assert!(!hub.take_frame_blocked(1));
+        hub.note_frame_blocked(1);
+        hub.drop_view(1);
+        assert!(!hub.take_frame_blocked(1));
     }
 }
