@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../css/tokens.css"><link rel="stylesheet" href="../css/base.css"><link rel="stylesheet" href="../css/panels.css"><link rel="stylesheet" href="../css/assistant.css">
+<script src="harness.js"></script></head>
+<body>
+<div id="host" style="width:320px"></div>
+<script src="../js/dom.js"></script>
+<script src="../js/icons.js"></script>
+<script src="../js/util.js"></script>
+<script>
+const sent = [];
+const opened = [];
+const settingsOpened = [];
+const tabs = [
+  { id: 1, url: "https://a.example/", title: "Página A", active: true, engine: "chromium", workspace: "Geral" },
+];
+T.ipc = { send: (cmd, f) => sent.push({ cmd, ...f }) };
+T.store = {
+  get: () => ({ tabs }), activeTab: () => tabs.find((t) => t.active), wsTabs: () => tabs,
+  ui: { workspace: "Geral" }, settings: () => ({ aiSkills: [] }),
+};
+T.actions = { navigate: (url, tab) => opened.push({ url, tab }), openInternal: (url, cat) => settingsOpened.push({ url, cat }) };
+T.toast = { show() {} };
+</script>
+<script src="../js/assistant.js"></script>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const last = () => sent[sent.length - 1];
+const tick = () => new Promise((r) => setTimeout(r, 30));
+
+T_TEST(async () => {
+  const src = await (await fetch('../js/assistant.js')).text();
+  assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/.test(src), 'assistant.js never builds HTML from strings');
+
+  const root = T.assistant.build();
+  $('#host').append(root);
+  window.pwned = 0;
+
+  /* A streamed reply shows chunks as text and finishes with citations from onAssistant. */
+  $('[data-act=summary]').click();
+  let req = last().req;
+  assert($('[data-act=stop]').hidden === false, 'Parar is offered while waiting');
+  assert($('[data-act=send]').disabled, 'send is off while waiting');
+
+  T.assistant.onAiChunk({ id: req, text: 'Olá <img src=x onerror="window.pwned=1"> ' });
+  T.assistant.onAiChunk({ id: req, text: 'mundo [1]' });
+  T.assistant.onAiChunk({ id: req + 50, text: 'resposta velha' });
+  await tick();
+  assert(root.textContent.includes('Olá <img src=x onerror="window.pwned=1"> mundo [1]'), 'streamed text shown');
+  assert(!root.textContent.includes('resposta velha'), 'a chunk for another request is ignored');
+  assert(!$('img', root) && window.pwned === 0, 'streamed text is never HTML');
+  assert($('[data-streaming=true]', root), 'live bubble is marked');
+
+  T.assistant.onAiDone({ id: req });
+  T.assistant.onAssistant({ req, status: 'done', text: 'Resposta final [1]', citations: [{ n: 1, tab: 1, title: 'A', url: 'https://a.example/#:~:text=oi' }], skipped: [] });
+  await tick();
+  assert(root.textContent.includes('Resposta final'), 'final answer replaces the stream: ' + root.textContent);
+  assert(!root.textContent.includes('Olá <img'), 'live bubble is replaced, not duplicated');
+  assert(!$('[data-streaming=true]', root), 'no live bubble after done');
+  assert($$('.as-cite', root).length === 1, 'citations work on the finished answer');
+  assert($('[data-act=stop]').hidden === true && !$('[data-act=send]').disabled, 'composer is free after done');
+
+  /* Error in the middle keeps the text already received and shows the message. */
+  $('.as-input').value = 'Explique';
+  $('[data-act=send]').click();
+  req = last().req;
+  assert(last().cmd === 'assistant_ask' && last().question === 'Explique', 'question sent');
+  T.assistant.onAiChunk({ id: req, text: 'Parte recebida <i>x</i>' });
+  T.assistant.onAiError({ id: req, status: 'error', message: 'A conexão caiu <b>no meio</b>.', action: 'open_settings' });
+  await tick();
+  assert(root.textContent.includes('Parte recebida <i>x</i>'), 'partial text is kept after an error');
+  assert(root.textContent.includes('A conexão caiu <b>no meio</b>.'), 'the error message is shown as text');
+  assert(!$$('.as-msg i:not(.as-n), .as-msg b', root).length, 'partial text and error message stay text');
+  assert($('[data-act=open-settings]', root), 'error action button is offered');
+  assert($('[data-act=stop]').hidden === true && !$('[data-act=send]').disabled, 'busy is freed after an error');
+  $('[data-act=open-settings]', root).click();
+  assert(settingsOpened.length === 1 && settingsOpened[0].cat === 'modelo-ia', 'settings button works');
+
+  /* Parar cancels the request, frees busy and ignores late chunks/answers. */
+  $('.as-input').value = 'Outra';
+  $('[data-act=send]').click();
+  req = last().req;
+  T.assistant.onAiChunk({ id: req, text: 'Até aqui' });
+  await tick();
+  $('[data-act=stop]').click();
+  assert(last().cmd === 'assistant_stop' && last().req === req, 'Parar asks the core to stop that request');
+  assert($('[data-act=stop]').hidden === true && !$('[data-act=send]').disabled, 'busy is freed immediately');
+  assert(root.textContent.includes('Até aqui'), 'text received before stopping is kept');
+  const count = sent.length;
+  T.assistant.onAiChunk({ id: req, text: 'depois' });
+  T.assistant.onAssistant({ req, status: 'done', text: 'tarde', citations: [], skipped: [] });
+  T.assistant.onAiError({ id: req, message: 'tarde' });
+  await tick();
+  assert(!root.textContent.includes('depois') && !root.textContent.includes('tarde'), 'late chunks and answers are ignored');
+  assert(sent.length === count, 'a late answer sends nothing');
+
+  /* An error delivered through onAssistant in the middle also keeps the streamed text. */
+  $('.as-input').value = 'Mais uma';
+  $('[data-act=send]').click();
+  req = last().req;
+  T.assistant.onAiChunk({ id: req, text: 'Parcial' });
+  T.assistant.onAssistant({ req, status: 'error', message: 'Falhou.' });
+  await tick();
+  assert(root.textContent.includes('Parcial') && root.textContent.includes('Falhou.'), 'onAssistant error keeps partial text');
+  assert(!$('[data-act=send]').disabled, 'composer free after onAssistant error');
+});
+</script>
+</body></html>
