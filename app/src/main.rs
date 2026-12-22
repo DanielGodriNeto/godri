@@ -96,6 +96,7 @@ mod risky_download;
 mod router;
 mod reuse;
 mod rules;
+mod rules_engine;
 mod saved_sessions;
 #[cfg(test)]
 mod scriptlet_browser;
@@ -1710,6 +1711,9 @@ impl Browser {
             merge(at);
         } else {
             self.memory_poll = None;
+        }
+        if !self.model.rules.rules().is_empty() {
+            merge(now + Duration::from_secs(15));
         }
         if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
             merge(self.clock_deadline);
