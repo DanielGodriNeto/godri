@@ -452,10 +452,11 @@
       : s.registered ? (s.matchesCurrent ? "O Godri está registrado como candidato a navegador padrão neste computador." : "O Godri está registrado, mas apontando para outro executável.")
       : "O Godri ainda não está registrado como navegador padrão.";
     const reg = h("button", { class: "btn primary", "data-act": "default-browser-register", onClick: () => send("default_browser_register") }, "Registrar como navegador padrão");
+    const rem = h("button", { class: "btn", "data-act": "default-browser-unregister", onClick: () => send("default_browser_unregister") }, "Remover registro");
     const open = h("button", { class: "btn", "data-act": "default-browser-open", onClick: () => send("default_browser_open_settings") }, "Abrir Configurações do Windows");
     return h("div", { class: "ai-form", style: { display: "grid", gap: ".625rem" } },
       h("p", { class: "ai-note", "data-act": "default-browser-status", role: "status", "aria-live": "polite" }, text),
-      h("div", { class: "ai-actions" }, reg, open),
+      h("div", { class: "ai-actions" }, reg, rem, open),
       h("p", { class: "ai-note" }, "O Windows não deixa um programa se tornar o padrão sozinho: depois de registrar, escolha Godri em Configurações do Windows > Aplicativos > Aplicativos padrão."));
   }
 
