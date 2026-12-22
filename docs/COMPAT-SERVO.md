@@ -41,6 +41,12 @@ Medido em 2026-12-10 com `scripts/compat.ps1`. Cada página abre uma vez no Serv
 - Sem erros de console do Servo.
 - Nenhuma página testada exige login.
 
+## Permissões e autenticação HTTP (issue #104)
+
+O Servo 0.8.0 entrega `request_permission` e `request_authentication` no `WebViewDelegate`. O Godri passou a implementar os dois no `servo_engine.rs` usando o mesmo `permissions::Hub` do WebView2: camera, microfone, localizacao e notificacoes perguntam por padrao, lembram a decisao por origem http(s) e recusam origem fora de http(s) sem pergunta; recursos sem equivalente em `permissions::Kind` sao negados. Pedidos de autenticacao HTTP abrem uma caixa propria com TTL de 45 s, e as credenciais sao usadas uma vez, sem serem salvas.
+
+Medicao real com `getUserMedia`, `Notification.requestPermission` e `geolocation` numa pagina local nao foi feita nesta rodada (nao houve harness headless seguro para o Servo). Pela leitura do crate `servo 0.8.0` (`servo.rs`, montagem de `PermissionRequest`), o padrao de `AllowOrDenyRequest` e `AllowOrDeny::Deny` e o metodo padrao do delegate descarta o pedido; nada no codigo do Godri concedia permissao sem o delegate. A medicao de runtime continua pendente.
+
 ## Rodar de novo
 
 ```
