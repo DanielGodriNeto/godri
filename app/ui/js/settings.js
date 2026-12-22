@@ -630,6 +630,7 @@
       R({ label: "Zoom da interface", desc: "Escala toda a interface, não as páginas.", type: "slider", path: "uiZoom", min: 80, max: 150, step: 5, to: (v) => Math.round(v * 100), from: (v) => v / 100, fmt: (v) => v + "%" }),
       R({ label: "Barra de status", desc: "Zoom, memória e relógio no rodapé.", type: "toggle", path: "showStatusBar" }),
       R({ label: "Esconder a barra de ferramentas", desc: "Recolhe a barra a uma faixa fina quando o mouse sai dela. Ela volta ao passar o mouse, ao focar o endereço ou ao abrir um menu.", type: "toggle", path: "autoHideUi", kw: "auto esconder ocultar barra ferramentas hide" }),
+      R({ label: "Modo foco", desc: "Esconde barras, abas e painéis para deixar só a página. A interface volta ao passar o mouse na borda de cima (4 px), ao focar o endereço ou pelo atalho F11.", type: "toggle", path: "focusMode", kw: "foco esconder interface tela cheia barra abas painel focus" }),
       R({ label: "Botões da barra", desc: "Mostre, esconda ou mude a ordem dos botões ao lado do endereço.", type: "custom", col: true, kw: "barra ferramentas botoes ordem esconder toolbar editor", render: toolbarCtl }),
     ] },
     { id: "navegador", title: "Navegador padrão", icon: "globe", lead: "Registro do Godri como candidato a navegador padrão no Windows.", rows: [
