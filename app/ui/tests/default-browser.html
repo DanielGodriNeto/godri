@@ -51,6 +51,14 @@ T_TEST(async () => {
   assert(status().textContent.includes('outro execut'), 'an older executable is reported: ' + status().textContent);
 
   sent.length = 0;
+  assert(q('[data-act=default-browser-unregister]'), 'the unregister button exists');
+  q('[data-act=default-browser-unregister]').click();
+  assert(sent.length === 1 && sent[0].cmd === 'default_browser_unregister', 'unregister sends default_browser_unregister');
+  w.godri.onDefaultBrowser({ registered: false, matchesCurrent: false, command: null, message: 'Registro do Godri removido do Windows.' });
+  await wait(60);
+  assert(status().textContent.includes('ainda n'), 'removing the registration updates the status: ' + status().textContent);
+
+  sent.length = 0;
   q('[data-act=default-browser-open]').click();
   assert(sent.length === 1 && sent[0].cmd === 'default_browser_open_settings', 'open sends default_browser_open_settings');
 
