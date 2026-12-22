@@ -11,7 +11,7 @@ T_TEST(async () => {
   await wait(1500);
   const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store, IO = T.settingsIO;
   const D = S.DEFAULT_SETTINGS;
-  const sensitive = ['searchEngine', 'customEngines', 'homePage', 'httpsOnly', 'adblock', 'adblockAllow', 'searchSuggest', 'remoteFavicons', 'clearOnClose', 'passwords', 'enginePolicy', 'downloadDir', 'agentMode', 'agentEvalHosts', 'agentMaxTabs', 'hiddenWebPanels', 'proxyMode', 'proxyServer'];
+  const sensitive = ['searchEngine', 'customEngines', 'homePage', 'httpsOnly', 'adblock', 'adblockAllow', 'images', 'searchSuggest', 'remoteFavicons', 'clearOnClose', 'passwords', 'enginePolicy', 'downloadDir', 'agentMode', 'agentEvalHosts', 'agentMaxTabs', 'hiddenWebPanels', 'proxyMode', 'proxyServer'];
 
   // Nothing sensitive is on the allowlist.
   sensitive.forEach((k) => assert(!IO.allowed().some((p) => p === k || p.startsWith(k + '.')), 'not allowed: ' + k));
@@ -19,7 +19,7 @@ T_TEST(async () => {
 
   // Export carries only the allowlist.
   const mine = JSON.parse(JSON.stringify(D));
-  Object.assign(mine, { downloadDir: 'C:/Users/x/Dl', agentMode: true, searchEngine: 'google', httpsOnly: true, adblock: 'ads', newTabAt: 'afterActive' });
+  Object.assign(mine, { downloadDir: 'C:/Users/x/Dl', agentMode: true, searchEngine: 'google', httpsOnly: true, adblock: 'ads', images: 'all', newTabAt: 'afterActive' });
   mine.startPage.city = 'Salvador';
   const out = JSON.parse(IO.exportText(mine));
   sensitive.forEach((k) => assert(!(k in out), 'not exported: ' + k));
@@ -27,7 +27,7 @@ T_TEST(async () => {
   assert(out.newTabAt === 'afterActive' && out.startPage.columns === D.startPage.columns, 'allowed keys exported');
 
   // Import: sensitive keys are ignored, even when well-formed.
-  const hostile = { searchEngine: 'custom:x', customEngines: [{ name: 'x', nick: 'x', url: 'https://evil.example/?q=%s' }], homePage: 'https://evil.example', httpsOnly: false, adblock: 'off', adblockAllow: ['a.com'], searchSuggest: true, remoteFavicons: true, clearOnClose: { enabled: true }, passwords: false, enginePolicy: 'servo', agentMode: true, downloadDir: 'C:/x' };
+  const hostile = { searchEngine: 'custom:x', customEngines: [{ name: 'x', nick: 'x', url: 'https://evil.example/?q=%s' }], homePage: 'https://evil.example', httpsOnly: false, adblock: 'off', adblockAllow: ['a.com'], images: 'load', searchSuggest: true, remoteFavicons: true, clearOnClose: { enabled: true }, passwords: false, enginePolicy: 'servo', agentMode: true, downloadDir: 'C:/x' };
   assert(IO.parse(JSON.stringify(hostile)).error, 'a file of only sensitive keys is refused');
   const r = IO.parse(JSON.stringify(Object.assign({ newTabAt: 'afterActive', theme: 5, accent: 'red', uiZoom: 9, hibernateMinutes: 1.5, 'x': 1, gestureMap: { L: 'reload', D: 'launch', Z: 'back' }, panels: ['notes', 'notes'], startPage: { columns: 6, speedDial: [{ title: 'x', url: 'https://evil.example' }], city: 'Rio' }, themeSchedule: { light: '07:30', dark: '25:99', place: { lat: 1 } } }, hostile)));
   assert(!r.error, 'parses: ' + r.error);
