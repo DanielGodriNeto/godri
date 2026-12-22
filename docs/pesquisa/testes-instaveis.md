@@ -24,8 +24,8 @@ Base: `521408d`. Ambiente: Windows 11 com antivirus ativo.
 
 ## Riscos no produto (nao alterados)
 
-1. `download_accel` nao tenta de novo: uma conexao perdida derruba o download inteiro (o estado fica salvo).
-2. `run_segment` avanca a posicao antes de gravar: com disco cheio, a retomada pode pular bytes. Nao reproduzido.
+1. Corrigido: cada segmento tenta de novo quando a conexao cai (3 quedas seguidas sem gravar encerram). O download simples (arquivo pequeno ou servidor sem `Range`) ainda nao tenta de novo.
+2. Corrigido: o estado salvo so conta bytes ja gravados. Disco cheio nao foi reproduzido.
 3. `obscura::mcp::require_token` tratava erro de transporte como servidor sem protecao (a conexao ja era recusada). Corrigido: retorna `Transport`. Teste executado: 84 ok, 0 falhas (debug).
 4. Com o filtro acima, um servidor MCP local em `/mcp` que responda com `Content-Length` nao conecta.
 
