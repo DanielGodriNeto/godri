@@ -48,6 +48,9 @@ pub enum UiCommand {
     /// Mutes or unmutes the sound of tab `id`.
     Mute { id: u32, muted: bool },
     Tile { ids: Vec<u32> },
+    /// Drops dragged tab `id` on a page-area zone ("left", "right", "top", "bottom",
+    /// "center"), adding or moving it among the visible panes (max 4).
+    TileDrop { zone: String, id: u32 },
     /// Keeps the tiles on screen as a named layout of the active workspace.
     TileSave { name: String },
     /// Brings saved layout `id` back (opens missing pages in its workspace).
@@ -256,6 +259,10 @@ impl Model {
             C::FreeMemory => return self.free_memory(),
             C::Mute { id, muted } => return self.mute(id, muted),
             C::Tile { ids } => return self.tabs.tile_tabs(&ids, &self.settings).err().map(String::from),
+            C::TileDrop { zone, id } => {
+                let zone = crate::tile::DropZone::from_name(&zone);
+                return self.tabs.drop_tile(zone, id, &self.settings).err().map(String::from);
+            }
             C::TileResize { cols, row } => {
                 self.tabs.tile_resize(&cols, row);
             }
@@ -899,6 +906,9 @@ mod tests {
         assert!(matches!(parse(r#"{"cmd":"tile_resize","cols":[0.4,0.6],"row":0.5}"#), Some(UiCommand::TileResize { cols, .. }) if cols.len() == 2));
         assert!(parse(r#"{"cmd":"tile_resize","cols":[0.4,0.6],"row":0.5}"#).unwrap().is_silent());
         assert!(parse(r#"{"cmd":"tile_resize","cols":[0.4,0.6]}"#).is_none());
+        assert!(matches!(parse(r#"{"cmd":"tile_drop","zone":"left","id":2}"#), Some(UiCommand::TileDrop { zone, id }) if zone == "left" && id == 2));
+        assert!(parse(r#"{"cmd":"tile_drop","zone":"left"}"#).is_none());
+        assert!(parse(r#"{"cmd":"tile_drop","id":2}"#).is_none());
         assert!(matches!(parse(r#"{"cmd":"webpanel_add","url":"https://a.com"}"#), Some(UiCommand::WebpanelAdd { title: None, .. })));
         assert!(matches!(parse(r#"{"cmd":"webpanel_open","id":2}"#), Some(UiCommand::WebpanelOpen { id: 2 })));
         assert!(matches!(parse(r#"{"cmd":"webpanel_close"}"#), Some(UiCommand::WebpanelClose)));
