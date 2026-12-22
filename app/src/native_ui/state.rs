@@ -152,6 +152,7 @@ pub struct ChromeState {
     pub(super) parts: slices::Parts,
     /// Regions of the last window key: paint, clicks and the page share them.
     pub(super) layout: layout::Cache,
+ pub(super) shell: layout::Shell,
     /// Window scale factor, so region edges land on physical pixels.
     pub(super) scale: f64,
     pub(super) drafts: drafts::Drafts,
@@ -189,6 +190,7 @@ impl Default for ChromeState {
             parts: slices::Parts::default(),
             layout: layout::Cache::default(),
             scale: 1.0,
+            shell: layout::Shell::default(),
             drafts: drafts::Drafts::default(),
             ime_reset: false,
             ime_stale: false,
@@ -270,6 +272,7 @@ impl ChromeState {
             scale: self.scale,
             compact: theme.compact,
             drawer_w: sidebar::panel_width(self),
+            shell: self.shell,
             ..layout::LayoutKey::default()
         })
     }
