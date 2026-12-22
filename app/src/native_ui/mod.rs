@@ -33,6 +33,8 @@ mod firstrun;
 mod reader;
 #[allow(dead_code)]
 mod errorpage;
+#[allow(dead_code)]
+mod permission;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
