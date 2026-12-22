@@ -126,6 +126,7 @@ pub enum SideEffect {
     Purchase,
     SendMessage,
     SubmitForm,
+    FillForm,
     LeaveSite,
     RunScript,
 }
@@ -148,6 +149,8 @@ impl SideEffect {
             (Self::SendMessage, false) => "deny_send_message",
             (Self::SubmitForm, true) => "allow_submit_form",
             (Self::SubmitForm, false) => "deny_submit_form",
+            (Self::FillForm, true) => "allow_fill_form",
+            (Self::FillForm, false) => "deny_fill_form",
             (Self::LeaveSite, true) => "allow_leave_site",
             (Self::LeaveSite, false) => "deny_leave_site",
             (Self::RunScript, true) => "allow_run_script",
@@ -160,6 +163,7 @@ impl SideEffect {
             Self::Purchase => "fazer uma compra ou pagamento",
             Self::SendMessage => "enviar uma mensagem ou publicar algo",
             Self::SubmitForm => "enviar um formulário",
+            Self::FillForm => "preencher campos de um formulário",
             Self::LeaveSite => "sair para outro site",
             Self::RunScript => "executar um script",
         }
@@ -614,7 +618,14 @@ mod tests {
 
     #[test]
     fn audit_words_name_the_kind_of_action_and_fit_the_log_field() {
-        for effect in [SideEffect::Purchase, SideEffect::SendMessage, SideEffect::SubmitForm, SideEffect::LeaveSite, SideEffect::RunScript] {
+        for effect in [
+            SideEffect::Purchase,
+            SideEffect::SendMessage,
+            SideEffect::SubmitForm,
+            SideEffect::FillForm,
+            SideEffect::LeaveSite,
+            SideEffect::RunScript,
+        ] {
             for allowed in [true, false] {
                 let word = effect.log_word(allowed);
                 assert!(word.len() <= 24 && word.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{word}");
