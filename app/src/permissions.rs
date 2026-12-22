@@ -32,6 +32,7 @@ pub enum Kind {
     Notifications,
     Clipboard,
     /// Several automatic downloads from one page.
+    #[serde(rename = "multiple_downloads")]
     MultipleDownloads,
 }
 
@@ -43,7 +44,7 @@ impl Kind {
             Self::Geolocation => "geolocation",
             Self::Notifications => "notifications",
             Self::Clipboard => "clipboard",
-            Self::MultipleDownloads => "multipledownloads",
+            Self::MultipleDownloads => "multiple_downloads",
         }
     }
 
@@ -56,7 +57,9 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineRequest {
     Ask(Kind),
-    /// A known type Godri leaves alone: set no state (autoplay with sound).
+    /// A known type Godri leaves to the engine: set no state (autoplay, sensors, files, fonts,
+    /// MIDI, window management). Not for agent tabs, where every access request is denied; the
+    /// caller decides that.
     EngineDefault,
     /// Deny, and tell the user (`Hub::note_unknown`).
     Unknown,
@@ -71,7 +74,7 @@ pub fn classify(raw: i32) -> EngineRequest {
         4 => EngineRequest::Ask(Kind::Notifications),
         6 => EngineRequest::Ask(Kind::Clipboard),
         7 => EngineRequest::Ask(Kind::MultipleDownloads),
-        9 => EngineRequest::EngineDefault,
+        5 | 8..=12 => EngineRequest::EngineDefault,
         _ => EngineRequest::Unknown,
     }
 }
@@ -851,6 +854,33 @@ mod tests {
         ask_from(hub.request(Asker::Tab, 2, "https://a.com/", Kind::Camera, 6, now));
     }
 
+    #[test]
+    fn an_answered_or_expired_prompt_frees_its_place() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let ask = |hub: &mut Hub<u8>, i, at| hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, i, at);
+        let first = ask_from(ask(&mut hub, 0, now));
+        for i in 1..4 {
+            ask_from(ask(&mut hub, i, now));
+        }
+        assert_eq!(ask(&mut hub, 4, now), Outcome::Now(Decision::Block, 4));
+        hub.answer_from(1, first.id, Answer::default(), now);
+        ask_from(ask(&mut hub, 5, now));
+        assert_eq!(ask(&mut hub, 6, now), Outcome::Now(Decision::Block, 6));
+        assert_eq!(hub.expire(now + ASK_TTL).len(), 4);
+        for i in 7..11 {
+            ask_from(ask(&mut hub, i, now + ASK_TTL));
+        }
+    }
+
+    #[test]
+    fn a_frame_prompt_serializes_the_top_origin() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let prompt = ask_from(hub.request_from(Asker::Tab, 1, "https://frame.com/", "https://top.com/", Kind::MultipleDownloads, 0, Instant::now()));
+        let json = serde_json::to_string(&prompt).unwrap();
+        assert_eq!(json, r#"{"id":1,"origin":"https://frame.com","kind":"multiple_downloads","canRemember":false,"topOrigin":"https://top.com"}"#);
+    }
+
     const FRAME: &str = "https://frame.com/x";
     const TOP: &str = "https://top.com/y";
 
@@ -908,19 +938,35 @@ mod tests {
     }
 
     #[test]
-    fn multiple_downloads_ask_autoplay_is_left_to_the_engine_and_the_rest_is_unknown() {
-        assert_eq!(classify(1), EngineRequest::Ask(Kind::Microphone));
-        assert_eq!(classify(2), EngineRequest::Ask(Kind::Camera));
-        assert_eq!(classify(3), EngineRequest::Ask(Kind::Geolocation));
-        assert_eq!(classify(4), EngineRequest::Ask(Kind::Notifications));
-        assert_eq!(classify(6), EngineRequest::Ask(Kind::Clipboard));
-        assert_eq!(classify(7), EngineRequest::Ask(Kind::MultipleDownloads));
-        assert_eq!(classify(9), EngineRequest::EngineDefault);
-        for raw in [0, 5, 8, 10, 11, 12, 99, -1] {
+    fn engine_types_ask_follow_the_engine_or_are_unknown() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        for (raw, kind) in [
+            (COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, Kind::Microphone),
+            (COREWEBVIEW2_PERMISSION_KIND_CAMERA, Kind::Camera),
+            (COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, Kind::Geolocation),
+            (COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, Kind::Notifications),
+            (COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, Kind::Clipboard),
+            (COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS, Kind::MultipleDownloads),
+        ] {
+            assert_eq!(classify(raw.0), EngineRequest::Ask(kind), "{raw:?}");
+        }
+        for raw in [
+            COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+            COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+            COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+            COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+            COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+        ] {
+            assert_eq!(classify(raw.0), EngineRequest::EngineDefault, "{raw:?}");
+        }
+        for raw in [COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION.0, 13, 99, -1] {
             assert_eq!(classify(raw), EngineRequest::Unknown, "{raw}");
         }
-        assert_eq!(Kind::parse(Kind::MultipleDownloads.key()), Some(Kind::MultipleDownloads));
-        assert_eq!(serde_json::to_string(&Kind::MultipleDownloads).unwrap(), r#""multipledownloads""#);
+        let json = serde_json::to_string(&Kind::MultipleDownloads).unwrap();
+        assert_eq!(json, r#""multiple_downloads""#);
+        assert_eq!(Kind::MultipleDownloads.key(), "multiple_downloads");
+        assert_eq!(Kind::parse(json.trim_matches('"')), Some(Kind::MultipleDownloads));
         // Decisions saved before this kind existed stay readable, and the new one round-trips.
         let mut p = Permissions::parse(r#"{"https://a.com":{"camera":"allow"}}"#);
         assert_eq!(p.decide("https://a.com/", Kind::Camera), Verdict::Allow);
