@@ -273,9 +273,15 @@ mod tests {
     fn a_helper_that_died_ends_the_wait_and_a_silent_port_times_out() {
         let port = crate::obscura::process::free_loopback_port().unwrap();
         assert!(matches!(HttpMcp::connect(port, TOKEN, Duration::from_secs(5), || false), Err(McpError::NotReady)));
-        let started = Instant::now();
-        assert!(matches!(HttpMcp::connect(port, TOKEN, Duration::from_millis(300), || true), Err(McpError::NotReady)));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // Each try is followed by a 100 ms sleep, so a 300 ms wait asks `alive` at most 4 times
+        // however loaded the machine is.
+        let mut tries = 0;
+        let silent = HttpMcp::connect(port, TOKEN, Duration::from_millis(300), || {
+            tries += 1;
+            tries <= 4
+        });
+        assert!(matches!(silent, Err(McpError::NotReady)));
+        assert!((1..=4).contains(&tries), "{tries}");
     }
 
     #[test]
