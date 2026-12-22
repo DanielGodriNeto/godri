@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -159,6 +159,14 @@ pub fn mark(label: &str) {
     }
     let ns = now_ns();
     recorder().marks.push(Mark { label: label.to_string(), ns });
+}
+
+/// Records one idle-tick stage duration (microseconds) when measurement is enabled.
+#[inline]
+pub fn tick_stage(stage: &str, elapsed: Duration) {
+    if enabled() {
+        mark(&format!("tick:{stage}:{}us", elapsed.as_micros()));
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -502,6 +510,21 @@ mod tests {
         mark("ignored");
         let rec = recorder();
         assert!(rec.actions.is_empty() && rec.marks.is_empty() && rec.current.is_none());
+    }
+
+    #[test]
+    fn tick_stage_is_noop_when_off_and_records_micros_when_on() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ENABLED.store(false, Ordering::Relaxed);
+        *recorder() = Recorder::new();
+        tick_stage("off", std::time::Duration::from_micros(1));
+        assert!(recorder().marks.is_empty());
+        let _ = START.set(Instant::now());
+        ENABLED.store(true, Ordering::Relaxed);
+        tick_stage("hibernate", std::time::Duration::from_micros(12));
+        assert!(recorder().marks.iter().any(|m| m.label == "tick:hibernate:12us"));
+        ENABLED.store(false, Ordering::Relaxed);
+        *recorder() = Recorder::new();
     }
 
     #[test]
