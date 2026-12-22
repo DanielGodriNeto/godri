@@ -6,6 +6,7 @@ pub mod koi;
 #[allow(dead_code)]
 mod layout;
 pub mod menus;
+mod profiles;
 pub mod settings;
 pub mod sidebar;
 pub mod startpage;
