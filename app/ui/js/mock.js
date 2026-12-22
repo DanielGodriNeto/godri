@@ -437,6 +437,16 @@
       setTimeout(() => window.godri.onMcpTest({ status: "ok", message: "MCP: initialize e notifications/initialized responderam." }), 200);
     },
     feeds_get() { pushFeeds(); },
+    weather_get() {
+      const p = (S.settings && S.settings.startPage) || {};
+      if (p.showWeather === false) return setTimeout(() => window.godri && window.godri.onWeather({ status: "off" }), 0);
+      const city = String(p.city || "").trim();
+      if (!city) return;
+      setTimeout(() => window.godri && window.godri.onWeather({
+        status: "ok", city, place: city + ", Brasil",
+        data: { temperature_2m: 27.4, apparent_temperature: 29.1, precipitation: 0, wind_speed_10m: 12.3 },
+      }), 20);
+    },
     feed_add(m) {
       if (!/^https:\/\/[^/]+\.[^/]+/.test(m.url)) return toast("Use o endereço de um feed que comece com https://");
       if (!feeds.some((f) => f.url === m.url)) {
@@ -543,7 +553,7 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "weather_get", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
