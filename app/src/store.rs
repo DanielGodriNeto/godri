@@ -1,7 +1,9 @@
 //! Disk persistence under `%APPDATA%\Godri\` (the I/O edge). Pure data
 //! types live elsewhere; this module only reads and writes JSON files.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use serde::de::DeserializeOwned;
@@ -109,6 +111,28 @@ pub fn save_bytes(name: &str, bytes: &[u8]) {
     let _ = write_atomic(&dir.join(name), bytes);
 }
 
+/// Durable atomic write: unique sibling temp file, synced, then renamed over `path`.
+/// The previous file survives any failure, and the temp file is removed.
+pub fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let temp = PathBuf::from(temp);
+    let result = std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 /// Writes to a sibling temp file, then renames over `path`, so a crash
 /// never leaves a half-written file behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -167,6 +191,53 @@ mod tests {
         write_atomic(&file, b"two").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"two");
         assert!(!dir.join("a.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-durable-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn durable_write_creates_the_folder_and_leaves_no_temp() {
+        let dir = scratch("ok");
+        let file = dir.join("sub").join("a.json");
+        write_durable(&file, b"one").unwrap();
+        write_durable(&file, b"two").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two");
+        assert_eq!(names(&dir.join("sub")), ["a.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refused_durable_write_reports_the_error_and_removes_its_temp() {
+        let dir = scratch("refused");
+        // A folder where the file should be: the final swap is refused.
+        std::fs::create_dir_all(dir.join("a.json").join("keep")).unwrap();
+        assert!(write_durable(&dir.join("a.json"), b"new").is_err());
+        assert_eq!(names(&dir), ["a.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_crash_before_the_swap_keeps_the_previous_file() {
+        let dir = scratch("crash");
+        let file = dir.join("a.json");
+        write_durable(&file, br#"{"v":1}"#).unwrap();
+        // Process killed mid-write (partial temp) and after the sync but before the rename.
+        std::fs::write(dir.join("a.json.1.0.tmp"), br#"{"v""#).unwrap();
+        std::fs::write(dir.join("a.json.1.1.tmp"), br#"{"v":2}"#).unwrap();
+        assert_eq!(load_from::<serde_json::Value>(&dir, "a.json"), Some(serde_json::json!({"v": 1})));
+        write_durable(&file, br#"{"v":3}"#).unwrap();
+        assert_eq!(load_from::<serde_json::Value>(&dir, "a.json"), Some(serde_json::json!({"v": 3})));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
