@@ -112,6 +112,7 @@ mod settings;
 mod sha256;
 mod shortcut_keys;
 mod state;
+mod stats;
 mod startup_trace;
 mod store;
 mod suggest;
@@ -749,6 +750,7 @@ impl Browser {
         let plan = self.model.settings.clear_on_close();
         if plan.as_ref().is_none_or(|p| !p.history) {
             self.model.flush_history();
+            self.model.flush_stats();
         }
         let Some(plan) = plan else { return };
         let Some(marker) = marker_path() else { return };
