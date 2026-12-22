@@ -188,6 +188,15 @@ fn memory_is_not_sampled_when_the_v4_number_is_not_on_screen() {
 }
 
 #[test]
+fn only_a_restore_from_minimized_counts_as_one() {
+    let mut native = chrome(state("godri://start"));
+    assert!(!native.restores(1000, 700), "a plain resize");
+    native.resize(0, 0, 1.0);
+    assert!(!native.restores(0, 0));
+    assert!(native.restores(1200, 800));
+}
+
+#[test]
 fn only_the_v4_shell_shows_the_process_tree_memory() {
     let mut native = chrome(state("godri://start"));
     assert_eq!(native.memory_label_mb(900, 200), 900);
