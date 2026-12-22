@@ -822,9 +822,12 @@ fn erase_session_copies(cmd: &UiCommand, dir: &std::path::Path) {
         return;
     }
     let file = dir.join(crate::session::FILE);
-    if !crate::reuse::remove_copies(&file) {
-        crate::writer::report_lost(&file, true);
-    }
+    let failed = file.clone();
+    crate::writer::delete_copies(&file, move |ok| {
+        if !ok {
+            crate::writer::report_lost(&failed, true);
+        }
+    });
 }
 
 /// The toast for a refused AI provider choice. Fixed text: nothing the user typed is echoed.
