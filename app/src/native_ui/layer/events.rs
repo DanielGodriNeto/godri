@@ -1,0 +1,96 @@
+//! Input events, layer handles and keyboard decoding. Pure: no Win32.
+
+use super::place::Kind;
+#[cfg(doc)]
+use super::LayerHost;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Esc,
+    /// Focus left the layer (click outside, Alt+Tab).
+    Outside,
+    Api,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Input of one layer. Coordinates are logical px from the layer's top-left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Move(f64, f64),
+    Leave,
+    Down(Button, f64, f64),
+    Up(Button, f64, f64),
+    Wheel(f64),
+    Key { vk: u16, ctrl: bool, shift: bool, alt: bool },
+    /// Typed or IME-committed text, one scalar at a time.
+    Char(char),
+    /// The layer closed itself. Never sent for [`LayerHost::close`].
+    Dismissed(Reason),
+}
+
+/// A specific opening of a layer. Calls with a closed or replaced handle do nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handle {
+    pub(super) kind: Kind,
+    pub(super) id: u32,
+}
+
+impl Handle {
+    pub fn kind(self) -> Kind {
+        self.kind
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Generations {
+    last: u32,
+    open: [Option<u32>; Kind::ALL.len()],
+}
+
+impl Generations {
+    pub(super) fn open(&mut self, kind: Kind) -> Handle {
+        self.last = self.last.wrapping_add(1);
+        self.open[kind as usize] = Some(self.last);
+        Handle { kind, id: self.last }
+    }
+
+    pub(super) fn close(&mut self, h: Handle) -> bool {
+        let current = self.is_current(h);
+        if current {
+            self.open[h.kind as usize] = None;
+        }
+        current
+    }
+
+    pub(super) fn is_current(&self, h: Handle) -> bool {
+        self.open[h.kind as usize] == Some(h.id)
+    }
+
+    pub(super) fn current(&self, kind: Kind) -> Option<Handle> {
+        self.open[kind as usize].map(|id| Handle { kind, id })
+    }
+}
+
+/// After an outside click the focus stays where the user put it.
+pub(super) fn restore_focus(reason: Reason, had_focus: bool) -> bool {
+    had_focus && reason != Reason::Outside
+}
+
+pub(super) fn decode_utf16(high: &mut Option<u16>, unit: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&unit) {
+        *high = Some(unit);
+        return None;
+    }
+    let high = high.take();
+    if (0xDC00..0xE000).contains(&unit) {
+        // A low surrogate is only text together with the high one before it.
+        return char::decode_utf16([high?, unit]).next()?.ok();
+    }
+    char::from_u32(unit.into())
+}
