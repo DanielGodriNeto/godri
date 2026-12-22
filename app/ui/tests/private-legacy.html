@@ -160,7 +160,7 @@ T_TEST(async () => {
   T.actions.navigate('https://x.example/', true);
   await wait(60);
   assert(!all.some((x) => x.cmd === 'new_private_tab' || x.cmd === 'new_tab'), 'Alt+Enter in a private tab sends no new tab: ' + JSON.stringify(all));
-  assert(d.body.textContent.includes('Aba privada só na interface nova'), 'Alt+Enter shows the private refusal');
+  assert(d.body.textContent.includes('Aba privada não está disponível nesta interface'), 'Alt+Enter shows the private refusal');
 
   // 9. The legacy UI has no private tab entry: the action refuses and sends nothing.
   all.length = 0;
