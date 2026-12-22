@@ -2,7 +2,10 @@
 
 use super::canvas::{Align, Canvas, Rect};
 use super::theme::{parse_hex, Theme, SUMI_ACCENTS, WASHI_ACCENTS};
+use super::profiles::draw_profile_row;
 use super::{ChromeState, HitTarget};
+use crate::settings::AGENT_MODE_AVAILABLE;
+pub use super::profiles::{is_profile_create_row, is_profile_input_row, profile_action_at, profile_row_base, profile_rows, ProfileRow};
 
 const TOP: f64 = 38.0;
 const PAD: f64 = 10.0;
@@ -145,8 +148,10 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
                     &["Desligado", "OpenAI", "Anthropic", "Ollama", "Local"],
                     ai,
                 ),
-                SettingItem::toggle("Modo agente", state.agent_mode),
-            ],
+            ]
+            .into_iter()
+            .chain(AGENT_MODE_AVAILABLE.then(|| SettingItem::toggle("Modo agente", state.agent_mode)))
+            .collect(),
         },
         SettingsSection {
             title: "Mods visuais",
@@ -160,6 +165,9 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
         },
     ]
 }
+
+/// Flat index of the first mod row: the agent row only exists when available.
+const FIRST_MOD_ROW: usize = 10 + AGENT_MODE_AVAILABLE as usize;
 
 /// A settings.json update triggered by clicking the row at flat index `idx`.
 #[derive(Clone, Debug, PartialEq)]
@@ -234,9 +242,9 @@ pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<Setting
             };
             SettingEdit { key: "aiProvider", value: provider }
         }
-        10 => SettingEdit { key: "agentMode", value: json!(!state.agent_mode) },
-        i if i >= 11 && i < 11 + MOD_NAMES.len() => {
-            let slot = i - 11;
+        10 if AGENT_MODE_AVAILABLE => SettingEdit { key: "agentMode", value: json!(!state.agent_mode) },
+        i if i >= FIRST_MOD_ROW && i < FIRST_MOD_ROW + MOD_NAMES.len() => {
+            let slot = i - FIRST_MOD_ROW;
             let mut map = serde_json::Map::new();
             for (j, name) in MOD_NAMES.iter().enumerate() {
                 let on = if j == slot {
@@ -287,66 +295,6 @@ fn layout_scrolled(rect: Rect, sections: &[SettingsSection], scroll: f64) -> Vec
         out.push(SectionLayout { header, card, rows });
     }
     out
-}
-
-pub fn profile_row_base() -> usize {
-    4 + 3 + 2 + 2 + MOD_NAMES.len()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum ProfileRow {
-    Open(String),
-    Rename(String),
-    Remove(String),
-    CycleColor,
-    CopyDefault,
-    Create,
-}
-
-pub fn profile_rows(state: &ChromeState) -> Vec<ProfileRow> {
-    let mut out: Vec<ProfileRow> = state
-        .profiles
-        .iter()
-        .map(|p| ProfileRow::Open(p.slug.clone()))
-        .collect();
-    if out.is_empty() {
-        out.push(ProfileRow::Open(crate::profiles::DEFAULT_SLUG.to_string()));
-    }
-    for p in &state.profiles {
-        if p.is_default {
-            continue;
-        }
-        out.push(ProfileRow::Rename(p.slug.clone()));
-        if !p.active {
-            out.push(ProfileRow::Remove(p.slug.clone()));
-        }
-    }
-    if !state.profile.is_default {
-        out.push(ProfileRow::CycleColor);
-    }
-    out.push(ProfileRow::CopyDefault);
-    out.push(ProfileRow::Create);
-    out
-}
-
-pub fn profile_action_at(state: &ChromeState, idx: usize) -> Option<ProfileRow> {
-    let offset = idx.checked_sub(profile_row_base())?;
-    profile_rows(state).get(offset).cloned()
-}
-
-pub fn is_profile_create_row(state: &ChromeState, target: &HitTarget) -> bool {
-    matches!(target, HitTarget::PanelItem(idx) if profile_action_at(state, *idx) == Some(ProfileRow::Create))
-}
-
-/// True when the panel row keeps the profile name input focused (creating or
-/// renaming the profile currently being edited).
-pub fn is_profile_input_row(state: &ChromeState, target: &HitTarget) -> bool {
-    let HitTarget::PanelItem(idx) = target else { return false };
-    match profile_action_at(state, *idx) {
-        Some(ProfileRow::Create) => true,
-        Some(ProfileRow::Rename(slug)) => state.profile_editing.as_deref() == Some(slug.as_str()),
-        _ => false,
-    }
 }
 
 fn layout_profiles(rect: Rect, state: &ChromeState, theme: &Theme, scroll: f64) -> (Vec<SectionLayout>, SectionLayout) {
@@ -430,137 +378,6 @@ fn draw_section<'a>(
     }
 }
 
-fn draw_profile_row(c: &Canvas<'_>, row: Rect, state: &ChromeState, kind: &ProfileRow, theme: &Theme) {
-    match kind {
-        ProfileRow::Open(slug) => {
-            let view = state
-                .profiles
-                .iter()
-                .find(|p| p.slug == *slug)
-                .cloned()
-                .unwrap_or_else(|| {
-                    let mut v = crate::profiles::default_view(!state.profile.is_default);
-                    v.slug = slug.clone();
-                    if *slug != crate::profiles::DEFAULT_SLUG {
-                        v.name = slug.clone();
-                        v.initials = crate::profiles::initials(slug);
-                        v.is_default = false;
-                    }
-                    v
-                });
-            let label = if view.active {
-                format!("{} (atual)", view.name)
-            } else {
-                view.name.clone()
-            };
-            let label_w = (row.w - 16.0 - 24.0 - 8.0).max(0.0);
-            c.text(
-                c.fonts.ui,
-                &label,
-                Rect::new(row.x + 8.0, row.y, label_w, row.h),
-                if view.active { theme.accent } else { theme.text },
-                Align::Left,
-            );
-            let avatar = Rect::new(row.right() - 8.0 - 18.0, row.y + (row.h - 18.0) / 2.0, 18.0, 18.0);
-            let color = parse_hex(&view.color).unwrap_or(theme.accent);
-            c.round_rect(avatar, 9.0, color, Some(theme.line_strong));
-            c.text(c.fonts.small, &view.initials, avatar, theme.bg0, Align::Center);
-        }
-        ProfileRow::Rename(slug) => {
-            let name = state
-                .profiles
-                .iter()
-                .find(|p| p.slug == *slug)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| slug.clone());
-            c.text(
-                c.fonts.small,
-                &format!("Renomear: {name}"),
-                Rect::new(row.x + 8.0, row.y, (row.w - 16.0).max(0.0), row.h),
-                theme.text2,
-                Align::Left,
-            );
-        }
-        ProfileRow::Remove(slug) => {
-            let name = state
-                .profiles
-                .iter()
-                .find(|p| p.slug == *slug)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| slug.clone());
-            let pending = state.profile_remove.as_deref() == Some(slug.as_str());
-            let label = if pending {
-                format!("Clique de novo para remover {name}")
-            } else {
-                format!("Remover: {name}")
-            };
-            c.text(
-                c.fonts.small,
-                &label,
-                Rect::new(row.x + 8.0, row.y, (row.w - 16.0).max(0.0), row.h),
-                if pending { theme.accent } else { theme.text2 },
-                Align::Left,
-            );
-        }
-        ProfileRow::CopyDefault => {
-            let box_r = Rect::new(row.x + 8.0, row.y + (row.h - 14.0) * 0.5, 14.0, 14.0);
-            c.round_rect(
-                box_r,
-                3.0,
-                if state.profile_copy { theme.accent } else { theme.bg3 },
-                Some(theme.line_strong),
-            );
-            if state.profile_copy {
-                c.text(c.fonts.small, "✓", box_r, theme.bg0, Align::Center);
-            }
-            c.text(
-                c.fonts.small,
-                "Copiar dados do perfil padrao (favoritos, historico e configuracoes)",
-                Rect::new(box_r.right() + 8.0, row.y, (row.right() - 8.0 - (box_r.right() + 8.0)).max(0.0), row.h),
-                theme.text2,
-                Align::Left,
-            );
-        }
-        ProfileRow::CycleColor => {
-            c.text(
-                c.fonts.ui,
-                "Cor do perfil",
-                Rect::new(row.x + 8.0, row.y, (row.w - 16.0 - 24.0 - 8.0).max(0.0), row.h),
-                theme.text,
-                Align::Left,
-            );
-            let swatch = Rect::new(row.right() - 8.0 - 12.0, row.y + (row.h - 12.0) / 2.0, 12.0, 12.0);
-            let color = parse_hex(&state.profile.color).unwrap_or(theme.accent);
-            c.round_rect(swatch, 6.0, color, Some(theme.line_strong));
-        }
-        ProfileRow::Create => {
-            let field = Rect::new(row.x + 8.0, row.y + 3.0, (row.w - 16.0).max(0.0), (row.h - 6.0).max(0.0));
-            let border = if state.profile_name.focused { theme.accent } else { theme.line_strong };
-            c.round_rect(field, 5.0, theme.bg3, Some(border));
-            let typed = state.profile_name.text.trim();
-            let editing = state
-                .profile_editing
-                .as_ref()
-                .and_then(|slug| state.profiles.iter().find(|p| p.slug == *slug))
-                .map(|p| format!("Novo nome de {}: Enter salva, Esc cancela", p.name));
-            let (shown, color) = if !typed.is_empty() {
-                (state.profile_name.text.as_str(), theme.text)
-            } else if let Some(hint) = editing.as_deref() {
-                (hint, theme.text3)
-            } else {
-                ("Novo perfil: digite o nome e Enter", theme.text3)
-            };
-            c.text(
-                c.fonts.small,
-                shown,
-                Rect::new(field.x + 8.0, field.y, (field.w - 16.0).max(0.0), field.h),
-                color,
-                Align::Left,
-            );
-        }
-    }
-}
-
 fn draw_item(c: &Canvas<'_>, row: Rect, item: &SettingItem, theme: &Theme) {
     let ctrl_w = match &item.control {
         SettingControl::Toggle(_) => TOGGLE_W,
@@ -641,6 +458,16 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, theme: &Theme) {
     draw_panel(c, rect, &state, theme);
 }
 
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    match target {
+        super::HitTarget::PanelItem(idx) if state.active_panel == Some(super::PanelKind::Settings) => {
+            Some(super::NativeAction::ToggleSetting(*idx))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,7 +524,6 @@ mod tests {
             options: &["Desligado", "OpenAI", "Anthropic", "Ollama", "Local"],
             selected: 0,
         });
-        assert_eq!(item(&secs, "IA", "Modo agente").control, SettingControl::Toggle(false));
 
         let mods = secs.iter().find(|s| s.title == "Mods visuais").unwrap();
         assert_eq!(mods.items.len(), MOD_NAMES.len());
@@ -757,7 +583,7 @@ mod tests {
         }
         seen.sort_unstable();
         assert_eq!(seen, (0..total).collect::<Vec<_>>());
-        assert_eq!(total, 16);
+        assert_eq!(total, 15);
     }
 
     #[test]
@@ -873,7 +699,6 @@ mod tests {
             "proxyMode",
             "parallelDownloads",
             "aiProvider",
-            "agentMode",
             "visualMods",
             "visualMods",
             "visualMods",
@@ -900,7 +725,7 @@ mod tests {
         assert_eq!(e.value, serde_json::json!("none"));
         let e = edit_at(&state, &theme, 9).unwrap();
         assert_eq!(e.value["kind"], serde_json::json!("openai"));
-        let e = edit_at(&state, &theme, 11).unwrap();
+        let e = edit_at(&state, &theme, 10).unwrap();
         assert_eq!(e.value[MOD_NAMES[0]], serde_json::json!(true));
         assert_eq!(e.value[MOD_NAMES[1]], serde_json::json!(false));
     }
@@ -932,7 +757,7 @@ mod tests {
                 selected: 2,
             }
         );
-        assert_eq!(item(&secs, "IA", "Modo agente").control, SettingControl::Toggle(true));
+        assert!(secs.iter().all(|s| s.items.iter().all(|i| i.label != "Modo agente")), "hidden in v1");
         let mods = secs.iter().find(|s| s.title == "Mods visuais").unwrap();
         assert_eq!(mods.items[1].control, SettingControl::Toggle(true));
         assert_eq!(mods.items[3].control, SettingControl::Toggle(true));

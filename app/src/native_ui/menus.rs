@@ -73,6 +73,30 @@ pub fn main_menu() -> OpenMenu {
     )
 }
 
+/// The v4 rail is hidden below 640 px, so its menu also opens the panels.
+fn v4_main_menu() -> OpenMenu {
+    use super::PanelKind::{Bookmarks, Downloads, History, Settings};
+    let menu = main_menu();
+    let mut entries = menu.entries;
+    let quit = entries.split_off(entries.len() - 2);
+    entries.push(MenuEntry::separator());
+    entries.extend([Bookmarks, History, Downloads, Settings].map(|kind| {
+        MenuEntry::item(kind.label(), "", NativeAction::TogglePanel(kind))
+    }));
+    entries.extend(quit);
+    OpenMenu::new(menu.rect, entries)
+}
+
+/// A panel entry does what its rail button does.
+fn run(state: &mut ChromeState, act: NativeAction) -> NativeAction {
+    match act {
+        NativeAction::TogglePanel(kind) => {
+            super::sidebar::on_click(state, &HitTarget::RailToggle(kind)).unwrap_or(NativeAction::Redraw)
+        }
+        act => act,
+    }
+}
+
 pub fn tab_context_menu(tab_id: u32) -> OpenMenu {
     OpenMenu::new(
         Rect::new(0.0, 0.0, 210.0, 0.0),
@@ -240,6 +264,87 @@ pub fn activate(menu: &OpenMenu, idx: usize) -> NativeAction {
         .filter(|e| !e.separator)
         .map(|e| e.action.clone())
         .unwrap_or(NativeAction::Redraw)
+}
+
+/// Clicks on the menu buttons and entries. `(x, y)` is the click, `w` the window width.
+pub(super) fn on_click(
+    state: &mut super::ChromeState,
+    target: &super::HitTarget,
+    x: f64,
+    y: f64,
+    w: f64,
+) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget};
+    Some(match target.clone() {
+        HitTarget::WorkspaceBtn => {
+            let menu = workspace_menu_at(&state.snap.workspaces, &state.snap.workspace, x, y + 6.0);
+            state.menu_selected = first_selectable(&menu);
+            state.open_menu = Some(menu);
+            NativeAction::Redraw
+        }
+        HitTarget::TabListBtn => {
+            let x = (w - 250.0).max(8.0);
+            if state.open_menu.is_some() {
+                state.open_menu = None;
+                state.menu_selected = None;
+            } else {
+                let menu = tabs_menu(&state.snap.tabs, x);
+                state.menu_selected = first_selectable(&menu);
+                state.open_menu = Some(menu);
+            }
+            NativeAction::Redraw
+        }
+        HitTarget::LogoMenu => {
+            if state.open_menu.is_some() {
+                state.open_menu = None;
+                state.menu_selected = None;
+            } else {
+                let menu = match state.shell {
+                    super::layout::Shell::V4 => v4_main_menu(),
+                    super::layout::Shell::Classic => main_menu(),
+                };
+                state.menu_selected = first_selectable(&menu);
+                state.open_menu = Some(menu);
+            }
+            NativeAction::Redraw
+        }
+        HitTarget::MenuItem(idx) => {
+            let act = state.open_menu.as_ref().map(|m| activate(m, idx)).unwrap_or(NativeAction::Redraw);
+            state.open_menu = None;
+            state.menu_selected = None;
+            run(state, act)
+        }
+        _ => return None,
+    })
+}
+
+fn close(state: &mut super::ChromeState) {
+    state.open_menu = None;
+    state.menu_selected = None;
+}
+
+/// Keys of the open menu. `None` when no menu is open or the key is not one of them.
+pub(super) fn on_key(state: &mut super::ChromeState, logical: &winit::keyboard::Key) -> Option<super::NativeAction> {
+    use super::NativeAction;
+    use winit::keyboard::{Key, NamedKey};
+    let menu = state.open_menu.as_ref()?;
+    Some(match logical {
+        Key::Named(NamedKey::Escape) => {
+            close(state);
+            NativeAction::Redraw
+        }
+        Key::Named(key @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) => {
+            let step = if *key == NamedKey::ArrowDown { 1 } else { -1 };
+            state.menu_selected = step_selection(menu, state.menu_selected, step);
+            NativeAction::Redraw
+        }
+        Key::Named(NamedKey::Enter) => {
+            let act = state.menu_selected.map(|idx| activate(menu, idx)).unwrap_or(NativeAction::Redraw);
+            close(state);
+            run(state, act)
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

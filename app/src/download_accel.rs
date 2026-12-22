@@ -64,6 +64,8 @@ const PLATEAU_MISSES: u32 = 3;
 const REFUSAL_BACKOFF_BASE: Duration = Duration::from_millis(50);
 const REFUSAL_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const MAX_REFUSALS_WITHOUT_PROGRESS: u32 = 10;
+/// A worker gives up after this many lost connections in a row that wrote nothing.
+const MAX_NETWORK_RETRIES: u32 = 3;
 const INITIAL_SEGMENTS: u64 = 4;
 const CHUNK: usize = 64 * 1024;
 const SAVE_EVERY: u64 = 16 * 1024 * 1024;
@@ -428,6 +430,8 @@ struct Seg {
     start: u64,
     end: u64,
     pos: u64,
+    /// End of the bytes already on disk; `pos` also counts bytes reserved for writing.
+    written: u64,
     owner: Option<usize>,
     done: bool,
 }
@@ -440,7 +444,7 @@ fn build_segments(missing: &[(u64, u64)]) -> Vec<Seg> {
         let mut s = a;
         while s < b {
             let e = min(s.saturating_add(target), b);
-            segs.push(Seg { start: s, end: e, pos: s, owner: None, done: false });
+            segs.push(Seg { start: s, end: e, pos: s, written: s, owner: None, done: false });
             s = e;
         }
     }
@@ -528,8 +532,8 @@ impl Shared {
         let segs = self.segs.lock().unwrap();
         let mut all = self.base_done.clone();
         for s in segs.iter() {
-            if s.pos > s.start {
-                all.push((s.start, s.pos.min(s.end).max(s.start)));
+            if s.written > s.start {
+                all.push((s.start, s.written.min(s.end)));
             }
         }
         all
@@ -619,6 +623,7 @@ fn run_segment(idx: usize, start: u64, end: u64, shared: &Shared, file: &mut Opt
         let finished = {
             let mut segs = shared.segs.lock().unwrap();
             let seg = &mut segs[idx];
+            seg.written = offset + take as u64;
             if seg.pos >= seg.end {
                 seg.done = true;
                 true
@@ -676,7 +681,7 @@ fn claim_work(id: usize, shared: &Shared) -> Option<(usize, u64, u64)> {
             let old_end = segs[vi].end;
             segs[vi].end = split;
             let idx = segs.len();
-            segs.push(Seg { start: split, end: old_end, pos: split, owner: Some(id), done: false });
+            segs.push(Seg { start: split, end: old_end, pos: split, written: split, owner: Some(id), done: false });
             shared.steals.fetch_add(1, Ordering::SeqCst);
             return Some((idx, split, old_end));
         }
@@ -692,6 +697,7 @@ fn worker(id: usize, shared: &Shared) {
     let _running = RunningGuard(shared);
     let mut file: Option<File> = None;
     let mut refusal_attempts: u32 = 0;
+    let mut lost_connections: u32 = 0;
     loop {
         if shared.failed.load(Ordering::SeqCst) || !shared.acquire_slot() {
             break;
@@ -703,7 +709,29 @@ fn worker(id: usize, shared: &Shared) {
         match run_segment(idx, start, end, shared, &mut file) {
             Ok(()) => {
                 refusal_attempts = 0;
+                lost_connections = 0;
                 shared.release_slot();
+            }
+            Err(Error::Network) => {
+                // Hand the rest of the segment back and ask again: the written bytes stay.
+                {
+                    let mut segs = shared.segs.lock().unwrap();
+                    let seg = &mut segs[idx];
+                    if seg.written > start {
+                        lost_connections = 0;
+                    }
+                    if seg.owner == Some(id) && !seg.done {
+                        seg.owner = None;
+                    }
+                }
+                shared.cv.notify_all();
+                shared.release_slot();
+                lost_connections += 1;
+                if lost_connections >= MAX_NETWORK_RETRIES {
+                    shared.fail(Error::Network);
+                    break;
+                }
+                std::thread::sleep(REFUSAL_BACKOFF_BASE.saturating_mul(1u32 << lost_connections));
             }
             Err(Error::Status(code)) if code == 429 || code == 503 => {
                 {
@@ -887,7 +915,7 @@ pub fn download(url_text: &str, dest: &Path) -> Result<Outcome, Error> {
     // Every byte must be covered before dropping the state file.
     let guard = shared.segs.lock().unwrap();
     let all_done = guard.iter().all(|s| s.done && s.pos >= s.end);
-    let covered = merge_ranges(shared.base_done.iter().copied().chain(guard.iter().map(|s| (s.start, s.pos))).collect());
+    let covered = merge_ranges(shared.base_done.iter().copied().chain(guard.iter().map(|s| (s.start, s.written))).collect());
     drop(guard);
     let complete = all_done && covered.len() == 1 && covered[0].0 == 0 && covered[0].1 >= size;
     if !complete {
@@ -1287,6 +1315,65 @@ mod tests {
         assert!(server.served() >= new.len() as u64, "restart downloads the full new file");
         assert_same(&std::fs::read(&dest).unwrap(), &new);
         assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Loopback server for dropped connections: the probe always works, the first `drops`
+    /// segment requests get half of their bytes (or none) and then the connection closes.
+    fn flaky_server(data: Vec<u8>, drops: usize, half: bool) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/file.bin", listener.local_addr().unwrap().port());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let (data, seen) = (Arc::new(data), requests.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let (data, seen) = (data.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let (mut head, mut buf) = (Vec::new(), [0u8; 1024]);
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let Some(range) = text.split("range: bytes=").nth(1).and_then(|r| r.split("\r\n").next()) else { return };
+                    let (a, b) = range.split_once('-').unwrap();
+                    let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                    let len = b - a + 1;
+                    let head = format!("HTTP/1.1 206 X\r\nContent-Length: {len}\r\nContent-Range: bytes {a}-{b}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", data.len());
+                    let send = if len > 1 && seen.fetch_add(1, Ordering::SeqCst) < drops { if half { len / 2 } else { 0 } } else { len };
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&data[a..a + send]);
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.read(&mut buf);
+                });
+            }
+        });
+        (url, requests)
+    }
+
+    #[test]
+    fn a_dropped_connection_retries_only_that_segment() {
+        let data = payload(4 * 1024 * 1024, 67);
+        let (url, _) = flaky_server(data.clone(), 3, true);
+        let dir = temp_dir("retry");
+        let dest = dir.join("file.bin");
+        download(&url, &dest).unwrap();
+        assert_same(&std::fs::read(&dest).unwrap(), &data);
+        assert!(!state_path(&dest).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retries_without_progress_are_bounded_and_claim_no_bytes() {
+        let (url, requests) = flaky_server(payload(2 * 1024 * 1024, 71), usize::MAX, false);
+        let dir = temp_dir("retry-bound");
+        let dest = dir.join("file.bin");
+        assert!(matches!(download(&url, &dest), Err(Error::Network)));
+        assert!(load_state(&state_path(&dest)).unwrap().completed.is_empty());
+        assert!(requests.load(Ordering::SeqCst) <= INITIAL_CONNECTIONS * MAX_NETWORK_RETRIES as usize);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

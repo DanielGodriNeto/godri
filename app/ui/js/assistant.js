@@ -135,10 +135,11 @@
 
   function consentNode() {
     const names = consent.tabs.map((t) => t.title || "Sem título").join(", ");
-    return h("div", { class: "as-msg note", role: "alertdialog", "aria-label": "Confirmar envio ao modelo" },
-      h("p", { class: "as-p" }, "Estas abas são da IA ou privadas. O texto delas só vai ao modelo se você permitir: " + names),
+    const of = consent.tabs.length > 1 ? "destas abas" : "desta aba";
+    return h("div", { class: "as-msg note", role: "alertdialog", "aria-label": "Confirmar envio ao provedor de IA" },
+      h("p", { class: "as-p" }, "O texto " + of + " será enviado ao provedor de IA: " + names + ". Enviar?"),
       h("div", { class: "as-row" },
-        h("button", { class: "btn primary sm", "data-act": "consent-yes", onClick: () => answerConsent(true) }, "Enviar mesmo assim"),
+        h("button", { class: "btn primary sm", "data-act": "consent-yes", onClick: () => answerConsent(true) }, "Enviar"),
         h("button", { class: "btn sm", "data-act": "consent-no", onClick: () => answerConsent(false) }, "Cancelar")));
   }
 

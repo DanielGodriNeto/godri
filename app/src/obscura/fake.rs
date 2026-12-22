@@ -4,7 +4,7 @@
 //! records which tools were called, so tests can prove nothing else was.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -199,4 +199,8 @@ fn respond(out: &mut TcpStream, status: u16, body: &str, session: Option<&str>) 
     let chunk = if body.is_empty() { String::new() } else { format!("{:x}\r\n{body}\r\n", body.len()) };
     let head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{session}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{chunk}0\r\n\r\n");
     let _ = out.write_all(head.as_bytes());
+    // Close our side and wait for the client to close: dropping the socket right after the write
+    // sometimes reaches the client as a reset (os error 10054) behind a loopback filter.
+    let _ = out.shutdown(Shutdown::Write);
+    let _ = std::io::copy(out, &mut std::io::sink());
 }

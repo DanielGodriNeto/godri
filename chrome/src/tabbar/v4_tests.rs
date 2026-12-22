@@ -1,0 +1,192 @@
+use std::cell::RefCell;
+
+use super::*;
+use crate::icons::Icon;
+use crate::state::ChromeState;
+use crate::surface::{Align, Color, Font, Rect, Surface};
+use crate::theme::Theme;
+
+fn state(n: u32, pinned: u32, active: u32) -> ChromeState {
+    let mut s = ChromeState::default();
+    s.snap.workspace = "Trabalho".into();
+    s.snap.workspaces = vec!["Trabalho".into(), "Casa".into()];
+    for id in 1..=n {
+        s.open_tab(&format!("Aba {id}"));
+    }
+    for t in &mut s.snap.tabs {
+        t.pinned = t.id <= pinned;
+        t.active = t.id == active;
+        t.workspace = "Trabalho".into();
+    }
+    s
+}
+
+/// The five positions as the app lays them out for a window width.
+fn positions(window: f64) -> Vec<Rect> {
+    let side = if window < 640.0 {
+        return vec![Rect::new(0.0, 40.0, window, 38.0), Rect::new(0.0, 700.0, window, 38.0)];
+    } else if window < 1100.0 {
+        48.0
+    } else {
+        232.0
+    };
+    vec![
+        Rect::new(0.0, 40.0, window, 38.0),
+        Rect::new(0.0, 700.0, window, 38.0),
+        Rect::new(0.0, 40.0, side, 700.0),
+        Rect::new(window - side, 40.0, side, 700.0),
+        // Tabs off: the revealed strip.
+        Rect::new(0.0, 40.0, 232.0, 700.0),
+    ]
+}
+
+fn controls(l: &L) -> Vec<&Item> {
+    items(l).iter().filter(|i| !matches!(i.target, HitTarget::TabClose(_))).collect()
+}
+
+fn shown(l: &L, id: u32) -> Option<Rect> {
+    items(l).iter().find(|i| i.target == HitTarget::Tab(id)).map(|i| i.rect)
+}
+
+#[test]
+fn no_tab_crosses_another_in_any_position() {
+    for window in [390.0, 640.0, 1000.0, 1440.0] {
+        for rect in positions(window) {
+            for (n, pinned, active) in [(1, 0, 1), (8, 2, 8), (40, 3, 25), (30, 30, 30)] {
+                let l = layout(rect, &state(n, pinned, active), &Theme::sumi_dark());
+                let all = controls(&l);
+                for (i, a) in all.iter().enumerate() {
+                    let r = a.rect;
+                    let ctx = format!("{window} {rect:?} {n} {a:?}");
+                    assert!(r.x >= rect.x && r.right() <= rect.right(), "{ctx}");
+                    assert!(r.y >= rect.y && r.bottom() <= rect.bottom(), "{ctx}");
+                    for b in &all[i + 1..] {
+                        let apart = r.right() <= b.rect.x
+                            || b.rect.right() <= r.x
+                            || r.bottom() <= b.rect.y
+                            || b.rect.bottom() <= r.y;
+                        assert!(apart, "{ctx} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_active_tab_stays_visible_and_readable() {
+    for window in [640.0, 1000.0] {
+        let l = layout(Rect::new(0.0, 40.0, window, 38.0), &state(40, 2, 30), &Theme::sumi_dark());
+        assert!(shown(&l, 30).expect("active tab").w >= 140.0);
+        assert!(items(&l).iter().any(|i| i.target == HitTarget::TabListBtn));
+    }
+}
+
+#[test]
+fn a_390_window_has_one_line_with_the_tab_list_button() {
+    let l = layout(Rect::new(0.0, 40.0, 390.0, 38.0), &state(12, 1, 5), &Theme::sumi_dark());
+    assert!(items(&l).iter().all(|i| !matches!(i.target, HitTarget::Tab(_))));
+    let all = items(&l).iter().find(|i| i.target == HitTarget::TabListBtn).expect("list");
+    assert!(all.rect.w > 140.0);
+    assert!(item_name(&l, &state(12, 1, 5), HitTarget::TabListBtn).contains("12"));
+}
+
+#[test]
+fn pins_come_first_and_have_no_close() {
+    let mut s = state(3, 0, 1);
+    s.snap.tabs[2].pinned = true;
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &Theme::sumi_dark());
+    assert!(shown(&l, 3).expect("pin").x < shown(&l, 1).expect("tab").x);
+    assert!(items(&l).iter().all(|i| i.target != HitTarget::TabClose(3)));
+}
+
+#[test]
+fn the_close_button_wins_over_its_tab() {
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &state(3, 0, 1), &Theme::sumi_dark());
+    let x = items(&l).iter().find(|i| i.target == HitTarget::TabClose(1)).expect("close").rect;
+    assert_eq!(hit_test(&l, x.x + 2.0, x.y + 2.0), HitTarget::TabClose(1));
+}
+
+#[test]
+fn other_workspaces_are_hidden_and_private_tabs_are_named() {
+    let mut s = state(3, 0, 1);
+    s.snap.tabs[1].workspace = "Casa".into();
+    s.snap.tabs[2].private = true;
+    let l = layout(Rect::new(0.0, 40.0, 232.0, 700.0), &s, &Theme::sumi_dark());
+    assert!(shown(&l, 2).is_none());
+    assert!(item_name(&l, &s, HitTarget::Tab(3)).contains("privada"));
+}
+
+#[test]
+fn the_hidden_tabs_edge_is_one_target() {
+    let l = layout(Rect::new(0.0, 40.0, 6.0, 700.0), &state(3, 0, 1), &Theme::sumi_dark());
+    assert_eq!(items(&l).len(), 1);
+    assert_eq!(hit_test(&l, 2.0, 300.0), HitTarget::Part(Slot::Tabs, EDGE));
+}
+
+#[test]
+fn many_workspaces_never_push_the_row_out() {
+    let mut s = state(2, 0, 1);
+    s.snap.workspaces = (0..30).map(|i| format!("Espaço {i}")).collect();
+    s.snap.workspaces.push("Trabalho".into());
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &Theme::sumi_dark());
+    assert!(items(&l).iter().all(|i| i.rect.y >= 40.0 && i.rect.bottom() <= 78.0));
+    assert!(shown(&l, 1).is_some());
+}
+
+#[test]
+fn the_collapsed_column_stacks_the_spaces_above_the_buttons() {
+    let mut s = state(3, 0, 1);
+    s.snap.workspaces = (0..30).map(|i| format!("Espaço {i}")).collect();
+    s.snap.workspaces.push("Trabalho".into());
+    let l = layout(Rect::new(0.0, 40.0, 48.0, 700.0), &s, &Theme::sumi_dark());
+    let chips: Vec<Rect> = l.spaces.iter().map(|&(_, r)| r).collect();
+    assert!(chips.len() > 1);
+    assert!(chips.windows(2).all(|w| w[0].bottom() <= w[1].y && w[0].x == w[1].x));
+    assert!(items(&l).iter().any(|i| i.target == HitTarget::WorkspaceBtn));
+    let list = items(&l).iter().find(|i| i.target == HitTarget::TabListBtn).expect("list").rect;
+    assert!(chips.iter().all(|r| r.x >= 0.0 && r.right() <= 48.0 && r.bottom() < list.y));
+    assert!(shown(&l, 1).is_some());
+}
+
+#[test]
+fn the_current_space_is_never_dropped_from_the_row() {
+    let mut s = state(2, 0, 1);
+    s.snap.workspaces = (0..30).map(|i| format!("Espaço {i}")).collect();
+    s.snap.workspaces.push("Trabalho".into());
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &Theme::sumi_dark());
+    let current = items(&l).iter().find(|i| i.target == HitTarget::WorkspaceBtn).expect("current");
+    assert!(current.rect.right() <= 400.0);
+    assert!(l.spaces.len() > 1);
+}
+
+#[derive(Default)]
+struct Rec(RefCell<Vec<String>>);
+
+impl Surface for Rec {
+    fn fill_rect(&self, _: Rect, _: Color) {}
+    fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
+    fn text(&self, _: Font, text: &str, _: Rect, _: Color, _: Align) {
+        self.0.borrow_mut().push(text.to_string());
+    }
+    fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+    fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
+    fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+    fn draw_icon(&self, _: Icon, _: Rect, _: Color) {}
+}
+
+#[test]
+fn the_narrow_summary_button_marks_a_private_tab() {
+    let theme = Theme::sumi_dark();
+    let mut s = state(3, 0, 2);
+    for private in [false, true] {
+        s.snap.tabs[1].private = private;
+        let l = layout(Rect::new(0.0, 40.0, 390.0, 38.0), &s, &theme);
+        let rec = Rec::default();
+        draw(&rec, &l, &s, &theme);
+        assert_eq!(rec.0.borrow().iter().any(|t| t == "P"), private);
+        assert_eq!(item_name(&l, &s, HitTarget::TabListBtn).contains("privada"), private);
+    }
+}

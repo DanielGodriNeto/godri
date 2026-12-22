@@ -1,10 +1,20 @@
 //! The browser side of page translation: checks the request, reads the tab, calls the model off
 //! the UI thread and hands the result to the reading view. The rules live in `translate`.
 
+use crate::tabs::AssistantTab;
 use crate::{assistant, assistant_model, reader, translate, unix_now, Browser, UserEvent};
 
 /// A translation that got no answer for this long is forgotten, so the button cannot stay stuck.
 const STALE_SECS: i64 = 240;
+const PRIVATE_REFUSAL: &str = "Tradução indisponível em aba privada: o texto sairia do seu computador.";
+
+/// The reply that stops a translation before the page is read; `None` to go on.
+fn refusal(req: u64, tab: &AssistantTab, confirmed: bool) -> Option<String> {
+    if tab.private {
+        return Some(assistant::error_json(req, PRIVATE_REFUSAL));
+    }
+    (assistant::needs_consent(tab.agent, tab.private) && !confirmed).then(|| assistant::consent_json(req, &[(tab.id, tab.title.clone())]))
+}
 
 impl Browser {
     fn translate_reply(&self, json: &str) {
@@ -30,8 +40,8 @@ impl Browser {
         let Some(tab) = self.model.tabs.assistant_tab(id) else {
             return self.translate_reply(&assistant::error_json(req, "Não encontrei a aba."));
         };
-        if assistant::needs_consent(tab.agent, tab.private) && !confirmed {
-            return self.translate_reply(&assistant::consent_json(req, &[(tab.id, tab.title.clone())]));
+        if let Some(reply) = refusal(req, &tab, confirmed) {
+            return self.translate_reply(&reply);
         }
         if !tab.readable {
             return self.translate_reply(&assistant::error_json(req, "Só dá para traduzir páginas web abertas em abas Chromium (não hibernadas)."));
@@ -77,5 +87,30 @@ impl Browser {
             self.translating = None;
             self.translate_reply(json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(private: bool, agent: bool) -> AssistantTab {
+        AssistantTab { id: 3, title: "T".into(), agent, private, readable: true }
+    }
+
+    #[test]
+    fn a_private_tab_is_refused_even_with_a_confirmation() {
+        for confirmed in [false, true] {
+            let reply: serde_json::Value = serde_json::from_str(&refusal(9, &tab(true, false), confirmed).expect("refused")).unwrap();
+            assert_eq!((reply["status"].as_str(), reply["req"].as_u64()), (Some("error"), Some(9)));
+            assert_eq!(reply["message"].as_str(), Some("Tradução indisponível em aba privada: o texto sairia do seu computador."));
+        }
+    }
+
+    #[test]
+    fn other_tabs_behave_as_before() {
+        assert!(refusal(1, &tab(false, false), true).is_none());
+        assert!(refusal(1, &tab(false, true), true).is_none());
+        assert!(refusal(1, &tab(false, true), false).is_some_and(|r| r.contains("\"consent\"")));
     }
 }

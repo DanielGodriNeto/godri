@@ -87,6 +87,7 @@ pub struct ChromeSnapshot {
     pub ai: Vec<(String, String)>,
     pub clock_hm: String,
     pub clock_date: String,
+    pub ui: crate::contract::UiSnapshot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +121,32 @@ pub enum HitTarget {
     ZoomReset,
     ZoomPlus,
     TileToggle,
+    /// A numbered part of a slice (see `Slot`); the slice defines the meaning of the index.
+    Part(Slot, u32),
     None,
+}
+
+/// Owner of a `HitTarget::Part`. One variant per slice, so new slices do not edit this enum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Tabs,
+    Toolbar,
+    HoverCard,
+    Menus,
+    Palette,
+    FindBar,
+    Drawer,
+    Notes,
+    Feeds,
+    Permission,
+    SitePanel,
+    Private,
+    Notice,
+    AgentMesa,
+    AgentBar,
+    ErrorPage,
+    FirstRun,
+    Reader,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

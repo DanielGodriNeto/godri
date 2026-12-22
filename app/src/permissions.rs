@@ -1,5 +1,5 @@
-//! Per-site permissions (camera, microphone, location, notifications, clipboard): the pure rules
-//! and the remembered decisions. The default is to ask, and nothing is ever granted without the
+//! Per-site permissions (camera, microphone, location, notifications, clipboard, multiple
+//! downloads): the pure rules and the remembered decisions. The default is to ask, and nothing is ever granted without the
 //! user's answer. The WebView2 event handler lives in `webview2_ext`; the prompt in the UI.
 //!
 //! Decisions are kept per origin (scheme + host + port) in `permissions.json` in the Godri data
@@ -7,7 +7,7 @@
 //! `file:` pages, extension pages and anything that is not plain http(s) get the strictest rule:
 //! refused without a prompt and never remembered.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,8 @@ pub(crate) const FILE: &str = "permissions.json";
 pub const MAX_ORIGINS: usize = 1000;
 /// A prompt nobody answered within this time is denied.
 pub const ASK_TTL: Duration = Duration::from_secs(45);
+/// Most prompts one view may have waiting; the next request is denied.
+pub const MAX_PENDING_PER_VIEW: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,6 +31,9 @@ pub enum Kind {
     Geolocation,
     Notifications,
     Clipboard,
+    /// Several automatic downloads from one page.
+    #[serde(rename = "multiple_downloads")]
+    MultipleDownloads,
 }
 
 impl Kind {
@@ -39,11 +44,41 @@ impl Kind {
             Self::Geolocation => "geolocation",
             Self::Notifications => "notifications",
             Self::Clipboard => "clipboard",
+            Self::MultipleDownloads => "multiple_downloads",
         }
     }
 
     pub fn parse(key: &str) -> Option<Self> {
-        [Self::Camera, Self::Microphone, Self::Geolocation, Self::Notifications, Self::Clipboard].into_iter().find(|k| k.key() == key)
+        [Self::Camera, Self::Microphone, Self::Geolocation, Self::Notifications, Self::Clipboard, Self::MultipleDownloads].into_iter().find(|k| k.key() == key)
+    }
+}
+
+/// What to do with a permission type the engine reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineRequest {
+    Ask(Kind),
+    /// Autoplay reaches no data and no device, so iframes follow the engine too.
+    Autoplay,
+    /// A known type Godri leaves to the engine: set no state (sensors, files, fonts, MIDI,
+    /// window management). Not for agent tabs, where every access request is denied; the
+    /// caller decides that.
+    EngineDefault,
+    /// Deny, and tell the user (`Hub::note_unknown`).
+    Unknown,
+}
+
+/// Classifies a raw `COREWEBVIEW2_PERMISSION_KIND` value.
+pub fn classify(raw: i32) -> EngineRequest {
+    match raw {
+        1 => EngineRequest::Ask(Kind::Microphone),
+        2 => EngineRequest::Ask(Kind::Camera),
+        3 => EngineRequest::Ask(Kind::Geolocation),
+        4 => EngineRequest::Ask(Kind::Notifications),
+        6 => EngineRequest::Ask(Kind::Clipboard),
+        7 => EngineRequest::Ask(Kind::MultipleDownloads),
+        9 => EngineRequest::Autoplay,
+        5 | 8 | 10..=12 => EngineRequest::EngineDefault,
+        _ => EngineRequest::Unknown,
     }
 }
 
@@ -218,6 +253,9 @@ pub struct Prompt {
     pub kind: Kind,
     /// Whether "remember" is offered: only for http(s) origins.
     pub can_remember: bool,
+    /// The page's origin when `origin` is a frame of another origin inside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_origin: Option<String>,
 }
 
 /// The user's reply. The default, with no reply, is a refusal.
@@ -253,7 +291,11 @@ impl<T> Pending<T> {
 
     /// Like `add`; `can_remember` false offers no "remember" and never stores the answer.
     pub fn add_with(&mut self, origin: &str, kind: Kind, handle: T, now: Instant, can_remember: bool) -> Prompt {
-        let prompt = Prompt { id: self.next, origin: origin.to_string(), kind, can_remember };
+        self.push(origin, kind, handle, now, can_remember, None)
+    }
+
+    fn push(&mut self, origin: &str, kind: Kind, handle: T, now: Instant, can_remember: bool, top_origin: Option<String>) -> Prompt {
+        let prompt = Prompt { id: self.next, origin: origin.to_string(), kind, can_remember, top_origin };
         self.next += 1;
         self.items.push((prompt.clone(), handle, now));
         prompt
@@ -320,6 +362,43 @@ pub enum Asker {
     Private,
 }
 
+/// What the engine layer does with a request, before the hub is consulted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Take it to the hub.
+    Ask(Kind),
+    /// Set no state: the engine decides.
+    FollowEngine,
+    Deny,
+}
+
+/// An agent tab is denied everything; nobody gets a type Godri does not know.
+///
+/// `from_frame`: the request came from any iframe. WebView2 then reports the top page's URL, not
+/// the frame's, so what is remembered for the page would reach the frame: it is denied instead,
+/// except autoplay.
+pub fn rule(who: Asker, request: EngineRequest, from_frame: bool) -> Action {
+    match (who, request) {
+        (Asker::Agent, _) | (_, EngineRequest::Unknown) => Action::Deny,
+        (_, EngineRequest::Autoplay) => Action::FollowEngine,
+        _ if from_frame => Action::Deny,
+        (_, EngineRequest::Ask(kind)) => Action::Ask(kind),
+        (_, EngineRequest::EngineDefault) => Action::FollowEngine,
+    }
+}
+
+/// Multiple downloads asked by a frame reach only the page's handler, with nothing that tells
+/// them from the page's own: on a page that has had a frame they count as the frame's.
+pub fn may_be_a_frame(request: EngineRequest, page_had_frame: bool) -> bool {
+    page_had_frame && request == EngineRequest::Ask(Kind::MultipleDownloads)
+}
+
+/// Whether the engine may save this answer in its profile. If not, the caller turns saving off,
+/// and denies the request when that fails. What is asked is remembered by the hub only.
+pub fn engine_may_save(who: Asker, action: Action) -> bool {
+    matches!(who, Asker::Tab | Asker::Panel) && action == Action::FollowEngine
+}
+
 /// What `Hub::request` decided.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome<T> {
@@ -335,11 +414,15 @@ pub struct Hub<T> {
     store: Permissions,
     pending: Pending<(u64, T)>,
     file: Option<PathBuf>,
+    /// Views that had a request of an unknown type denied, until the UI reads it.
+    unknown: BTreeSet<u64>,
+    /// Views where a frame's request was denied, until the UI reads it.
+    blocked_frames: BTreeSet<u64>,
 }
 
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
-        Self { store, pending: Pending::default(), file }
+        Self { store, pending: Pending::default(), file, unknown: BTreeSet::new(), blocked_frames: BTreeSet::new() }
     }
 
     /// Loads the store from the Godri data folder.
@@ -355,31 +438,35 @@ impl<T> Hub<T> {
         }
     }
 
-    /// A page asks for `kind`. Nothing is granted without a remembered "allow" or the user's yes.
-    pub fn request(&mut self, who: Asker, view_id: u64, requesting_url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
+    /// `requesting_url` asks for `kind` inside the page at `top_url`. Nothing is granted without a
+    /// remembered "allow" or the user's yes. A frame of another origin is never remembered: only a
+    /// remembered "block" (of either origin) applies to it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_from(&mut self, who: Asker, view_id: u64, requesting_url: &str, top_url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
         if who == Asker::Agent {
             return Outcome::Now(Decision::Block, handle);
         }
-        if who == Asker::Private {
-            return self.request_private(view_id, requesting_url, kind, handle, now);
-        }
-        match self.store.decide(requesting_url, kind) {
-            Verdict::Allow => Outcome::Now(Decision::Allow, handle),
-            Verdict::Block | Verdict::Refuse => Outcome::Now(Decision::Block, handle),
-            Verdict::Ask if who == Asker::Panel => Outcome::Now(Decision::Block, handle),
-            Verdict::Ask => {
-                let origin = origin_key(requesting_url).unwrap_or_default();
-                Outcome::Asked(self.pending.add(&origin, kind, (view_id, handle), now))
+        let (Some(origin), Some(top)) = (origin_key(requesting_url), origin_key(top_url)) else { return Outcome::Now(Decision::Block, handle) };
+        let framed = origin != top;
+        // A private tab never reads what the normal profile remembered.
+        if who != Asker::Private {
+            let verdict = self.store.decide(&origin, kind);
+            if verdict == Verdict::Block || (framed && self.store.decide(&top, kind) == Verdict::Block) {
+                return Outcome::Now(Decision::Block, handle);
+            }
+            if verdict == Verdict::Allow && !framed {
+                return Outcome::Now(Decision::Allow, handle);
+            }
+            if who == Asker::Panel {
+                return Outcome::Now(Decision::Block, handle);
             }
         }
-    }
-
-    fn request_private(&mut self, view_id: u64, requesting_url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
-        if self.store.decide(requesting_url, kind) == Verdict::Refuse {
+        if self.pending.items.iter().filter(|(_, (id, _), _)| *id == view_id).count() >= MAX_PENDING_PER_VIEW {
             return Outcome::Now(Decision::Block, handle);
         }
-        let origin = origin_key(requesting_url).unwrap_or_default();
-        Outcome::Asked(self.pending.add_with(&origin, kind, (view_id, handle), now, false))
+        let can_remember = who != Asker::Private && !framed;
+        let top_origin = framed.then_some(top);
+        Outcome::Asked(self.pending.push(&origin, kind, (view_id, handle), now, can_remember, top_origin))
     }
 
     /// The user answered prompt `id`. `None` for an unknown or already answered prompt.
@@ -391,6 +478,39 @@ impl<T> Hub<T> {
             self.persist();
         }
         Some((decision, handle))
+    }
+
+    /// Like `answer`, but only for a prompt of the active view; another view's stays waiting.
+    /// A reply that arrives after `ASK_TTL` is a refusal and is not remembered.
+    pub fn answer_from(&mut self, active_view: u64, id: u64, answer: Answer, now: Instant) -> Option<(Decision, T)> {
+        let (_, _, asked) = self.pending.items.iter().find(|(p, (view, _), _)| p.id == id && *view == active_view)?;
+        let answer = if now.duration_since(*asked) >= ASK_TTL { Answer::default() } else { answer };
+        self.answer(id, answer)
+    }
+
+    /// The prompt to show while `view_id` is the active view.
+    pub fn current_prompt_for(&self, view_id: u64) -> Option<&Prompt> {
+        self.pending.items.iter().find(|(_, (id, _), _)| *id == view_id).map(|(p, _, _)| p)
+    }
+
+    /// A request of an unknown type was denied in `view_id`.
+    pub fn note_unknown(&mut self, view_id: u64) {
+        self.unknown.insert(view_id);
+    }
+
+    /// A frame's request was denied in `view_id`.
+    pub fn note_frame_blocked(&mut self, view_id: u64) {
+        self.blocked_frames.insert(view_id);
+    }
+
+    /// True once after `note_frame_blocked`: the UI shows the block.
+    pub fn take_frame_blocked(&mut self, view_id: u64) -> bool {
+        self.blocked_frames.remove(&view_id)
+    }
+
+    /// True once after `note_unknown`: the UI warns the user.
+    pub fn take_unknown(&mut self, view_id: u64) -> bool {
+        self.unknown.remove(&view_id)
     }
 
     /// When the oldest waiting prompt expires.
@@ -405,6 +525,8 @@ impl<T> Hub<T> {
 
     /// A view went away or left the page: the handles of its prompts, to deny.
     pub fn drop_view(&mut self, view_id: u64) -> Vec<T> {
+        self.unknown.remove(&view_id);
+        self.blocked_frames.remove(&view_id);
         self.pending.take_where(|(id, _)| *id == view_id).into_iter().map(|(_, (_, h))| h).collect()
     }
 
@@ -457,9 +579,29 @@ pub fn deny_all(handles: Vec<Resolve>) {
     }
 }
 
+/// The main frame is leaving its page: denies what the view was still asking. True if something
+/// was waiting, so the caller refreshes the UI.
+pub fn leave_page(hub: &Shared, view_id: u64) -> bool {
+    let Ok(mut hub_ref) = hub.try_borrow_mut() else {
+        return false;
+    };
+    let waiting = hub_ref.drop_view(view_id);
+    drop(hub_ref);
+    let pending = !waiting.is_empty();
+    deny_all(waiting);
+    pending
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<T> Hub<T> {
+        /// The page itself asking (no frame).
+        fn request(&mut self, who: Asker, view_id: u64, url: &str, kind: Kind, handle: T, now: Instant) -> Outcome<T> {
+            self.request_from(who, view_id, url, url, kind, handle, now)
+        }
+    }
 
     fn temp_file(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("godri-perm-{tag}-{}", std::process::id()));
@@ -470,7 +612,7 @@ mod tests {
 
     #[test]
     fn prompt_serializes_with_the_names_the_ui_reads() {
-        let prompt = Prompt { id: 3, origin: "https://a.com".into(), kind: Kind::Camera, can_remember: true };
+        let prompt = Prompt { id: 3, origin: "https://a.com".into(), kind: Kind::Camera, can_remember: true, top_origin: None };
         let json = serde_json::to_string(&prompt).unwrap();
         assert_eq!(json, r#"{"id":3,"origin":"https://a.com","kind":"camera","canRemember":true}"#);
     }
@@ -583,7 +725,7 @@ mod tests {
     #[test]
     fn a_reply_remembers_only_when_asked_and_a_deny_is_a_block() {
         let mut store = Permissions::default();
-        let prompt = Prompt { id: 1, origin: "https://a.com".into(), kind: Kind::Geolocation, can_remember: true };
+        let prompt = Prompt { id: 1, origin: "https://a.com".into(), kind: Kind::Geolocation, can_remember: true, top_origin: None };
         assert_eq!(apply_answer(&mut store, &prompt, Answer { allow: true, remember: false }), Decision::Allow);
         assert!(store.is_empty());
         assert_eq!(apply_answer(&mut store, &prompt, Answer::default()), Decision::Block);
@@ -724,5 +866,298 @@ mod tests {
     fn a_private_tab_is_still_refused_for_origins_nobody_may_ask_for() {
         let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
         assert!(matches!(hub.request(Asker::Private, 2, "file:///c:/a.html", Kind::Camera, 0, Instant::now()), Outcome::Now(Decision::Block, _)));
+    }
+
+    fn ask_from<T: std::fmt::Debug>(outcome: Outcome<T>) -> Prompt {
+        match outcome {
+            Outcome::Asked(prompt) => prompt,
+            other => panic!("must ask, got {other:?}"),
+        }
+    }
+
+    const YES: Answer = Answer { allow: true, remember: true };
+
+    #[test]
+    fn a_background_tab_prompt_is_not_shown() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let back = ask_from(hub.request(Asker::Tab, 2, "https://b.com/", Kind::Camera, 0, now));
+        assert_eq!(hub.current_prompt_for(1), None);
+        let front = ask_from(hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, 0, now));
+        assert_eq!(hub.current_prompt_for(1), Some(&front));
+        assert_eq!(hub.current_prompt_for(2), Some(&back));
+    }
+
+    #[test]
+    fn only_the_active_view_can_answer_its_prompt() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let prompt = ask_from(hub.request(Asker::Tab, 2, "https://b.com/", Kind::Camera, 7, now));
+        assert_eq!(hub.answer_from(1, prompt.id, YES, now), None);
+        assert!(hub.entries().is_empty());
+        assert_eq!(hub.current_prompt_for(2), Some(&prompt), "still pending");
+        assert_eq!(hub.answer_from(2, prompt.id, YES, now), Some((Decision::Allow, 7)));
+    }
+
+    #[test]
+    fn a_late_answer_is_a_refusal_and_is_not_remembered() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let prompt = ask_from(hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, 7, now));
+        assert_eq!(hub.answer_from(1, prompt.id, YES, now + ASK_TTL), Some((Decision::Block, 7)));
+        assert!(hub.entries().is_empty());
+        assert_eq!(hub.current_prompt_for(1), None);
+    }
+
+    #[test]
+    fn the_fifth_waiting_prompt_of_a_view_is_denied() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        for i in 0..4 {
+            ask_from(hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, i, now));
+        }
+        assert_eq!(hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, 4, now), Outcome::Now(Decision::Block, 4));
+        assert_eq!(hub.request(Asker::Private, 1, "https://a.com/", Kind::Camera, 5, now), Outcome::Now(Decision::Block, 5));
+        ask_from(hub.request(Asker::Tab, 2, "https://a.com/", Kind::Camera, 6, now));
+    }
+
+    #[test]
+    fn an_answered_or_expired_prompt_frees_its_place() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let now = Instant::now();
+        let ask = |hub: &mut Hub<u8>, i, at| hub.request(Asker::Tab, 1, "https://a.com/", Kind::Camera, i, at);
+        let first = ask_from(ask(&mut hub, 0, now));
+        for i in 1..4 {
+            ask_from(ask(&mut hub, i, now));
+        }
+        assert_eq!(ask(&mut hub, 4, now), Outcome::Now(Decision::Block, 4));
+        hub.answer_from(1, first.id, Answer::default(), now);
+        ask_from(ask(&mut hub, 5, now));
+        assert_eq!(ask(&mut hub, 6, now), Outcome::Now(Decision::Block, 6));
+        assert_eq!(hub.expire(now + ASK_TTL).len(), 4);
+        for i in 7..11 {
+            ask_from(ask(&mut hub, i, now + ASK_TTL));
+        }
+    }
+
+    #[test]
+    fn a_frame_prompt_serializes_the_top_origin() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let prompt = ask_from(hub.request_from(Asker::Tab, 1, "https://frame.com/", "https://top.com/", Kind::MultipleDownloads, 0, Instant::now()));
+        let json = serde_json::to_string(&prompt).unwrap();
+        assert_eq!(json, r#"{"id":1,"origin":"https://frame.com","kind":"multiple_downloads","canRemember":false,"topOrigin":"https://top.com"}"#);
+    }
+
+    const FRAME: &str = "https://frame.com/x";
+    const TOP: &str = "https://top.com/y";
+
+    #[test]
+    fn a_cross_origin_frame_asks_shows_both_origins_and_is_never_remembered() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        hub.store.remember("https://top.com", Kind::Camera, Decision::Allow);
+        hub.store.remember("https://frame.com", Kind::Camera, Decision::Allow);
+        let now = Instant::now();
+        let prompt = ask_from(hub.request_from(Asker::Tab, 1, FRAME, TOP, Kind::Camera, 0, now));
+        assert_eq!(prompt.origin, "https://frame.com");
+        assert_eq!(prompt.top_origin.as_deref(), Some("https://top.com"));
+        assert!(!prompt.can_remember);
+        let before = hub.entries();
+        let block = Answer { allow: false, remember: true };
+        assert_eq!(hub.answer_from(1, prompt.id, block, now), Some((Decision::Block, 0)));
+        assert_eq!(hub.entries(), before);
+        assert_eq!(hub.request_from(Asker::Panel, 9, FRAME, TOP, Kind::Camera, 0, now), Outcome::Now(Decision::Block, 0));
+        assert_eq!(hub.request_from(Asker::Agent, 9, FRAME, TOP, Kind::Camera, 0, now), Outcome::Now(Decision::Block, 0));
+    }
+
+    #[test]
+    fn a_remembered_block_of_either_origin_blocks_a_cross_origin_frame() {
+        for blocked in ["https://top.com", "https://frame.com"] {
+            let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+            hub.store.remember(blocked, Kind::Camera, Decision::Block);
+            let outcome = hub.request_from(Asker::Tab, 1, FRAME, TOP, Kind::Camera, 0, Instant::now());
+            assert_eq!(outcome, Outcome::Now(Decision::Block, 0), "{blocked}");
+        }
+    }
+
+    #[test]
+    fn a_frame_under_a_page_without_a_web_origin_is_refused() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        for who in [Asker::Tab, Asker::Private] {
+            assert_eq!(hub.request_from(who, 1, FRAME, "file:///c:/a.html", Kind::Camera, 0, Instant::now()), Outcome::Now(Decision::Block, 0));
+        }
+    }
+
+    #[test]
+    fn a_same_origin_frame_behaves_like_the_page() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        let prompt = ask_from(hub.request_from(Asker::Tab, 1, "https://top.com/f", TOP, Kind::Camera, 0, Instant::now()));
+        assert!(prompt.can_remember);
+        assert_eq!(prompt.top_origin, None);
+    }
+
+    #[test]
+    fn a_private_tab_ignores_remembered_choices_in_frames_too() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        hub.store.remember("https://top.com", Kind::Camera, Decision::Block);
+        let prompt = ask_from(hub.request_from(Asker::Private, 1, FRAME, TOP, Kind::Camera, 0, Instant::now()));
+        assert!(!prompt.can_remember);
+        assert_eq!(prompt.top_origin.as_deref(), Some("https://top.com"));
+    }
+
+    #[test]
+    fn engine_types_ask_follow_the_engine_or_are_unknown() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        for (raw, kind) in [
+            (COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, Kind::Microphone),
+            (COREWEBVIEW2_PERMISSION_KIND_CAMERA, Kind::Camera),
+            (COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, Kind::Geolocation),
+            (COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, Kind::Notifications),
+            (COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, Kind::Clipboard),
+            (COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS, Kind::MultipleDownloads),
+        ] {
+            assert_eq!(classify(raw.0), EngineRequest::Ask(kind), "{raw:?}");
+        }
+        for raw in [
+            COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+            COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+            COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+            COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+        ] {
+            assert_eq!(classify(raw.0), EngineRequest::EngineDefault, "{raw:?}");
+        }
+        assert_eq!(classify(COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY.0), EngineRequest::Autoplay);
+        for raw in [COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION.0, 13, 99, -1] {
+            assert_eq!(classify(raw), EngineRequest::Unknown, "{raw}");
+        }
+        let json = serde_json::to_string(&Kind::MultipleDownloads).unwrap();
+        assert_eq!(json, r#""multiple_downloads""#);
+        assert_eq!(Kind::MultipleDownloads.key(), "multiple_downloads");
+        assert_eq!(Kind::parse(json.trim_matches('"')), Some(Kind::MultipleDownloads));
+        // Decisions saved before this kind existed stay readable, and the new one round-trips.
+        let mut p = Permissions::parse(r#"{"https://a.com":{"camera":"allow"}}"#);
+        assert_eq!(p.decide("https://a.com/", Kind::Camera), Verdict::Allow);
+        assert!(p.remember("https://a.com", Kind::MultipleDownloads, Decision::Block));
+        assert_eq!(Permissions::parse(&p.to_text()), p);
+    }
+
+    #[test]
+    fn an_unknown_type_is_signalled_once_and_forgotten_with_the_view() {
+        let mut hub: Hub<u8> = Hub::new(Permissions::default(), None);
+        hub.note_unknown(1);
+        assert!(!hub.take_unknown(2));
+        assert!(hub.take_unknown(1));
+        assert!(!hub.take_unknown(1));
+        hub.note_unknown(1);
+        hub.drop_view(1);
+        assert!(!hub.take_unknown(1));
+    }
+
+    /// Every `COREWEBVIEW2_PERMISSION_KIND` (0..=12) and one value that does not exist yet.
+    fn every_request() -> impl Iterator<Item = EngineRequest> {
+        (0..=12).chain([99]).map(classify)
+    }
+
+    #[test]
+    fn an_agent_is_denied_every_type() {
+        for request in every_request() {
+            assert_eq!(rule(Asker::Agent, request, false), Action::Deny, "{request:?}");
+        }
+        assert_eq!(rule(Asker::Agent, EngineRequest::EngineDefault, false), Action::Deny);
+        assert_eq!(rule(Asker::Agent, EngineRequest::Unknown, false), Action::Deny);
+    }
+
+    #[test]
+    fn people_are_asked_follow_the_engine_or_are_denied_the_unknown() {
+        for who in [Asker::Tab, Asker::Panel, Asker::Private] {
+            assert_eq!(rule(who, EngineRequest::Ask(Kind::Camera), false), Action::Ask(Kind::Camera));
+            assert_eq!(rule(who, EngineRequest::EngineDefault, false), Action::FollowEngine);
+            assert_eq!(rule(who, EngineRequest::Unknown, false), Action::Deny);
+        }
+    }
+
+    #[test]
+    fn a_private_or_agent_tab_never_saves_in_the_engine_profile() {
+        for who in [Asker::Private, Asker::Agent] {
+            for request in every_request() {
+                assert!(!engine_may_save(who, rule(who, request, false)), "{who:?} {request:?}");
+            }
+            assert!(!engine_may_save(who, Action::FollowEngine));
+        }
+    }
+
+    #[test]
+    fn the_engine_profile_saves_only_what_godri_leaves_to_it() {
+        for who in [Asker::Tab, Asker::Panel] {
+            assert!(engine_may_save(who, Action::FollowEngine));
+            assert!(!engine_may_save(who, Action::Ask(Kind::Camera)));
+            assert!(!engine_may_save(who, Action::Deny));
+        }
+    }
+
+    /// WebView2 reports the top page's URL for a frame's request, so the frame cannot be told apart
+    /// by origin: it gets nothing, and nothing remembered for the page reaches it.
+    #[test]
+    fn a_request_from_a_frame_is_denied_and_never_saved() {
+        for who in [Asker::Tab, Asker::Panel, Asker::Agent, Asker::Private] {
+            for request in every_request().filter(|r| *r != EngineRequest::Autoplay) {
+                let action = rule(who, request, true);
+                assert_eq!(action, Action::Deny, "{who:?} {request:?}");
+                assert!(!engine_may_save(who, action));
+            }
+        }
+    }
+
+    /// Autoplay gives no access to data or devices: a frame keeps the engine's default.
+    #[test]
+    fn multiple_downloads_on_a_page_with_frames_count_as_a_frame_request() {
+        let downloads = EngineRequest::Ask(Kind::MultipleDownloads);
+        assert!(may_be_a_frame(downloads, true));
+        assert!(!may_be_a_frame(downloads, false), "a page without frames keeps its answer");
+        for other in [EngineRequest::Ask(Kind::Camera), EngineRequest::Autoplay, EngineRequest::EngineDefault, EngineRequest::Unknown] {
+            assert!(!may_be_a_frame(other, true), "{other:?} from a frame has its own event");
+        }
+        assert_eq!(rule(Asker::Tab, downloads, may_be_a_frame(downloads, true)), Action::Deny);
+    }
+
+    #[test]
+    fn autoplay_follows_the_engine_even_in_a_frame_but_not_for_agents() {
+        for from_frame in [false, true] {
+            for who in [Asker::Tab, Asker::Panel, Asker::Private] {
+                assert_eq!(rule(who, classify(9), from_frame), Action::FollowEngine);
+            }
+            assert_eq!(rule(Asker::Agent, classify(9), from_frame), Action::Deny);
+        }
+    }
+
+    #[test]
+    fn leaving_a_page_denies_what_that_view_asked_and_nothing_else() {
+        use std::{cell::RefCell, rc::Rc};
+        let hub: Shared = Rc::new(RefCell::new(Hub::new(Permissions::default(), None)));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        for view in [1, 2] {
+            let log = seen.clone();
+            let resolve: Resolve = Box::new(move |decision| log.borrow_mut().push((view, decision)));
+            let outcome = hub.borrow_mut().request_from(Asker::Tab, view, TOP, TOP, Kind::Camera, resolve, Instant::now());
+            assert!(matches!(outcome, Outcome::Asked(_)));
+        }
+        assert!(leave_page(&hub, 1));
+        assert_eq!(*seen.borrow(), [(1, Decision::Block)]);
+        assert!(hub.borrow().current_prompt_for(1).is_none());
+        assert!(hub.borrow().current_prompt_for(2).is_some());
+        assert!(!leave_page(&hub, 1));
+    }
+
+    #[test]
+    fn a_blocked_frame_is_reported_once_and_forgotten_with_the_view() {
+        let (mut hub, _) = hub("frame-note");
+        hub.note_frame_blocked(1);
+        assert!(!hub.take_frame_blocked(2));
+        assert!(!hub.take_unknown(1));
+        assert!(hub.take_frame_blocked(1));
+        assert!(!hub.take_frame_blocked(1));
+        hub.note_frame_blocked(1);
+        hub.drop_view(1);
+        assert!(!hub.take_frame_blocked(1));
     }
 }
