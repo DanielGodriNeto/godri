@@ -126,3 +126,7 @@ impl ChromeState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shell_v4_tests.rs"]
+mod tests;
