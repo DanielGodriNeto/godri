@@ -14,10 +14,14 @@ pub fn from_settings(settings: &Settings) -> Theme {
     let mut t = match style {
         "warm" => Theme::warm_dark(),
         "vivaldi" => Theme::vivaldi_dark(),
+        "sumi" => Theme::sumi_dark(),
+        "washi" => Theme::washi_light(),
         _ => Theme::koi_dark(),
     };
     if let Some(hex) = v.get("accent").and_then(|s| s.as_str()) {
-        if let Some(c) = parse_hex(hex) {
+        // The saved koi default orange is not a user choice on Sumi/Washi: keep their hanko red.
+        let koi_default = matches!(style, "sumi" | "washi") && hex.eq_ignore_ascii_case("#ef7d42");
+        if let Some(c) = parse_hex(hex).filter(|_| !koi_default) {
             t.accent = c;
         }
     }
@@ -49,6 +53,15 @@ mod tests {
         assert!(hc.contrast);
         assert_ne!(hc.text, Theme::vivaldi_dark().text);
         assert_eq!(hc.text, rgb(0xff, 0xff, 0xff));
+    }
+
+    #[test]
+    fn sumi_and_washi_are_selectable_and_keep_their_red_accent() {
+        assert_eq!(from(json!({"themeStyle": "sumi"})), Theme::sumi_dark());
+        assert_eq!(from(json!({"style": "washi"})), Theme::washi_light());
+        assert_eq!(from(json!({"themeStyle": "washi", "accent": "#ef7d42"})), Theme::washi_light());
+        let chosen = from(json!({"themeStyle": "sumi", "accent": "#4fa3a5"}));
+        assert_eq!(chosen.accent, parse_hex("#4fa3a5").unwrap());
     }
 
     #[test]
