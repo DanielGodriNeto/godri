@@ -112,6 +112,25 @@ fn local(menu: &OpenMenu) -> OpenMenu {
     OpenMenu { rect: Rect::new(0.0, 0.0, menu.rect.w, menu.rect.h), entries: menu.entries.clone() }
 }
 
+/// A key the menu has no use for: it closes and the app's shortcut runs, as before the
+/// layer took the keyboard. Menus only: a permission guard must not come through here.
+fn pass_through(state: &mut ChromeState, vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<NativeAction> {
+    // Shift, Ctrl, Alt, Caps Lock and Windows: the chord is still being typed.
+    if matches!(vk, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0xA0..=0xA5) {
+        return None;
+    }
+    let press = crate::shortcut_keys::translate(u32::from(vk), ctrl, shift, alt);
+    clear(state);
+    // Alt+F4 on a layer would only close the layer.
+    if alt && vk == 0x73 {
+        return Some(NativeAction::WinClose);
+    }
+    match press.map(|p| state.on_shortcut(&p)) {
+        None | Some(NativeAction::None) => Some(NativeAction::Redraw),
+        act => act,
+    }
+}
+
 /// Input of the menu layer, `menu` in layer coordinates.
 fn input(state: &mut ChromeState, menu: &OpenMenu, event: Event) -> Option<NativeAction> {
     match event {
@@ -125,12 +144,17 @@ fn input(state: &mut ChromeState, menu: &OpenMenu, event: Event) -> Option<Nativ
             row @ HitTarget::MenuItem(_) => menus::on_click(state, &row, 0.0, 0.0, 0.0),
             _ => None,
         },
-        Event::Key { vk, .. } => {
+        Event::Key {
+            vk,
+            ctrl,
+            shift,
+            alt,
+        } => {
             let key = match vk {
                 0x0D => NamedKey::Enter,
                 0x26 => NamedKey::ArrowUp,
                 0x28 => NamedKey::ArrowDown,
-                _ => return None,
+                _ => return pass_through(state, vk, ctrl, shift, alt),
             };
             let act = menus::on_key(state, &Key::Named(key))?;
             // Moving the selection repaints only the layer.
