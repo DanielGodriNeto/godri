@@ -885,11 +885,15 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         const CHILD: &str = "GODRI_TEST_QUEUED_COPY";
         if std::env::var_os(CHILD).is_none() {
+            // The refused save is logged to `app.log`: keep that out of the real data folder.
+            let appdata = temp("queued-appdata");
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["new_profile_copies_the_queued_value", "--test-threads=1"])
                 .env(CHILD, "1")
+                .env("APPDATA", &appdata)
                 .status()
                 .unwrap();
+            let _ = std::fs::remove_dir_all(&appdata);
             assert!(status.success());
             return;
         }
