@@ -141,6 +141,7 @@ pub trait Engine {
     /// Calls `handler` each time this view takes the keyboard focus (Chromium only).
     fn on_focus(&self, _handler: Box<dyn Fn()>) {}
     /// Servo's id for this tab's view, so Servo callbacks can find the tab.
+    #[cfg(feature = "servo")]
     fn servo_id(&self) -> Option<servo::WebViewId> {
         None
     }
