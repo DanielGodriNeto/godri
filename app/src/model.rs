@@ -135,6 +135,7 @@ impl Model {
         let profile = crate::profiles::current_profile();
         let profiles = crate::profiles::all_profiles();
         let mut model = Self { tabs, library, settings, sessions, webpanels, tile_layouts, downloads, sites, permissions, agent, blocker, proxy, blocker_checked: None, history_dirty: false, ai_key_hints, profile, profiles };
+        model.sites.borrow_mut().set_hide_cookie_notices_default(model.settings.hide_cookie_notices());
         model.sync_blocker();
         model.sync_download_dir();
         model
