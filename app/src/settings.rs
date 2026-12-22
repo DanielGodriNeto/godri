@@ -356,16 +356,16 @@ pub fn load_checked(dir: &std::path::Path) -> (Settings, bool) {
     parsed.map_or_else(|| (restrictive(), true), |settings| (settings, false))
 }
 
-/// Keeps the restrictive settings for the next starts, once the user accepted them. The old
-/// file is set aside; one that could not be read stays as it is.
+/// Keeps the restrictive settings for the next starts, once the user accepted them. A copy of
+/// the old file is set aside, and it is only replaced once the new content is written: on any
+/// failure it stays, so the next start asks again.
 pub fn keep_restrictive(dir: &std::path::Path, settings: &Settings) {
     let file = dir.join(FILE);
-    if crate::writer::is_sealed(&file) {
-        return;
-    }
-    store::set_aside(&file);
-    if let Ok(bytes) = serde_json::to_vec(settings.value()) {
-        let _ = store::write_atomic(&file, &bytes);
+    let written = store::copy_aside(&file)
+        .and_then(|()| serde_json::to_vec(settings.value()).map_err(std::io::Error::from))
+        .and_then(|bytes| store::write_atomic(&file, &bytes));
+    if written.is_err() {
+        crate::writer::report_lost(&file, false);
     }
 }
 
@@ -669,6 +669,21 @@ mod tests {
         assert!(lost && restrictive(&settings));
         keep_restrictive(&dir, &settings);
         assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restrictive_settings_that_cannot_be_written_leave_the_file_to_ask_again() {
+        let dir = settings_dir("restrict-unwritable");
+        let file = dir.join(FILE);
+        std::fs::write(&file, b"{oops").unwrap();
+        // A folder where the temp file goes: the new content cannot be written.
+        std::fs::create_dir(dir.join(format!("{FILE}.tmp"))).unwrap();
+        let (settings, _) = load_checked(&dir);
+        keep_restrictive(&dir, &settings);
+        assert_eq!(std::fs::read(&file).unwrap_or_default(), b"{oops");
+        assert!(load_checked(&dir).1, "the next start must ask again");
+        assert!(crate::writer::TOLD.lock().unwrap().contains(&(file, false)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
