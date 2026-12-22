@@ -731,3 +731,234 @@ mod tests {
         assert!(engine.rules().is_empty());
     }
 
+    #[test]
+    fn valid_text_forms_parse_to_closed_triggers_and_actions() {
+        assert_eq!(
+            parse_rule_text("quando aba aberta há 30 min, fechar aba"),
+            Ok((Trigger::TabOpen { minutes: 30 }, Action::CloseTab))
+        );
+        assert_eq!(
+            parse_rule_text("quando uma aba fica aberta por 2 horas, resumir"),
+            Ok((Trigger::TabOpen { minutes: 120 }, Action::Summarize))
+        );
+        assert_eq!(
+            parse_rule_text("quando visitar *.example.com, mover para pilha Estudo"),
+            Ok((Trigger::SiteVisited { host: "*.example.com".into() }, Action::MoveToGroup { group: "Estudo".into() }))
+        );
+        assert_eq!(
+            parse_rule_text("quando for 07:05, resumir a página"),
+            Ok((Trigger::TimeOfDay { hour: 7, minute: 5 }, Action::Summarize))
+        );
+        assert_eq!(
+            parse_rule_text("quando às 18h30, fechar aba"),
+            Ok((Trigger::TimeOfDay { hour: 18, minute: 30 }, Action::CloseTab))
+        );
+        assert_eq!(
+            parse_rule_text("aba aberta ha 5 minutos, fechar aba"),
+            Ok((Trigger::TabOpen { minutes: 5 }, Action::CloseTab))
+        );
+    }
+
+    #[test]
+    fn rules_listen_to_settings_but_drop_invalid_entries_and_cap_the_list() {
+        let many: Vec<Value> = (0..MAX_RULES + 5)
+            .map(|i| json!({"id": i + 1, "text": format!("quando visitar h{i}.com, fechar aba"), "enabled": true}))
+            .collect();
+        assert_eq!(rules_from_settings(&json!({ "aiRules": many })).len(), MAX_RULES);
+        assert!(rules_from_settings(&json!({ "aiRules": "x" })).is_empty());
+        let got = rules_from_settings(&json!({ "aiRules": [
+            3,
+            {"id": 1, "text": "quando visitar a.com, fechar aba"},
+            {"id": 2, "text": "quando visitar b.com, clicar"},
+            {"id": 3, "text": "quando visitar c.com, resumir", "enabled": false},
+            {"id": 3, "text": "quando visitar d.com, fechar aba"},
+            {"id": 4, "text": 5},
+            {"text": "quando visitar e.com, fechar aba"}
+        ] }));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].id, 1);
+        assert!(got[0].enabled);
+        assert_eq!(got[1].id, 3);
+        assert!(!got[1].enabled);
+        assert_eq!(got[1].action, Action::Summarize);
+    }
+
+    #[test]
+    fn rule_count_is_capped() {
+        let mut engine = Engine::default();
+        for i in 0..MAX_RULES {
+            engine.create(&format!("quando visitar h{i}.com, fechar aba")).unwrap();
+        }
+        assert_eq!(engine.create("quando visitar overflow.com, fechar aba"), Err(Error::TooManyRules));
+        assert_eq!(engine.rules().len(), MAX_RULES);
+    }
+
+    #[test]
+    fn tab_open_trigger_fires_once_with_the_fake_clock() {
+        let (mut engine, rule) = engine_with("quando aba aberta há 30 min, fechar aba");
+        let mut clock = FakeClock::at(1_000, 12, 0);
+        let tabs = vec![tab(1, "https://a.com/")];
+
+        assert!(engine.tick(&clock, &tabs).is_empty(), "first observation only starts the timer");
+        clock.advance(29 * 60);
+        assert!(engine.tick(&clock, &tabs).is_empty());
+        clock.advance(60);
+        assert_eq!(engine.tick(&clock, &tabs), vec![Effect::CloseTab { tab_id: 1, url: "https://a.com/".into(), title: "Tab 1".into() }]);
+        assert_eq!(engine.log().len(), 1);
+        assert_eq!(engine.log()[0].at, clock.now);
+        assert_eq!(engine.log()[0].rule_id, rule.id);
+        assert_eq!(engine.log()[0].action, "fechar aba");
+        assert_eq!(engine.log()[0].kind, "close_tab");
+        assert_eq!(engine.log()[0].tab, Some(1));
+        assert!(!engine.log()[0].undone);
+        clock.advance(3600);
+        assert!(engine.tick(&clock, &tabs).is_empty(), "does not fire twice for the same tab");
+    }
+
+    #[test]
+    fn disabled_rules_do_not_run_and_private_or_agent_tabs_are_skipped() {
+        let (mut engine, rule) = engine_with("quando aba aberta há 1 min, fechar aba");
+        let mut clock = FakeClock::at(100, 10, 0);
+        let ineligible = vec![
+            TabSnapshot { private: true, ..tab(2, "https://a.com/") },
+            TabSnapshot { agent: true, active: false, ..tab(3, "https://a.com/") },
+            tab(4, "godri://settings"),
+        ];
+        assert!(engine.tick(&clock, &ineligible).is_empty());
+        clock.advance(120);
+        assert!(engine.tick(&clock, &ineligible).is_empty(), "only ineligible tabs are present");
+        let tabs = vec![tab(1, "https://a.com/")];
+        assert!(engine.tick(&clock, &tabs).is_empty(), "first observation starts the timer");
+        clock.advance(120);
+        assert!(engine.set_enabled(rule.id, false));
+        assert!(engine.tick(&clock, &tabs).is_empty(), "disabled");
+        assert!(engine.set_enabled(rule.id, true));
+        assert_eq!(engine.tick(&clock, &tabs).len(), 1);
+    }
+
+    #[test]
+    fn site_visited_trigger_matches_hosts_and_wildcards() {
+        let (mut engine, _) = engine_with("quando visitar example.com, mover para pilha Trabalho");
+        engine.create("quando visitar *.news.com, resumir").unwrap();
+        let mut clock = FakeClock::at(1_000, 12, 0);
+        let base = vec![tab(1, "https://other.com/")];
+        assert!(engine.tick(&clock, &base).is_empty(), "seed existing navigation");
+        let visited = vec![tab(1, "https://example.com/page")];
+        assert_eq!(
+            engine.tick(&clock, &visited),
+            vec![Effect::MoveToGroup { tab_id: 1, group: "Trabalho".into(), previous: None }]
+        );
+        assert_eq!(engine.log().len(), 1);
+        assert_eq!(engine.log()[0].kind, "move_to_group");
+        assert_eq!(engine.log()[0].group.as_deref(), Some("Trabalho"));
+        assert_eq!(engine.log()[0].previous_group, None);
+        clock.advance(60);
+        assert!(engine.tick(&clock, &visited).is_empty(), "same URL does not fire again");
+
+        let sub = vec![tab(1, "https://a.news.com/story")];
+        assert_eq!(engine.tick(&clock, &sub), vec![Effect::Summarize { tab_id: 1, url: "https://a.news.com/story".into(), title: "Tab 1".into() }]);
+        assert_eq!(engine.log().len(), 2);
+        let evil = vec![tab(1, "https://example.com.evil.test/")];
+        assert!(engine.tick(&clock, &evil).is_empty());
+        let back = vec![tab(1, "https://example.com/again")];
+        assert_eq!(engine.tick(&clock, &back).len(), 1, "a new visit fires again");
+    }
+
+    #[test]
+    fn time_of_day_trigger_uses_local_clock_and_fires_once_per_day() {
+        let (mut engine, _) = engine_with("quando for 18:30, resumir");
+        let tabs = vec![tab(1, "https://a.com/")];
+        let mut clock = FakeClock::at(10_000, 18, 29);
+        assert!(engine.tick(&clock, &tabs).is_empty());
+        clock.hm = (18, 30);
+        assert_eq!(engine.tick(&clock, &tabs), vec![Effect::Summarize { tab_id: 1, url: "https://a.com/".into(), title: "Tab 1".into() }]);
+        assert_eq!(engine.log().len(), 1);
+        assert_eq!(engine.log()[0].action, "resumir");
+        assert_eq!(engine.log()[0].kind, "summarize");
+        clock.advance(20);
+        assert!(engine.tick(&clock, &tabs).is_empty(), "same minute runs once");
+        clock.advance(86_400);
+        assert_eq!(engine.tick(&clock, &tabs).len(), 1, "next day fires again");
+        let none = vec![TabSnapshot { agent: true, ..tab(1, "https://a.com/") }];
+        clock.advance(86_400);
+        assert!(engine.tick(&clock, &none).is_empty(), "no eligible active tab");
+    }
+
+    #[test]
+    fn every_execution_is_logged_visible_and_revocable() {
+        let (mut engine, _) = engine_with("quando visitar example.com, mover para pilha Trabalho");
+        let mut clock = FakeClock::at(1_000, 12, 0);
+        assert!(engine.tick(&clock, &[tab(1, "https://other.com/")]).is_empty());
+        let mut current = tab(1, "https://example.com/x");
+        current.group = Some("Antigo".into());
+        let effects = engine.tick(&clock, &[current.clone()]);
+        assert_eq!(effects, vec![Effect::MoveToGroup { tab_id: 1, group: "Trabalho".into(), previous: Some("Antigo".into()) }]);
+        let entry = engine.log()[0].clone();
+        assert_eq!(entry.url.as_deref(), Some("https://example.com/x"));
+        assert_eq!(entry.title.as_deref(), Some("Tab 1"));
+        assert_eq!(entry.previous_group.as_deref(), Some("Antigo"));
+        assert_eq!(engine.revoke_log(entry.id), Ok(Undo::RestoreGroup { tab_id: 1, group: Some("Antigo".into()) }));
+        assert!(engine.log()[0].undone);
+        assert_eq!(engine.revoke_log(entry.id), Err(Error::AlreadyRevoked));
+        assert_eq!(engine.revoke_log(999), Err(Error::LogNotFound));
+
+        let (mut closer, _) = engine_with("quando visitar close.com, fechar aba");
+        assert!(closer.tick(&clock, &[tab(2, "https://other.com/")]).is_empty());
+        assert_eq!(closer.tick(&clock, &[tab(2, "https://close.com/")]).len(), 1);
+        assert_eq!(closer.revoke_log(closer.log()[0].id), Ok(Undo::Reopen { url: "https://close.com/".into(), title: "Tab 2".into() }));
+
+        let (mut summarizer, _) = engine_with("quando visitar read.com, resumir");
+        assert!(summarizer.tick(&clock, &[tab(3, "https://other.com/")]).is_empty());
+        assert_eq!(summarizer.tick(&clock, &[tab(3, "https://read.com/")]).len(), 1);
+        assert_eq!(summarizer.revoke_log(summarizer.log()[0].id), Ok(Undo::Nothing));
+    }
+
+    #[test]
+    fn log_keeps_only_the_most_recent_entries() {
+        let (mut engine, _) = engine_with("quando for 09:00, resumir");
+        let mut clock = FakeClock::at(1_000, 9, 0);
+        let tabs = vec![tab(1, "https://a.com/")];
+        for _ in 0..(MAX_LOG + 7) {
+            let effects = engine.tick(&clock, &tabs);
+            assert_eq!(effects.len(), 1);
+            clock.advance(86_400);
+        }
+        assert_eq!(engine.log().len(), MAX_LOG);
+        assert_eq!(engine.log().last().unwrap().at, clock.now - 86_400);
+        assert!(engine.log()[0].at > 1_000);
+    }
+
+    #[test]
+    fn rules_and_log_persist_in_settings() {
+        let (mut engine, _) = engine_with("quando visitar example.com, fechar aba");
+        let mut clock = FakeClock::at(1_000, 12, 0);
+        assert!(engine.tick(&clock, &[tab(1, "https://other.com/")]).is_empty());
+        assert_eq!(engine.tick(&clock, &[tab(1, "https://example.com/")]).len(), 1);
+
+        let mut settings = crate::settings::Settings::from_value(json!({})).unwrap();
+        settings.set_ai_rules(engine.rules());
+        settings.set_ai_rules_log(engine.log());
+        assert_eq!(settings.ai_rules(), engine.rules());
+        assert_eq!(settings.ai_rules_log(), engine.log());
+
+        let restored = Engine::from_settings(settings.value());
+        assert_eq!(restored.rules(), engine.rules());
+        assert_eq!(restored.log(), engine.log());
+        assert_eq!(restored.log()[0].at, 1_000);
+        assert_eq!(restored.log()[0].url.as_deref(), Some("https://example.com/"));
+
+        let bad = Engine::from_settings(&json!({ "aiRules": [{"id": 7, "text": "quando visitar a.com, clicar"}], "aiRulesLog": "x" }));
+        assert!(bad.rules().is_empty() && bad.log().is_empty());
+        let bad_log = log_from_settings(&json!({ "aiRulesLog": [3, {"id": 1}] }));
+        assert!(bad_log.is_empty());
+    }
+
+    #[test]
+    fn remove_and_missing_ids() {
+        let (mut engine, rule) = engine_with("quando visitar example.com, fechar aba");
+        assert!(!engine.set_enabled(999, false));
+        assert!(!engine.remove(999));
+        assert!(engine.remove(rule.id));
+        assert!(engine.rules().is_empty());
+    }
+}
