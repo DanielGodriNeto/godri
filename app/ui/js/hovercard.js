@@ -1,7 +1,7 @@
 (function (T) {
   "use strict";
   const { h } = T.dom, S = T.store;
-  const DELAY = 200;
+  const DELAY = 400;
   let card = null, timer = 0, leave = 0, release = null, curEl = null;
 
   function hide() {
@@ -41,6 +41,12 @@
     document.getElementById("overlay-root").appendChild(card);
     place(el, !!el.closest("#vtabs"));
     release = T.layout.holdWhile(card);
+    if (!shot && !t.private && !t.agent && t.engine === "chromium" && !t.hibernated) T.ipc.send("tab_thumbnail", { id: t.id });
+  }
+
+  function refresh(id) {
+    if (!card || !curEl || !curEl.isConnected || String(id) !== curEl.dataset.id) return;
+    show(curEl);
   }
 
   function onOver(e) {
@@ -71,6 +77,7 @@
       bar.addEventListener("wheel", hide, { passive: true });
     }
     window.addEventListener("blur", hide);
+    if (T.thumbs && T.thumbs.subscribe) T.thumbs.subscribe(refresh);
   }
 
   T.hovercard = { init, hide };
