@@ -155,7 +155,8 @@ impl Model {
     pub fn tick(&mut self) -> bool {
         self.flush_history();
         let expired = self.permissions.borrow_mut().expire(Instant::now());
-        let prompted = !expired.is_empty();
+        let auth_expired = self.permissions.borrow_mut().auth_expire(Instant::now()) > 0;
+        let prompted = !expired.is_empty() || auth_expired;
         crate::permissions::deny_all(expired);
         if self.settings.adblock_mode() != blocker::Mode::Off && filter_lists::recheck_due(self.blocker_checked, Instant::now()) {
             self.load_blocker_rules();
@@ -174,9 +175,13 @@ impl Model {
         prompted || unloaded
     }
 
-    /// When the oldest waiting permission prompt expires.
+    /// When the oldest waiting permission or authentication prompt expires.
     pub fn next_permission_deadline(&self) -> Option<Instant> {
-        self.permissions.borrow().next_expire()
+        let hub = self.permissions.borrow();
+        match (hub.next_expire(), hub.auth_next_expire()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// When the filter-list renewal check is due, if blocking is on.
@@ -255,6 +260,7 @@ impl Model {
         let hub = self.permissions.borrow();
         let state = State {
             permission_prompt: hub.current_prompt(),
+            auth_prompt: hub.auth_current_prompt(),
             permissions: hub.entries(),
             tabs: self.tabs.view(),
             closed_count: self.tabs.closed_count(),
