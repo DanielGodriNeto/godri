@@ -201,6 +201,7 @@ pub fn permission() {
     };
     answer();
     assert_eq!(host.take_events(), vec![], "too soon");
+    assert!(!host.set_alpha(p, 0), "a request is never invisible");
     ready();
     answer();
     assert_eq!(host.take_events().len(), 5);
@@ -319,6 +320,37 @@ pub fn guard_from_paint() {
     send(hwnd, WM_LBUTTONUP, 0);
     assert_eq!(host.take_events(), vec![], "press from before the rearm");
     end(owner, host);
+}
+
+pub fn activated_from_outside() {
+    let (owner, host) = scene();
+    // SAFETY: a second test window on this thread.
+    let other = unsafe {
+        let other = CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), w!("layer-other"), WS_OVERLAPPEDWINDOW,
+            200, 200, 300, 200, None, None, None, None,
+        )
+        .unwrap();
+        let _ = ShowWindow(other, SW_SHOWNA);
+        other
+    };
+    let p = host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
+    let hwnd = host.hwnd(p).unwrap();
+    ready();
+    assert_eq!(approves(&host, hwnd), 8);
+    // SAFETY: test window of this thread.
+    let _ = unsafe { SetFocus(Some(other)) };
+    ready();
+    assert!(host.focus(p));
+    assert_eq!(approves(&host, hwnd), 0, "activated from a window that is not the owner");
+    ready();
+    assert_eq!(approves(&host, hwnd), 8, "armed again");
+    // SAFETY: as above.
+    unsafe { SendMessageW(hwnd, WM_ACTIVATE, Some(WPARAM(1)), Some(LPARAM(owner.0 as isize))) };
+    assert_eq!(approves(&host, hwnd), 8, "from the owner nothing changes");
+    end(owner, host);
+    // SAFETY: as above.
+    unsafe { DestroyWindow(other).unwrap() };
 }
 
 pub fn same_button() {
