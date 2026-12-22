@@ -195,3 +195,120 @@ pub(super) fn draw_profile_row(c: &Canvas<'_>, row: Rect, state: &ChromeState, k
         }
     }
 }
+
+/// Clicks on the parts this file draws.
+/// Ask it before the settings rows: they share the `PanelItem` numbering.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    use super::{NativeAction, HitTarget, PanelKind};
+    let HitTarget::PanelItem(idx) = *target else { return None };
+    if state.active_panel != Some(PanelKind::Settings) {
+        return None;
+    }
+    if let Some(row) = profile_action_at(state, idx) {
+        let is_remove = matches!(&row, ProfileRow::Remove(_));
+        if !is_remove {
+            state.profile_remove = None;
+        }
+        return Some(match row {
+            ProfileRow::Open(slug) => NativeAction::OpenProfile(slug),
+            ProfileRow::Rename(slug) => {
+                if let Some(view) = state.profiles.iter().find(|p| p.slug == slug).cloned() {
+                    state.profile_editing = Some(slug);
+                    state.profile_remove = None;
+                    state.profile_name.focus_with(&view.name);
+                }
+                NativeAction::Redraw
+            }
+            ProfileRow::Remove(slug) => {
+                if state.profile_remove.as_deref() == Some(slug.as_str()) {
+                    state.profile_remove = None;
+                    NativeAction::RemoveProfile(slug)
+                } else {
+                    state.profile_remove = Some(slug);
+                    NativeAction::Redraw
+                }
+            }
+            ProfileRow::CycleColor => NativeAction::CycleProfileColor,
+            ProfileRow::CopyDefault => {
+                state.profile_copy = !state.profile_copy;
+                NativeAction::Redraw
+            }
+            ProfileRow::Create => {
+                let switching = state.profile_editing.is_some();
+                state.profile_editing = None;
+                if switching || !state.profile_name.focused {
+                    state.profile_name.focus_with("");
+                }
+                NativeAction::Redraw
+            }
+        });
+    }
+    None
+}
+
+/// The name field and the pending removal. `None` when neither takes the key.
+pub(super) fn on_key(
+    state: &mut super::ChromeState,
+    logical: &winit::keyboard::Key,
+    text: Option<&str>,
+    shift: bool,
+) -> Option<super::NativeAction> {
+    use super::NativeAction;
+    use winit::keyboard::{Key, NamedKey};
+    if state.profile_remove.is_some() && matches!(logical, Key::Named(NamedKey::Escape)) {
+        state.profile_remove = None;
+        return Some(NativeAction::Redraw);
+    }
+    if !state.profile_name.focused {
+        return None;
+    }
+    Some(match logical {
+        Key::Named(NamedKey::Enter) => {
+            let name = state.profile_name.text.trim().to_string();
+            state.profile_name.blur_with("");
+            match state.profile_editing.take() {
+                Some(slug) => NativeAction::RenameProfile(slug, name),
+                None => NativeAction::CreateProfile(name),
+            }
+        }
+        Key::Named(NamedKey::Escape) => {
+            state.profile_name.blur_with("");
+            state.profile_editing = None;
+            state.profile_remove = None;
+            NativeAction::Redraw
+        }
+        Key::Named(NamedKey::Backspace) => {
+            state.profile_name.backspace();
+            NativeAction::Redraw
+        }
+        Key::Named(key @ (NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Home | NamedKey::End)) => {
+            match key {
+                NamedKey::ArrowLeft => state.profile_name.move_left(shift),
+                NamedKey::ArrowRight => state.profile_name.move_right(shift),
+                NamedKey::Home => state.profile_name.home(shift),
+                _ => state.profile_name.end(shift),
+            }
+            NativeAction::Redraw
+        }
+        Key::Named(NamedKey::Space) => {
+            state.profile_name.push_str(" ");
+            NativeAction::Redraw
+        }
+        _ => match text.filter(|t| !t.chars().any(char::is_control)) {
+            Some(t) => {
+                state.profile_name.push_str(t);
+                NativeAction::Redraw
+            }
+            None => NativeAction::None,
+        },
+    })
+}
+
+/// IME text committed into the name field.
+pub(super) fn on_text(state: &mut super::ChromeState, text: &str) -> Option<super::NativeAction> {
+    if !state.profile_name.focused || text.is_empty() {
+        return None;
+    }
+    state.profile_name.push_str(text);
+    Some(super::NativeAction::Redraw)
+}
