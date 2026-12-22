@@ -61,6 +61,11 @@ fn close_rect(r: Rect) -> Rect {
     Rect::new(r.right() - GAP - CLOSE_W, r.y + (r.h - CLOSE_W) / 2.0, CLOSE_W, CLOSE_W)
 }
 
+/// Corner mark for a tab too narrow for the inline lock: top-left, clear of the centred glyph and of the close button.
+fn private_corner(slot: Rect) -> Rect {
+    Rect::new(slot.x + 2.0, slot.y + 2.0, 9.0, 9.0)
+}
+
 fn close_visible(state: &ChromeState, tab: &ChromeTab, slot: &Slot) -> bool {
     if tab.pinned || slot.compact || state.snap.tabs.len() <= 1 {
         return false;
@@ -330,6 +335,9 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         c.round_rect(slot.rect, 6.0, bg, None);
         let color = if tab.active { theme.text } else { theme.text2 };
         c.text(Font::Bold, &tab_glyph(tab), slot.rect, color, Align::Center);
+        if tab.private {
+            icons::draw(c, Icon::Lock, private_corner(slot.rect), theme.text2);
+        }
         if tab.loading || tab.audible {
             let dot_color = if tab.loading {
                 theme.accent
@@ -353,6 +361,9 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
 
         if slot.compact {
             c.text(Font::Bold, &tab_glyph(tab), slot.rect, fg, Align::Center);
+            if tab.private {
+                icons::draw(c, Icon::Lock, private_corner(slot.rect), theme.text2);
+            }
             if tab.loading || tab.audible {
                 let dot_color = if tab.loading {
                     theme.accent
@@ -381,6 +392,11 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
             draw_godri_emblem(c, fav, 14.0, theme);
             left += 19.0;
+        }
+        if tab.private {
+            let lock = Rect::new(left, slot.rect.y + (slot.rect.h - 12.0) * 0.5, 12.0, 12.0);
+            icons::draw(c, Icon::Lock, lock, if tab.active { theme.text } else { theme.text2 });
+            left += 16.0;
         }
 
         let show_close = close_visible(state, tab, slot);
@@ -653,5 +669,14 @@ mod tests {
         assert!(l.drag.w > 0.0);
         assert_eq!(hit_test(r, &state, &theme, dx, 10.0), HitTarget::DragStrip);
         assert_eq!(hit_test(r, &state, &theme, -5.0, -5.0), HitTarget::None);
+    }
+
+    #[test]
+    fn private_corner_stays_inside_slot_and_clear_of_center() {
+        let slot = Rect::new(0.0, 0.0, 44.0, 30.0);
+        let corner = private_corner(slot);
+        assert!(corner.x >= slot.x && corner.y >= slot.y);
+        assert!(corner.right() <= slot.right() && corner.bottom() <= slot.bottom());
+        assert!(corner.right() <= slot.x + slot.w / 2.0 - 6.0);
     }
 }
