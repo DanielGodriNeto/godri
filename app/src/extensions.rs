@@ -10,9 +10,20 @@
 use serde::Deserialize;
 use winit::event_loop::EventLoopProxy;
 
+use crate::engine::EngineKind;
 use crate::ext_install::{self, Prepared};
 use crate::ext_profile::{self, Installed};
 use crate::UserEvent;
+
+/// Extension × engine map: WebView2 extensions only run in Chromium. Servo tabs never load them.
+pub fn engine_for(_extension_id: &str) -> EngineKind {
+    EngineKind::Chromium
+}
+
+/// Whether `extension_id` runs in `engine`.
+pub fn applies_to(extension_id: &str, engine: EngineKind) -> bool {
+    engine_for(extension_id) == engine
+}
 
 /// Turns extension support on in a view's environment options.
 pub fn enable(builder: wry::WebViewBuilder) -> wry::WebViewBuilder {
@@ -154,7 +165,16 @@ mod tests {
 
     #[test]
     fn the_list_script_carries_json() {
-        let script = list_script(&[Installed { id: "x".into(), name: "A\"B".into(), enabled: true }]);
-        assert!(script.contains(r#"{"id":"x","name":"A\"B","enabled":true}"#));
+        let script = list_script(&[Installed { id: "x".into(), name: "A\"B".into(), enabled: true, engine: "chromium" }]);
+        assert!(script.contains(r#"{"id":"x","name":"A\"B","enabled":true,"engine":"chromium"}"#));
+    }
+
+    #[test]
+    fn extensions_only_map_to_chromium() {
+        use crate::engine::EngineKind;
+        assert_eq!(engine_for("ddkjiahejlhfcafbddmgiahcphecmpfh"), EngineKind::Chromium);
+        assert_eq!(engine_for("qualquer-id"), EngineKind::Chromium);
+        assert!(applies_to("ddkjiahejlhfcafbddmgiahcphecmpfh", EngineKind::Chromium));
+        assert!(!applies_to("ddkjiahejlhfcafbddmgiahcphecmpfh", EngineKind::Servo));
     }
 }
