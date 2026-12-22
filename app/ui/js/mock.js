@@ -255,6 +255,7 @@
       else T.toast.show("Captura salva em Imagens\\Godri: Godri (mock).png");
     },
     capture_save() { T.toast.show("Captura salva em Imagens\\Godri: Godri (mock).png"); },
+    tab_thumbnail(m) { fakeThumb(m.id); },
     picture_in_picture() {
       const t = active();
       if (!t || t.engine === "internal") return toast("Páginas internas não têm vídeo para o Picture-in-Picture.");
@@ -527,10 +528,10 @@
     };
   }
 
-  /* Stands in for the core's page capture: a plain picture per site. */
-  function fakeThumb() {
-    const t = S.tabs.find((x) => x.active);
-    if (!t || !T.thumbs || t.engine !== "chromium") return;
+  /* Stands in for the core's page capture: a plain picture per site. Private and agent tabs have none. */
+  function fakeThumb(id) {
+    const t = id == null ? active() : find(id);
+    if (!t || !T.thumbs || t.engine !== "chromium" || t.private || t.agent || t.hibernated) return;
     const c = document.createElement("canvas");
     c.width = 640; c.height = 400;
     const g = c.getContext("2d");
@@ -543,14 +544,14 @@
   }
 
   /* Commands the core answers without a state push (IPC.md). */
-  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
+  const SILENT = new Set(["layout", "panel_layout", "tile_resize", "page_menu_close", "tab_thumbnail", "translate", "ai_test", "default_browser_get", "default_browser_register", "default_browser_open_settings", "nl_command", "mcp_test", "feeds_get", "feed_add", "feed_remove", "feed_refresh", "feed_read", "feed_detect", "import_browsers", "import_preferences", "import_extensions", "import_passwords", "import_cookies"]);
 
   function handle(msg) {
     const fn = H[msg.cmd];
     if (!fn) return;
     fn(msg);
     if (!SILENT.has(msg.cmd)) emit();
-    if (msg.cmd === "select" || msg.cmd === "new_tab") setTimeout(fakeThumb, 30);
+    if (msg.cmd === "select" || msg.cmd === "new_tab" || msg.cmd === "new_private_tab") setTimeout(() => fakeThumb(), 30);
   }
 
   function flood(n) {
