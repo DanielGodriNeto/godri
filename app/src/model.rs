@@ -156,12 +156,6 @@ impl Model {
         }
     }
 
-    pub fn clear_history_log(&mut self) {
-        if let Some(log) = &mut self.history_log {
-            log.clear();
-        }
-    }
-
     /// `HistoryClear`: erases memory, snapshot and journal right away.
     pub fn clear_history(&mut self) {
         clear_history(&mut self.library, &mut self.history_log);
