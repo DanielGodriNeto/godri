@@ -4,8 +4,14 @@
 Reads `cargo metadata --offline --locked` for the godri package on
 x86_64-pc-windows-msvc (normal dependencies; dev and build ones do not ship) and
 copies the LICENSE/COPYING/NOTICE files found in each crate, including vendored
-subfolders. Identical texts appear once. Nothing is invented: crates without a
-text are listed as such.
+subfolders. Identical texts appear once.
+
+A crate that ships no text gets, for each license it needs (all of an AND, one of
+an OR), the text published by another crate of the same repository, or else the
+standard text in spdx-licenses/<ID>.txt with its placeholders untouched and the
+manifest authors listed as such. An identifier without any text is an error.
+The spdx-licenses files were copied from crates.io packages (the wording shared by
+most copies; MIT and BSD-3-Clause got the SPDX copyright placeholder).
 """
 import argparse
 import json
@@ -16,6 +22,19 @@ import subprocess
 TARGET = "x86_64-pc-windows-msvc"
 NAMES = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$", re.I)
 CODE = {".rs", ".py", ".js", ".c", ".cc", ".cpp", ".h", ".hpp", ".sh", ".json", ".toml", ".in"}
+STANDARD = pathlib.Path(__file__).resolve().parent / "spdx-licenses"
+# Which license of an OR we take: first the texts that need no copyright line.
+PREFERENCE = ["Apache-2.0", "BSL-1.0", "MIT", "BSD-3-Clause", "MPL-2.0", "Unicode-3.0"]
+# Recognises a license file by wording (lower case, single spaces).
+WORDING = {
+    "Apache-2.0": lambda t: "apache license version 2.0, january 2004" in t and "terms and conditions" in t,
+    "BSD-3-Clause": lambda t: "redistribution and use in source and binary" in t and "neither the name" in t,
+    "BSL-1.0": lambda t: "boost software license - version 1.0" in t,
+    "MIT": lambda t: "permission is hereby granted, free of charge" in t
+    and "the above copyright notice and this permission notice" in t,
+    "MPL-2.0": lambda t: t.startswith("mozilla public license") and "version 2.0" in t[:80],
+    "Unicode-3.0": lambda t: "unicode license v3" in t,
+}
 
 
 def metadata(manifest):
@@ -71,9 +90,70 @@ def source(package):
     return origin or "source location not declared"
 
 
-def render(packages):
+def required(expression):
+    """License ids to reproduce for an SPDX expression ("/" is the old form of OR)."""
+    tokens = re.findall(r"[()]|[^\s()/]+|/", expression)
+
+    def rank(ids):
+        return max(PREFERENCE.index(i) if i in PREFERENCE else len(PREFERENCE) for i in ids)
+
+    def either():
+        options = [both()]
+        while tokens and tokens[0] in ("OR", "/"):
+            tokens.pop(0)
+            options.append(both())
+        return min(options, key=rank)
+
+    def both():
+        ids = one()
+        while tokens and tokens[0] == "AND":
+            tokens.pop(0)
+            ids += [i for i in one() if i not in ids]
+        return ids
+
+    def one():
+        token = tokens.pop(0)
+        if token != "(":
+            return [token]
+        ids = either()
+        tokens.pop(0)
+        return ids
+
+    ids = either()
+    if tokens:
+        raise SystemExit(f"unsupported license expression: {expression}")
+    return ids
+
+
+def repository(package):
+    return (package.get("repository") or "").rstrip("/").removesuffix(".git").lower()
+
+
+def substitute(package, license_id, siblings):
+    """(origin, text) for a license the crate declares but does not ship."""
+    for other in siblings.get(repository(package), []):
+        for name, text in texts(other):
+            if WORDING.get(license_id, lambda _: False)(" ".join(text.split()).lower()):
+                return f"text published by {other['name']} {other['version']}, same repository ({name})", text
+    standard = STANDARD / f"{license_id}.txt"
+    if not standard.is_file():
+        raise SystemExit(f"{package['name']} {package['version']}: no text for license {license_id}; "
+                         f"add {standard.name} to scripts/{STANDARD.name}")
+    return f"standard {license_id} text", standard.read_text(encoding="utf-8").rstrip()
+
+
+def authors(package):
+    names = (re.sub(r"\s*<[^>]*>|\S+@\S+", "", a).strip(" ,()") for a in package.get("authors") or [])
+    return ", ".join(n for n in names if n) or "none declared"
+
+
+def render(packages, everything):
     blocks = {}  # text -> list of "crate version (file)"
     missing, mpl = [], []
+    siblings = {}
+    for other in sorted(everything, key=lambda p: (p["name"], p["version"])):
+        if repository(other) and other.get("source"):
+            siblings.setdefault(repository(other), []).append(other)
     out = ["THIRD-PARTY NOTICES", "",
            f"Godri for Windows links the {len(packages)} third-party Rust crates below.", ""]
     for p in packages:
@@ -84,14 +164,26 @@ def render(packages):
             mpl.append(f"- {label}: {source(p)}")
         files = list(texts(p))
         if not files:
-            missing.append(f"- {label}: {license_name}; {source(p)}")
+            if not p.get("license"):
+                raise SystemExit(f"{label}: no license text and no declared license")
+            used = []
+            for license_id in required(p["license"]):
+                origin, text = substitute(p, license_id, siblings)
+                blocks.setdefault(text, []).append(f"{label} ({license_id}, not shipped by the crate)")
+                used.append(f"{license_id}: {origin}")
+            missing.append(f"- {label}: declared {license_name}; {'; '.join(used)}; "
+                           f"authors declared in the manifest: {authors(p)}; {source(p)}")
         for name, text in files:
             blocks.setdefault(text, []).append(f"{label} ({name})")
     if mpl:
         out += ["", "SOURCE CODE OF MPL-LICENSED CRATES", "",
-                "The Source Code Form of these crates is available at:", *mpl]
+                "These crates are covered by the Mozilla Public License 2.0 (text below).",
+                "Their Source Code Form, in the exact version used, is available at:", *mpl]
     if missing:
-        out += ["", "CRATES THAT SHIP NO LICENSE TEXT IN THEIR PACKAGE", "", *missing]
+        out += ["", "CRATES THAT SHIP NO LICENSE TEXT IN THEIR PACKAGE", "",
+                "The license applied to each one, and where its text below comes from.",
+                "Placeholders in a standard text are left as published; authors are not",
+                "asserted to be the copyright holders.", "", *missing]
     out += ["", "LICENSE TEXTS"]
     for text, users in blocks.items():
         out += ["", "=" * 78, "Applies to: " + ", ".join(users), "=" * 78, "", text]
@@ -104,10 +196,11 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--package", default="godri")
     args = parser.parse_args()
-    packages = shipped(metadata(args.manifest), args.package)
-    text, missing, mpl, unique = render(packages)
+    meta = metadata(args.manifest)
+    packages = shipped(meta, args.package)
+    text, missing, mpl, unique = render(packages, meta["packages"])
     pathlib.Path(args.output).write_text(text, encoding="utf-8", newline="\r\n")
-    print(f"crates={len(packages)} unique_texts={unique} mpl={mpl} without_text={missing}")
+    print(f"crates={len(packages)} unique_texts={unique} mpl={mpl} texts_supplied_for={missing}")
 
 
 if __name__ == "__main__":
