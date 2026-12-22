@@ -79,7 +79,7 @@ pub fn install(dir: PathBuf) {
             Some(loc) => (loc.file(), loc.line(), loc.column()),
             None => ("unknown", 0, 0),
         };
-        let record = format_record(file, line, col, env!("CARGO_PKG_VERSION"), unix_now());
+        let record = format_record(file, line, col, env!("GODRI_BUILD_VERSION"), unix_now());
         let _ = append_record(&dir, &record);
     }));
 }
