@@ -212,7 +212,7 @@ fn live_menu_layer_on_hidden_desktop() {
         owner
     };
     let theme = Theme::koi_dark();
-    let mut floating = Floating::new(owner, 1.0, || {});
+    let mut floating = Floating::new(owner, 1.0, true, || {});
     let mut state = state_with_menu();
     floating.sync(&mut state, &theme, false);
     pump();
@@ -267,7 +267,7 @@ fn live_menu_layer_on_hidden_desktop() {
         let _ = SetFocus(Some(page));
         page
     };
-    let mut chrome = chrome_on(owner, Some(Floating::new(owner, 1.0, || {})));
+    let mut chrome = chrome_on(owner, Some(Floating::new(owner, 1.0, true, || {})));
     chrome.sync_layers();
     pump();
     chrome.layer_events();
