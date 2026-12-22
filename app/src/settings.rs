@@ -686,4 +686,18 @@ mod tests {
         assert!(crate::writer::TOLD.lock().unwrap().contains(&(file, false)));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_write_that_fails_on_every_start_keeps_one_copy() {
+        let dir = settings_dir("restrict-once");
+        let file = dir.join(FILE);
+        std::fs::write(&file, b"{oops").unwrap();
+        std::fs::create_dir(dir.join(format!("{FILE}.tmp"))).unwrap();
+        for _ in 0..2 {
+            keep_restrictive(&dir, &load_checked(&dir).0);
+        }
+        assert!(dir.join("settings.json.corrupt").exists());
+        assert!(!dir.join("settings.json.corrupt.1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
