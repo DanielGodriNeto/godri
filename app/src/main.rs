@@ -1975,6 +1975,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(native) = &mut b.native {
+                    if native.cursor_left() {
+                        b.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let mut ime_focus = None;
                 if let Some(native) = &mut b.native {
