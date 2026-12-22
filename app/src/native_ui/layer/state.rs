@@ -9,13 +9,14 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, ReleaseCapture, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::super::canvas::{Fonts, GdiBackbuffer, GdiCache};
-use super::events::{restore_focus, Button, Event, Generations, Handle, Reason};
+use super::events::{restore_focus, Button, Event, Generations, Handle, Reason, ReleaseKey};
 use super::place::{owner_shows, physical, place, Kind, Place};
 
 /// Content of a layer. Only [`Surface`] is exposed, so the renderer can be replaced.
@@ -52,6 +53,8 @@ pub(super) struct Slot<P> {
     pub(super) tracking: bool,
     /// The button whose press reached the content and whose release has not.
     pub(super) pressed: Option<Button>,
+    /// The answering key whose press reached the content and whose release has not.
+    pub(super) armed: ReleaseKey,
     pub(super) high_surrogate: Option<u16>,
 }
 
@@ -70,13 +73,14 @@ impl<P> Slot<P> {
             saved_focus: HWND::default(),
             tracking: false,
             pressed: None,
+            armed: ReleaseKey::default(),
             high_surrogate: None,
         }
     }
 
     /// Starts over: the guard waits for a new paint and a held press is void.
     pub(super) fn disarm(&mut self) {
-        self.pressed = None;
+        (self.pressed, self.armed) = (None, ReleaseKey::default());
         if let Some(open) = self.open.as_mut() {
             open.since = None;
         }
@@ -117,7 +121,7 @@ pub(super) fn close<P: Paint>(shared: &Shared<P>, h: Handle, reason: Reason) -> 
         let owner = inner.owner;
         let slot = &mut inner.slots[h.kind as usize];
         let Some(hwnd) = slot.hwnd else { return false };
-        (slot.tracking, slot.pressed, slot.high_surrogate) = (false, None, None);
+        (slot.tracking, slot.pressed, slot.armed, slot.high_surrogate) = (false, None, ReleaseKey::default(), None);
         (hwnd, slot.saved_focus, owner, focus == hwnd, slot.open.take(), slot.buffer.take())
     };
     drop((content, buffer));
@@ -179,15 +183,59 @@ pub(super) fn rearm_permission<P>(shared: &Shared<P>) {
     }
 }
 
+/// DPI of the owner window: the one scale source for every layer.
+/// Tests may inject a value, because the test desktop is always 96.
+pub(super) fn owner_dpi(owner: HWND) -> u32 {
+    #[cfg(test)]
+    if let Some(dpi) = TEST_OWNER_DPI.with(|c| c.get()) {
+        return dpi;
+    }
+    // SAFETY: plain query on a live owner.
+    unsafe { GetDpiForWindow(owner) }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_OWNER_DPI: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scale of a DPI value: 96 is 100%.
+pub(super) fn scale_for_dpi(dpi: u32) -> f64 {
+    f64::from(dpi) / 96.0
+}
+
+/// Takes `scale` as the one scale for size, position, font and click area.
+/// Cached sizes and fonts are dropped so the next sync redraws at the new scale.
+pub(super) fn set_scale<P: Paint>(inner: &mut Inner<P>, scale: f64) -> Option<Fonts> {
+    if (inner.scale - scale).abs() < 1e-6 && inner.fonts.is_some() {
+        return None;
+    }
+    inner.scale = scale;
+    inner.cache.borrow_mut().clear();
+    inner.slots.iter_mut().for_each(Slot::forget_size);
+    inner.fonts.replace(Fonts::create(scale))
+}
+
 /// Places, shows or hides and stacks every open layer to match the owner.
 pub(super) fn sync<P: Paint>(shared: &Shared<P>) {
-    let (owner, scale) = {
+    let owner = {
         let inner = shared.inner.borrow();
         if !inner.owner_alive {
             return;
         }
-        (inner.owner, inner.scale)
+        inner.owner
     };
+    // The owner's own DPI, read on every sync: a stale copy sized the card at 100%
+    // on a 150% window. A zero DPI means the owner is not ready; keep the last scale.
+    let dpi = owner_dpi(owner);
+    let (old, scale) = {
+        let mut inner = shared.inner.borrow_mut();
+        let old = (dpi != 0).then(|| set_scale(&mut inner, scale_for_dpi(dpi))).flatten();
+        (old, inner.scale)
+    };
+    if let Some(mut old) = old {
+        old.destroy();
+    }
     // SAFETY: live owner; out pointers are local.
     let (shows, origin, area) = unsafe {
         let shows = owner_shows(IsWindowVisible(owner).as_bool(), IsIconic(owner).as_bool());

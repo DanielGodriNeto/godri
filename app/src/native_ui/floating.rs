@@ -1,13 +1,16 @@
-//! M01d: the K14 layer host on the app (V4 only). `ChromeState::open_menu` stays the
-//! source of truth; the layer mirrors it and its input comes back as app actions.
+//! The K14 layer host on the app: the menus (V4 only, M01d) and the permission request
+//! (both UIs). `ChromeState` stays the source of truth; the layers mirror it and their
+//! input comes back as app actions.
 
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, IsIconic, SM_SWAPBUTTON};
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey};
 
+use super::ask::{Asking, Change, Outcome, Room};
+use super::canvas::Canvas;
 use super::layer::{Button, Event, Handle, Kind, LayerHost, Paint, Place, Rect, Surface};
 use super::layout::Shell;
 use super::menus::{self, OpenMenu};
@@ -29,7 +32,21 @@ impl Paint for MenuContent {
     }
 }
 
-/// What the layer is showing.
+enum Content {
+    Menu(MenuContent),
+    Ask(super::ask::Card),
+}
+
+impl Paint for Content {
+    fn paint<S: Surface>(&self, s: &S, size: (f64, f64), dirty: Rect) {
+        match self {
+            Self::Menu(menu) => menu.paint(s, size, dirty),
+            Self::Ask(card) => card.paint(s, size, dirty),
+        }
+    }
+}
+
+/// What the menu layer is showing.
 struct Shown {
     menu: OpenMenu,
     /// The control whose press opened it (`None`: context menu).
@@ -171,18 +188,34 @@ fn input(state: &mut ChromeState, menu: &OpenMenu, event: Event) -> Option<Nativ
 }
 
 pub(super) struct Floating {
-    host: LayerHost<MenuContent>,
+    owner: HWND,
+    host: LayerHost<Content>,
     handle: Option<Handle>,
     link: Link,
+    /// Classic paints its own menus on the main window.
+    menus: bool,
+    asking: Asking,
+    ask: Option<Handle>,
 }
 
 impl Floating {
-    pub(super) fn new(owner: HWND, scale: f64, wake: impl Fn() + 'static) -> Self {
-        Self { host: LayerHost::new(owner, scale, wake), handle: None, link: Link::default() }
+    pub(super) fn new(owner: HWND, scale: f64, menus: bool, wake: impl Fn() + 'static) -> Self {
+        Self {
+            owner,
+            host: LayerHost::new(owner, scale, wake),
+            handle: None,
+            link: Link::default(),
+            menus,
+            asking: Asking::default(),
+            ask: None,
+        }
     }
 
-    /// Opens, repaints or closes the layer to match the state.
+    /// Opens, repaints or closes the menu layer to match the state.
     pub(super) fn sync(&mut self, state: &mut ChromeState, theme: &Theme, minimized: bool) {
+        if !self.menus {
+            return;
+        }
         match self.link.step(state, minimized) {
             Step::Keep => {}
             Step::Close => {
@@ -194,11 +227,80 @@ impl Floating {
                 let Some(shown) = &self.link.shown else { return };
                 let rect = shown.menu.rect;
                 let content = MenuContent { menu: local(&shown.menu), hot: state.menu_selected, theme: *theme };
-                self.handle = self.host.open(Kind::Menu, Place::At(rect.x, rect.y), (rect.w, rect.h), content);
+                let size = (rect.w, rect.h);
+                self.handle = self.host.open(Kind::Menu, Place::At(rect.x, rect.y), size, Content::Menu(content));
                 // No window: a menu nobody sees must not stay open.
                 if self.handle.is_none() {
                     clear(state);
                 }
+            }
+        }
+    }
+
+    /// Whether a permission request on screen needs text measures this turn.
+    pub(super) fn measures_ask(state: &ChromeState, minimized: bool) -> bool {
+        state.permission_prompt.is_some() && !minimized
+    }
+
+    /// The same for the permission request. `top`: where it goes, under the toolbar.
+    /// A minimized window hides it, unanswered.
+    pub(super) fn sync_ask(
+        &mut self,
+        state: &ChromeState,
+        theme: &Theme,
+        minimized: bool,
+        room: Room,
+        top: f64,
+        measure: &dyn Fn(&str) -> f64,
+    ) {
+        let prompt = state.permission_prompt.as_ref().filter(|_| !minimized);
+        match self.asking.sync(prompt, room, theme, measure) {
+            Change::Keep => {}
+            Change::Close => {
+                if let Some(h) = self.ask.take() {
+                    self.host.close(h);
+                }
+            }
+            Change::Open => {
+                let Some(card) = self.asking.card.clone() else { return };
+                let size = card.layout.size;
+                self.ask = self.host.open(Kind::Permission, Place::TopCenter(top), size, Content::Ask(card));
+                // No window: tried again on the next turn; unanswered, it expires as refused.
+                if self.ask.is_none() {
+                    self.asking = Asking::default();
+                }
+            }
+            Change::Repaint => self.repaint_ask(),
+        }
+    }
+
+    fn repaint_ask(&mut self) {
+        let (Some(h), Some(card)) = (self.ask, self.asking.card.clone()) else { return };
+        let all = Rect::new(0.0, 0.0, card.layout.size.0, card.layout.size.1);
+        self.host.update(h, Some(all), |content| *content = Content::Ask(card));
+    }
+
+    /// F6: the keyboard goes into the request.
+    pub(super) fn focus_ask(&self) -> bool {
+        self.ask.is_some_and(|h| self.host.focus(h))
+    }
+
+    fn ask_input(&mut self, state: &mut ChromeState, event: Event) -> Option<NativeAction> {
+        match self.asking.event(state.permission_prompt.as_ref(), event) {
+            Outcome::Nothing => None,
+            Outcome::Repaint => {
+                self.repaint_ask();
+                None
+            }
+            Outcome::Answer { id, allow, remember } => {
+                // Closed by the sync that follows, before the answer is applied.
+                state.permission_prompt = None;
+                Some(NativeAction::PermissionAnswer { id, allow, remember })
+            }
+            Outcome::Leave => {
+                // SAFETY: our own window, on its thread.
+                let _ = unsafe { SetFocus(Some(self.owner)) };
+                None
             }
         }
     }
@@ -213,6 +315,17 @@ impl Floating {
     pub(super) fn drain(&mut self, state: &mut ChromeState, pressed_on: Option<&HitTarget>) -> Vec<NativeAction> {
         let mut actions = Vec::new();
         for (h, event) in self.host.take_events() {
+            if Some(h) == self.ask {
+                // Gone on the layer's side: a later sync opens it again if still asked.
+                if let Event::Dismissed(_) = event {
+                    self.ask = None;
+                }
+                actions.extend(self.ask_input(state, event));
+                if self.ask.is_none() {
+                    self.asking = Asking::default();
+                }
+                continue;
+            }
             if Some(h) != self.handle {
                 continue;
             }
@@ -231,7 +344,11 @@ impl Floating {
             let now = state.menu_selected;
             if state.open_menu.is_some() && now != before {
                 for row in [before, now].into_iter().flatten() {
-                    self.host.update(h, menus::entry_rect(&menu, row), |content| content.hot = now);
+                    self.host.update(h, menus::entry_rect(&menu, row), |content| {
+                        if let Content::Menu(content) = content {
+                            content.hot = now;
+                        }
+                    });
                 }
             }
         }
@@ -248,11 +365,10 @@ fn button(button: MouseButton) -> Button {
 }
 
 impl NativeChrome {
-    /// V4 only: Classic keeps painting its menus on the main window.
+    /// Both UIs ask for permissions on a layer; only V4 puts its menus there.
     pub fn attach_layers(&mut self, wake: impl Fn() + 'static) {
-        if self.state.shell == Shell::V4 {
-            self.floating = Some(Floating::new(self.hwnd, self.scale, wake));
-        }
+        let menus = self.state.shell == Shell::V4;
+        self.floating = Some(Floating::new(self.hwnd, self.scale, menus, wake));
     }
 
     /// Cheap when nothing changed; called once per turn of the event loop.
@@ -261,6 +377,34 @@ impl NativeChrome {
             // SAFETY: plain query on the main window.
             let minimized = unsafe { IsIconic(self.hwnd).as_bool() };
             floating.sync(&mut self.state, &self.theme, minimized);
+            let (w, h) = (f64::from(self.px_size.0) / self.scale, f64::from(self.px_size.1) / self.scale);
+            let room = Room { client: (w, h), scale: self.scale };
+            let top = if self.state.permission_prompt.is_some() {
+                f64::from(self.state.content_bounds(w, h, &self.theme).y) + 8.0
+            } else {
+                0.0
+            };
+            if Floating::measures_ask(&self.state, minimized) {
+                // SAFETY: a measuring DC of our own window, released below.
+                let dc = unsafe { GetDC(Some(self.hwnd)) };
+                let canvas = Canvas { dc, fonts: &self.fonts, scale: self.scale, cache: &self.cache };
+                let measure = |s: &str| canvas.text_width(canvas.fonts.ui, s);
+                floating.sync_ask(&self.state, &self.theme, minimized, room, top, &measure);
+                // SAFETY: the DC taken above.
+                unsafe {
+                    let _ = ReleaseDC(Some(self.hwnd), dc);
+                }
+            } else {
+                // No request on screen: nothing to measure, so no DC is taken.
+                floating.sync_ask(&self.state, &self.theme, minimized, room, top, &|_: &str| 0.0);
+            }
+        }
+    }
+
+    /// F6 while a request is up.
+    pub fn focus_permission(&self) {
+        if let Some(floating) = &self.floating {
+            floating.focus_ask();
         }
     }
 
@@ -289,7 +433,7 @@ impl NativeChrome {
 
     /// True when the press is used up closing the menu its button opened.
     pub(super) fn layer_press(&mut self, pressed: MouseButton) -> bool {
-        if self.floating.is_none() {
+        if !self.floating.as_ref().is_some_and(|f| f.menus) {
             return false;
         }
         let (w, h) = self.logical_size();

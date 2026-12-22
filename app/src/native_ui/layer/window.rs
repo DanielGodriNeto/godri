@@ -17,11 +17,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::super::canvas::{Canvas, Fonts, GdiBackbuffer};
-use super::events::{decode_utf16, input_age, swallow_key, too_soon, Button, Event, Handle, Reason};
+use super::super::canvas::{Canvas, GdiBackbuffer};
+use super::events::{answers_on_release, decode_utf16, ignores_alt_f4, input_age, swallow_key, too_soon, Button, Event, Handle, Reason};
 use super::ime::place_ime;
 use super::place::{dismiss_on_deactivate, Kind};
-use super::state::{dismiss, emit, rearm_permission, sync, Paint, Shared, Slot};
+use super::state::{dismiss, emit, rearm_permission, sync, Paint, Shared};
 
 pub(super) const SUBCLASS_ID: usize = 0x004B_3134;
 const WM_APP_OUTSIDE: u32 = WM_APP + 0x14;
@@ -62,20 +62,8 @@ pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
         WM_ACTIVATE if wparam.0 & 0xFFFF != WA_INACTIVE as usize => {
             rearm_if_from_outside(shared, HWND(lparam.0 as *mut c_void));
         }
-        WM_DPICHANGED if shared.inner.borrow().owner_alive => {
-            let old = {
-                let mut inner = shared.inner.borrow_mut();
-                inner.scale = (wparam.0 & 0xFFFF) as f64 / 96.0;
-                inner.cache.borrow_mut().clear();
-                inner.slots.iter_mut().for_each(Slot::forget_size);
-                let scale = inner.scale;
-                inner.fonts.replace(Fonts::create(scale))
-            };
-            if let Some(mut fonts) = old {
-                fonts.destroy();
-            }
-            sync(shared);
-        }
+        // The owner's DPI is read by `sync` itself; this message only triggers it.
+        WM_DPICHANGED if shared.inner.borrow().owner_alive => sync(shared),
         WM_NCDESTROY => {
             shared.inner.borrow_mut().owner_alive = false;
             let _ = RemoveWindowSubclass(hwnd, Some(owner_proc::<P>), SUBCLASS_ID);
@@ -156,6 +144,8 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
             return default();
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // The close command of a request (Alt+F4 or the system menu) closes nothing.
+        WM_SYSCOMMAND if kind == Kind::Permission && wparam.0 & 0xFFF0 == 0xF060 => return LRESULT(0),
         WM_PAINT => {
             paint(shared, kind, hwnd);
             return LRESULT(0);
@@ -262,18 +252,37 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u16;
+            let repeat = lparam.0 & (1 << 30) != 0;
+            if answers_on_release(kind, vk) {
+                let age = age(shared, kind);
+                shared.inner.borrow_mut().slots[kind as usize].armed.down(kind, vk, repeat, age);
             // While composing, Esc arrives as VK_PROCESSKEY and only cancels the IME.
-            if vk == 0x1B && kind.closes_on_esc() {
+            } else if vk == 0x1B && kind.closes_on_esc() {
                 dismiss(shared, h, Reason::Esc);
-            } else if !swallow_key(kind, vk, lparam.0 & (1 << 30) != 0, age(shared, kind)) {
-                let down = |key: i32| GetKeyState(key) < 0;
-                emit(shared, h, Event::Key { vk, ctrl: down(0x11), shift: down(0x10), alt: down(0x12) });
+            } else if !swallow_key(kind, vk, repeat, age(shared, kind)) {
+                key(shared, h, vk);
             }
-            // Alt+F4 and the system menu keep working.
-            if msg == WM_SYSKEYDOWN {
+            // Alt+F4 and the system menu keep working, except for a request.
+            if msg == WM_SYSKEYDOWN && !ignores_alt_f4(kind, vk) {
                 return default();
             }
         }
+        WM_KEYUP | WM_SYSKEYUP => {
+            let vk = wparam.0 as u16;
+            let answers = shared.inner.borrow_mut().slots[kind as usize].armed.up(vk);
+            if answers {
+                if vk == 0x1B {
+                    dismiss(shared, h, Reason::Esc);
+                } else {
+                    key(shared, h, vk);
+                }
+            }
+            if msg == WM_SYSKEYUP && !ignores_alt_f4(kind, vk) {
+                return default();
+            }
+        }
+        // A key released elsewhere answers nothing.
+        WM_KILLFOCUS => shared.inner.borrow_mut().slots[kind as usize].armed.lost_focus(),
         WM_CHAR => {
             let c = decode_utf16(&mut shared.inner.borrow_mut().slots[kind as usize].high_surrogate, wparam.0 as u16);
             let repeat = lparam.0 & (1 << 30) != 0;
@@ -287,6 +296,12 @@ pub(super) unsafe extern "system" fn wndproc<P: Paint>(hwnd: HWND, msg: u32, wpa
         _ => return default(),
     }
     LRESULT(0)
+}
+
+fn key<P>(shared: &Shared<P>, h: Handle, vk: u16) {
+    // SAFETY: plain query of this thread's keyboard state.
+    let down = |key: i32| unsafe { GetKeyState(key) } < 0;
+    emit(shared, h, Event::Key { vk, ctrl: down(0x11), shift: down(0x10), alt: down(0x12) });
 }
 
 /// Time from the paint of the layer of `kind` to the input being handled; zero while

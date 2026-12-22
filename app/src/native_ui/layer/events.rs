@@ -104,6 +104,46 @@ pub(super) fn swallow_key(kind: Kind, vk: u16, repeat: bool, age: Duration) -> b
     vk != 0x1B && (too_soon(kind, age) || (repeat && kind == Kind::Permission && matches!(vk, 0x0D | 0x20)))
 }
 
+/// Keys that answer a permission request: acted on when released, so that no key is
+/// still held when the request closes and the focus moves.
+// protecao: tecla que fecha o pedido
+pub(super) fn answers_on_release(kind: Kind, vk: u16) -> bool {
+    kind == Kind::Permission && matches!(vk, 0x0D | 0x20 | 0x1B)
+}
+
+/// The answering key a layer holds: armed by its press, answers on its release.
+/// Pure: the window feeds it the key messages.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ReleaseKey {
+    armed: Option<u16>,
+}
+
+impl ReleaseKey {
+    /// A key went down. Arms it only for an answering key that the guard lets through;
+    /// a held key repeats and arms nothing new.
+    pub(super) fn down(&mut self, kind: Kind, vk: u16, repeat: bool, age: Duration) {
+        if answers_on_release(kind, vk) && !repeat && !swallow_key(kind, vk, repeat, age) {
+            self.armed = Some(vk);
+        }
+    }
+
+    /// A key came up. True when it answers: its own press armed it.
+    pub(super) fn up(&mut self, vk: u16) -> bool {
+        self.armed.take_if(|&mut a| a == vk).is_some()
+    }
+
+    /// Focus left: a release elsewhere answers nothing.
+    pub(super) fn lost_focus(&mut self) {
+        self.armed = None;
+    }
+}
+
+/// Alt+F4 while a request is up: the request ignores it, so the system does not close
+/// the browser under it.
+pub(super) fn ignores_alt_f4(kind: Kind, vk: u16) -> bool {
+    kind == Kind::Permission && vk == 0x73
+}
+
 pub(super) fn restore_focus(reason: Reason, had_focus: bool) -> bool {
     had_focus && reason != Reason::Outside
 }

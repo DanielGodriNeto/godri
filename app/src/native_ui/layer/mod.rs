@@ -10,7 +10,7 @@
 //!
 //! Decisions (placement, order, focus, damage) are pure functions; Win32 is a shell.
 
-// Only the menu is wired so far (M01d); the other kinds have no caller yet.
+// Only the menu (M01d) and the permission request are wired so far.
 #![allow(dead_code)]
 
 mod events;
@@ -41,7 +41,7 @@ use windows::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::canvas::Fonts;
-use events::Generations;
+use events::{Generations, ReleaseKey};
 use place::dirty_px;
 use state::{close, sync, Inner, Open, Shared, Slot};
 use window::{owner_proc, wndproc, SUBCLASS_ID};
@@ -100,7 +100,7 @@ impl<P: Paint> LayerHost<P> {
                 slot.saved_focus = focus;
             }
             // A press on the replaced content must not be released on the new one.
-            slot.pressed = None;
+            (slot.pressed, slot.armed) = (None, ReleaseKey::default());
             let old = slot.open.replace(Open::new(at, size, content));
             (handle, old)
         };
@@ -198,6 +198,21 @@ impl<P: Paint> LayerHost<P> {
 
     pub fn take_events(&self) -> Vec<(Handle, Event)> {
         std::mem::take(&mut self.shared.inner.borrow_mut().events)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fake_handle(&self, kind: Kind) -> Handle {
+        self.shared.inner.borrow_mut().generations.open(kind)
+    }
+
+    #[cfg(test)]
+    pub(super) fn push_test_event(&self, h: Handle, event: Event) {
+        self.shared.inner.borrow_mut().events.push((h, event));
+    }
+
+    #[cfg(test)]
+    pub(super) fn layer_hwnd(&self, h: Handle) -> Option<HWND> {
+        self.hwnd(h)
     }
 
     fn hwnd(&self, h: Handle) -> Option<HWND> {
