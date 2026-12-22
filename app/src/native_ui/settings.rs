@@ -452,6 +452,16 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, theme: &Theme) {
     draw_panel(c, rect, &state, theme);
 }
 
+/// Clicks on the parts this file draws.
+pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget) -> Option<super::NativeAction> {
+    match target {
+        super::HitTarget::PanelItem(idx) if state.active_panel == Some(super::PanelKind::Settings) => {
+            Some(super::NativeAction::ToggleSetting(*idx))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
