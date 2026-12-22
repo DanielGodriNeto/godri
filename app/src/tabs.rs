@@ -98,6 +98,8 @@ struct Tab {
     used_at: Option<Instant>,
     /// When the last thumbnail of this tab was requested.
     last_thumb: Option<Instant>,
+    /// Last JPEG thumbnail and the page URL it shows; memory only, never private tabs.
+    thumb: Option<(String, Vec<u8>)>,
     /// Last known page scroll offset (CSS px), kept across a discard/restore in memory only.
     scroll: (f64, f64),
     /// Set only on tabs the browser created for an AI agent.
@@ -637,6 +639,7 @@ impl Tabs {
             suspended: false,
             used_at: None,
             last_thumb: None,
+            thumb: None,
             scroll: (0.0, 0.0),
             agent: None,
             reader: None,
@@ -698,10 +701,35 @@ impl Tabs {
     /// Only Chromium tabs of the user, at most one every few seconds.
     pub fn capture_thumb(&mut self, id: u32) {
         let Some(index) = self.position(id).filter(|&i| i == self.active) else { return };
+        self.capture_thumb_at(index);
+    }
+
+    /// Answers the `tab_thumbnail` command: replays the stored picture of tab `id`, or takes a
+    /// new one. Private and agent tabs never get one.
+    pub fn request_thumb(&mut self, id: u32) {
+        let Some(index) = self.position(id) else { return };
+        match thumb_plan(&self.tabs[index]) {
+            ThumbPlan::Deny => {}
+            ThumbPlan::Replay(bytes) => {
+                let _ = self.factory.proxy.send_event(crate::UserEvent::Thumb(id, bytes));
+            }
+            ThumbPlan::Capture => self.capture_thumb_at(index),
+        }
+    }
+
+    /// Keeps the JPEG of tab `id` in memory for later hover cards; private tabs keep none.
+    pub fn remember_thumb(&mut self, id: u32, jpeg: &[u8]) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            store_thumb(tab, jpeg);
+        }
+    }
+
+    fn capture_thumb_at(&mut self, index: usize) {
         let proxy = self.factory.proxy.clone();
-        let tab = &mut self.tabs[index];
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let id = tab.id;
         let recent = tab.last_thumb.is_some_and(|t| t.elapsed() < THUMB_GAP);
-        let Some(engine) = tab.engine.as_ref().filter(|_| may_thumbnail(tab) && !recent) else { return };
+        let Some(engine) = tab.engine.as_ref().filter(|e| e.kind() == EngineKind::Chromium && may_thumbnail(tab) && !recent) else { return };
         let sent = engine.capture(
             false,
             Box::new(move |bytes| {
@@ -2049,6 +2077,31 @@ fn layout_urls(tabs: &[Tab], ids: &[u32]) -> Vec<String> {
 /// True when a thumbnail of this tab may be taken and kept: a user's tab that is not private.
 fn may_thumbnail(tab: &Tab) -> bool {
     may_remember_site(tab)
+}
+
+/// What `tab_thumbnail` may do for a tab: refuse, replay the stored picture, or take one now.
+enum ThumbPlan {
+    Deny,
+    Replay(Vec<u8>),
+    Capture,
+}
+
+fn thumb_plan(tab: &Tab) -> ThumbPlan {
+    if !may_thumbnail(tab) {
+        return ThumbPlan::Deny;
+    }
+    if let Some((url, bytes)) = &tab.thumb {
+        if *url == tab.url {
+            return ThumbPlan::Replay(bytes.clone());
+        }
+    }
+    ThumbPlan::Capture
+}
+
+fn store_thumb(tab: &mut Tab, jpeg: &[u8]) {
+    if may_thumbnail(tab) {
+        tab.thumb = Some((tab.url.clone(), jpeg.to_vec()));
+    }
 }
 
 /// A page the assistant/translation extractor may read: an http(s) URL in a Chromium view.
