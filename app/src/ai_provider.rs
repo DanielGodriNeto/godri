@@ -96,6 +96,16 @@ pub struct ProviderConfig {
     pub model: String,
 }
 
+impl ProviderConfig {
+    /// True when the provider is not on this computer: prompts leave the machine.
+    pub fn is_cloud(&self) -> bool {
+        let host = self.endpoint.host.trim_matches(['[', ']']);
+        let local = host.eq_ignore_ascii_case("localhost")
+            || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        !local
+    }
+}
+
 /// Plain HTTP is allowed only to a literal loopback IP (127.0.0.0/8, ::1) or the exact name
 /// `localhost`. Every other name, `*.localhost` and look-alikes included, needs HTTPS: a name
 /// can resolve anywhere. `localhost` is resolved and checked again at connect time
@@ -187,6 +197,15 @@ pub fn to_settings_block(config: &ProviderConfig, base_url: &str) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cloud_providers_are_flagged_and_local_ones_are_not() {
+        assert!(!validate("ollama", "", "llama3").unwrap().is_cloud());
+        assert!(!validate("lmstudio", "http://127.0.0.1:1234", "m").unwrap().is_cloud());
+        assert!(!validate("openai", "http://localhost:8080/v1", "m").unwrap().is_cloud());
+        assert!(validate("openai", "", "gpt-4o").unwrap().is_cloud());
+        assert!(validate("anthropic", "", "claude").unwrap().is_cloud());
+    }
 
     #[test]
     fn remote_providers_need_https() {
