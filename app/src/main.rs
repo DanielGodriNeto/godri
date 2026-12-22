@@ -6,17 +6,63 @@
 mod agent;
 mod ai_automations;
 mod ai_boost;
+#[cfg(feature = "ai")]
 mod ai_chat;
+#[cfg(feature = "ai")]
 mod ai_http;
+#[cfg(feature = "ai")]
 mod ai_mcp;
+#[cfg(feature = "ai")]
 mod ai_mcp_host;
+#[cfg(feature = "ai")]
 mod ai_nl;
+#[cfg(feature = "ai")]
 mod ai_nl_host;
 mod ai_provider;
+#[cfg(feature = "ai")]
 mod ai_service;
 mod ai_skills;
+#[cfg(feature = "ai")]
 mod ai_test_host;
+#[cfg(feature = "ai")]
 mod assistant;
+#[cfg(not(feature = "ai"))]
+mod assistant {
+    //! Stub do assistente quando a feature `ai` esta desligada: so o tipo que o IPC nomeia.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Mode {
+        Summary,
+        Ask,
+    }
+
+    #[derive(Default)]
+    pub struct Collector;
+}
+#[cfg(not(feature = "ai"))]
+mod ai_service {
+    //! Stub do estado de IA quando a feature `ai` esta desligada: a UI ve a IA desligada.
+    use std::collections::BTreeMap;
+    use serde::Serialize;
+    use crate::settings::Settings;
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AiView {
+        pub configured: bool,
+        pub ready: bool,
+        pub kind: Option<&'static str>,
+        pub base_url: Option<String>,
+        pub model: Option<String>,
+        pub needs_key: bool,
+        pub key_hints: BTreeMap<&'static str, String>,
+    }
+
+    pub fn view(_settings: &Settings, hints: &BTreeMap<&'static str, String>) -> AiView {
+        AiView { configured: false, ready: false, kind: None, base_url: None, model: None, needs_key: false, key_hints: hints.clone() }
+    }
+}
+#[cfg(feature = "ai")]
 mod assistant_model;
 mod blocker;
 mod capture;
@@ -28,6 +74,7 @@ mod closed;
 mod commands;
 mod crx;
 mod event_scope;
+#[cfg(feature = "extensions")]
 mod crx_sig;
 mod cookie_transfer;
 mod cosmetic;
@@ -37,12 +84,16 @@ mod downloads;
 mod download_accel;
 mod devtools;
 mod engine;
+#[cfg(feature = "extensions")]
 mod ext_install;
+#[cfg(feature = "extensions")]
 mod ext_manifest;
+#[cfg(feature = "extensions")]
 mod ext_profile;
 mod extensions;
 mod feeds;
 mod feeds_host;
+#[cfg(feature = "ai")]
 mod translate_host;
 mod feed_parse;
 mod factory;
@@ -72,7 +123,27 @@ mod omnibox;
 mod model;
 mod net_guard;
 mod net_proxy;
+#[cfg(feature = "obscura")]
 mod obscura;
+#[cfg(not(feature = "obscura"))]
+mod obscura {
+    //! Stub do estado do Obscura quando a feature esta desligada: a UI ve o recurso ausente.
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ObscuraView {
+        pub stealth: bool,
+        pub needs_notice: bool,
+        pub notice_version: u32,
+        pub notice_text: &'static str,
+        pub binary: &'static str,
+    }
+
+    pub fn view(_configured: Option<&str>) -> ObscuraView {
+        ObscuraView { stealth: false, needs_notice: false, notice_version: 1, notice_text: "", binary: "missing" }
+    }
+}
 mod page_actions_host;
 mod page_menu;
 mod pinned_get;
@@ -99,6 +170,7 @@ mod rules;
 mod saved_sessions;
 #[cfg(test)]
 mod scriptlet_browser;
+#[cfg(feature = "servo")]
 mod servo_engine;
 mod servo_fallback;
 mod servo_menu;
@@ -117,6 +189,7 @@ mod store;
 mod suggest;
 mod tab_meta;
 mod tabs;
+#[cfg(feature = "ai")]
 mod translate;
 mod tile;
 mod tile_layouts;
@@ -160,12 +233,15 @@ impl std::fmt::Debug for UiBody {
 
 #[derive(Debug)]
 pub enum UserEvent {
+    #[cfg(feature = "servo")]
     ServoWake,
+    #[cfg(feature = "servo")]
     ServoFrame,
     PageChanged,
     /// Something outside a page changed (a download); the UI needs a snapshot.
     StateChanged,
     /// Servo crashed or showed nothing; the reason is user-facing text.
+    #[cfg(feature = "servo")]
     ServoFailed(servo::WebViewId, &'static str),
     Ui(UiBody),
     /// A mouse button went down while popups are open over the page.
@@ -183,18 +259,25 @@ pub enum UserEvent {
     /// A page's answer to the reader-view script: tab id, the page URL asked, JSON text.
     Reader(u32, String, String),
     /// A tab's text for the assistant: request, tab id, the page URL asked, JSON text.
+    #[cfg(feature = "ai")]
     AssistantPage(u64, u32, String, String),
     /// The assistant's reply for a request: request number and the JSON for `onAssistant`.
+    #[cfg(feature = "ai")]
     AssistantAnswer(u64, String),
     /// A research task ended: request number and the JSON for `onObscura`.
+    #[cfg(feature = "obscura")]
     ObscuraDone(u64, String),
     /// A tab's text for a translation: request, tab id, the page URL asked, JSON text.
+    #[cfg(feature = "ai")]
     TranslatePage(u64, u32, String, String),
     /// A translation ended: request number and the JSON for `onTranslate`.
+    #[cfg(feature = "ai")]
     TranslateDone(u64, String),
     /// The AI connection test ended: the JSON for `onAiTest`.
+    #[cfg(feature = "ai")]
     AiTestDone(String),
     /// An MCP handshake probe ended: the JSON for `onMcpTest`.
+    #[cfg(feature = "ai")]
     McpTestDone(String),
     /// A feed refresh round finished (worker thread).
     FeedsFetched(Vec<feeds::Fetched>),
@@ -222,6 +305,7 @@ pub enum UserEvent {
     PageMenuProbe(String),
     /// A Servo page menu is waiting for the UI to draw it.
     /// Servo wants a page menu: `seq` numbers it, `selection` is what the page has selected.
+    #[cfg(feature = "servo")]
     ServoMenu { seq: u64, selection: Option<String> },
     /// Search suggestions for the numbered request `seq` (the engine's phrases, maybe none).
     Suggestions(u64, Vec<String>),
@@ -232,6 +316,7 @@ pub enum UserEvent {
     /// The folder picker returned a folder for downloads; it still has to be validated.
     DownloadDirPicked(std::path::PathBuf),
     /// An extension package was downloaded, checked and unpacked (or failed); it waits for the user's yes.
+    #[cfg(feature = "extensions")]
     ExtPrepared(Result<ext_install::Prepared, ext_install::InstallError>),
     /// A Chromium view tried to open an `http://` page while "only HTTPS" is on: the view id and the `https://` address to open instead.
     HttpsUpgrade(u64, String),
@@ -240,10 +325,13 @@ pub enum UserEvent {
     /// A site sent an "only HTTPS" tab back from `https://` to `http://`; the move was cancelled.
     HttpsBounced,
     /// The user picked an unpacked extension folder.
+    #[cfg(feature = "extensions")]
     ExtFolderPicked(std::path::PathBuf),
     /// The installed extensions, for the settings page.
+    #[cfg(feature = "extensions")]
     ExtList(Vec<ext_profile::Installed>),
     /// Something changed in the extensions; ask WebView2 for the list again.
+    #[cfg(feature = "extensions")]
     ExtRefresh,
     /// A line about an extension action, for a toast.
     ExtMessage(String),
@@ -1099,15 +1187,18 @@ impl Browser {
     /// Reads the masked AI key hints from the Credential Manager off the main thread, only
     /// once the settings page (the only consumer of `keyHints`) becomes the active tab.
     fn maybe_load_ai_hints(&mut self) {
-        if self.ai_hints_requested || !wants_ai_key_hints(self.model.tabs.active_url()) {
-            return;
+        #[cfg(feature = "ai")]
+        {
+            if self.ai_hints_requested || !wants_ai_key_hints(self.model.tabs.active_url()) {
+                return;
+            }
+            self.ai_hints_requested = true;
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
+                let _ = proxy.send_event(UserEvent::AiKeyHints(hints));
+            });
         }
-        self.ai_hints_requested = true;
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let hints = crate::ai_service::key_hints(&crate::secret_store::CredentialManager);
-            let _ = proxy.send_event(UserEvent::AiKeyHints(hints));
-        });
     }
 
     fn push_state_only(&mut self) {
@@ -1160,6 +1251,7 @@ impl Browser {
     }
 
     /// Sends the assistant's reply (JSON) to the panel.
+    #[cfg(feature = "ai")]
     fn assistant_reply(&self, json: &str) {
         let Some(ui) = &self.ui else { return };
         let _ = ui.evaluate_script(&format!("window.godri && window.godri.onAssistant && window.godri.onAssistant({json})"));
@@ -1167,6 +1259,7 @@ impl Browser {
 
     /// A question from the assistant panel: checks it, asks for consent where needed, then
     /// asks each tab for its text. Nothing is read from an agent or private tab without consent.
+    #[cfg(feature = "ai")]
     fn assistant_ask(&mut self, req: u64, mode: assistant::Mode, ids: &[u32], question: Option<&str>, confirmed: &[u32]) {
         let question = match assistant::clean_question(mode, question) {
             Ok(q) => q,
@@ -1196,6 +1289,7 @@ impl Browser {
     }
 
     /// A tab's text arrived. When the last one is in, the model is asked on a worker thread.
+    #[cfg(feature = "ai")]
     fn assistant_page(&mut self, req: u64, id: u32, url: &str, json: &str) {
         let page = reader::parse(json).and_then(|article| assistant::page_from_article(id, url, &article));
         let Some(ready) = self.assistant.page(req, id, page, unix_now()) else { return };
@@ -1221,6 +1315,7 @@ impl Browser {
     }
 
     /// Starts a research task on a worker thread (the helper start and the model calls block).
+    #[cfg(feature = "obscura")]
     fn obscura_run(&mut self, req: u64, task: &str) {
         let reply = |json: String| self.reply_obscura(&json);
         let Some(task) = obscura::clean_task(task) else { return reply(obscura_error(req, "Escreva o que pesquisar.")) };
@@ -1245,11 +1340,13 @@ impl Browser {
         });
     }
 
+    #[cfg(feature = "obscura")]
     fn obscura_done(&mut self, _req: u64, json: &str) {
         self.obscura_busy = false;
         self.reply_obscura(json);
     }
 
+    #[cfg(feature = "obscura")]
     fn reply_obscura(&self, json: &str) {
         if let Some(ui) = &self.ui {
             let _ = ui.evaluate_script(&format!("window.godri && window.godri.onObscura && window.godri.onObscura({json})"));
@@ -1280,6 +1377,7 @@ impl Browser {
     }
 
     /// The model call of `req` ended; shows the reply unless the request was dropped meanwhile.
+    #[cfg(feature = "ai")]
     fn assistant_answer(&mut self, req: u64, json: &str) {
         let wanted = self.assistant.is_current(req);
         self.assistant.finish(req);
@@ -1383,6 +1481,7 @@ impl Browser {
     }
 
     /// Hands the waiting Servo page menu to the UI, which draws it.
+    #[cfg(feature = "servo")]
     fn show_servo_menu(&self, seq: u64, selection: Option<String>) {
         let Some(ui) = &self.ui else { return };
         let Some(host) = self.model.tabs.servo_host() else { return };
@@ -1507,24 +1606,32 @@ impl Browser {
                 }
             }
             C::ImportExtensions { browser, profile, confirm } => {
-                let result = local.ok_or(ImportError::Io).and_then(|root| {
-                    import_browser::import_extension_folders(&root, &browser, &profile, confirm)
-                });
-                match result {
-                    Ok(folders) => {
-                        if let Some(ui) = &self.ui {
-                            for folder in &folders {
-                                extensions::folder_picked(folder, ui, &self.proxy);
+                #[cfg(feature = "extensions")]
+                {
+                    let result = local.ok_or(ImportError::Io).and_then(|root| {
+                        import_browser::import_extension_folders(&root, &browser, &profile, confirm)
+                    });
+                    match result {
+                        Ok(folders) => {
+                            if let Some(ui) = &self.ui {
+                                for folder in &folders {
+                                    extensions::folder_picked(folder, ui, &self.proxy);
+                                }
                             }
+                            let message = if folders.is_empty() {
+                                "Nenhuma extensão encontrada neste perfil.".to_string()
+                            } else {
+                                format!("{} extensão(ões) encontrada(s). Confirme cada uma para instalar.", folders.len())
+                            };
+                            self.import_reply(serde_json::json!({"kind": "extensions", "ok": true, "message": message}));
                         }
-                        let message = if folders.is_empty() {
-                            "Nenhuma extensão encontrada neste perfil.".to_string()
-                        } else {
-                            format!("{} extensão(ões) encontrada(s). Confirme cada uma para instalar.", folders.len())
-                        };
-                        self.import_reply(serde_json::json!({"kind": "extensions", "ok": true, "message": message}));
+                        Err(error) => self.import_error_reply("extensions", error),
                     }
-                    Err(error) => self.import_error_reply("extensions", error),
+                }
+                #[cfg(not(feature = "extensions"))]
+                {
+                    let _ = (browser, profile, confirm);
+                    self.import_reply(serde_json::json!({"kind": "extensions", "ok": false, "message": "Extensões indisponíveis neste build."}));
                 }
             }
             C::ImportPasswords { csv, confirm } => {
@@ -1600,18 +1707,22 @@ impl Browser {
             self.model.suggest(text, *seq);
             return;
         }
+        #[cfg(feature = "ai")]
         if let UiCommand::AssistantAsk { req, mode, ids, question, confirm } = cmd {
             self.assistant_ask(req, mode, &ids, question.as_deref(), &confirm.unwrap_or_default());
             return;
         }
+        #[cfg(feature = "obscura")]
         if let UiCommand::ObscuraRun { req, task } = cmd {
             self.obscura_run(req, &task);
             return;
         }
+        #[cfg(feature = "ai")]
         if let UiCommand::Translate { req, id, lang, confirm } = cmd {
             self.translate_ask(req, id, &lang, confirm.unwrap_or(false));
             return;
         }
+        #[cfg(feature = "ai")]
         if matches!(cmd, UiCommand::AiTest) {
             self.ai_test();
             return;
@@ -1630,10 +1741,12 @@ impl Browser {
             }
             return;
         }
+        #[cfg(feature = "ai")]
         if let UiCommand::NlCommand { text } = cmd {
             self.nl_command(&text);
             return;
         }
+        #[cfg(feature = "ai")]
         if let UiCommand::McpTest { url, index } = cmd {
             self.mcp_test(url.as_deref(), index);
             return;
@@ -1882,11 +1995,13 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         match event {
+            #[cfg(feature = "servo")]
             UserEvent::ServoWake => {
                 if let Some(host) = b.model.tabs.servo_host() {
                     host.spin();
                 }
             }
+            #[cfg(feature = "servo")]
             UserEvent::ServoFrame => {
                 if let Some(host) = b.model.tabs.servo_host() {
                     host.window.request_redraw();
@@ -1898,6 +2013,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::StateChanged => b.push_state_only(),
+            #[cfg(feature = "servo")]
             UserEvent::ServoFailed(id, reason) => {
                 if let Some(message) = b.model.tabs.on_servo_failed(id, reason) {
                     b.push_state();
@@ -1918,12 +2034,19 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
             UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
+            #[cfg(feature = "ai")]
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
+            #[cfg(feature = "ai")]
             UserEvent::AssistantAnswer(req, json) => b.assistant_answer(req, &json),
+            #[cfg(feature = "obscura")]
             UserEvent::ObscuraDone(req, json) => b.obscura_done(req, &json),
+            #[cfg(feature = "ai")]
             UserEvent::TranslatePage(req, id, url, json) => b.translate_page(req, id, &url, &json),
+            #[cfg(feature = "ai")]
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
+            #[cfg(feature = "ai")]
             UserEvent::AiTestDone(json) => b.ai_test_done(&json),
+            #[cfg(feature = "ai")]
             UserEvent::McpTestDone(json) => b.mcp_test_done(&json),
             UserEvent::FeedsFetched(results) => b.feeds_fetched(results),
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
@@ -1936,6 +2059,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Gesture(sender, strokes) => b.page_gesture(sender, &strokes),
             UserEvent::Rocker(sender, gesture) => b.page_rocker(sender, gesture),
+            #[cfg(feature = "servo")]
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
             UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),
@@ -1955,21 +2079,25 @@ impl ApplicationHandler<UserEvent> for App {
                 b.push_state();
                 b.toast(&message);
             }
+            #[cfg(feature = "extensions")]
             UserEvent::ExtPrepared(result) => {
                 if let Some(ui) = &b.ui {
                     extensions::prepared(result, ui, &b.proxy);
                 }
             }
+            #[cfg(feature = "extensions")]
             UserEvent::ExtFolderPicked(folder) => {
                 if let Some(ui) = &b.ui {
                     extensions::folder_picked(&folder, ui, &b.proxy);
                 }
             }
+            #[cfg(feature = "extensions")]
             UserEvent::ExtList(list) => {
                 if let Some(ui) = &b.ui {
                     let _ = ui.evaluate_script(&extensions::list_script(&list));
                 }
             }
+            #[cfg(feature = "extensions")]
             UserEvent::ExtRefresh => {
                 if let Some(ui) = &b.ui {
                     extensions::refresh(ui, &b.proxy);
@@ -2010,6 +2138,7 @@ impl ApplicationHandler<UserEvent> for App {
         if b.exiting {
             return;
         }
+        #[cfg(feature = "servo")]
         if let Some(host) = b.model.tabs.servo_host() {
             host.spin();
             if id == host.window_id() {
@@ -2322,6 +2451,7 @@ fn message_only(cmd: &UiCommand, toast: Option<&str>) -> bool {
 }
 
 /// An `onObscura` error for a task that never started.
+#[cfg(feature = "obscura")]
 fn obscura_error(req: u64, message: &str) -> String {
     serde_json::json!({"req": req, "status": "error", "message": message}).to_string()
 }
