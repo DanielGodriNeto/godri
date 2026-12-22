@@ -247,6 +247,90 @@ fn ctrl_t_leaves_the_new_tab_omnibox_ready_to_type() {
     }
 }
 
+fn chrome_tab(id: u32, url: &str, active: bool) -> ChromeTab {
+    ChromeTab {
+        id,
+        url: url.into(),
+        active,
+        title: String::new(),
+        loading: false,
+        pinned: false,
+        hibernated: false,
+        audible: false,
+        muted: false,
+        tiled: false,
+        private: false,
+        group: None,
+        group_suggested: false,
+        workspace: String::new(),
+        zoom: 1.0,
+        blocked: 0,
+        engine: "native",
+    }
+}
+
+fn tabs_snap(active: u32, tabs: &[(u32, &str)]) -> ChromeSnapshot {
+    ChromeSnapshot {
+        tabs: tabs.iter().map(|&(id, url)| chrome_tab(id, url, id == active)).collect(),
+        active_id: Some(active),
+        active_url: tabs.iter().find(|t| t.0 == active).map_or_else(String::new, |t| t.1.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn private_draft_never_leaves_its_tab() {
+    for normal in ["https://comum.example/", "godri://start"] {
+        let tabs = [(1, "https://privada.example/"), (2, normal)];
+        let mut state = ChromeState::default();
+        state.apply_snapshot(tabs_snap(1, &tabs));
+        state.omnibox.focus_with("segredo");
+        state.suggestions = vec!["segredo da aba".into()];
+        let pending = state.suggest_seq;
+        state.apply_snapshot(tabs_snap(2, &tabs));
+        assert!(state.suggestions.is_empty());
+        assert_ne!(state.suggest_seq, pending, "a late reply must be dropped");
+        if !state.omnibox.focused {
+            key(&mut state, Key::Character("l".into()), KeyCode::KeyL, Some("l"), ModifiersState::CONTROL);
+        }
+        key(&mut state, Key::Character("x".into()), KeyCode::KeyX, Some("x"), ModifiersState::empty());
+        let act = key(&mut state, Key::Named(NamedKey::Enter), KeyCode::Enter, None, ModifiersState::empty());
+        assert_eq!(act, NativeAction::Navigate("x".into()));
+        assert!(state.suggestions.is_empty());
+        // Back on the private tab its own draft is still there.
+        state.apply_snapshot(tabs_snap(1, &tabs));
+        assert_eq!(state.omnibox.text, "segredo");
+        assert!(state.omnibox.focused);
+    }
+}
+
+#[test]
+fn draft_dies_with_the_tab_or_with_its_navigation() {
+    let (a, b) = ((1, "https://a.example/"), (2, "https://b.example/"));
+    for after in [vec![b], vec![(1, "https://a.example/outra"), b]] {
+        let mut state = ChromeState::default();
+        state.apply_snapshot(tabs_snap(1, &[a, b]));
+        state.omnibox.focus_with("segredo");
+        state.apply_snapshot(tabs_snap(2, &[a, b]));
+        state.apply_snapshot(tabs_snap(2, &after));
+        state.apply_snapshot(tabs_snap(1, &[a, b]));
+        assert_eq!(state.omnibox.text, a.1);
+    }
+}
+
+#[test]
+fn ime_commit_that_arrives_after_a_tab_switch_is_dropped() {
+    let mut state = typing_on(1, "https://a.example/");
+    state.apply_snapshot(tab_snap(2, "godri://start"));
+    assert!(std::mem::take(&mut state.ime_reset), "the window must cancel the composition");
+    assert_eq!(state.on_ime_preedit("x"), NativeAction::None);
+    assert_eq!(state.on_ime_commit("xy"), NativeAction::None);
+    assert_eq!(state.omnibox.text, "");
+    state.on_ime_enabled();
+    state.on_ime_commit("xy");
+    assert_eq!(state.omnibox.text, "xy");
+}
+
 #[test]
 fn same_tab_snapshot_keeps_what_the_user_typed() {
     let mut state = typing_on(1, "https://a.example/");

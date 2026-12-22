@@ -148,6 +148,12 @@ pub struct ChromeState {
     pub profile_copy: bool,
     pub profile_editing: Option<String>,
     pub profile_remove: Option<String>,
+    pub(super) drafts: drafts::Drafts,
+    /// The active tab changed under a focused address bar: the window must
+    /// cancel the system composition.
+    pub ime_reset: bool,
+    /// Drops composition events that belong to the previous tab.
+    pub(super) ime_stale: bool,
 }
 
 impl Default for ChromeState {
@@ -174,6 +180,9 @@ impl Default for ChromeState {
             profile_copy: true,
             profile_editing: None,
             profile_remove: None,
+            drafts: drafts::Drafts::default(),
+            ime_reset: false,
+            ime_stale: false,
         }
     }
 }
@@ -199,21 +208,41 @@ impl ChromeState {
 
     pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
         let switched = snap.active_id != self.snap.active_id;
-        self.snap = snap;
-        // Text typed for one tab must never reach (or be suggested in) another one.
+        let was_focused = self.omnibox.focused;
         if switched {
-            self.suggestions.clear();
-            self.suggest_seq += 1;
+            self.stash_draft();
         }
+        self.snap = snap;
+        self.drafts.retain_live(&self.chrome.snap.tabs);
         let url = Self::display_url(&self.snap.active_url).to_string();
-        if switched && self.omnibox.focused {
-            if url.is_empty() {
-                self.omnibox.focus_with("");
-            } else {
-                self.omnibox.blur_with(&url);
+        if !switched {
+            if !was_focused {
+                self.omnibox.set_text(&url);
             }
-        } else if !self.omnibox.focused {
+            return;
+        }
+        // Text typed for one tab must never reach (or be suggested in) another one.
+        self.suggestions.clear();
+        self.suggest_seq += 1;
+        if let Some(draft) = self.snap.active_id.and_then(|id| self.drafts.take(id)) {
+            self.omnibox = draft;
+        } else if !was_focused {
             self.omnibox.set_text(&url);
+        } else if url.is_empty() {
+            self.omnibox.focus_with("");
+        } else {
+            self.omnibox.blur_with(&url);
+        }
+        self.ime_reset = was_focused || self.omnibox.focused;
+        self.ime_stale = was_focused;
+    }
+
+    /// Keeps what was typed in the active tab before another one takes its place.
+    pub(super) fn stash_draft(&mut self) {
+        let Some(tab) = self.snap.active_id else { return };
+        let url = &self.chrome.snap.active_url;
+        if self.chrome.omnibox.focused && self.chrome.omnibox.text != Self::display_url(url) {
+            self.drafts.save(tab, url, &self.chrome.omnibox);
         }
     }
 

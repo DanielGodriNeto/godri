@@ -79,6 +79,8 @@ impl ChromeState {
         if target != HitTarget::Omnibox
             && !matches!(target, HitTarget::SuggestItem(_))
             && self.omnibox.focused
+            // Another tab: the snapshot swaps the text and keeps it as this tab's draft.
+            && !matches!(target, HitTarget::Tab(id) if Some(id) != self.snap.active_id)
         {
             let active = Self::display_url(&self.snap.active_url).to_string();
             self.omnibox.blur_with(&active);

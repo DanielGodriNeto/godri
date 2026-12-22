@@ -2,6 +2,7 @@
 //! Keeps default WebView2 UI untouched until visual & feature parity is complete.
 
 pub mod canvas;
+mod drafts;
 pub mod koi;
 #[allow(dead_code)]
 mod layout;

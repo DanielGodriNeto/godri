@@ -13,6 +13,7 @@ impl ChromeState {
         }
         match (press.ctrl, press.alt, press.shift, press.key) {
             (true, false, false, "t") => {
+                self.stash_draft();
                 self.omnibox.focus_with("");
                 self.suggestions.clear();
                 NativeAction::NewTab(None)
@@ -242,7 +243,15 @@ impl ChromeState {
         }
     }
 
+    /// A new composition started, so it belongs to the tab on screen.
+    pub fn on_ime_enabled(&mut self) {
+        self.ime_stale = false;
+    }
+
     pub fn on_ime_commit(&mut self, text: &str) -> NativeAction {
+        if self.ime_stale {
+            return NativeAction::None;
+        }
         if self.profile_name.focused && !text.is_empty() {
             self.profile_name.push_str(text);
             return NativeAction::Redraw;
@@ -262,6 +271,9 @@ impl ChromeState {
     }
 
     pub fn on_ime_preedit(&mut self, text: &str) -> NativeAction {
+        if self.ime_stale {
+            return NativeAction::None;
+        }
         if !self.omnibox.focused {
             return NativeAction::None;
         }
