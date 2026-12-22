@@ -73,6 +73,55 @@ impl Candidate {
     }
 }
 
+/// Whether `tab` may be archived after being idle. Same protections as hibernation, but it
+/// also applies to tabs whose engine was already unloaded by hibernation (no live engine).
+pub fn can_archive(tab: &Candidate, signals: &Signals) -> bool {
+    !tab.active
+        && !tab.pinned
+        && !tab.audible
+        && !tab.dirty
+        && !tab.never_hibernate
+        && !tab.in_call
+        && !signals.never_hibernate
+        && !signals.audible
+        && !signals.in_call
+        && !signals.downloading
+}
+
+/// Ids of archivable tabs idle strictly longer than `minutes` at `now`. 0 minutes = off;
+/// a running download pauses archiving for every tab.
+pub fn archive_due(tabs: &[Candidate], now: Instant, minutes: u64, downloading: bool) -> Vec<u32> {
+    if minutes == 0 || downloading {
+        return Vec::new();
+    }
+    let limit = Duration::from_secs(minutes.saturating_mul(60));
+    tabs.iter()
+        .filter(|t| can_archive(t, &t.signals(downloading)))
+        .filter(|t| now.saturating_duration_since(t.last_active) > limit)
+        .map(|t| t.id)
+        .collect()
+}
+
+/// Earliest instant an archivable tab passes the archive idle limit; `None` when off or
+/// while a download runs. A deadline already in the past means now.
+pub fn archive_deadline(tabs: &[Candidate], now: Instant, minutes: u64, downloading: bool) -> Option<Instant> {
+    if minutes == 0 || downloading {
+        return None;
+    }
+    let limit = Duration::from_secs(minutes.saturating_mul(60)) + SUSPEND_EPS;
+    let mut next: Option<Instant> = None;
+    for t in tabs.iter().filter(|t| can_archive(t, &t.signals(downloading))) {
+        let at = t.last_active + limit;
+        if at <= now {
+            return Some(now);
+        }
+        if next.is_none_or(|cur| at < cur) {
+            next = Some(at);
+        }
+    }
+    next
+}
+
 /// Whether `tab` may hibernate now. Pure: all state arrives in `tab` and `signals`.
 /// Refuses tabs on the "never hibernate" list, playing sound/media, in a call or
 /// with an active download (and every protection `Candidate::unloadable` already checks).
@@ -597,6 +646,57 @@ mod tests {
         let fresh = tab(2, 0, now);
         let at = next_deadline(&[fresh], now, 10, false).unwrap();
         assert!(at > now + Duration::from_secs(29) && at <= now + Duration::from_secs(31));
+    }
+
+    #[test]
+    fn can_archive_refuses_each_protection_and_accepts_an_unloaded_tab() {
+        let now = Instant::now();
+        let idle = tab(1, 60, now);
+        assert!(can_archive(&idle, &Signals::default()));
+        let mut unloaded = tab(2, 60, now);
+        unloaded.live_web = false;
+        assert!(can_archive(&unloaded, &unloaded.signals(false)), "hibernated tabs can be archived");
+        let changes: [fn(&mut Candidate); 6] = [
+            |t| t.active = true,
+            |t| t.pinned = true,
+            |t| t.audible = true,
+            |t| t.dirty = true,
+            |t| t.never_hibernate = true,
+            |t| t.in_call = true,
+        ];
+        for change in changes {
+            let mut blocked = tab(3, 60, now);
+            change(&mut blocked);
+            assert!(!can_archive(&blocked, &blocked.signals(false)));
+        }
+        assert!(!can_archive(&idle, &Signals { downloading: true, ..Signals::default() }));
+        assert!(!can_archive(&idle, &Signals { audible: true, ..Signals::default() }));
+        assert!(!can_archive(&idle, &Signals { in_call: true, ..Signals::default() }));
+        assert!(!can_archive(&idle, &Signals { never_hibernate: true, ..Signals::default() }));
+    }
+
+    #[test]
+    fn archive_due_respects_the_limit_off_switch_and_downloads() {
+        let now = Instant::now();
+        let tabs = [tab(1, 120, now), tab(2, 30, now)];
+        assert_eq!(archive_due(&tabs, now, 60, false), vec![2]);
+        assert!(archive_due(&tabs, now, 0, false).is_empty(), "0 minutes turns archiving off");
+        assert!(archive_due(&tabs, now, 60, true).is_empty(), "a download pauses archiving");
+        let mut pinned = tab(3, 120, now);
+        pinned.pinned = true;
+        assert!(archive_due(&[pinned], now, 60, false).is_empty());
+    }
+
+    #[test]
+    fn archive_deadline_is_the_earliest_archive_limit_and_none_when_off() {
+        let now = Instant::now();
+        let tabs = [tab(1, 20, now), tab(2, 40, now)];
+        let at = archive_deadline(&tabs, now, 60, false).unwrap();
+        assert_eq!(at, now - Duration::from_secs(40 * 60) + Duration::from_secs(60 * 60) + SUSPEND_EPS);
+        assert!(archive_deadline(&tabs, now, 0, false).is_none());
+        assert!(archive_deadline(&tabs, now, 60, true).is_none());
+        let past = tab(3, 120, now);
+        assert_eq!(archive_deadline(&[past], now, 60, false), Some(now));
     }
 
     #[test]
