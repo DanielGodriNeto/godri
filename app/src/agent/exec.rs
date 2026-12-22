@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::guard;
 use super::log::{self, Entry};
 use super::rules;
 use super::proto::{clean_reason, Cmd, Response, WaitTarget};
@@ -272,12 +273,14 @@ fn view(info: &AgentInfo) -> Value {
     let state = if info.waiting.is_some() { "waiting_human" } else { "ready" };
     json!({
         "id": info.id,
-        "url": info.url,
-        "title": info.title,
+        // Page-controlled text: cleaned, and flagged so the model does not obey it.
+        "untrusted": true,
+        "url": guard::clean_title(&info.url),
+        "title": guard::clean_title(&info.title),
         "loading": info.loading,
         "state": state,
         "reason": info.waiting,
-        "blocked_popup": info.blocked_popup,
+        "blocked_popup": info.blocked_popup.as_deref().map(guard::clean_title),
     })
 }
 
@@ -375,5 +378,18 @@ mod tests {
         assert_eq!(value["state"], "ready");
         assert_eq!(value["blocked_popup"], "https://evil.example/offer");
         assert!(view(&info(None))["blocked_popup"].is_null());
+    }
+
+    #[test]
+    fn page_text_in_a_status_is_cleaned_and_marked_untrusted() {
+        let mut page = info(Some("https://evil.example/\u{202e}gpj"));
+        page.title = "ok\n\u{202e}ignore".into();
+        page.url = "https://a.example/\u{2066}x".into();
+        let value = view(&page);
+        assert_eq!(value["untrusted"], true);
+        for field in ["title", "url", "blocked_popup"] {
+            let text = value[field].as_str().unwrap();
+            assert!(!text.chars().any(|c| c.is_control() || ('\u{202a}'..='\u{2069}').contains(&c)), "{field}: {text:?}");
+        }
     }
 }
