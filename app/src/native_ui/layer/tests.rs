@@ -1,9 +1,12 @@
 //! Pure decisions, plus the entry point of the live test.
 
+use std::time::Duration;
+
 use godri_chrome::Rect;
 
-use super::events::{decode_utf16, restore_focus, Generations, Reason};
+use super::events::{decode_utf16, restore_focus, swallow_key, too_soon, Generations, Reason};
 use super::place::*;
+use super::state::{Open, Slot};
 
 const AREA: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
 
@@ -57,6 +60,7 @@ fn outside_click_closes_unless_focus_went_to_a_higher_layer() {
     assert!(dismiss_on_deactivate(Kind::Popover, Some(Kind::Find)));
     assert!(!dismiss_on_deactivate(Kind::Popover, Some(Kind::Menu)));
     assert!(!dismiss_on_deactivate(Kind::Find, None));
+    assert!(!dismiss_on_deactivate(Kind::Menu, Some(Kind::Menu)), "the activated layer stays");
 }
 
 #[test]
@@ -98,10 +102,53 @@ fn utf16_units_become_chars() {
     assert_eq!(decode_utf16(&mut high, 0xDE00), None);
 }
 
+#[test]
+fn new_scale_repaints_even_at_the_same_size() {
+    let mut slot: Slot<()> = Slot::new();
+    slot.open = Some(Open::new(Place::At(0.0, 0.0), (10.0, 10.0), ()));
+    slot.open.as_mut().unwrap().px = (800, 600);
+    slot.forget_size();
+    assert_eq!(slot.open.unwrap().px, (0, 0));
+}
+
+#[test]
+fn permission_cannot_be_answered_by_accident() {
+    let (soon, later) = (Duration::from_millis(499), Duration::from_millis(500));
+    assert!(!Kind::Permission.takes_focus_on_open());
+    assert!(Kind::Palette.takes_focus_on_open() && !Kind::Toast.takes_focus_on_open());
+    assert!(too_soon(Kind::Permission, soon) && !too_soon(Kind::Permission, later));
+    assert!(!too_soon(Kind::Menu, soon));
+    for vk in [0x0D, 0x20] {
+        assert!(swallow_key(Kind::Permission, vk, false, soon));
+        assert!(swallow_key(Kind::Permission, vk, true, later), "held key");
+        assert!(!swallow_key(Kind::Permission, vk, false, later));
+        assert!(!swallow_key(Kind::Menu, vk, true, soon));
+    }
+    assert!(!swallow_key(Kind::Permission, 0x1B, false, soon), "Esc always blocks");
+}
+
 /// Real windows. Never run on the user's desktop: use `stealth-run.ps1 -Desktop`
 /// with `GODRI_LAYER_LIVE=1` and `--ignored`.
 #[test]
 #[ignore]
 fn live_windows_on_hidden_desktop() {
     super::live::run();
+}
+
+#[test]
+#[ignore]
+fn live_closing_releases_the_mouse() {
+    super::live::capture();
+}
+
+#[test]
+#[ignore]
+fn live_outside_click_closes_the_whole_stack() {
+    super::live::stack();
+}
+
+#[test]
+#[ignore]
+fn live_permission_waits_for_the_user() {
+    super::live::permission();
 }
