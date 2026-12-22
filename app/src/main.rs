@@ -1916,7 +1916,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
             UserEvent::PwaPage(json) => b.pwa_page(&json),
             UserEvent::Suggestions(seq, list) => b.suggestions(seq, &list),
-            UserEvent::Thumb(id, jpeg) => b.thumb(id, &jpeg),
+            UserEvent::Thumb(id, jpeg) => {
+                b.model.tabs.remember_thumb(id, &jpeg);
+                b.thumb(id, &jpeg);
+            }
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
             UserEvent::AssistantAnswer(req, json) => b.assistant_answer(req, &json),
