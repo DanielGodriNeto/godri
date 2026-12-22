@@ -19,6 +19,10 @@ pub enum Gesture {
     NewTab,
     CloseTab,
     Reload,
+    NextTab,
+    PrevTab,
+    ZoomIn,
+    ZoomOut,
 }
 
 const MAX_STROKES: usize = 4;
@@ -33,22 +37,47 @@ impl Gesture {
             Self::NewTab => "new-tab",
             Self::CloseTab => "close-tab",
             Self::Reload => "reload",
+            Self::NextTab => "next-tab",
+            Self::PrevTab => "prev-tab",
+            Self::ZoomIn => "zoom-in",
+            Self::ZoomOut => "zoom-out",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Back, Self::Forward, Self::NewTab, Self::CloseTab, Self::Reload].into_iter().find(|g| g.name() == name)
+        [
+            Self::Back,
+            Self::Forward,
+            Self::NewTab,
+            Self::CloseTab,
+            Self::Reload,
+            Self::NextTab,
+            Self::PrevTab,
+            Self::ZoomIn,
+            Self::ZoomOut,
+        ]
+        .into_iter()
+        .find(|g| g.name() == name)
     }
 }
 
 /// What a pattern does when the user has not chosen: left = back, right = forward,
-/// up = new tab, down then right = close tab. The other patterns do nothing.
+/// up = new tab, down then right = close tab. Trackpad three-finger left/right switch tabs,
+/// up/down open/close a tab, pinch zooms, and the other patterns do nothing.
 pub fn default_action(strokes: &str) -> Option<Gesture> {
     match strokes {
         "L" => Some(Gesture::Back),
         "R" => Some(Gesture::Forward),
         "U" => Some(Gesture::NewTab),
         "DR" => Some(Gesture::CloseTab),
+        "2L" => Some(Gesture::Back),
+        "2R" => Some(Gesture::Forward),
+        "3L" => Some(Gesture::NextTab),
+        "3R" => Some(Gesture::PrevTab),
+        "3U" => Some(Gesture::NewTab),
+        "3D" => Some(Gesture::CloseTab),
+        "pinch-out" => Some(Gesture::ZoomIn),
+        "pinch-in" => Some(Gesture::ZoomOut),
         _ => None,
     }
 }
