@@ -192,8 +192,9 @@ fn click_card(host: &LayerHost<Probe>, p: Handle, hwnd: HWND, scale: f64) {
     pump();
     host.take_events();
     let (px, py) = ((300.0 * scale).round() as isize, (60.0 * scale).round() as isize);
-    // SAFETY: live window of this thread.
-    unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(LPARAM((py << 16) | px))) };
+    // Posted like real input: the guard reads the message time of the queue.
+    post(hwnd, WM_LBUTTONDOWN, 0, (py << 16) | px);
+    pump();
     let events = host.take_events();
     assert!(
         events.iter().any(|(h, e)| *h == p
@@ -207,6 +208,10 @@ fn click_card(host: &LayerHost<Probe>, p: Handle, hwnd: HWND, scale: f64) {
 pub fn owner_dpi_sizes_the_card() {
     for (dpi, want) in [(96u32, (420, 118)), (120, (525, 148)), (144, (630, 177)), (192, (840, 236))] {
         let (owner, host) = scene();
+        // 420 logical at 200% is 840 px: the owner must be wider than that.
+        // SAFETY: test window of this thread.
+        unsafe { SetWindowPos(owner, None, 0, 0, 1200, 800, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap() };
+        pump();
         inject_owner_dpi(dpi);
         let p = host.open(Kind::Permission, Place::TopCenter(8.0), (420.0, 118.0), Probe::default()).unwrap();
         ready();
