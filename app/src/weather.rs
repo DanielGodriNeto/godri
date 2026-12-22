@@ -369,3 +369,88 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fetch_reads_geocoding_then_forecast_and_labels_the_place() {
+        let transport = Counting::with(vec![Ok(GEO), Ok(FORECAST)]);
+        let weather = fetch(&transport, "Salvador").unwrap();
+        assert_eq!(weather.place, "Salvador, Brazil");
+        assert_eq!(weather.current.temperature_2m, 28.4);
+        let calls = transport.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], (GEOCODING_HOST.to_string(), geocoding_path("Salvador")));
+        assert_eq!(calls[1], (FORECAST_HOST.to_string(), forecast_path(-12.9711, -38.5108)));
+    }
+
+    #[test]
+    fn switched_off_never_requests_the_provider() {
+        let off = settings(serde_json::json!({"startPage": {"showWeather": false, "city": "Salvador"}}));
+        let mut core = Core::default();
+        assert_eq!(core.begin(&off, 1_000), Start::Off);
+        let transport = Counting::with(vec![Ok(GEO), Ok(FORECAST)]);
+        assert_eq!(resolve(&off, &mut core, 1_000, &transport), None);
+        assert_eq!(transport.count(), 0, "no network call while the widget is off");
+        assert_eq!(core.begin(&settings(serde_json::json!({"startPage": {"showWeather": true, "city": "  "}})), 1_000), Start::Off);
+        let mut clean = Core::default();
+        assert_eq!(resolve(&on("Sal\nvador"), &mut clean, 1_000, &transport), None);
+        assert_eq!(transport.count(), 0);
+    }
+
+    #[test]
+    fn the_cache_holds_a_good_answer_for_thirty_minutes() {
+        let mut core = Core::default();
+        let transport = Counting::with(vec![Ok(GEO), Ok(FORECAST), Ok(GEO), Ok(FORECAST)]);
+        assert!(resolve(&on("Salvador"), &mut core, 1_000, &transport).unwrap().is_ok());
+        assert_eq!(transport.count(), 2);
+
+        let cached = resolve(&on("salvador "), &mut core, 1_000 + CACHE_TTL_SECS - 1, &transport).unwrap().unwrap();
+        assert_eq!(cached.place, "Salvador, Brazil");
+        assert_eq!(transport.count(), 2, "fresh cache must not call the provider");
+
+        assert!(resolve(&on("Salvador"), &mut core, 1_000 + CACHE_TTL_SECS, &transport).unwrap().is_ok());
+        assert_eq!(transport.count(), 4, "expired cache reads the provider again");
+    }
+
+    #[test]
+    fn concurrent_requests_for_the_same_city_wait_for_the_first() {
+        let mut core = Core::default();
+        assert_eq!(core.begin(&on("Salvador"), 1_000), Start::Fetch("Salvador".into()));
+        assert_eq!(core.begin(&on("Salvador"), 1_000), Start::Wait);
+        core.finish("Salvador", &fetch(&Counting::with(vec![Ok(GEO), Ok(FORECAST)]), "Salvador"), 1_000);
+        assert!(matches!(core.begin(&on("Salvador"), 1_001), Start::Cached(_)));
+    }
+
+    #[test]
+    fn errors_are_fixed_text_and_are_not_cached() {
+        let mut core = Core::default();
+        let transport = Counting::with(vec![Err(HttpError::Status(500)), Ok(GEO), Ok(FORECAST)]);
+        let failed = resolve(&on("Salvador"), &mut core, 1_000, &transport).unwrap().unwrap_err();
+        assert_eq!(failed, WeatherError::Unavailable);
+        let json = error_json("Salvador", failed);
+        assert!(json.contains(failed.message()), "{json}");
+        assert!(!json.contains("500"), "{json}");
+
+        let ok = resolve(&on("Salvador"), &mut core, 1_001, &transport).unwrap().unwrap();
+        assert_eq!(ok.place, "Salvador, Brazil");
+        assert_eq!(transport.count(), 3);
+    }
+
+    #[test]
+    fn json_answers_have_the_fields_the_ui_reads() {
+        let weather = fetch(&Counting::with(vec![Ok(GEO), Ok(FORECAST)]), "Salvador").unwrap();
+        let ok: serde_json::Value = serde_json::from_str(&ok_json("Salvador", &weather)).unwrap();
+        assert_eq!(ok["status"], "ok");
+        assert_eq!(ok["city"], "Salvador");
+        assert_eq!(ok["place"], "Salvador, Brazil");
+        assert_eq!(ok["data"]["temperature_2m"], 28.4);
+        assert_eq!(ok["data"]["apparent_temperature"], 31.2);
+        assert_eq!(ok["data"]["precipitation"], 0.2);
+        assert_eq!(ok["data"]["wind_speed_10m"], 14.8);
+
+        let error: serde_json::Value = serde_json::from_str(&error_json("São Paulo", WeatherError::CityNotFound)).unwrap();
+        assert_eq!(error["status"], "error");
+        assert_eq!(error["city"], "São Paulo");
+        assert_eq!(error["message"], "Cidade não encontrada.");
+        let off: serde_json::Value = serde_json::from_str(&off_json()).unwrap();
+        assert_eq!(off["status"], "off");
+    }
+}
