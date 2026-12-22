@@ -292,7 +292,7 @@ fn fill_rounded_top<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
 }
 
 pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: &Theme) {
-    c.fill_rect(rect, theme.bg0);
+    c.fill_rect(rect, theme.chrome2);
     let l = layout(rect, state, theme);
     let tabs = &state.snap.tabs;
 
