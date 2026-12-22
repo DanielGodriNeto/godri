@@ -110,6 +110,23 @@ fn a_shortcut_with_a_menu_open_closes_it_and_runs() {
 }
 
 #[test]
+fn alt_gr_and_a_digit_do_not_switch_tabs() {
+    let (state, act) = press_on_menu(key(0x32, true, true));
+    assert_eq!(act, Some(NativeAction::Redraw));
+    assert!(state.open_menu.is_none());
+}
+
+#[test]
+fn the_window_takes_the_keyboard_only_for_the_address_bar() {
+    let new_tab = [NativeAction::NewTab(None)];
+    assert!(keyboard_goes_to_bar(&[NativeAction::FocusOmnibox], true, true));
+    assert!(keyboard_goes_to_bar(&new_tab, false, true));
+    assert!(keyboard_goes_to_bar(&[NativeAction::Redraw], false, true));
+    assert!(!keyboard_goes_to_bar(&[NativeAction::Reload], true, true), "the page keeps it");
+    assert!(!keyboard_goes_to_bar(&[NativeAction::Reload], false, false));
+}
+
+#[test]
 fn a_key_without_shortcut_only_closes_the_menu() {
     let (state, act) = press_on_menu(key(0x58, false, false));
     assert_eq!(act, Some(NativeAction::Redraw));
@@ -125,10 +142,9 @@ fn a_modifier_alone_keeps_the_menu_for_the_chord() {
     }
 }
 
-#[test]
-fn without_a_layer_no_press_is_used_up() {
-    let mut chrome = NativeChrome {
-        hwnd: HWND::default(),
+fn chrome_on(hwnd: HWND, floating: Option<Floating>) -> NativeChrome {
+    NativeChrome {
+        hwnd,
         px_size: (800, 600),
         scale: 1.0,
         cursor_xy: (0.0, 0.0),
@@ -139,8 +155,13 @@ fn without_a_layer_no_press_is_used_up() {
         backbuffer: None,
         cache: Default::default(),
         damage: Default::default(),
-        floating: None,
-    };
+        floating,
+    }
+}
+
+#[test]
+fn without_a_layer_no_press_is_used_up() {
+    let mut chrome = chrome_on(HWND::default(), None);
     assert!(!chrome.layer_press(MouseButton::Left));
     assert!(chrome.state.open_menu.is_some(), "Classic closes its own menu");
     chrome.fonts.destroy();
@@ -235,8 +256,37 @@ fn live_menu_layer_on_hidden_desktop() {
     floating.sync(&mut state, &theme, false);
     floating.sync(&mut state, &theme, true);
     assert!(floating.host.handle(Kind::Menu).is_none(), "minimizing closes the layer");
-    // SAFETY: the host is dropped first.
     drop(floating);
+    // SAFETY: test-only child standing for the page.
+    let page = unsafe {
+        let page = CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), w!("page"), WS_CHILD | WS_VISIBLE,
+            0, 100, 400, 300, Some(owner), None, None, None,
+        )
+        .unwrap();
+        let _ = SetFocus(Some(page));
+        page
+    };
+    let mut chrome = chrome_on(owner, Some(Floating::new(owner, 1.0, || {})));
+    chrome.sync_layers();
+    pump();
+    chrome.layer_events();
+    // SAFETY: plain query, then a post to that live window.
+    unsafe {
+        assert_ne!(GetFocus(), page, "the menu took the keyboard from the page");
+        let _ = PostMessageW(Some(GetFocus()), WM_KEYDOWN, windows::Win32::Foundation::WPARAM(0x75), Default::default());
+    }
+    pump();
+    let acts = chrome.layer_events();
+    assert_eq!(acts, vec![NativeAction::FocusOmnibox]);
+    chrome.focus_bar(&acts, false);
+    chrome.sync_layers();
+    pump();
+    // SAFETY: plain query.
+    assert_eq!(unsafe { GetFocus() }, owner, "typing goes to the address bar, not the page");
+    chrome.fonts.destroy();
+    // SAFETY: the host is dropped first.
+    drop(chrome);
     unsafe {
         let _ = DestroyWindow(owner);
     }
