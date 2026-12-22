@@ -1,0 +1,107 @@
+//! Pure decisions, plus the entry point of the live test.
+
+use godri_chrome::Rect;
+
+use super::events::{decode_utf16, restore_focus, Generations, Reason};
+use super::place::*;
+
+const AREA: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+#[test]
+fn placement_below_flips_and_stays_inside() {
+    let at = |a: Rect| place(AREA, Place::Below(a), (200.0, 300.0));
+    assert_eq!(at(Rect::new(10.0, 40.0, 80.0, 20.0)), Rect::new(10.0, 60.0, 200.0, 300.0));
+    assert_eq!(at(Rect::new(10.0, 500.0, 80.0, 20.0)), Rect::new(10.0, 200.0, 200.0, 300.0));
+    assert_eq!(at(Rect::new(950.0, 40.0, 40.0, 20.0)).x, 800.0);
+}
+
+#[test]
+fn placement_presets_and_oversize() {
+    assert_eq!(place(AREA, Place::TopCenter(80.0), (400.0, 100.0)), Rect::new(300.0, 80.0, 400.0, 100.0));
+    assert_eq!(place(AREA, Place::BottomCenter(16.0), (200.0, 40.0)), Rect::new(400.0, 544.0, 200.0, 40.0));
+    assert_eq!(place(AREA, Place::TopRight(8.0), (100.0, 40.0)), Rect::new(892.0, 8.0, 100.0, 40.0));
+    assert_eq!(place(AREA, Place::At(-50.0, 900.0), (100.0, 40.0)), Rect::new(0.0, 560.0, 100.0, 40.0));
+    assert_eq!(place(AREA, Place::TopCenter(80.0), (5000.0, 5000.0)), AREA);
+    let none = place(Rect::default(), Place::At(0.0, 0.0), (10.0, 10.0));
+    assert_eq!((none.w, none.h), (0.0, 0.0));
+}
+
+#[test]
+fn physical_rect_is_offset_rounded_and_capped() {
+    assert_eq!(physical(Rect::new(10.0, 20.0, 100.0, 50.0), (500, 300), 1.5), (515, 330, 150, 75));
+    let (_, _, w, h) = physical(Rect::new(0.0, 0.0, 9000.0, 9000.0), (0, 0), 1.0);
+    assert_eq!((w, h), MAX_PX);
+    assert_eq!(dirty_px(Rect::new(10.5, 0.0, 10.0, 3.0), 1.5), (15, 0, 31, 5));
+}
+
+#[test]
+fn order_and_behaviour_per_kind() {
+    use Kind::*;
+    let z = [Find, Mesa, TabCard, Popover, Palette, Menu, Toast, Permission, Agent];
+    assert_eq!(Kind::ALL, z);
+    assert!(z.windows(2).all(|w| w[0] < w[1]));
+    for k in [TabCard, Toast, Agent] {
+        assert!(!k.takes_keyboard() && !k.closes_on_esc() && !k.closes_on_outside(), "{k:?}");
+    }
+    for k in [Palette, Menu, Popover] {
+        assert!(k.takes_keyboard() && k.closes_on_esc() && k.closes_on_outside(), "{k:?}");
+    }
+    for k in [Find, Mesa, Permission] {
+        assert!(k.takes_keyboard() && k.closes_on_esc() && !k.closes_on_outside(), "{k:?}");
+    }
+}
+
+#[test]
+fn outside_click_closes_unless_focus_went_to_a_higher_layer() {
+    assert!(dismiss_on_deactivate(Kind::Menu, None));
+    assert!(dismiss_on_deactivate(Kind::Popover, Some(Kind::Find)));
+    assert!(!dismiss_on_deactivate(Kind::Popover, Some(Kind::Menu)));
+    assert!(!dismiss_on_deactivate(Kind::Find, None));
+}
+
+#[test]
+fn focus_returns_only_when_the_layer_still_had_it() {
+    assert!(restore_focus(Reason::Esc, true));
+    assert!(restore_focus(Reason::Api, true));
+    assert!(!restore_focus(Reason::Api, false));
+    assert!(!restore_focus(Reason::Outside, true));
+}
+
+#[test]
+fn stale_handles_are_rejected() {
+    let mut g = Generations::default();
+    let a = g.open(Kind::Palette);
+    assert!(g.is_current(a));
+    let b = g.open(Kind::Palette);
+    assert!(!g.is_current(a) && g.is_current(b));
+    assert!(g.close(b));
+    assert!(!g.close(b) && !g.is_current(b));
+    assert_eq!(g.current(Kind::Palette), None);
+    let c = g.open(Kind::Palette);
+    assert!(c != a && c != b);
+    assert_eq!(g.current(Kind::Palette), Some(c));
+}
+
+#[test]
+fn hidden_with_the_owner() {
+    assert!(owner_shows(true, false));
+    assert!(!owner_shows(true, true));
+    assert!(!owner_shows(false, false));
+}
+
+#[test]
+fn utf16_units_become_chars() {
+    let mut high = None;
+    assert_eq!(decode_utf16(&mut high, 'é' as u16), Some('é'));
+    assert_eq!(decode_utf16(&mut high, 0xD83D), None);
+    assert_eq!(decode_utf16(&mut high, 0xDE00), Some('😀'));
+    assert_eq!(decode_utf16(&mut high, 0xDE00), None);
+}
+
+/// Real windows. Never run on the user's desktop: use `stealth-run.ps1 -Desktop`
+/// with `GODRI_LAYER_LIVE=1` and `--ignored`.
+#[test]
+#[ignore]
+fn live_windows_on_hidden_desktop() {
+    super::live::run();
+}
