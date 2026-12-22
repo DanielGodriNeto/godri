@@ -1881,7 +1881,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::PopupPress => b.popup_press(),
             UserEvent::Layer => {
-                for act in b.native.as_mut().map(|n| n.layer_events()).unwrap_or_default() {
+                let was = b.native.as_ref().is_some_and(|n| n.state.omnibox.focused);
+                let acts = b.native.as_mut().map(|n| n.layer_events()).unwrap_or_default();
+                // A shortcut typed into a menu can move the text focus.
+                let now = b.native.as_ref().is_some_and(|n| n.state.omnibox.focused);
+                if was != now {
+                    b.window.set_ime_allowed(now);
+                }
+                for act in acts {
                     b.window.request_redraw();
                     if b.handle_native_action(act) {
                         b.request_close(event_loop);
