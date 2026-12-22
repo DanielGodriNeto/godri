@@ -76,6 +76,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `obscura_stealth` | `on, accept_version?` | the global stealth switch of the research helper (off by default). Turning it on needs `accept_version` equal to `state.obscura.noticeVersion` (the box was ticked for that text); otherwise a toast asks for the acceptance. Turning it off needs nothing. See docs/OBSCURA-STEALTH.md |
 | `obscura_run` | `req, task` | starts a read-only research task (at most 2000 characters). One at a time. Silent (no state push); the answer is `onObscura` |
 | `permission_answer` | `id, allow, remember?` | answers the site permission prompt `id` (`state.permissionPrompt`). Without an answer, within 45 s, or when the tab closes, the request is denied. `remember` is honoured only for http(s) origins |
+| `auth_answer` | `id, username, password` | answers the HTTP authentication prompt `id` (`state.authPrompt`). The credentials go once to the waiting request; they are never saved, logged or sent back in the state. Without an answer, within 45 s, or when the tab closes, no credentials are sent |
+| `auth_cancel` | `id` | dismisses the HTTP authentication prompt `id`; no credentials are sent |
 | `permission_revoke` | `origin, kind?` | forgets a remembered decision; without `kind`, all of the origin's. An unknown `kind` is ignored |
 | `permission_revoke_all` | | forgets every remembered site permission |
 | `settings_set` | `settings` (full object) | persisted to `%APPDATA%\Godri\settings.json` |
@@ -182,6 +184,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "agent": { "enabled": true, "active": true },   // enabled: pipe is up; active: not revoked
   "ai": { "configured": false, "ready": false, "kind": null, "baseUrl": null, "model": null, "needsKey": false, "keyHints": { "openai": "••••1234" } },   // never a key, only masks
   "permissionPrompt": null,     // or { id, origin, kind: "camera"|"microphone"|"geolocation"|"notifications"|"clipboard", canRemember }
+  "authPrompt": null,           // or { id, origin, forProxy }; never carries credentials
   "permissions": [],            // remembered decisions: [{ origin, kind, decision: "allow"|"block" }]
   "site": { "host": "example.com", "zoom": 1.25, "images": true, "scripts": true, "neverHibernate": false, "scriptsSupported": true },   // page actions of the active tab; zoom is null when unset
   "profile": { "slug": "default", "name": "Padrão", "initials": "P", "color": "#6f9fd8", "isDefault": true, "active": true },   // active profile of this process
