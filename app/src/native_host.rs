@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Ctrl+D favorites the active page, except an internal page (`godri://`, start page).
+fn favorite_command(url: &str, title: &str) -> Option<UiCommand> {
+    (!crate::tab_meta::is_internal(url)).then(|| UiCommand::BookmarkAdd { url: url.to_owned(), title: title.to_owned(), folder: None })
+}
+
 impl Browser {
     pub(crate) fn sync_native(&mut self) {
         self.ensure_feeds_loaded();
@@ -308,10 +313,8 @@ impl Browser {
             A::NewPrivateTab => UiCommand::NewPrivateTab { url: None },
             A::Bookmark => {
                 let Some(tab) = self.model.tabs.view().into_iter().find(|t| t.active) else { return false };
-                if crate::tab_meta::is_internal(&tab.url) {
-                    return false;
-                }
-                UiCommand::BookmarkAdd { url: tab.url, title: tab.title, folder: None }
+                let Some(cmd) = favorite_command(&tab.url, &tab.title) else { return false };
+                cmd
             }
             A::Navigate(text) => UiCommand::Navigate { text },
             A::Back => UiCommand::Back,
@@ -349,5 +352,17 @@ impl Browser {
             self.schedule_measure_next();
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favorite_skips_internal_pages() {
+        assert!(favorite_command("godri://start", "Início").is_none());
+        let cmd = favorite_command("https://a.example/", "A").expect("web page");
+        assert!(matches!(cmd, UiCommand::BookmarkAdd { ref url, .. } if url == "https://a.example/"));
     }
 }
