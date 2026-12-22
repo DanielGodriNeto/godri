@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script></head>
+<body>
+<script>
+// Regressions of the UI state store: workspace follow-up and persisted or incoming data.
+localStorage.setItem('tandem.typed', JSON.stringify({ 'ok.example': 2, 'bad.example': 'x', 'neg.example': -1 }));
+localStorage.setItem('tandem.collapsed', JSON.stringify({ not: 'a list' }));
+</script>
+<script src="../js/dom.js"></script>
+<script src="../js/icons.js"></script>
+<script src="../js/util.js"></script>
+<script>
+const sent = [];
+T.ipc = { send: (cmd, f) => sent.push({ cmd, ...f }) };
+</script>
+<script src="../js/state.js"></script>
+<script>
+const tab = (id, workspace, active) => ({ id, workspace, active, url: 'https://example.com/' + id, title: 't' + id });
+T_TEST(async () => {
+  const S = T.store, ui = S.ui;
+
+  // Malformed persisted values are dropped instead of crashing or being trusted.
+  assert(ui.typed['ok.example'] === 2, 'valid count kept');
+  assert(!('bad.example' in ui.typed) && !('neg.example' in ui.typed), 'invalid counts dropped');
+  assert(ui.collapsed instanceof Set && ui.collapsed.size === 0, 'non-list collapsed ignored');
+
+  // A pending workspace is applied to the first tab that arrives after an empty state.
+  S.setState({ tabs: [], workspaces: ['A', 'B'] });
+  S.setUi({ pendingWs: 'B' });
+  S.patchState({ tabs: [tab(1, 'A', true)] });
+  assert(ui.pendingWs === null && ui.workspace === 'B', 'pending workspace applied: ' + ui.workspace);
+  assert(sent.some((m) => m.cmd === 'set_workspace' && m.id === 1 && m.workspace === 'B'), 'new tab moved');
+
+  // Moving the active tab to another workspace makes the view follow it.
+  S.setState({ tabs: [tab(2, 'A', true)], workspaces: ['A', 'B'] });
+  S.patchState({ tabs: [tab(2, 'B', true)] });
+  assert(ui.workspace === 'B', 'view follows the active tab: ' + ui.workspace);
+
+  // Merged settings never share objects with the defaults or with the incoming data.
+  const raw = { tabs: [], settings: { startPage: { columns: 3 } } };
+  S.setState(raw);
+  S.settings().startPage.speedDial.push({ title: 'x', url: 'https://x.example' });
+  S.settings().startPage.columns = 7;
+  assert(S.DEFAULT_SETTINGS.startPage.speedDial.length === 3, 'defaults untouched');
+  assert(raw.settings.startPage.columns === 3, 'input untouched');
+});
+</script>
+</body></html>
