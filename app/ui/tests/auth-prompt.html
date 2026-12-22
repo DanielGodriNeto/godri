@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script></head>
+<body>
+<div id="agentbar" hidden></div>
+<script src="../js/dom.js"></script>
+<script>
+const state = {
+  tabs: [],
+  agent: { enabled: false, active: false },
+  permissionPrompt: null,
+  authPrompt: null,
+};
+const sent = [];
+window.T.store = { get: () => state };
+window.T.ipc = { send(cmd, opts) { sent.push({ cmd, opts }); } };
+</script>
+<script src="../js/agentbar.js"></script>
+<script>
+T_TEST(async () => {
+  state.authPrompt = { id: 7, origin: "https://a.example", forProxy: false };
+  T.agentbar.render();
+  const bar = document.getElementById("agentbar");
+  assert(!bar.hidden, "auth prompt shows the bar");
+  assert(bar.classList.contains("auth"), "auth prompt has its own box");
+  const user = bar.querySelector(".auth-user");
+  const pass = bar.querySelector(".auth-pass");
+  assert(user && pass && pass.type === "password", "auth asks for username and a masked password");
+  assert(bar.textContent.includes("https://a.example"), "origin is shown");
+  user.value = "ana";
+  pass.value = "senha-teste";
+  const enter = Array.from(bar.querySelectorAll("button")).find((b) => b.textContent === "Entrar");
+  assert(enter, "has an Entrar button");
+  enter.click();
+  assert(sent.some((x) => x.cmd === "auth_answer" && x.opts.id === 7 && x.opts.username === "ana" && x.opts.password === "senha-teste"),
+    "sends auth_answer: " + JSON.stringify(sent));
+  const cancel = Array.from(bar.querySelectorAll("button")).find((b) => b.textContent === "Cancelar");
+  assert(cancel, "has a Cancelar button");
+  cancel.click();
+  assert(sent.some((x) => x.cmd === "auth_cancel" && x.opts.id === 7), "sends auth_cancel");
+
+  state.authPrompt = null;
+  state.permissionPrompt = { id: 3, origin: "https://p.example", kind: "camera", canRemember: true };
+  T.agentbar.render();
+  assert(!bar.hidden && !bar.classList.contains("auth"), "permission prompt returns to its own box");
+  const allow = Array.from(bar.querySelectorAll("button")).find((b) => b.textContent === "Permitir");
+  assert(allow, "permission prompt still renders");
+});
+</script>
+</body></html>
