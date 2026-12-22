@@ -18,6 +18,7 @@ mod ai_skills;
 mod ai_test_host;
 mod assistant;
 mod assistant_model;
+mod assistant_tabs_host;
 mod blocker;
 mod capture;
 mod chromium_engine;
@@ -186,6 +187,9 @@ pub enum UserEvent {
     AssistantPage(u64, u32, String, String),
     /// The assistant's reply for a request: request number and the JSON for `onAssistant`.
     AssistantAnswer(u64, String),
+    /// The tab planner's model call ended: request number, raw text from the model or an
+    /// already formatted error JSON for `onAssistantPlan`.
+    AssistantTabsAnswer(u64, Result<String, String>),
     /// A research task ended: request number and the JSON for `onObscura`.
     ObscuraDone(u64, String),
     /// A tab's text for a translation: request, tab id, the page URL asked, JSON text.
@@ -385,6 +389,8 @@ struct Browser {
     gestures: gesture::Gate,
     /// Pages of the assistant question in progress.
     assistant: assistant::Collector,
+    /// Pending tab plan and the last applied plan's snapshot (Desfazer).
+    tabs_plans: assistant_tabs_host::State,
     /// A research task is running (one at a time).
     obscura_busy: bool,
     feeds: feeds::Hub,
@@ -548,7 +554,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, session_writer: None, session_thread: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), tabs_plans: assistant_tabs_host::State::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, first_paint_done: false, ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         browser.session_writer = Some(tx);
         browser.session_thread = Some(std::thread::spawn(move || {
@@ -1604,6 +1610,18 @@ impl Browser {
             self.assistant_ask(req, mode, &ids, question.as_deref(), &confirm.unwrap_or_default());
             return;
         }
+        if let UiCommand::AssistantTabsPlan { req, text } = cmd {
+            self.tabs_plan_request(req, &text);
+            return;
+        }
+        if let UiCommand::AssistantTabsApply { req, confirm } = cmd {
+            self.tabs_plan_apply(req, confirm.unwrap_or(false));
+            return;
+        }
+        if let UiCommand::AssistantTabsUndo { req } = cmd {
+            self.tabs_plan_undo(req);
+            return;
+        }
         if let UiCommand::ObscuraRun { req, task } = cmd {
             self.obscura_run(req, &task);
             return;
@@ -1920,6 +1938,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Reader(id, url, json) => b.reader_ready(id, &url, &json),
             UserEvent::AssistantPage(req, id, url, json) => b.assistant_page(req, id, &url, &json),
             UserEvent::AssistantAnswer(req, json) => b.assistant_answer(req, &json),
+            UserEvent::AssistantTabsAnswer(req, answer) => b.tabs_plan_answer(req, answer),
             UserEvent::ObscuraDone(req, json) => b.obscura_done(req, &json),
             UserEvent::TranslatePage(req, id, url, json) => b.translate_page(req, id, &url, &json),
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
