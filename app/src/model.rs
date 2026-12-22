@@ -293,6 +293,13 @@ impl Model {
         });
     }
 
+    /// Bookmark and history rows for what is typed, for the native address bar. Read only and
+    /// in memory: nothing is recorded or sent, so private and agent tabs may ask too.
+    #[allow(dead_code)] // The native omnibox calls it once it is wired (M05).
+    pub fn local_suggestions(&self, text: &str, now: i64) -> crate::omnibox::Answer {
+        history_suggestions(&self.library, text, now)
+    }
+
     /// The `onOmnibox` call that answers an `omnibox_query`.
     pub fn omnibox_script(&self, text: &str, seq: u64, now: i64) -> String {
         self.omnibox_script_semantic(text, seq, now, None)
@@ -421,6 +428,11 @@ fn suggestion_request(settings: &Settings, active_persists: bool, text: &str) ->
     suggest::request(settings.search_engine(), text)
 }
 
+/// Takes the library by shared reference only, so typing can never write to it or its journal.
+fn history_suggestions(library: &Library, text: &str, now: i64) -> crate::omnibox::Answer {
+    crate::omnibox::query(library, text, now)
+}
+
 /// The provider that may embed typed text for the semantic search, if any.
 fn query_provider(settings: &Settings, active_persists: bool) -> Option<crate::ai_provider::ProviderConfig> {
     settings.ai_provider().filter(|_| active_persists && settings.semantic_history())
@@ -495,6 +507,23 @@ mod tests {
         assert!(query_provider(&settings, true).is_some());
         assert_eq!(suggestion_request(&settings, false, "rust"), None);
         assert!(query_provider(&settings, false).is_none());
+    }
+
+    #[test]
+    fn native_keystroke_yields_history_suggestions() {
+        let mut library = Library::default();
+        assert!(library.record_visit("https://rust-lang.org/", "Rust", 1));
+        let before = library.history.clone();
+        let mut typed = String::new();
+        for key in "rust".chars() {
+            typed.push(key);
+            let answer = history_suggestions(&library, &typed, 2);
+            assert_eq!(answer.items.len(), 1, "{typed}");
+            assert_eq!(answer.items[0].url, "https://rust-lang.org/");
+            assert_eq!(answer.inline, Some(format!("{typed}{}", &"rust-lang.org"[typed.len()..])), "{typed}");
+        }
+        // Reading suggestions records nothing: no typed count, no new visit.
+        assert_eq!(library.history, before);
     }
 
     #[test]
