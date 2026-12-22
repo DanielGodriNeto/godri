@@ -31,7 +31,7 @@ impl SavedTile {
 }
 
 /// What the UI lists for one saved layout.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TileLayoutView {
     pub id: u32,
     pub name: String,
