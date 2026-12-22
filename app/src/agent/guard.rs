@@ -113,6 +113,8 @@ pub struct ClickFacts {
     pub href: String,
     /// The control submits a form.
     pub submit: bool,
+    /// Non-native action control: `role=button` or an `onclick` handler.
+    pub action: bool,
     /// Absolute address the enclosing form posts to, or empty.
     #[serde(rename = "formAction")]
     pub form_action: String,
@@ -128,6 +130,7 @@ pub enum SideEffect {
     SubmitForm,
     LeaveSite,
     RunScript,
+    Destructive,
 }
 
 /// What the guard decides for one click.
@@ -152,6 +155,8 @@ impl SideEffect {
             (Self::LeaveSite, false) => "deny_leave_site",
             (Self::RunScript, true) => "allow_run_script",
             (Self::RunScript, false) => "deny_run_script",
+            (Self::Destructive, true) => "allow_destructive",
+            (Self::Destructive, false) => "deny_destructive",
         }
     }
 
@@ -162,15 +167,35 @@ impl SideEffect {
             Self::SubmitForm => "enviar um formulário",
             Self::LeaveSite => "sair para outro site",
             Self::RunScript => "executar um script",
+            Self::Destructive => "fazer uma ação destrutiva ou de conta",
         }
     }
 }
 
 const PURCHASE_WORDS: &[&str] = &[
-    "buy", "purchase", "pay", "checkout", "order", "comprar", "compre", "pagar", "pague", "finalizar", "pedido", "comprarahora",
+    "buy", "purchase", "pay", "checkout", "order", "comprar", "compre", "compra", "pagar", "pague", "pago", "finalizar", "pedido", "comprarahora",
 ];
 const SEND_WORDS: &[&str] = &[
-    "send", "post", "publish", "reply", "tweet", "enviar", "envie", "publicar", "responder", "postar", "mensagem", "message", "comment", "comentar",
+    "send", "post", "publish", "reply", "tweet", "enviar", "envie", "publicar", "publica", "responder", "responde", "postar", "mensagem", "mensaje",
+    "message", "comment", "comentar", "comentario", "comentario",
+];
+const DESTRUCTIVE_WORDS: &[&str] = &[
+    // Portuguese
+    "excluir", "exclua", "apagar", "apague", "deletar", "deleta", "remover", "remove", "transferir", "transfira", "confirmar", "confirma",
+    "cancelar", "cancela", "descadastrar", "descadastre", "revogar", "revogue", "encerrar", "encerra", "desativar", "desative", "bloquear",
+    "bloqueia", "destruir", "destroi", "limpar", "limpa", "assinatura", "subscription", "suscripcion", "senha", "sair", "logout", "logoff",
+    // Spanish
+    "eliminar", "elimina", "borrar", "borra", "quitar", "quita", "transferir", "transfiere", "baja", "desactivar", "desactiva", "cerrar",
+    "cierra", "contrasena", "cancelar", "cancela", "confirmar", "confirma", "revocar", "revoca",
+    // English
+    "delete", "remove", "destroy", "erase", "wipe", "clear", "transfer", "confirm", "cancel", "unsubscribe", "deactivate", "disable",
+    "revoke", "terminate", "close", "reset", "restore", "password", "account",
+
+];
+/// Labels that read as plain navigation, so a `role=button`/`onclick` control does not ask.
+const NAVIGATION_WORDS: &[&str] = &[
+    "ver", "mais", "more", "saiba", "detalhes", "details", "voltar", "back", "anterior", "previous", "proximo", "next", "seguir",
+    "continuar", "inicio", "home", "menu", "abrir", "open", "fechar", "close", "mostrar", "show", "site", "link",
 ];
 
 /// Decides a click from what the page reports. `page_host` is where the tab really is.
@@ -185,6 +210,12 @@ pub fn classify_click(facts: &ClickFacts, page_host: &str) -> Verdict {
     }
     if has(PURCHASE_WORDS) {
         return Verdict::Ask(SideEffect::Purchase);
+    }
+    if has(DESTRUCTIVE_WORDS) {
+        return Verdict::Ask(SideEffect::Destructive);
+    }
+    if facts.action && !has(NAVIGATION_WORDS) {
+        return Verdict::Ask(SideEffect::Destructive);
     }
     if facts.submit {
         return Verdict::Ask(SideEffect::SubmitForm);
@@ -605,6 +636,35 @@ mod tests {
     }
 
     #[test]
+    fn destructive_and_account_actions_need_the_human() {
+        for label in [
+            "Excluir conta",
+            "Delete",
+            "Transferir",
+            "Cancelar assinatura",
+            "Apagar tudo",
+            "Remover usuário",
+            "Confirmar",
+            "Unsubscribe",
+            "Eliminar cuenta",
+            "Borrar datos",
+            "Dar de baja la suscripción",
+        ] {
+            assert_eq!(classify_click(&facts(label, "", false), "a.example"), Verdict::Ask(SideEffect::Destructive), "{label}");
+        }
+    }
+
+    #[test]
+    fn action_controls_with_a_neutral_label_ask_but_plain_see_more_does_not() {
+        let mut see_more = facts("Ver mais", "", false);
+        see_more.action = true;
+        assert_eq!(classify_click(&see_more, "a.example"), Verdict::Allow);
+        let mut neutral = facts("OK", "", false);
+        neutral.action = true;
+        assert_eq!(classify_click(&neutral, "a.example"), Verdict::Ask(SideEffect::Destructive));
+    }
+
+    #[test]
     fn the_question_shows_the_host_and_a_clean_short_label_only() {
         let text = question(SideEffect::Purchase, "shop.example", "Buy\u{202e}\nnow ".repeat(30).as_str());
         assert!(text.contains("shop.example") && text.contains("compra"));
@@ -614,7 +674,7 @@ mod tests {
 
     #[test]
     fn audit_words_name_the_kind_of_action_and_fit_the_log_field() {
-        for effect in [SideEffect::Purchase, SideEffect::SendMessage, SideEffect::SubmitForm, SideEffect::LeaveSite, SideEffect::RunScript] {
+        for effect in [SideEffect::Purchase, SideEffect::SendMessage, SideEffect::SubmitForm, SideEffect::LeaveSite, SideEffect::RunScript, SideEffect::Destructive] {
             for allowed in [true, false] {
                 let word = effect.log_word(allowed);
                 assert!(word.len() <= 24 && word.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{word}");
