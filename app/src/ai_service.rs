@@ -28,7 +28,7 @@ pub enum KeyError {
 }
 
 /// The AI choice as the UI shows it (`state.ai`).
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiView {
     /// A valid provider is chosen (false is the default: AI off).
