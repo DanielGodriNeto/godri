@@ -457,6 +457,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        spatial_nav: Rc<Cell<bool>>,
     ) -> wry::Result<WarmView> {
         let _span = crate::startup_trace::span("ChromiumEngine::prewarm");
         let active = Rc::new(Cell::new(false));
@@ -474,6 +475,7 @@ impl ChromiumEngine {
             autofill,
             https_only,
             permissions,
+            spatial_nav,
             false,
             active.clone(),
         )?;
@@ -529,6 +531,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        spatial_nav: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
         let _span = crate::startup_trace::span("ChromiumEngine::new");
         let active = Rc::new(Cell::new(true));
@@ -546,6 +549,7 @@ impl ChromiumEngine {
             autofill,
             https_only,
             permissions,
+            spatial_nav,
             true,
             active,
         )
@@ -566,6 +570,7 @@ impl ChromiumEngine {
         autofill: bool,
         https_only: Rc<Cell<bool>>,
         permissions: crate::permissions::Shared,
+        spatial_nav: Rc<Cell<bool>>,
         visible: bool,
         active: Rc<Cell<bool>>,
     ) -> wry::Result<Self> {
@@ -604,6 +609,7 @@ impl ChromiumEngine {
         });
         let view_slot = Rc::new(OnceCell::<Rc<wry::WebView>>::new());
         let load_view = view_slot.clone();
+        let load_spatial = spatial_nav.clone();
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
         let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone(), info.clone())
             .with_navigation_handler(navigation)
@@ -645,6 +651,11 @@ impl ChromiumEngine {
                         load_info.borrow_mut().scroll = (x, y);
                         if let Some(view) = load_view.get() {
                             let _ = view.evaluate_script(&format!("window.scrollTo({x},{y})"));
+                        }
+                    }
+                    if role.is_user_tab() && load_spatial.get() {
+                        if let Some(view) = load_view.get() {
+                            let _ = view.evaluate_script(crate::spatial_nav::SCRIPT);
                         }
                     }
                 }
@@ -725,6 +736,10 @@ impl ChromiumEngine {
             );
         }
         crate::webview2_ext::set_password_autofill(&view, role.autofill(autofill));
+        if role.is_user_tab() {
+            let spatial_on = spatial_nav.clone();
+            crate::webview2_ext::on_page_script(&view, move || spatial_on.get(), |_| Some(crate::spatial_nav::script()));
+        }
         let guard = Rc::new(PageGuard::default());
         let request_filter = with_blocking(&view, role, blocker, sites, info.clone(), guard.clone(), guard_proxy, active.clone());
         for raw in cookies {
@@ -994,6 +1009,14 @@ impl Engine for ChromiumEngine {
 
     fn set_password_autofill(&self, on: bool) {
         crate::webview2_ext::set_password_autofill(&self.view, on);
+    }
+
+    fn set_spatial_nav(&self, on: bool) {
+        if !self.role.is_user_tab() {
+            return;
+        }
+        self.clear_suspended_and_resume();
+        let _ = self.view.evaluate_script(crate::spatial_nav::toggle_script(on));
     }
 
     fn sync_request_filter(&self) {
