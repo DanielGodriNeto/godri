@@ -686,3 +686,193 @@ fn live_capture_permission_card_100_and_200() {
         }
     }
 }
+
+#[test]
+fn f6_routes_to_permission_card_only_when_prompt_is_open() {
+    use crate::shortcut_keys::KeyPress;
+
+    let f6 = KeyPress { key: "F6", ctrl: false, shift: false, alt: false };
+    let theme = Theme::koi_dark();
+
+    let mut with_prompt = ChromeState {
+        shell: Shell::V4,
+        permission_prompt: Some(ask_prompt(1, "https://a.example")),
+        ..ChromeState::default()
+    };
+    assert_eq!(with_prompt.on_shortcut(&f6), NativeAction::FocusPermission);
+
+    let mut without_prompt = ChromeState {
+        shell: Shell::V4,
+        ..ChromeState::default()
+    };
+    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    floating.sync_ask(&without_prompt, &theme, false, ask_room(), 80.0, &ask_measure);
+    assert!(floating.ask.is_none());
+    assert!(floating.asking.card.is_none());
+
+    assert_eq!(without_prompt.on_shortcut(&f6), NativeAction::FocusOmnibox);
+    assert!(floating.ask.is_none());
+    assert!(floating.asking.card.is_none());
+}
+
+#[test]
+fn alt_f4_on_the_permission_card_neither_closes_nor_answers() {
+    let theme = Theme::koi_dark();
+    let mut state = ChromeState {
+        shell: Shell::V4,
+        permission_prompt: Some(ask_prompt(1, "https://a.example")),
+        ..ChromeState::default()
+    };
+    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    floating.sync_ask(&state, &theme, false, ask_room(), 80.0, &ask_measure);
+    assert!(floating.asking.card.is_some(), "the card is open before Alt+F4");
+
+    // The whole path: key event into the card, then the action it sends.
+    let act = floating.ask_input(&mut state, key(0x73, false, true));
+    assert_eq!(act, None, "Alt+F4 sends no WinClose and no answer");
+    assert!(state.permission_prompt.is_some(), "the request stays pending");
+    assert!(floating.asking.card.is_some(), "the card stays open");
+}
+
+/// Real windows. Only on a hidden desktop, with `GODRI_LAYER_LIVE=1`.
+#[test]
+#[ignore]
+fn live_attach_and_sync_layers_classic_and_v4() {
+    use windows::core::w;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    assert_eq!(std::env::var("GODRI_LAYER_LIVE").as_deref(), Ok("1"), "run only on a hidden desktop");
+    let pump = || {
+        for _ in 0..5 {
+            // SAFETY: plain message pump of this thread.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // SAFETY: test-only window on this thread.
+    let owner = unsafe {
+        let owner = CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), w!("attach-sync-test"), WS_OVERLAPPEDWINDOW,
+            100, 100, 800, 600, None, None, None, None,
+        )
+        .unwrap();
+        let _ = ShowWindow(owner, SW_SHOWNORMAL);
+        let _ = ShowWindow(owner, SW_RESTORE);
+        let _ = SetFocus(Some(owner));
+        owner
+    };
+    pump();
+
+    for shell in [Shell::Classic, Shell::V4] {
+        let mut chrome = chrome_on(owner, None);
+        chrome.state = ChromeState {
+            shell,
+            open_menu: state_with_menu().open_menu,
+            permission_prompt: Some(ask_prompt(1, "https://a.example")),
+            ..ChromeState::default()
+        };
+        chrome.attach_layers(|| {});
+        chrome.sync_layers();
+        pump();
+
+        let floating = chrome.floating.as_ref().expect("floating attached");
+        assert!(floating.ask.is_some(), "{shell:?}: permission card opens");
+        assert!(floating.host.handle(Kind::Permission).is_some(), "{shell:?}: permission layer open");
+        assert_eq!(floating.menus, shell == Shell::V4, "{shell:?}: menus only on V4");
+        if shell == Shell::Classic {
+            assert!(floating.host.handle(Kind::Menu).is_none(), "Classic does not open v4 menu layer");
+        } else {
+            assert!(floating.host.handle(Kind::Menu).is_some(), "V4 opens menu layer");
+        }
+
+        chrome.fonts.destroy();
+        drop(chrome);
+        pump();
+    }
+
+    // SAFETY: host dropped before destroying owner.
+    unsafe {
+        let _ = DestroyWindow(owner);
+    }
+}
+
+/// Real windows. Only on a hidden desktop, with `GODRI_LAYER_LIVE=1`.
+#[test]
+#[ignore]
+fn live_permission_minimize_and_restore_on_hidden_desktop() {
+    use windows::core::w;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    assert_eq!(std::env::var("GODRI_LAYER_LIVE").as_deref(), Ok("1"), "run only on a hidden desktop");
+    let pump = || {
+        for _ in 0..5 {
+            // SAFETY: plain message pump of this thread.
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // SAFETY: test-only window on this thread.
+    let owner = unsafe {
+        let owner = CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), w!("ask-min-restore-test"), WS_OVERLAPPEDWINDOW,
+            100, 100, 800, 600, None, None, None, None,
+        )
+        .unwrap();
+        let _ = ShowWindow(owner, SW_SHOWNORMAL);
+        let _ = ShowWindow(owner, SW_RESTORE);
+        let _ = SetFocus(Some(owner));
+        owner
+    };
+    pump();
+
+    let theme = Theme::koi_dark();
+    let mut floating = Floating::new(owner, 1.0, false, || {});
+    let state = ChromeState {
+        shell: Shell::V4,
+        permission_prompt: Some(ask_prompt(1, "https://a.example")),
+        ..ChromeState::default()
+    };
+
+    floating.sync_ask(&state, &theme, false, ask_room(), 80.0, &ask_measure);
+    pump();
+    assert!(floating.ask.is_some());
+    assert!(floating.host.handle(Kind::Permission).is_some());
+    assert_eq!(floating.asking.card.as_ref().unwrap().selected, Target::Block);
+
+    floating.sync_ask(&state, &theme, true, ask_room(), 80.0, &ask_measure);
+    pump();
+    assert!(floating.ask.is_none(), "minimizing hides the card");
+    assert!(floating.host.handle(Kind::Permission).is_none());
+    assert!(floating.asking.card.is_none());
+    assert!(state.permission_prompt.is_some(), "request stays pending");
+
+    floating.sync_ask(&state, &theme, false, ask_room(), 80.0, &ask_measure);
+    pump();
+    let h = floating.ask.expect("restoring reopens the card");
+    assert!(floating.host.handle(Kind::Permission).is_some());
+    assert_eq!(floating.asking.card.as_ref().unwrap().selected, Target::Block);
+    assert!(state.permission_prompt.is_some(), "request stays pending until answered");
+    let hwnd = floating.host.layer_hwnd(h).expect("permission layer hwnd");
+    // SAFETY: plain query on the live layer window.
+    assert!(unsafe { IsWindowVisible(hwnd).as_bool() }, "card is visible after restore");
+
+    drop(floating);
+    // SAFETY: host dropped before destroying owner.
+    unsafe {
+        let _ = DestroyWindow(owner);
+    }
+}

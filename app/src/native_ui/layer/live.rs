@@ -217,6 +217,29 @@ pub fn permission() {
     end(owner, host);
 }
 
+pub fn alt_f4() {
+    let (owner, host) = scene();
+    let p = host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
+    pump();
+    assert!(host.focus(p));
+    let hwnd = host.hwnd(p).unwrap();
+    host.take_events();
+    // Past the 500 ms guard, so the key reaches the card's own handling.
+    ready();
+    send(hwnd, WM_SYSKEYDOWN, 0x73);
+    pump();
+    // SAFETY: plain query on the test owner window.
+    assert!(unsafe { IsWindow(Some(owner)).as_bool() }, "Alt+F4 must not close the main window");
+    // The card may forward F4 as a key, but must never answer or dismiss.
+    let events = host.take_events();
+    assert!(
+        events.iter().all(|(_, e)| matches!(e, Event::Key { vk: 0x73, .. })),
+        "Alt+F4 must not emit an answer or dismiss event: {events:?}"
+    );
+    assert_eq!(host.handle(Kind::Permission), Some(p), "permission card stays open");
+    end(owner, host);
+}
+
 pub fn stale_press() {
     let (owner, host) = scene();
     let open = || host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();

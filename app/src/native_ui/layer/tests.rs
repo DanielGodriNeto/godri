@@ -222,6 +222,12 @@ fn live_permission_waits_for_the_user() {
 
 #[test]
 #[ignore]
+fn live_permission_ignores_alt_f4() {
+    super::live::alt_f4();
+}
+
+#[test]
+#[ignore]
 fn live_release_needs_its_own_press() {
     super::live::stale_press();
 }
