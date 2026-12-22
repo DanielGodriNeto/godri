@@ -46,6 +46,8 @@ pub struct L {
     spaces: Vec<(usize, Rect)>,
     /// Text of the single-line button of narrow windows.
     summary: Option<(String, String)>,
+    /// The tab named on that button is private.
+    summary_private: bool,
     items: Vec<Item>,
 }
 
@@ -91,7 +93,15 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     } else {
         Form::Column
     };
-    let mut l = L { area: rect, form, entries: Vec::new(), spaces: Vec::new(), summary: None, items: Vec::new() };
+    let mut l = L {
+        area: rect,
+        form,
+        entries: Vec::new(),
+        spaces: Vec::new(),
+        summary: None,
+        summary_private: false,
+        items: Vec::new(),
+    };
     match form {
         Form::Edge => push(&mut l.items, HitTarget::Part(Slot::Tabs, EDGE), rect, Role::Button),
         Form::Row => row(&mut l, state),
@@ -100,29 +110,51 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     l
 }
 
-/// Workspace chips up to `limit`: a column wraps them, a row drops the ones that
-/// do not fit. Returns the point after the last one.
+/// Workspace chips up to `limit` (right edge of a row or column, bottom of the
+/// icon column). A row and the icon column drop what does not fit, but always
+/// keep room for the current one; a column wraps. Returns the point after the last.
 fn chips(l: &mut L, state: &ChromeState, mut x: f64, mut y: f64, limit: f64) -> (f64, f64) {
     let left = x;
     let only_current = l.form == Form::Row && l.area.w < 900.0;
+    let inner = l.area.w - 8.0;
+    let width = |l: &L, name: &str| match l.form {
+        Form::Icons => inner,
+        _ => (name.chars().count() as f64 * 7.4 + 16.0).min((limit - left).max(0.0)),
+    };
+    let current_name = state.snap.workspaces.iter().find(|n| **n == state.snap.workspace);
+    // Room still owed to the current workspace, along the axis that runs out.
+    let mut reserved = current_name.map_or(0.0, |n| match l.form {
+        Form::Row => width(l, n) + GAP,
+        Form::Icons => 26.0 + GAP,
+        _ => 0.0,
+    });
     for (i, name) in state.snap.workspaces.iter().enumerate() {
         let current = *name == state.snap.workspace;
         if only_current && !current {
             continue;
         }
-        let w = (name.chars().count() as f64 * 7.4 + 16.0).min((limit - left).max(0.0));
-        if x + w > limit {
-            if l.form == Form::Row {
-                continue;
+        let w = width(l, name);
+        if current {
+            reserved = 0.0;
+        }
+        match l.form {
+            Form::Row if x + w + reserved > limit => continue,
+            Form::Icons if y + 26.0 + reserved > limit => continue,
+            Form::Column if x + w > limit => {
+                x = left;
+                y += 28.0;
             }
-            x = left;
-            y += 28.0;
+            _ => {}
         }
         let r = Rect::new(x, y, w, 26.0);
         let target = if current { HitTarget::WorkspaceBtn } else { HitTarget::Part(Slot::Tabs, SPACE + i as u32) };
         push(&mut l.items, target, r, Role::Button);
         l.spaces.push((i, r));
-        x += w + GAP;
+        if l.form == Form::Icons {
+            y += 26.0 + GAP;
+        } else {
+            x += w + GAP;
+        }
     }
     (x, y)
 }
@@ -142,6 +174,7 @@ fn row(l: &mut L, state: &ChromeState) {
         let r = Rect::new(x, y, (end - 4.0 - x).max(0.0), TAB_H);
         push(&mut l.items, HitTarget::TabListBtn, r, Role::Button);
         let title = list.iter().map(|&i| &state.snap.tabs[i]).find(|t| t.active);
+        l.summary_private = title.is_some_and(|t| t.private);
         let title = title.map_or_else(String::new, |t| t.title.clone());
         l.summary = Some((title, format!("{} abas", list.len())));
         return;
@@ -197,13 +230,6 @@ fn column(l: &mut L, state: &ChromeState) {
     let inner = area.w - pad * 2.0;
     let left = area.x + pad;
     let mut y = area.y + 8.0;
-    if !icons {
-        let (_, last) = chips(l, state, left, y, area.right() - pad);
-        if !l.spaces.is_empty() {
-            y = last + 26.0 + 6.0;
-        }
-    }
-
     // New tab and tab list sit at the bottom, stacked in the icon column.
     let mut bottom = area.bottom() - 8.0 - TAB_H;
     let half = if icons { inner } else { (inner - GAP) / 2.0 };
@@ -216,6 +242,19 @@ fn column(l: &mut L, state: &ChromeState) {
     };
     push(&mut l.items, HitTarget::TabListBtn, other, Role::Button);
     let end = bottom - 6.0;
+
+    if icons {
+        let limit = end.min(area.y + area.h * 0.4);
+        let (_, next) = chips(l, state, left, y, limit);
+        if !l.spaces.is_empty() {
+            y = next - GAP + 6.0;
+        }
+    } else {
+        let (_, last) = chips(l, state, left, y, area.right() - pad);
+        if !l.spaces.is_empty() {
+            y = last + 26.0 + 6.0;
+        }
+    }
 
     let list = order(state);
     let tabs = &state.snap.tabs;
@@ -269,7 +308,10 @@ pub fn item_name<'a>(l: &'a L, state: &'a ChromeState, target: HitTarget) -> Cow
         HitTarget::TabClose(id) => tab(id).map_or(Cow::Borrowed("Fechar aba"), |t| Cow::Owned(format!("Fechar {}", t.title))),
         HitTarget::NewTab => Cow::Borrowed("Nova aba"),
         HitTarget::TabListBtn => match &l.summary {
-            Some((_, count)) => Cow::Owned(format!("Lista de abas, {count}")),
+            Some((_, count)) => {
+                let private = if l.summary_private { ", aba privada" } else { "" };
+                Cow::Owned(format!("Lista de abas, {count}{private}"))
+            }
             None => Cow::Borrowed("Lista de abas"),
         },
         HitTarget::WorkspaceBtn => Cow::Borrowed(state.snap.workspace.as_str()),
