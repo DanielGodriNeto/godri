@@ -284,6 +284,12 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - O painel busca por texto, endereço e trecho. A paleta acha a nota pelo texto, pelo trecho e pelo site guardado na URL, e abre o painel no cartão escolhido.
 - Limite: a seleção salva pelo menu de uma aba privada não é gravada. O trecho guardado tem até 2000 caracteres.
 
+### Notas locais
+- O painel Notas locais guarda anotações rápidas com título e texto, só neste computador, no arquivo `local-notes.json` da pasta de dados do Godri (escrita atômica: temporário e renomear).
+- Crie pela caixa no topo do painel, edite pelo lápis e apague pela lixeira; apagar remove a nota do arquivo. As notas continuam lá depois de reiniciar o Godri.
+- Limite: título com até 200 caracteres e texto com até 20000; acima disso a nota é recusada com um aviso. O texto aparece sempre como texto puro, nunca como HTML.
+- Arquivo ausente começa com a lista vazia. Arquivo corrompido é posto de lado (`local-notes.json.corrupt`) e o painel mostra a lista vazia com um aviso, sem derrubar o app. Não há sincronização nem chamada de rede.
+
 ### Traduzir página
 - Use "Traduzir a página" no menu Exibir, na paleta ou pelo botão de globo na barra de endereço.
 - Antes, escolha um modelo de IA em Configurações > Modelo de IA. Sem modelo, o Godri avisa e nada é enviado.
