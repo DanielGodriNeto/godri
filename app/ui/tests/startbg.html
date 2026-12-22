@@ -5,11 +5,13 @@
 <script src="../js/util.js"></script>
 <script>
 window.T = window.T || {};
+T.ipc = { send() {} };
 T.store = {
   settings: () => ({ startPage: { background: "custom" } }),
   updateSettings(fn) { fn(this.settings()); },
 };
 </script>
+<script src="../js/ui-state.js"></script>
 <script src="../js/startpage.js"></script>
 <script>
 function makeImage(w, h) {
@@ -52,9 +54,10 @@ T_TEST(async () => {
   try { await SP.pickBg(new File(["x"], "a.gif", { type: "image/gif" })); } catch (e) { typeRejected = true; }
   assert(typeRejected, "gif is rejected");
 
-  localStorage.setItem(SP.BG_KEY, sized);
+  T.uiState.set("startBg", sized);
+  assert(SP.hasBg(), "background image stored in core uiState");
   SP.removeBg();
-  assert(localStorage.getItem(SP.BG_KEY) === null, "remove clears the stored image");
+  assert(T.uiState.get("startBg") === null && !SP.hasBg(), "remove clears the stored image");
 
 });
 </script>
