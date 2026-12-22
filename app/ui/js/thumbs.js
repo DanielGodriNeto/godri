@@ -24,14 +24,15 @@
 
   function onThumb(id, dataUrl) {
     const tab = S.get().tabs.find((t) => t.id === id);
-    if (!tab || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) return;
+    if (!tab || tab.private || tab.agent || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) return;
     const img = new Image();
     img.onload = () => { if (img.naturalWidth > 0) remember(id, U.host(tab.url), shrink(img)); };
     img.src = dataUrl;
   }
 
-  /* The thumbnail of a tab, only while the tab is still on the same site. */
+  /* The thumbnail of a tab, only while the tab is still on the same site. Private and agent tabs have none. */
   function get(tab) {
+    if (!tab || tab.private || tab.agent) return null;
     const t = cache.get(tab.id);
     return t && t.host === U.host(tab.url) ? t.url : null;
   }
@@ -39,7 +40,7 @@
   const subs = new Set();
   function init() {
     S.subscribe((s) => {
-      const live = new Set(s.tabs.map((t) => t.id));
+      const live = new Set(s.tabs.filter((t) => !t.private && !t.agent).map((t) => t.id));
       for (const id of Array.from(cache.keys())) if (!live.has(id)) cache.delete(id);
     });
   }
