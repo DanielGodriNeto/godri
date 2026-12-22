@@ -23,6 +23,8 @@ mod palette;
 mod findbar;
 #[allow(dead_code)]
 mod drawer;
+#[allow(dead_code)]
+mod notes;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
