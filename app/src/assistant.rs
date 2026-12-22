@@ -100,8 +100,9 @@ pub fn needs_consent(_agent: bool, _private: bool) -> bool {
 /// How long a yes stays valid.
 const CONSENT_SECS: i64 = 120;
 
-/// The user's yes for one request to read one tab at one address.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The user's yes for one request to read one tab at one address, good for one reading: it is
+/// not `Clone`, and `consented_page` takes it out of its slot.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Consent {
     pub req: u64,
     pub tab: u32,
@@ -117,17 +118,20 @@ impl Consent {
     }
 }
 
-/// Whether `consent` covers this request, tab and address (the fragment does not matter) at `now`.
+/// Whether `consent` covers this request, tab and whole address (fragment included: `#/` routes
+/// are different pages) at `now`, which must not be before the yes was given.
 pub fn consent_allows(consent: &Consent, req: u64, tab: u32, page_href: &str, now: i64) -> bool {
-    consent.req == req && consent.tab == tab && now < consent.expires && without_fragment(&consent.url) == without_fragment(page_href)
+    consent.req == req && consent.tab == tab && (consent.expires - CONSENT_SECS..consent.expires).contains(&now) && consent.url == page_href
 }
 
 /// The page of an extraction reply, only when the `href` that came with the text is the consented
-/// address. The page controls that reply, so the caller must also check the view's own URL.
-pub fn consented_page(consent: &Consent, req: u64, tab: u32, json: &str, now: i64) -> Option<Page> {
+/// address. The yes is spent by this call, accepted or not. The page controls that reply, so the
+/// caller must also check the view's own URL (`consent_allows`) before calling this.
+pub fn consented_page(slot: &mut Option<Consent>, req: u64, tab: u32, json: &str, now: i64) -> Option<Page> {
+    let consent = slot.take()?;
     let reply: serde_json::Value = serde_json::from_str(json).ok()?;
     let href = reply.get("href")?.as_str()?;
-    if !consent_allows(consent, req, tab, href, now) {
+    if !consent_allows(&consent, req, tab, href, now) {
         return None;
     }
     page_from_article(tab, href, &reader::parse(json)?)
@@ -676,14 +680,28 @@ mod tests {
 
     #[test]
     fn without_a_yes_for_this_request_and_tab_nothing_is_read() {
-        let yes = Consent::grant(1, 10, false, "https://a.com/x", 100).unwrap();
+        let yes = || Consent::grant(1, 10, false, "https://a.com/x", 100);
         let json = reply("https://a.com/x", &long("um"));
-        assert_eq!(consented_page(&yes, 1, 10, &json, 101).unwrap().tab, 10);
-        assert!(consented_page(&yes, 2, 10, &json, 101).is_none(), "another request");
-        assert!(consented_page(&yes, 1, 11, &json, 101).is_none(), "another tab");
+        assert_eq!(consented_page(&mut yes(), 1, 10, &json, 101).unwrap().tab, 10);
+        assert!(consented_page(&mut None, 1, 10, &json, 101).is_none(), "no yes");
+        assert!(consented_page(&mut yes(), 2, 10, &json, 101).is_none(), "another request");
+        assert!(consented_page(&mut yes(), 1, 11, &json, 101).is_none(), "another tab");
+        let other = reply("https://a.com/outra", &long("um"));
+        assert!(consented_page(&mut yes(), 1, 10, &other, 101).is_none(), "the text came from another page");
         let no_href = serde_json::json!({ "title": "T", "blocks": [{ "t": "p", "x": long("um") }] }).to_string();
-        assert!(consented_page(&yes, 1, 10, &no_href, 101).is_none());
-        assert!(consented_page(&yes, 1, 10, "not json", 101).is_none());
+        assert!(consented_page(&mut yes(), 1, 10, &no_href, 101).is_none());
+        assert!(consented_page(&mut yes(), 1, 10, "not json", 101).is_none());
+    }
+
+    #[test]
+    fn a_consent_reads_one_reply_only() {
+        let json = reply("https://a.com/x", &long("um"));
+        let mut slot = Consent::grant(1, 10, false, "https://a.com/x", 100);
+        assert!(consented_page(&mut slot, 1, 10, &json, 101).is_some());
+        assert!(consented_page(&mut slot, 1, 10, &json, 101).is_none(), "reused");
+        let mut refused = Consent::grant(1, 10, false, "https://a.com/x", 100);
+        assert!(consented_page(&mut refused, 1, 10, &reply("https://evil.com/", &long("um")), 101).is_none());
+        assert!(consented_page(&mut refused, 1, 10, &json, 101).is_none(), "a refused reply spends it too");
     }
 
     #[test]
@@ -694,14 +712,20 @@ mod tests {
     }
 
     #[test]
-    fn consent_is_bound_to_the_url_ignoring_the_fragment() {
-        let yes = Consent::grant(1, 10, false, "https://a.com/x#top", 0).unwrap();
-        assert!(consent_allows(&yes, 1, 10, "https://a.com/x#other", 1));
-        assert!(consent_allows(&yes, 1, 10, "https://a.com/x", 1));
-        for changed in ["https://a.com/y", "https://a.com/x?q=1", "http://a.com/x", "https://evil.com/x", ""] {
+    fn consent_is_bound_to_the_whole_url() {
+        let yes = Consent::grant(1, 10, false, "https://a.com/x#/inbox", 0).unwrap();
+        assert!(consent_allows(&yes, 1, 10, "https://a.com/x#/inbox", 1));
+        for changed in ["https://a.com/x", "https://a.com/x#/conta", "https://a.com/x#", "https://a.com/y#/inbox", "https://a.com/x?q=1#/inbox", "http://a.com/x#/inbox", "https://evil.com/x#/inbox", ""] {
             assert!(!consent_allows(&yes, 1, 10, changed, 1), "{changed}");
-            assert!(consented_page(&yes, 1, 10, &reply(changed, &long("um")), 1).is_none(), "{changed}");
         }
+    }
+
+    #[test]
+    fn a_consent_is_not_valid_before_it_was_given() {
+        let yes = Consent::grant(1, 10, false, "https://a.com/", 1_000).unwrap();
+        assert!(consent_allows(&yes, 1, 10, "https://a.com/", 1_000));
+        assert!(!consent_allows(&yes, 1, 10, "https://a.com/", 999), "the clock went backwards");
+        assert!(!consent_allows(&yes, 1, 10, "https://a.com/", 0));
     }
 
     #[test]
