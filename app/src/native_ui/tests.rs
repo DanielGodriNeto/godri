@@ -432,3 +432,20 @@ fn omnibox_double_click_selects_word() {
     assert_eq!(second, NativeAction::Redraw);
     assert_eq!(state.omnibox.selected_text(), "world");
 }
+
+#[test]
+fn paint_clicks_and_page_share_one_layout_per_change() {
+    let theme = Theme::koi_dark();
+    let mut state = ChromeState::default();
+    let page = state.content_bounds(1200.0, 800.0, &theme);
+    for x in [10.0, 300.0, 900.0] {
+        state.hit_test(1200.0, 800.0, &theme, x, 400.0);
+    }
+    assert_eq!(state.regions(1200.0, 800.0, &theme).content.x, page.x);
+    assert_eq!(state.layout.computed.get(), 1);
+    state.active_panel = Some(PanelKind::Bookmarks);
+    let pushed = state.content_bounds(1200.0, 800.0, &theme);
+    assert!(pushed.x > page.x);
+    state.sidebar_rect(1200.0, 800.0, &theme);
+    assert_eq!(state.layout.computed.get(), 2);
+}
