@@ -2,7 +2,7 @@
   Captures the client area of the native UI at an exact logical size, on a separate Win32
   desktop (never visible, never takes focus) with a throw-away profile.
   Prints one line: CAPTURE width=<px> height=<px> scale=<factor>
-  usage: v4-capture-native.ps1 -Exe <app> -Width 1280 -Height 800 -Out x.png -Scratch <dir> [-Wait 8]
+  usage: v4-capture-native.ps1 -Exe <app> -Width 1280 -Height 800 -Out x.png -Scratch <dir> [-Wait 8] [-AppArgs 'godri://settings']
          v4-capture-native.ps1 -Stop -Scratch <dir>
   The started process is recorded in <Scratch>/proc.json; -Stop (used by the caller after a
   timeout) ends it only if the PID still has the same path and start time.
@@ -14,6 +14,7 @@ param(
   [string]$Out,
   [Parameter(Mandatory)][string]$Scratch,
   [int]$Wait = 8,
+  [string]$AppArgs = '',
   [switch]$Stop
 )
 $ErrorActionPreference = 'Stop'
@@ -125,7 +126,7 @@ try {
     [Environment]::SetEnvironmentVariable($k, $isolated[$k])
     if ($isolated[$k] -like "$Scratch*") { New-Item -ItemType Directory -Force $isolated[$k] | Out-Null }
   }
-  $record = & (Join-Path $PSScriptRoot 'stealth-run.ps1') -File $exePath -Log "$Scratch\app.log" -Desktop
+  $record = & (Join-Path $PSScriptRoot 'stealth-run.ps1') -File $exePath -Args $AppArgs -Log "$Scratch\app.log" -Desktop
   if ("$record" -notmatch 'pid=(\d+)') { throw "launch failed: $record" }
   $godri = [int]$Matches[1]
   $started = Get-Process -Id $godri
