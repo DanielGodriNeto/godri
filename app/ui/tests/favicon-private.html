@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:900px;height:600px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// No view of a private tab (tab strip, tab switcher, side panels) may ask the icon service for its host.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const HOST = 'secret-bank.example';
+  const asked = [];
+  const note = (n) => { if (n.nodeType !== 1) return; [n, ...n.querySelectorAll('img')].forEach((i) => { if (i.tagName === 'IMG') asked.push(i.getAttribute('src') || ''); }); };
+  new w.MutationObserver((list) => list.forEach((m) => m.addedNodes.forEach(note))).observe(d.documentElement, { childList: true, subtree: true });
+  const leaks = () => asked.filter((s) => s.includes(HOST));
+  const saved = { ...S.settings() };
+  S.updateSettings((s) => { s.remoteFavicons = true; });
+
+  T.ipc.send('new_private_tab', { url: 'https://' + HOST + '/login' });
+  await wait(200);
+  assert(S.activeTab() && S.activeTab().private === true, 'private tab is active');
+  for (let i = 0; i < 30 && S.activeTab().loading; i++) await wait(100);
+  T.tabs.render(); // headless virtual time may not run the frame that repaints the strip
+  await wait(200);
+  assert(d.querySelector('.tab.private .fav:not(.load)'), 'tab strip drew the private favicon');
+  assert(!leaks().length, 'tab strip leaks: ' + leaks());
+
+  d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, bubbles: true, cancelable: true }));
+  await wait(200);
+  assert(d.querySelector('.cyc-i'), 'tab switcher is open');
+  assert(!leaks().length, 'tab switcher leaks: ' + leaks());
+  d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  d.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'Control', bubbles: true }));
+  await wait(100);
+
+  for (const panel of ['window', 'memory']) {
+    T.actions.togglePanel(panel);
+    await wait(300);
+    assert(d.querySelector('.li[title*="' + HOST + '"]'), panel + ' panel lists the private tab');
+    assert(!leaks().length, panel + ' panel leaks: ' + leaks());
+    T.actions.togglePanel(panel);
+    await wait(100);
+  }
+
+  // A caller that says nothing about privacy gets the letter tile; only an explicit false may ask.
+  assert(!T.favicon.make('https://' + HOST + '/', 'x', 16).querySelector('img'), 'missing flag fails closed');
+  assert(T.favicon.make('https://public.example/', 'x', 16, false).querySelector('img'), 'public source still asks');
+  assert(asked.some((s) => s.includes('icons.duckduckgo.com')), 'observer saw normal favicon requests');
+
+  S.updateSettings((s) => { s.remoteFavicons = saved.remoteFavicons; });
+});
+</script>
+</body></html>
