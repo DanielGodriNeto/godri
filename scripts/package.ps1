@@ -54,7 +54,10 @@ $crt = foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
     $path
 }
 $info = (Get-Item -LiteralPath $Exe).VersionInfo
-if (-not $info.ProductVersion) { Write-Warning 'The exe has no version resource; cannot check it against -Version.' }
+if (-not $info.ProductVersion) {
+    if (-not $AllowLocalPaths) { throw 'The exe has no version resource; rebuild it (-AllowLocalPaths is for local tests only).' }
+    Write-Warning 'The exe has no version resource; cannot check it against -Version.'
+}
 elseif ($info.ProductVersion.Trim() -ne $Version) { throw "Exe version is $($info.ProductVersion.Trim()), not $Version" }
 
 # Placeholders used by the UI mock data; the builder's own name is never accepted.
