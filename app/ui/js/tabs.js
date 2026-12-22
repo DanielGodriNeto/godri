@@ -519,6 +519,17 @@
       .concat([{ sep: true }, { label: "Sem grupo", icon: "close", disabled: !t.group, onClick: () => send("set_group", { id: t.id, group: null }) }, { label: "Novo grupo…", icon: "plus", onClick: () => T.actions.newGroupFor(t.id) }]);
     const wsSub = ws.filter((w) => w !== S.tabWs(t)).map((w) => ({ label: w, icon: "layers", onClick: () => send("set_workspace", { id: t.id, workspace: w }) }));
     const internal = t.engine === "internal";
+    /* Site rule: which workspace opens links/tabs of this tab's host. Private/agent tabs ignore rules. */
+    const host = !internal && !t.agent && !t.private ? U.host(t.url) : "";
+    const rule = host ? S.workspaceRuleFor(t.url) : null;
+    const saveRule = (target) => {
+      const list = S.workspaceRules();
+      if (!list.some((r) => r.hostSuffix === host) && list.length >= S.WORKSPACE_RULE_MAX) return T.toast.show("Limite de " + S.WORKSPACE_RULE_MAX + " regras de espaço.");
+      S.updateSettings((s) => { s.workspaceRules = S.sanitizeWorkspaceRules(list.filter((r) => r.hostSuffix !== host).concat([{ hostSuffix: host, workspace: target }])); });
+    };
+    const removeRule = (suffix) => S.updateSettings((s) => { s.workspaceRules = S.workspaceRules().filter((r) => r.hostSuffix !== suffix); });
+    const ruleSub = host ? ws.filter((w) => w !== "Agentes").map((w) => ({ label: w, icon: "layers", checked: !!rule && rule.workspace === w, onClick: () => saveRule(w) })) : [];
+    if (host && rule) ruleSub.push({ sep: true }, { label: "Remover regra de " + rule.hostSuffix, icon: "close", onClick: () => removeRule(rule.hostSuffix) });
     T.menus.show([
       ...suggestionItems(t),
       { label: t.pinned ? "Desafixar aba" : "Fixar aba", icon: "pin", onClick: () => send("pin", { id: t.id, pinned: !t.pinned }) },
@@ -532,6 +543,7 @@
       { label: "Mover para grupo", icon: "tabs", sub: groupSub },
       ...stackItems(t),
       { label: "Mover para espaço", icon: "layers", sub: wsSub.length ? wsSub : [{ label: "Nenhum outro espaço", disabled: true }] },
+      { label: "Sempre abrir este site em…", icon: "layers", disabled: !host, sub: ruleSub.length ? ruleSub : [{ label: "Nenhum espaço disponível", disabled: true }] },
       { label: "Copiar endereço", icon: "copy", disabled: internal, onClick: () => U.copyText(t.url).then(() => T.toast.show("Endereço copiado"), () => T.toast.show("Não foi possível copiar")) },
       { label: "Duplicar aba", icon: "copy", disabled: internal, onClick: () => T.actions.duplicateTab(t.id) },
       { sep: true },
