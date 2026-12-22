@@ -25,6 +25,9 @@ pub struct SitePref {
     pub no_scripts: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub never_hibernate: bool,
+    /// Overrides the global cookie-notice hiding for this site; `None` follows the global choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_cookie_notices: Option<bool>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -74,13 +77,21 @@ pub fn clamp_zoom(level: f64) -> Option<f64> {
     level.is_finite().then(|| (level.clamp(MIN_ZOOM, MAX_ZOOM) * 100.0).round() / 100.0)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SitePrefs {
     sites: BTreeMap<String, SitePref>,
     /// Zoom of a site without its own (from Settings, not saved here); 0.0 until set means 100%.
     default_zoom: f64,
+    /// Global cookie-notice hiding choice (from Settings, not saved here).
+    default_hide_cookie_notices: bool,
     no_images_count: usize,
     no_scripts_count: usize,
+}
+
+impl Default for SitePrefs {
+    fn default() -> Self {
+        Self { sites: BTreeMap::new(), default_zoom: 1.0, default_hide_cookie_notices: true, no_images_count: 0, no_scripts_count: 0 }
+    }
 }
 
 impl SitePrefs {
@@ -92,7 +103,7 @@ impl SitePrefs {
         let sites: BTreeMap<String, SitePref> = map.into_iter().filter(valid).take(MAX_SITES).collect();
         let no_images_count = sites.values().filter(|p| p.no_images).count();
         let no_scripts_count = sites.values().filter(|p| p.no_scripts).count();
-        Self { sites, default_zoom: 1.0, no_images_count, no_scripts_count }
+        Self { sites, default_zoom: 1.0, default_hide_cookie_notices: true, no_images_count, no_scripts_count }
     }
 
     pub fn has_no_images(&self) -> bool {
@@ -106,6 +117,28 @@ impl SitePrefs {
     /// Sets the zoom a site gets when it has none of its own; invalid values mean 100%.
     pub fn set_default_zoom(&mut self, level: f64) {
         self.default_zoom = clamp_zoom(level).unwrap_or(1.0);
+    }
+
+    /// Sets whether cookie notices are hidden on sites without their own choice.
+    pub fn set_hide_cookie_notices_default(&mut self, on: bool) {
+        self.default_hide_cookie_notices = on;
+    }
+
+    pub fn global_hide_cookie_notices(&self) -> bool {
+        self.default_hide_cookie_notices
+    }
+
+    /// True when the site of `url` should have known cookie notices hidden.
+    pub fn hides_cookie_notices(&self, url: &str) -> bool {
+        with_key_of(url, |key| {
+            self.sites.get(key).and_then(|p| p.hide_cookie_notices).unwrap_or(self.default_hide_cookie_notices)
+        })
+        .unwrap_or(false)
+    }
+
+    /// True when the global choice or any site override may apply cookie hiding.
+    pub fn cookie_hiding_possible(&self) -> bool {
+        self.default_hide_cookie_notices || self.sites.values().any(|p| p.hide_cookie_notices == Some(true))
     }
 
     fn default_zoom(&self) -> f64 {
@@ -331,6 +364,32 @@ mod tests {
         let mut prefs = SitePrefs::default();
         prefs.update("a.com", |p| p.no_scripts = true);
         assert_eq!(serde_json::to_string(&prefs.sites).unwrap(), r#"{"a.com":{"no_scripts":true}}"#);
+    }
+
+    #[test]
+    fn cookie_notices_are_hidden_by_default_and_can_be_disabled_per_site() {
+        let mut prefs = SitePrefs::default();
+        assert!(prefs.hides_cookie_notices("https://www.example.com/x"));
+        assert!(!prefs.hides_cookie_notices("godri://start"));
+        assert!(prefs.update("example.com", |p| p.hide_cookie_notices = Some(false)));
+        assert!(!prefs.hides_cookie_notices("https://example.com/x"));
+        assert!(prefs.hides_cookie_notices("https://other.com/"));
+        let json = serde_json::to_string(&prefs.sites).unwrap();
+        assert_eq!(json, r#"{"example.com":{"hide_cookie_notices":false}}"#);
+        let round: BTreeMap<String, SitePref> = serde_json::from_str(&json).unwrap();
+        assert!(!SitePrefs::from_map(round).hides_cookie_notices("https://example.com/"));
+        prefs.set_hide_cookie_notices_default(false);
+        assert!(!prefs.hides_cookie_notices("https://other.com/"));
+        assert!(!prefs.hides_cookie_notices("https://example.com/"));
+        assert!(!prefs.cookie_hiding_possible());
+        assert!(prefs.update("other.com", |p| p.hide_cookie_notices = Some(true)));
+        assert!(prefs.hides_cookie_notices("https://other.com/"));
+        assert!(!prefs.hides_cookie_notices("https://third.com/"));
+        assert!(prefs.cookie_hiding_possible());
+        prefs.reset("other.com");
+        assert!(!prefs.cookie_hiding_possible());
+        assert!(prefs.update("example.com", |p| p.hide_cookie_notices = None));
+        assert_eq!(prefs.len(), 0);
     }
 
     #[test]
