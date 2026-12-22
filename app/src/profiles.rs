@@ -283,8 +283,9 @@ fn lock_registry() -> Result<RegistryLock, &'static str> {
     Ok(RegistryLock(handle))
 }
 
-fn unique_slug_in(list: &[Profile], base: &str) -> String {
-    if validate_slug(base).is_ok() && !list.iter().any(|p| p.slug == base) {
+fn unique_slug_in(list: &[Profile], base: &str, on_disk: impl Fn(&str) -> bool) -> String {
+    let taken = |slug: &str| list.iter().any(|p| p.slug == slug) || on_disk(slug);
+    if validate_slug(base).is_ok() && !taken(base) {
         return base.to_string();
     }
     for n in 2..1000 {
@@ -295,7 +296,7 @@ fn unique_slug_in(list: &[Profile], base: &str) -> String {
             candidate.pop();
         }
         candidate.push_str(&suffix);
-        if validate_slug(&candidate).is_ok() && !list.iter().any(|p| p.slug == candidate) {
+        if validate_slug(&candidate).is_ok() && !taken(&candidate) {
             return candidate;
         }
     }
@@ -340,6 +341,14 @@ fn copy_default_data(roaming: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `dir` holds anything; one that cannot be listed counts as holding something.
+fn has_content(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 fn create_profile_locked(
     roaming: &Path,
     local: &Path,
@@ -374,6 +383,9 @@ fn create_profile_locked(
             let _ = std::fs::remove_dir_all(&local_root);
         }
     };
+    if copy_default && has_content(&data) {
+        return Err("A pasta desse perfil ja tem dados.");
+    }
     if std::fs::create_dir_all(&data).is_err() {
         cleanup();
         return Err("Nao foi possivel criar a pasta do perfil.");
@@ -433,7 +445,8 @@ pub fn create_next_profile_with_copy_in(
         }
     };
     let base = slug_from_name(&name);
-    let slug = unique_slug_in(&list, &base);
+    // A folder left by a lost registry entry belongs to someone else: it is skipped.
+    let slug = unique_slug_in(&list, &base, |slug| data_root_for(roaming, slug).exists() || local_root_for(local, slug).exists());
     let color = palette_color(list.len());
     create_profile_locked(roaming, local, &slug, &name, color, now, copy_default)
 }
@@ -1271,5 +1284,27 @@ mod tests {
         assert!(validate_open_profile_in(&roam, "fantasma").is_err());
         assert!(validate_open_profile_in(&roam, "CON").is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_profile_never_takes_over_a_folder_that_has_data() {
+        let base = temp("folder-with-data");
+        let (roam, local) = (base.join("roaming"), base.join("local"));
+        let source = roam.join(store::DIR);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("bookmarks.json"), "[]").unwrap();
+        let old = data_root_for(&roam, "copia");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("bookmarks.json"), "[1]").unwrap();
+        std::fs::create_dir_all(local_root_for(&local, "copia-2")).unwrap();
+
+        // The automatic name skips both folders, the data one and the local one.
+        let made = create_next_profile_with_copy_in(&roam, &local, Some("Copia"), true, 1).unwrap();
+        assert_eq!(made.slug, "copia-3");
+        assert!(create_profile_locked(&roam, &local, "copia", "Copia", &palette_color(0), 2, true).is_err());
+        assert_eq!(std::fs::read(old.join("bookmarks.json")).unwrap(), b"[1]");
+        // Registering an existing folder from the command line still works.
+        assert!(ensure_registered_in(&roam, &local, "copia", 3).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
