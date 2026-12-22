@@ -45,8 +45,13 @@ T_TEST(async () => {
     f.style.width = width + 'px';
     await wait(200);
     const page = q('.start').getBoundingClientRect(), box = q('.qs').getBoundingClientRect();
-    assert(Math.abs(box.right - page.right) <= 2 && box.left >= page.left - 2 && box.width >= 200,
-      'sheet sits on the right edge at ' + width + ': ' + [box.left, box.right, box.width, page.left, page.right].map(Math.round));
+    if (width <= 520) {
+      assert(box.left <= page.left + 2 && box.right >= page.right - 2 && box.bottom <= w.innerHeight + 0.5,
+        'sheet spans width and sits on window bottom at ' + width + ': ' + [box.left, box.right, box.bottom, page.left, page.right, w.innerHeight].map(Math.round));
+    } else {
+      assert(Math.abs(box.right - page.right) <= 2 && box.left >= page.left - 2 && box.width >= 200,
+        'sheet sits on the right edge at ' + width + ': ' + [box.left, box.right, box.width, page.left, page.right].map(Math.round));
+    }
     assert(box.right <= w.innerWidth + 0.5,
       'sheet fits inside viewport at ' + width + ': right=' + box.right + ' innerWidth=' + w.innerWidth);
     assert(d.documentElement.scrollWidth <= w.innerWidth,
