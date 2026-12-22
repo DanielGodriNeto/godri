@@ -187,8 +187,10 @@ pub(super) fn rearm_permission<P>(shared: &Shared<P>) {
 /// Tests may inject a value, because the test desktop is always 96.
 pub(super) fn owner_dpi(owner: HWND) -> u32 {
     #[cfg(test)]
-    if let Some(dpi) = TEST_OWNER_DPI.with(|c| c.get()) {
-        return dpi;
+    {
+        if let Some(dpi) = TEST_OWNER_DPI.with(|c| c.get()) {
+            return dpi;
+        }
     }
     // SAFETY: plain query on a live owner.
     unsafe { GetDpiForWindow(owner) }
