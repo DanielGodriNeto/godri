@@ -361,3 +361,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sensitive_field_never_receives_a_value_even_if_chosen() {
+        let p = profile(r#"{"email":"ana@exemplo.test","senha":"hunter2","cpf":"123.456.789-00","cartao":"4111 1111 1111 1111"}"#);
+        let fields = vec![
+            field("0", "senha", "password", "current-password"),
+            field("1", "cpf", "text", ""),
+            field("2", "cartao", "text", "cc-number"),
+            PageField { marker: "3".into(), tag: "input".into(), kind: "text".into(), name: "passaporte".into(), label: "Passaporte".into(), ..Default::default() },
+            field("4", "email", "email", "email"),
+        ];
+        let chosen: Vec<String> = ["0", "1", "2", "3"].iter().map(|s| s.to_string()).collect();
+        assert!(apply_selection(&p, &fields, &chosen).is_empty(), "no sensitive field is filled");
+        let chosen = vec!["0".to_string(), "4".to_string()];
+        let values = apply_selection(&p, &fields, &chosen);
+        let got: Vec<&str> = values.iter().map(|v| v.marker.as_str()).collect();
+        assert_eq!(got, vec!["4"]);
+        assert_eq!(values[0].value, "ana@exemplo.test");
+        // Submit controls and unknown markers are never applied either.
+        let submit = PageField { marker: "9".into(), tag: "input".into(), kind: "submit".into(), name: "email".into(), ..Default::default() };
+        let fields2 = vec![submit, field("10", "email", "email", "email")];
+        let selected = vec!["9".to_string(), "10".to_string(), "bogus".to_string()];
+        let values = apply_selection(&p, &fields2, &selected);
+        let got: Vec<&str> = values.iter().map(|v| v.marker.as_str()).collect();
+        assert_eq!(got, vec!["10"], "submit marker never receives a value");
+    }
+
+    #[test]
+    fn applying_only_writes_the_chosen_fields() {
+        let p = profile(r#"{"nome":"Ana","email":"ana@exemplo.test","cidade":"Recife"}"#);
+        let fields = vec![
+            field("0", "nome", "text", "name"),
+            field("1", "email", "email", "email"),
+            field("2", "cidade", "text", ""),
+        ];
+        let chosen = vec!["1".to_string()];
+        let values = apply_selection(&p, &fields, &chosen);
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].marker, "1");
+        assert_eq!(values[0].value, "ana@exemplo.test");
+    }
+
+    #[test]
+    fn provider_receives_field_names_only_never_profile_values() {
+        let p = profile(r#"{"nome":"Ana","email":"ana@exemplo.test","telefone":"+55 81 90000-0000"}"#);
+        let mut email = field("0", "email", "email", "email");
+        email.label = "E-mail".into();
+        let fields = vec![
+            email,
+            field("1", "nome", "text", "name"),
+            field("2", "senha", "password", "current-password"),
+            field("3", "cpf", "text", ""),
+            PageField { marker: "4".into(), tag: "input".into(), kind: "submit".into(), label: "Enviar".into(), ..Default::default() },
+        ];
+        let names = field_names_for_provider(&fields);
+        assert_eq!(names, vec!["E-mail", "nome"]);
+        let payload = serde_json::to_string(&names).unwrap();
+        for value in ["Ana", "ana@exemplo.test", "90000"] {
+            assert!(!payload.contains(value), "profile value sent to provider: {value}");
+        }
+        assert!(!payload.contains("senha") && !payload.contains("cpf") && !payload.contains("Enviar"));
+        let _ = p; // profile is not an input to the provider payload at all
+    }
+
+    #[test]
+    fn duplicate_markers_are_only_proposed_once() {
+        let p = profile(r#"{"nome":"Ana","cidade":"Recife"}"#);
+        let fields = vec![field("0", "nome", "text", ""), field("0", "cidade", "text", "")];
+        let out = propose(&p, &fields);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field, "nome");
+    }
+
+    #[test]
+    fn profile_load_path_is_the_godri_profile_file() {
+        assert_eq!(PROFILE_FILE, "profile.json");
+    }
+}
