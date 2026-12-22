@@ -197,6 +197,7 @@ fn the_narrow_summary_button_marks_a_private_tab() {
 fn the_active_private_tab_draws_lock_in_fav() {
     let theme = Theme::sumi_dark();
     let mut s = state(2, 0, 1);
+    assert!(s.snap.tabs[0].active);
     for private in [false, true] {
         s.snap.tabs[0].private = private;
         let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &theme);
@@ -204,4 +205,30 @@ fn the_active_private_tab_draws_lock_in_fav() {
         draw(&rec, &l, &s, &theme);
         assert_eq!(rec.icons.borrow().contains(&Icon::Lock), private);
     }
+}
+
+#[test]
+fn a_loading_active_private_tab_draws_lock() {
+    let theme = Theme::sumi_dark();
+    let mut s = state(2, 0, 1);
+    assert!(s.snap.tabs[0].active);
+    s.snap.tabs[0].private = true;
+    s.snap.tabs[0].loading = true;
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &theme);
+    let rec = Rec::default();
+    draw(&rec, &l, &s, &theme);
+    assert!(rec.icons.borrow().contains(&Icon::Lock));
+}
+
+#[test]
+fn a_loading_background_private_tab_draws_lock() {
+    let theme = Theme::sumi_dark();
+    let mut s = state(2, 0, 1);
+    assert!(!s.snap.tabs[1].active);
+    s.snap.tabs[1].private = true;
+    s.snap.tabs[1].loading = true;
+    let l = layout(Rect::new(0.0, 40.0, 1000.0, 38.0), &s, &theme);
+    let rec = Rec::default();
+    draw(&rec, &l, &s, &theme);
+    assert!(rec.icons.borrow().contains(&Icon::Lock));
 }
