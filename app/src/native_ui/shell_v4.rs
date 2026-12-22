@@ -100,6 +100,12 @@ pub fn hover_rect(state: &ChromeState, at: &Layout, theme: &Theme, target: &HitT
     })
 }
 
+/// The address bar's zoom chip, drawn only while the page is zoomed.
+pub fn zoom_chip(state: &ChromeState, at: &Layout, theme: &Theme) -> Option<Rect> {
+    let bar = strip::layout(at.toolbar, state, theme);
+    strip::items(&bar).iter().find(|i| i.target == HitTarget::ZoomReset).map(|i| i.rect)
+}
+
 /// Everything around the page.
 pub fn draw(c: &canvas::Canvas<'_>, state: &ChromeState, at: &Layout, theme: &Theme) {
     let bar = strip::layout(at.toolbar, state, theme);
