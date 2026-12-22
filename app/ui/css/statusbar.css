@@ -10,6 +10,7 @@
 .mem-pill{height:1.125rem;padding:0 .5rem;border-radius:1rem;background:var(--bg2);border:1px solid var(--line);font-family:var(--font-mono);color:var(--text-2)}
 .mem-pill:hover{border-color:var(--line-strong);color:var(--text)}
 .clock{color:var(--text-2);min-width:2.5rem;text-align:right;padding-right:.25rem}
+@media (max-width:520px){.st-zoom{display:none}}
 .toast{position:absolute;left:.5rem;top:0;bottom:0;right:.5rem;padding:0 .5rem;background:var(--bg2);border-radius:var(--r-sm);color:var(--text);font-size:.78125rem;opacity:0;transform:translateY(.25rem);pointer-events:none;transition:opacity var(--dur-slow) var(--ease),transform var(--dur-slow) var(--ease)}
 .toast.on{opacity:1;transform:none}
 .toast::before{content:"";width:.375rem;height:.375rem;border-radius:50%;background:var(--accent);flex:none}
