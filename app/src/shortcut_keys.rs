@@ -64,6 +64,12 @@ pub fn translate(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<KeyPress
     (ctrl || alt || function).then_some(KeyPress { key, ctrl, shift, alt })
 }
 
+/// A press winit made up for a key that was already held when the window got the focus back
+/// (a layer closing does that): nobody typed it here. Made-up releases are real news.
+pub fn is_phantom_press(state: winit::event::ElementState, synthetic: bool) -> bool {
+    synthetic && state == winit::event::ElementState::Pressed
+}
+
 /// True for combinations Godri owns: the page must not also act on them.
 /// Editing keys (copy, paste, select all, undo) and everything else pass through.
 pub fn swallow(press: &KeyPress) -> bool {
@@ -395,6 +401,15 @@ mod tests {
         for vk in [0x70, 0x76, 0x77, 0x79, 0x7A, 0x7B] {
             assert!(!swallow(&press(vk, false, false, false)), "{vk:#x} unbound F-key passes to the page");
         }
+    }
+
+    #[test]
+    fn only_a_press_made_up_on_focus_is_ignored() {
+        use winit::event::ElementState::{Pressed, Released};
+        assert!(is_phantom_press(Pressed, true));
+        assert!(!is_phantom_press(Pressed, false));
+        assert!(!is_phantom_press(Released, true), "the page must see the key go up");
+        assert!(!is_phantom_press(Released, false));
     }
 
     #[test]
