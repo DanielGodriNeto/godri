@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:700px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Tab archive panel: searches archived tabs, reopens in the origin workspace/group and deletes entries.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+
+  const sent = [];
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sent.push(Object.assign({ cmd }, fields)); return realSend(cmd, fields); };
+
+  assert(S.PANEL_IDS.includes('archive'), 'archive panel is registered');
+  assert(S.DEFAULT_SETTINGS.archiveMinutes === 1440, 'archive interval defaults to 24 h');
+  S.setUi({ panel: 'archive' }, 'panel');
+  T.panels.render();
+  await wait(80);
+  const head = d.querySelector('#panel .p-head h2');
+  assert(head && head.textContent === 'Arquivo', 'panel title is Arquivo');
+  const rows = () => Array.from(d.querySelectorAll('#panel .li'));
+  assert(rows().length === 2, 'mock has two archived tabs: ' + rows().length);
+
+  const search = d.querySelector('#panel input[type=search]');
+  assert(search, 'archive panel has a search box');
+  search.value = 'servo';
+  search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait(80);
+  assert(rows().length === 1 && rows()[0].textContent.includes('Servo'), 'search filters archived tabs');
+
+  rows()[0].click();
+  await wait(120);
+  assert(sent.some((m) => m.cmd === 'archive_open' && m.index === 1), 'row click reopens the origin index: ' + JSON.stringify(sent));
+  assert(S.get().archive.length === 1, 'reopened tab leaves the archive');
+  const reopened = S.get().tabs.find((t) => t.title === 'Servo');
+  assert(reopened && reopened.workspace === 'Geral' && reopened.active, 'reopened in origin workspace as active');
+
+  search.value = '';
+  search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait(80);
+  const del = rows()[0].querySelector('button[title="Apagar do arquivo"]');
+  assert(del, 'archive row has delete action');
+  del.click();
+  await wait(120);
+  assert(sent.some((m) => m.cmd === 'archive_remove' && m.index === 0), 'delete sends archive_remove: ' + JSON.stringify(sent));
+  assert(S.get().archive.length === 0, 'deleted entry leaves the archive');
+  await wait(80);
+  assert(d.querySelector('#panel .empty'), 'empty archive shows an honest empty state');
+});
+</script>
+</body></html>
