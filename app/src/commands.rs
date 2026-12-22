@@ -98,6 +98,10 @@ pub enum UiCommand {
     /// Unloads every background tab that is safe to unload (see `Tabs::free_memory`).
     FreeMemory,
     SettingsSet { settings: Value },
+    /// Saves one piece of UI state (themes, layout, reader prefs…) in settings.json.
+    UiStateSet { key: String, value: Value },
+    /// One-time migration of the old UI localStorage map into settings.json.
+    SettingsImportLegacy { data: Value },
     BookmarkAdd { url: String, title: String, folder: Option<String> },
     BookmarkRemove { id: u64 },
     NoteSave {
@@ -198,7 +202,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect | Self::UiStateSet { .. })
     }
 
     /// Stable short name used in per-action metrics.
@@ -230,6 +234,9 @@ impl Model {
         use UiCommand as C;
         match cmd {
             C::Ready => {}
+            C::UiStateSet { key, value } => self.set_ui_state(&key, value),
+            // Answered by `Browser::on_model_command` (needs the UI view to reply).
+            C::SettingsImportLegacy { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
             C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
@@ -692,7 +699,36 @@ impl Model {
         }
     }
 
-    fn set_settings(&mut self, value: Value) {
+    fn set_ui_state(&mut self, key: &str, value: Value) {
+        let before = self.settings.ui_state();
+        let Some(next) = crate::settings_io::set_key(&before, key, value) else { return };
+        self.settings.set_ui_state(&next);
+        if !settings::save_checked(&self.settings) {
+            self.settings.set_ui_state(&before);
+        }
+    }
+
+    /// Merges the old localStorage map into `uiState`; only after settings.json is
+    /// on disk does the caller tell the UI to drop the old keys.
+    pub fn import_legacy_ui_state(&mut self, data: &Value) -> Option<Value> {
+        let before = self.settings.ui_state();
+        let next = crate::settings_io::import_legacy(&before, data);
+        self.settings.set_ui_state(&next);
+        if settings::save_checked(&self.settings) {
+            Some(self.settings.ui_state())
+        } else {
+            self.settings.set_ui_state(&before);
+            None
+        }
+    }
+
+    fn set_settings(&mut self, mut value: Value) {
+        let current_ui = self.settings.ui_state();
+        if let Some(obj) = value.as_object_mut() {
+            if !obj.contains_key(crate::settings_io::UI_STATE_KEY) {
+                obj.insert(crate::settings_io::UI_STATE_KEY.into(), current_ui);
+            }
+        }
         let Some(new) = Settings::from_value(value) else { return };
         self.settings = new;
         self.sync_download_dir();
