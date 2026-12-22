@@ -58,7 +58,7 @@ T_TEST(async () => {
   assert(!panel.querySelector('.hist-day'), 'stats rows leave when back to the list');
 
   // Private tabs never reach the history or the stats, normal tabs do.
-  T.actions.newPrivateTab();
+  T.ipc.send('new_private_tab', {});
   await wait(120);
   assert(S.activeTab() && S.activeTab().private === true, 'private tab open');
   T.actions.navigate('https://secret.test/page');
