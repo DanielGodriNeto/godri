@@ -74,6 +74,32 @@ pub fn hit_test(state: &ChromeState, at: &Layout, theme: &Theme, x: f64, y: f64)
     HitTarget::None
 }
 
+/// Area a hover over `target` changes. `None` when this shell cannot tell.
+pub fn hover_rect(state: &ChromeState, at: &Layout, theme: &Theme, target: &HitTarget) -> Option<Rect> {
+    Some(match target {
+        HitTarget::WinMin => at.win_min,
+        HitTarget::WinMax => at.win_max,
+        HitTarget::WinClose => at.win_close,
+        // Nothing is drawn differently under the pointer.
+        HitTarget::DragStrip => Rect::default(),
+        HitTarget::SuggestItem(_) => suggestions(state, at, theme)?,
+        HitTarget::PanelClose | HitTarget::PanelItem(_) => at.drawer,
+        HitTarget::RailToggle(_) => at.rail,
+        HitTarget::ZoomMinus | HitTarget::ZoomReset | HitTarget::ZoomPlus | HitTarget::TileToggle => at.statusbar,
+        HitTarget::StartSearch | HitTarget::SpeedDial(_) => startpage::hover_rect(page(at), state, target)?,
+        _ => {
+            // The close button also lights up its tab.
+            let target = match target {
+                HitTarget::TabClose(id) => HitTarget::Tab(*id),
+                other => other.clone(),
+            };
+            let bar = strip::layout(at.toolbar, state, theme);
+            let row = tabs::layout(at.tabs, state, theme);
+            strip::items(&bar).iter().chain(tabs::items(&row)).find(|i| i.target == target)?.rect
+        }
+    })
+}
+
 /// Everything around the page.
 pub fn draw(c: &canvas::Canvas<'_>, state: &ChromeState, at: &Layout, theme: &Theme) {
     let bar = strip::layout(at.toolbar, state, theme);
