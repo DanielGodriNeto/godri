@@ -112,6 +112,8 @@ pub enum NativeAction {
     DragWindow,
     ToggleMaximize,
     FocusOmnibox,
+    NewPrivateTab,
+    Bookmark,
     SelectIndex(usize),
     CycleTab(bool),
     OpenPanelUrl(String),
