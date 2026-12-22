@@ -61,6 +61,8 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `session_open` | `id` | adds the saved tabs after the open ones (hibernated, the saved active tab is shown); recreates its workspaces. Nothing is closed |
 | `session_delete` | `id` | removes a saved session; open tabs do not change |
 | `hibernate` | `id` | unload engine now, keep tab |
+| `archive_open` | `index` | removes archived tab `index` from `archive.json` and reopens it in its original workspace and group (active tab, loaded) |
+| `archive_remove` | `index` | deletes archived tab `index` from `archive.json`; open tabs do not change |
 | `agent_resume` | `id` | the human hands an agent tab back ("Devolver para a IA") |
 | `agent_stop` | | "Parar IA": revoke the agent until restart, rotate the token |
 | `ai_provider_set` | `kind, base_url?, model` | chooses the AI model: `kind` is `ollama`, `lmstudio`, `openai` (any OpenAI-compatible API) or `anthropic`; empty `base_url` means the provider default; remote hosts need `https`, `http` only to this computer. Refusal comes as a toast; nothing changes. See docs/AI-PROVIDER.md |
@@ -85,7 +87,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 | `note_remove` | `id` | |
 | `reading_add` | `url, title` | |
 | `reading_remove` | `id` | |
-| `history_clear` | | |
+| `history_clear` | | clears history, site reuse, agent audit log and the tab archive (`archive.json`) |
 | `history_remove` | `id` | |
 | `history_remove_url` | `url` | forgets every visit of that address (the × on an address bar suggestion) |
 | `suggest_query` | `text, seq` | silent. Only when `searchSuggest` is true, the text passes `suggest::may_send` (at most 100 characters, no control characters, no user name or password in an address) and the engine has an endpoint (DuckDuckGo, Google, Bing, Brave; not Startpage): the core asks the engine over HTTPS through WinHTTP (no cookies, no redirects, about 1 s) and answers with `onSuggest`. Older requests that have not started are dropped. Otherwise nothing happens and nothing leaves the machine |
@@ -168,6 +170,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "groups": [{ "name": "Trabalho", "color": "#4fa3a5" }],
   "bookmarks": [{ "id": 1, "url": "", "title": "", "folder": "Favoritos" }],
   "history": [{ "id": 1, "url": "", "title": "", "time": 1765100000, "typed_count": 0 }],   // newest first, max 300
+  "archive": [{ "url": "https://…", "title": "…", "workspace": "Geral", "group": null, "archivedAt": 1765100000 }],   // archived idle tabs, newest first, max 500
   "notes": [{ "id": 1, "text": "", "url": null, "time": 0 }],
   "reading": [{ "id": 1, "url": "", "title": "", "time": 0 }],
   "sessions": [{ "id": 1, "name": "Pesquisa", "time": 1765100000, "tabs": 6, "workspaces": ["Geral"] }],   // named sessions, newest first
@@ -203,6 +206,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
   "searchEngine": "duckduckgo" | "google" | "bing" | "brave" | "startpage",
   "enginePolicy": "auto" | "servo" | "chromium",
   "hibernateMinutes": 10,            // 0 = never
+  "archiveMinutes": 1440,            // idle minutes before a tab moves to archive.json; 0 = off
   "proxyMode": "system" | "none" | "manual",   // read once at start; a change needs a restart
   "proxyServer": "host:port",        // manual only; http proxy, no credentials, bad value = system proxy
   "autoGroup": true,
@@ -235,7 +239,7 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 
 **Limpar ao fechar** (`clearOnClose`, desligado por padrão). Ao fechar, o núcleo salva a sessão (só se o histórico não está marcado), grava `pending-clear.json`, esconde a janela, destrói todas as views (abas, painéis e abas da IA) e só então pede ao WebView2 `ClearBrowsingData`, esperando até 6 s. O marcador só some quando a limpeza termina de verdade; se as views não puderem ser destruídas ou o motor não terminar, ele fica e a próxima abertura limpa, antes de qualquer aba carregar (espera até 20 s; se falhar, a sessão não é restaurada e o marcador fica). Não roda se outro Godri usa o mesmo perfil.
 - `cookies`: cookies. `cache`: cache em disco e Cache Storage. `siteData`: localStorage, IndexedDB, WebSQL, FileSystem e service workers de todos os sites. O `localStorage` da propria interface do Godri (origem `http://tandem.localhost/`, com temas, fundo e layout) e preservado: ele e lido antes da limpeza e restaurado depois. `extensions`: armazenamento das extensoes instaladas, em opcao separada (as extensoes continuam instaladas).
-- `history`: apaga `history.json`, o histórico do WebView2, o arquivo de reuso, a sessão anterior (`session.json`, com `.tmp` e `.corrupt`; as abas não voltam) as escolhas de motor por site (`engine-rules.json`) e o registro de ações da IA (`agent.log` e `agent.log.1`, que guardam o host de cada ação). A lista de abas fechadas só existe na memória. Ficam: favoritos, notas, lista de leitura, sessões e layouts salvos, painéis, `site_prefs.json` (zoom e ajustes por site, escolhas explícitas), e grupos de abas.
+- `history`: apaga `history.json`, o histórico do WebView2, o arquivo de reuso, o arquivo de abas arquivadas (`archive.json`, com `.tmp` e `.corrupt`), a sessão anterior (`session.json`, com `.tmp` e `.corrupt`; as abas não voltam) as escolhas de motor por site (`engine-rules.json`) e o registro de ações da IA (`agent.log` e `agent.log.1`, que guardam o host de cada ação). A lista de abas fechadas só existe na memória. Ficam: favoritos, notas, lista de leitura, sessões e layouts salvos, painéis, `site_prefs.json` (zoom e ajustes por site, escolhas explícitas), e grupos de abas.
 - `permissions`: também apaga as decisões de permissões por site (só se marcado).
 - Nunca apaga senhas salvas, preenchimento automático, histórico de downloads, configurações nem nada fora do perfil do Godri.
 - **Abas do Servo**: no perfil padrão o Servo roda sem pasta de dados; cookies, cache e armazenamento ficam só na memória e somem ao fechar. Não há nada em disco para limpar. Perfis nomeados usam `%LOCALAPPDATA%\Godri\profiles\<slug>\servo`; o "limpar ao fechar" limpa o WebView2 e os arquivos do perfil Godri, mas não apaga a pasta do Servo (decisão registrada em `guia/pesquisa/perfis-decisoes.md`).
