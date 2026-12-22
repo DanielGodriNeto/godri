@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
@@ -78,6 +78,111 @@ fn height(mut h: HWND) -> u32 {
         n += 1;
     }
     n
+}
+
+/// An owner window with focus and a host on it.
+fn scene() -> (HWND, LayerHost<Probe>) {
+    assert_eq!(std::env::var("GODRI_LAYER_LIVE").as_deref(), Ok("1"), "run only on a hidden desktop");
+    // SAFETY: test-only window on this thread.
+    unsafe {
+        let owner = CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), w!("layer-test"), WS_OVERLAPPEDWINDOW,
+            100, 100, 800, 600, None, None, None, None,
+        )
+        .unwrap();
+        let _ = ShowWindow(owner, SW_SHOWNORMAL);
+        let _ = SetFocus(Some(owner));
+        pump();
+        (owner, LayerHost::<Probe>::new(owner, 1.0, || {}))
+    }
+}
+
+fn send(hwnd: HWND, msg: u32, wparam: usize) {
+    // SAFETY: live window of this thread.
+    unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(0))) };
+}
+
+fn end(owner: HWND, host: LayerHost<Probe>) {
+    drop(host);
+    // SAFETY: test window of this thread.
+    unsafe { DestroyWindow(owner).unwrap() };
+}
+
+pub fn capture() {
+    let (owner, host) = scene();
+    for kind in [Kind::Menu, Kind::Toast] {
+        let h = host.open(kind, Place::At(20.0, 20.0), (180.0, 120.0), Probe::default()).unwrap();
+        pump();
+        let hwnd = host.hwnd(h).unwrap();
+        send(hwnd, WM_LBUTTONDOWN, 0);
+        // SAFETY: plain query.
+        assert_eq!(unsafe { GetCapture() }, hwnd);
+        assert!(host.close(h), "the consumer acts on Down");
+        send(hwnd, WM_LBUTTONUP, 0);
+        // SAFETY: plain query.
+        assert_eq!(unsafe { GetCapture() }, HWND::default(), "{kind:?}: the owner gets the mouse back");
+        send(owner, WM_LBUTTONDOWN, 0);
+        send(owner, WM_LBUTTONUP, 0);
+    }
+    let a = host.open(Kind::Agent, Place::TopRight(8.0), (120.0, 30.0), Probe::default()).unwrap();
+    pump();
+    send(host.hwnd(a).unwrap(), WM_LBUTTONDOWN, 0);
+    // SAFETY: test window of this thread.
+    let _ = unsafe { ShowWindow(owner, SW_HIDE) };
+    pump();
+    // SAFETY: plain query.
+    assert_eq!(unsafe { GetCapture() }, HWND::default(), "hidden with the owner");
+    end(owner, host);
+}
+
+pub fn stack() {
+    let (owner, host) = scene();
+    let p = host.open(Kind::Popover, Place::At(20.0, 20.0), (200.0, 150.0), Probe::default()).unwrap();
+    pump();
+    let m = host.open(Kind::Menu, Place::At(60.0, 60.0), (180.0, 120.0), Probe::default()).unwrap();
+    pump();
+    assert_eq!(host.handle(Kind::Popover), Some(p), "a menu keeps its popover");
+    host.take_events();
+    // SAFETY: test window of this thread.
+    let _ = unsafe { SetFocus(Some(owner)) };
+    pump();
+    let events = host.take_events();
+    assert!(events.contains(&(m, Event::Dismissed(Reason::Outside))), "{events:?}");
+    assert!(events.contains(&(p, Event::Dismissed(Reason::Outside))), "{events:?}");
+    end(owner, host);
+}
+
+pub fn permission() {
+    let (owner, host) = scene();
+    let p = host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
+    pump();
+    // SAFETY: plain query.
+    assert_eq!(unsafe { GetFocus() }, owner, "opening never takes focus");
+    assert!(host.focus(p), "F6");
+    let hwnd = host.hwnd(p).unwrap();
+    // SAFETY: plain query.
+    assert_eq!(unsafe { GetFocus() }, hwnd);
+    host.open(Kind::Permission, Place::TopCenter(40.0), (320.0, 140.0), Probe::default()).unwrap();
+    let p = host.handle(Kind::Permission).unwrap();
+    host.take_events();
+    let answer = || {
+        send(hwnd, WM_KEYDOWN, 0x0D);
+        send(hwnd, WM_KEYDOWN, 0x20);
+        send(hwnd, WM_CHAR, 0x20);
+        send(hwnd, WM_LBUTTONDOWN, 0);
+        send(hwnd, WM_LBUTTONUP, 0);
+    };
+    answer();
+    assert_eq!(host.take_events(), vec![], "too soon");
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    answer();
+    assert_eq!(host.take_events().len(), 5);
+    send(hwnd, WM_KEYDOWN, 0x1B);
+    pump();
+    assert_eq!(host.take_events(), vec![(p, Event::Dismissed(Reason::Esc))]);
+    // SAFETY: plain query.
+    assert_eq!(unsafe { GetFocus() }, owner, "focus returns");
+    end(owner, host);
 }
 
 pub fn run() {
