@@ -7,7 +7,7 @@
 //! `file:` pages, extension pages and anything that is not plain http(s) get the strictest rule:
 //! refused without a prompt and never remembered.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -426,10 +426,11 @@ pub struct Hub<T> {
     store: Permissions,
     pending: Pending<(u64, T)>,
     file: Option<PathBuf>,
-    /// Views that had a request of an unknown type denied, until the UI reads it.
-    unknown: BTreeSet<u64>,
-    /// Views where a frame's request was denied, until the UI reads it.
-    blocked_frames: BTreeSet<u64>,
+    /// Views that had a request of an unknown type denied; true until the UI reads it. The
+    /// entry stays until the view leaves the document, so a page asking in a loop warns once.
+    unknown: BTreeMap<u64, bool>,
+    /// The same, for requests made by a frame (always denied).
+    blocked_frames: BTreeMap<u64, bool>,
 }
 
 /// What a change to the saved permissions does to the accesses on disk.
@@ -441,7 +442,7 @@ enum Change {
 
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
-        Self { store, pending: Pending::default(), file, unknown: BTreeSet::new(), blocked_frames: BTreeSet::new() }
+        Self { store, pending: Pending::default(), file, unknown: BTreeMap::new(), blocked_frames: BTreeMap::new() }
     }
 
     /// Loads the store from the Godri data folder.
@@ -534,22 +535,22 @@ impl<T> Hub<T> {
 
     /// A request of an unknown type was denied in `view_id`.
     pub fn note_unknown(&mut self, view_id: u64) {
-        self.unknown.insert(view_id);
+        self.unknown.entry(view_id).or_insert(true);
     }
 
     /// A frame's request was denied in `view_id`.
     pub fn note_frame_blocked(&mut self, view_id: u64) {
-        self.blocked_frames.insert(view_id);
+        self.blocked_frames.entry(view_id).or_insert(true);
     }
 
-    /// True once after `note_frame_blocked`: the UI shows the block.
+    /// True once per document after `note_frame_blocked`: the UI shows the block.
     pub fn take_frame_blocked(&mut self, view_id: u64) -> bool {
-        self.blocked_frames.remove(&view_id)
+        self.blocked_frames.get_mut(&view_id).is_some_and(std::mem::take)
     }
 
-    /// True once after `note_unknown`: the UI warns the user.
+    /// True once per document after `note_unknown`: the UI warns the user.
     pub fn take_unknown(&mut self, view_id: u64) -> bool {
-        self.unknown.remove(&view_id)
+        self.unknown.get_mut(&view_id).is_some_and(std::mem::take)
     }
 
     /// `answer_from`, plus the line telling the user what was decided and how to undo it.
@@ -574,7 +575,7 @@ impl<T> Hub<T> {
         Some((decision, handle, format!("{late}{done} {undo}")))
     }
 
-    /// The warning for a request of `view_id` that was denied without asking; once per refusal.
+    /// The warning for requests of `view_id` denied without asking; once per view and document.
     pub fn take_refusal_notice(&mut self, view_id: u64) -> Option<&'static str> {
         if self.take_frame_blocked(view_id) {
             return Some("Bloqueado: um quadro dentro da página pediu uma permissão. Quadros não recebem permissão; se confiar nele, abra o endereço dele em uma aba.");
@@ -1396,5 +1397,23 @@ mod tests {
         hub.note_unknown(1);
         assert_eq!(hub.take_refusal_notice(1), Some("Bloqueado: a página pediu uma permissão que o Godri não conhece."));
         assert_eq!(hub.take_refusal_notice(1), None);
+    }
+
+    #[test]
+    fn a_looping_frame_is_warned_once_per_view_and_document() {
+        let (mut hub, _) = hub("frame-flood");
+        for note in [Hub::note_frame_blocked, Hub::note_unknown] {
+            note(&mut hub, 1);
+            assert!(hub.take_refusal_notice(1).is_some());
+            note(&mut hub, 1);
+            assert_eq!(hub.take_refusal_notice(1), None, "same document");
+            note(&mut hub, 2);
+            assert!(hub.take_refusal_notice(2).is_some(), "another view");
+            hub.drop_view(1);
+            note(&mut hub, 1);
+            assert!(hub.take_refusal_notice(1).is_some(), "new document");
+            hub.drop_view(1);
+            hub.drop_view(2);
+        }
     }
 }
