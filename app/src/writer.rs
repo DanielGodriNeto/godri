@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub(crate) const RETRY_BASE: Duration = Duration::from_secs(1);
 pub(crate) const RETRY_MAX: Duration = Duration::from_secs(60);
 const ERASE_FAILED: &str = "erase failed";
+const UNREADABLE: &str = "unreadable";
 
 pub type Done = Box<dyn FnOnce(bool) + Send>;
 /// `Some(bytes)` writes the file, `None` erases it and its leftovers.
@@ -59,6 +60,8 @@ struct State {
     on_error: Option<OnError>,
     slots: HashMap<PathBuf, Slot>,
     sealed: HashSet<PathBuf>,
+    /// Protected before `init`: told as soon as there is someone to tell.
+    unreported: Vec<PathBuf>,
     waiters: Vec<Waiter>,
     seq: u64,
     /// Failures already reported, as (file, is an erase).
@@ -106,6 +109,7 @@ impl Writer {
     /// Switches to queued mode; someone must then call `step`.
     fn queue(&self, on_error: Box<dyn Fn(&Path, &io::Error) + Send + Sync>) {
         self.lock().on_error = Some(Arc::from(on_error));
+        self.tell_unreported();
     }
 
     /// Queued mode with its worker thread. False: no thread, writes stay synchronous.
@@ -118,6 +122,8 @@ impl Writer {
         let spawned = std::thread::Builder::new().name("file-writer".into()).spawn(move || worker.run()).is_ok();
         if spawned {
             state.on_error = Some(Arc::from(on_error));
+            drop(state);
+            self.tell_unreported();
         }
         spawned
     }
@@ -284,6 +290,31 @@ impl Writer {
         self.lock().sealed.insert(path.to_path_buf());
     }
 
+    /// Seals a file whose content could not be read or set aside, and tells it once.
+    fn protect(&self, path: &Path) {
+        let mut state = self.lock();
+        if state.sealed.insert(path.to_path_buf()) {
+            state.unreported.push(path.to_path_buf());
+        }
+        drop(state);
+        self.tell_unreported();
+    }
+
+    fn tell_unreported(&self) {
+        let (report, paths) = {
+            let mut state = self.lock();
+            let Some(report) = state.on_error.clone() else { return };
+            (report, std::mem::take(&mut state.unreported))
+        };
+        for path in paths {
+            self.guarded(&path, || report(&path, &io::Error::other(UNREADABLE)));
+        }
+    }
+
+    fn is_sealed(&self, path: &Path) -> bool {
+        self.lock().sealed.contains(path)
+    }
+
     fn flush(&self, done: Done) {
         let mut state = self.lock();
         if state.slots.is_empty() {
@@ -357,6 +388,11 @@ pub(crate) fn forget(path: &Path) -> bool {
     global().forget(path)
 }
 
+/// Whether `error`, as given to `on_error`, says a file could not be read and was protected.
+pub(crate) fn is_unreadable(error: &io::Error) -> bool {
+    error.to_string() == UNREADABLE
+}
+
 /// Whether `error`, as given to `on_error`, came from an erase.
 pub(crate) fn is_erase(error: &io::Error) -> bool {
     error.to_string() == ERASE_FAILED
@@ -365,6 +401,11 @@ pub(crate) fn is_erase(error: &io::Error) -> bool {
 /// One line in the data folder's `app.log`: the file name only, never its content or path.
 pub(crate) fn log_failure(path: &Path, erase: bool) {
     log_event(path, if erase { "erase failed" } else { "write failed" });
+}
+
+/// The `app.log` line for a protected file.
+pub(crate) fn log_unreadable(path: &Path) {
+    log_event(path, "unreadable, left untouched");
 }
 
 fn log_event(path: &Path, what: &'static str) {
@@ -376,6 +417,15 @@ fn log_event(path: &Path, what: &'static str) {
 /// Refuses every later write to `path` (what is already queued still goes).
 pub fn seal(path: &Path) {
     global().seal(path);
+}
+
+/// `seal`, and `on_error` is told (`is_unreadable`), now or when `init` runs.
+pub(crate) fn protect(path: &Path) {
+    global().protect(path);
+}
+
+pub(crate) fn is_sealed(path: &Path) -> bool {
+    global().is_sealed(path)
 }
 
 /// `done(true)` once everything queued so far is durably on disk.
@@ -643,6 +693,26 @@ mod tests {
             drain(&f.writer, Instant::now());
             assert!(!file.exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_protected_path_refuses_writes_and_is_told_once_even_before_init() {
+        let dir = temp_dir("protect");
+        let (early, late) = (dir.join("a.json"), dir.join("b.json"));
+        let f = fake();
+        f.writer.protect(&early);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        f.writer.queue(Box::new(move |path, error| {
+            assert!(is_unreadable(error) && !is_erase(error));
+            t.lock().unwrap().push(path.to_path_buf());
+        }));
+        for path in [&early, &late, &late] {
+            f.writer.protect(path);
+            assert!(f.writer.is_sealed(path) && !f.writer.write(path, b"x".to_vec()));
+        }
+        assert_eq!(*told.lock().unwrap(), vec![early, late]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
