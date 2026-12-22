@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeRgb } from './png-diff.mjs';
-import { captureNative, cdpClient, main, parseOptions } from './v4-compare.mjs';
+import { captureNative, cdpClient, main, parseOptions, SCREEN_ARGS } from './v4-compare.mjs';
 
 const PS1 = join(dirname(fileURLToPath(import.meta.url)), 'v4-capture-native.ps1');
 const tmp = () => mkdtempSync(join(tmpdir(), 'godri-v4test-'));
@@ -20,6 +20,19 @@ const ok = ['--exe', 'app', '--max', '5'];
 test('--exe and --max are required', () => {
   assert.throws(() => parseOptions(['--max', '5']), /--exe/);
   assert.throws(() => parseOptions(['--exe', 'app']), /--max/);
+});
+
+test('every screen reachable in the native app is accepted with its launch args', () => {
+  for (const [id, args] of Object.entries(SCREEN_ARGS)) {
+    const opt = parseOptions([...ok, '--screen', id]);
+    assert.equal(opt.screen, id);
+    assert.equal(opt.appArgs, args.join(' '));
+  }
+  assert.equal(parseOptions(ok).appArgs, '');
+  assert.equal(parseOptions([...ok, '--screen', 't7-config']).appArgs, 'godri://settings');
+  for (const id of ['t1-nav', 't3-koi', 't4-paleta', 't9-privada']) {
+    assert.throws(() => parseOptions([...ok, '--screen', id]), /not reachable/, id);
+  }
 });
 
 test('limits of --max, --tol, --sizes, --screen and unknown arguments', () => {
@@ -48,13 +61,13 @@ const png = (width, pixels) => encodeRgb(width, pixels.length / width, Buffer.fr
 const two = png(2, [[0, 0, 0], [9, 9, 9]]);
 
 // Runs main() with fake native and mockup images; returns the exit code it left.
-async function run(native, mockup, extra = []) {
+async function run(native, mockup, extra = [], captured = []) {
   const dir = tmp();
   try {
     const exe = join(dir, 'app');
     writeFileSync(exe, '');
     writeFileSync(join(dir, 'mockup.html'), '');
-    const capture = ({ out }) => { writeFileSync(out, native); return 1; };
+    const capture = ({ out, appArgs }) => { captured.push(appArgs); writeFileSync(out, native); return 1; };
     const browser = async (use) => use(async (method, params) => {
       if (method === 'Page.captureScreenshot') return { data: mockup.toString('base64') };
       if (method !== 'Runtime.evaluate') return {};
@@ -72,6 +85,12 @@ async function run(native, mockup, extra = []) {
 test('exit 0 only when the pair is comparable and within --max', async () => {
   assert.equal(await run(two, two), 0);
   assert.equal(await run(two, png(2, [[0, 0, 0], [200, 9, 9]])), 1);
+});
+
+test('the launch args of the chosen screen reach the native capture', async () => {
+  const seen = [];
+  assert.equal(await run(two, two, ['--screen', 't7-config'], seen), 0);
+  assert.deepEqual(seen, ['godri://settings']);
 });
 
 test('exit 2 on a single colour capture or different sizes', async () => {
