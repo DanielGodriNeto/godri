@@ -4,10 +4,13 @@
 //! at the moment of the call and nowhere else, and never logs prompts or answers: `Message`
 //! hides its text in `Debug` and `AiError` carries no text from the wire.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{json, Value};
 
-use crate::ai_http::{self, HttpError, Response};
+use crate::ai_http::{self, HttpError, Response, StreamError};
 use crate::ai_provider::{Kind, Protocol, ProviderConfig};
+use crate::ai_sse::{Event, SseError, SseParser};
 use crate::secret_store::{CredentialManager, Secret, SecretStore};
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -136,9 +139,36 @@ pub struct WireRequest {
     pub body: Vec<u8>,
 }
 
+/// How a streaming callback wants the transport to continue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Stop,
+}
+
+/// How a streaming call ended: the answer finished, or the user stopped it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamEnd {
+    Done,
+    Stopped,
+}
+
 /// How a request reaches the provider. The real one is WinHTTP; tests use a local server.
 pub trait Transport {
     fn post(&self, config: &ProviderConfig, wire: &WireRequest) -> Result<Response, HttpError>;
+
+    /// Reads the answer in chunks. The default says this transport does not stream, so
+    /// `complete_stream_with` falls back to `post` (the non-streaming path).
+    fn post_stream(
+        &self,
+        config: &ProviderConfig,
+        wire: &WireRequest,
+        cancel: &AtomicBool,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<u32, StreamError> {
+        let _ = (config, wire, cancel, on_chunk);
+        Err(StreamError::Unsupported)
+    }
 }
 
 pub struct WinHttp;
@@ -146,6 +176,16 @@ pub struct WinHttp;
 impl Transport for WinHttp {
     fn post(&self, config: &ProviderConfig, wire: &WireRequest) -> Result<Response, HttpError> {
         ai_http::post(&config.endpoint, &wire.path, &wire.headers, &wire.body, MAX_RESPONSE_BYTES, ai_http::TIMEOUT_MS)
+    }
+
+    fn post_stream(
+        &self,
+        config: &ProviderConfig,
+        wire: &WireRequest,
+        cancel: &AtomicBool,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<u32, StreamError> {
+        ai_http::post_stream(&config.endpoint, &wire.path, &wire.headers, &wire.body, MAX_RESPONSE_BYTES, ai_http::TIMEOUT_MS, cancel, on_chunk)
     }
 }
 
@@ -167,19 +207,49 @@ fn message_json(m: &Message) -> Value {
     json!({ "role": m.role.id(), "content": m.content })
 }
 
-fn openai_body(config: &ProviderConfig, req: &ChatRequest) -> Value {
+fn openai_body(config: &ProviderConfig, req: &ChatRequest, stream: bool) -> Value {
     let messages: Vec<Value> = req.messages.iter().map(message_json).collect();
-    json!({ "model": config.model, "messages": messages, "max_tokens": req.max_tokens, "stream": false })
+    json!({ "model": config.model, "messages": messages, "max_tokens": req.max_tokens, "stream": stream })
 }
 
-fn anthropic_body(config: &ProviderConfig, req: &ChatRequest) -> Value {
+fn anthropic_body(config: &ProviderConfig, req: &ChatRequest, stream: bool) -> Value {
     let system: Vec<&str> = req.messages.iter().filter(|m| m.role == Role::System).map(|m| m.content.as_str()).collect();
     let chat: Vec<Value> = req.messages.iter().filter(|m| m.role != Role::System).map(message_json).collect();
-    let mut body = json!({ "model": config.model, "messages": chat, "max_tokens": req.max_tokens, "stream": false });
+    let mut body = json!({ "model": config.model, "messages": chat, "max_tokens": req.max_tokens, "stream": stream });
     if !system.is_empty() {
         body["system"] = Value::String(system.join("\n\n"));
     }
     body
+}
+
+fn ollama_body(config: &ProviderConfig, req: &ChatRequest) -> Value {
+    let messages: Vec<Value> = req.messages.iter().map(message_json).collect();
+    json!({ "model": config.model, "messages": messages, "stream": true, "options": { "num_predict": req.max_tokens } })
+}
+
+fn request_headers(config: &ProviderConfig, key: Option<&Secret>) -> Vec<(String, String)> {
+    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    match config.kind.protocol() {
+        Protocol::OpenAi => {
+            if let Some(key) = key {
+                headers.push(("Authorization".into(), format!("Bearer {}", key.expose())));
+            }
+        }
+        Protocol::Anthropic => {
+            headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.into()));
+            if let Some(key) = key {
+                headers.push(("x-api-key".into(), key.expose().to_string()));
+            }
+        }
+    }
+    headers
+}
+
+fn non_empty_request(req: &ChatRequest) -> Result<ChatRequest, AiError> {
+    if !req.messages.iter().any(|m| m.role == Role::User && !m.content.trim().is_empty()) {
+        return Err(AiError::EmptyRequest);
+    }
+    Ok(ChatRequest { messages: req.messages.clone(), max_tokens: req.max_tokens.clamp(1, MAX_TOKENS_CAP) })
 }
 
 /// The key that may go out with this request. A key is never attached to a request that is not
@@ -196,29 +266,34 @@ fn key_for<'a>(config: &ProviderConfig, key: Option<&'a Secret>) -> Result<Optio
 
 /// Builds the HTTP request for `config`. Pure: no network, no key lookup.
 pub fn build_request(config: &ProviderConfig, key: Option<&Secret>, req: &ChatRequest) -> Result<WireRequest, AiError> {
-    if !req.messages.iter().any(|m| m.role == Role::User && !m.content.trim().is_empty()) {
-        return Err(AiError::EmptyRequest);
-    }
     let key = key_for(config, key)?;
-    let req = ChatRequest { messages: req.messages.clone(), max_tokens: req.max_tokens.clamp(1, MAX_TOKENS_CAP) };
-    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let req = non_empty_request(req)?;
+    let headers = request_headers(config, key);
     let (tail, body) = match config.kind.protocol() {
-        Protocol::OpenAi => {
-            if let Some(key) = key {
-                headers.push(("Authorization".into(), format!("Bearer {}", key.expose())));
-            }
-            ("chat/completions", openai_body(config, &req))
-        }
-        Protocol::Anthropic => {
-            headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.into()));
-            if let Some(key) = key {
-                headers.push(("x-api-key".into(), key.expose().to_string()));
-            }
-            ("messages", anthropic_body(config, &req))
-        }
+        Protocol::OpenAi => ("chat/completions", openai_body(config, &req, false)),
+        Protocol::Anthropic => ("messages", anthropic_body(config, &req, false)),
     };
     let body = serde_json::to_vec(&body).map_err(|_| AiError::BadResponse)?;
     Ok(WireRequest { path: api_path(&config.endpoint.base_path, tail), headers, body })
+}
+
+/// The streaming variant of `build_request`: asks the provider for SSE or NDJSON deltas.
+/// Ollama uses its native `/api/chat` NDJSON endpoint; OpenAI/LM Studio use `/v1/chat/completions`
+/// and Anthropic `/v1/messages` with `"stream": true`.
+pub fn build_stream_request(config: &ProviderConfig, key: Option<&Secret>, req: &ChatRequest) -> Result<WireRequest, AiError> {
+    let key = key_for(config, key)?;
+    let req = non_empty_request(req)?;
+    let headers = request_headers(config, key);
+    let (path, body) = match config.kind {
+        Kind::Ollama => {
+            let base = config.endpoint.base_path.trim_end_matches('/');
+            (format!("{base}/api/chat"), ollama_body(config, &req))
+        }
+        Kind::LmStudio | Kind::OpenAi => (api_path(&config.endpoint.base_path, "chat/completions"), openai_body(config, &req, true)),
+        Kind::Anthropic => (api_path(&config.endpoint.base_path, "messages"), anthropic_body(config, &req, true)),
+    };
+    let body = serde_json::to_vec(&body).map_err(|_| AiError::BadResponse)?;
+    Ok(WireRequest { path, headers, body })
 }
 
 fn openai_text(value: &Value) -> Option<String> {
@@ -231,6 +306,10 @@ fn anthropic_text(value: &Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.concat())
 }
 
+fn ollama_text(value: &Value) -> Option<String> {
+    Some(value.get("message")?.get("content")?.as_str()?.to_string())
+}
+
 /// The model's text from a provider answer.
 pub fn parse_response(kind: Kind, response: &Response) -> Result<String, AiError> {
     if !(200..300).contains(&response.status) {
@@ -238,10 +317,18 @@ pub fn parse_response(kind: Kind, response: &Response) -> Result<String, AiError
     }
     let value: Value = serde_json::from_slice(&response.body).map_err(|_| AiError::BadResponse)?;
     let text = match kind.protocol() {
-        Protocol::OpenAi => openai_text(&value),
+        Protocol::OpenAi => openai_text(&value).or_else(|| (kind == Kind::Ollama).then(|| ollama_text(&value)).flatten()),
         Protocol::Anthropic => anthropic_text(&value),
     };
     text.filter(|t| !t.trim().is_empty()).ok_or(AiError::BadResponse)
+}
+
+fn http_error(error: HttpError) -> AiError {
+    match error {
+        HttpError::NotLoopback => AiError::NotLocal,
+        HttpError::TooBig => AiError::TooBig,
+        HttpError::Network => AiError::Network,
+    }
 }
 
 /// `complete` with its two edges injected (key store and transport), for tests.
@@ -249,11 +336,7 @@ pub fn complete_with(config: &ProviderConfig, store: &dyn SecretStore, transport
     // Local kinds never use a key, so none is read for them.
     let key = if config.kind.needs_key() { store.get(config.kind.id()) } else { None };
     let wire = build_request(config, key.as_ref(), req)?;
-    let response = transport.post(config, &wire).map_err(|e| match e {
-        HttpError::NotLoopback => AiError::NotLocal,
-        HttpError::TooBig => AiError::TooBig,
-        HttpError::Network => AiError::Network,
-    })?;
+    let response = transport.post(config, &wire).map_err(http_error)?;
     parse_response(config.kind, &response)
 }
 
@@ -261,6 +344,202 @@ pub fn complete_with(config: &ProviderConfig, store: &dyn SecretStore, transport
 /// from a worker thread, never the UI loop. `config` comes from `ai_provider::from_settings`.
 pub fn complete(config: &ProviderConfig, req: &ChatRequest) -> Result<String, AiError> {
     complete_with(config, &CredentialManager, &WinHttp, req)
+}
+
+/// The text delta (and whether the stream is finished) from one stream frame.
+fn stream_piece(kind: Kind, data: &str) -> Option<(String, bool)> {
+    let value: Value = serde_json::from_str(data).ok()?;
+    match kind.protocol() {
+        Protocol::Anthropic => {
+            let kind_tag = value.get("type").and_then(Value::as_str)?;
+            match kind_tag {
+                "message_stop" => Some((String::new(), true)),
+                "content_block_delta" => {
+                    let delta = value.get("delta")?;
+                    if delta.get("type").and_then(Value::as_str) != Some("text_delta") {
+                        return None;
+                    }
+                    let text = delta.get("text")?.as_str()?.to_string();
+                    Some((text, false))
+                }
+                _ => None,
+            }
+        }
+        Protocol::OpenAi => {
+            if kind == Kind::Ollama {
+                let done = value.get("done").and_then(Value::as_bool).unwrap_or(false);
+                if done {
+                    let text = value.get("message").and_then(|m| m.get("content")).and_then(Value::as_str).unwrap_or("").to_string();
+                    return Some((text, true));
+                }
+                if let Some(text) = value.get("message").and_then(|m| m.get("content")).and_then(Value::as_str) {
+                    return Some((text.to_string(), false));
+                }
+            }
+            let delta = value.get("choices")?.get(0)?.get("delta")?;
+            let text = delta.get("content")?.as_str()?;
+            Some((text.to_string(), false))
+        }
+    }
+}
+
+struct StreamAcc {
+    parser: SseParser,
+    out: String,
+    raw: Vec<u8>,
+    stopped: bool,
+    done: bool,
+    error: Option<SseError>,
+}
+
+impl StreamAcc {
+    fn new() -> Self {
+        Self { parser: SseParser::new(), out: String::new(), raw: Vec::new(), stopped: false, done: false, error: None }
+    }
+
+    fn feed(&mut self, chunk: &[u8], kind: Kind, cancel: &AtomicBool, on_delta: &mut dyn FnMut(&str) -> Flow) -> bool {
+        self.raw.extend_from_slice(chunk);
+        let events = self.parser.feed(chunk);
+        self.events(events, kind, cancel, on_delta)
+    }
+
+    fn finish(&mut self, kind: Kind, cancel: &AtomicBool, on_delta: &mut dyn FnMut(&str) -> Flow) -> bool {
+        let events = self.parser.finish();
+        self.events(events, kind, cancel, on_delta)
+    }
+
+    fn events(&mut self, events: Vec<Event>, kind: Kind, cancel: &AtomicBool, on_delta: &mut dyn FnMut(&str) -> Flow) -> bool {
+        for event in events {
+            match event {
+                Event::Data(data) => {
+                    if let Some((text, done)) = stream_piece(kind, &data) {
+                        if !text.is_empty() {
+                            self.out.push_str(&text);
+                            if on_delta(&text) == Flow::Stop {
+                                self.stopped = true;
+                            }
+                        }
+                        if done {
+                            self.done = true;
+                        }
+                    }
+                }
+                Event::Done => self.done = true,
+                Event::Error(e) => self.error = Some(e),
+            }
+            if self.stopped || self.done || self.error.is_some() || cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+        }
+        !cancel.load(Ordering::Relaxed)
+    }
+}
+
+fn sse_error(error: SseError) -> AiError {
+    match error {
+        SseError::LineTooLong | SseError::TooBig => AiError::TooBig,
+    }
+}
+
+/// The non-streaming path, also used when the provider ignores `"stream": true`.
+fn complete_via_post(
+    config: &ProviderConfig,
+    key: Option<&Secret>,
+    transport: &dyn Transport,
+    req: &ChatRequest,
+    cancel: &AtomicBool,
+    on_delta: &mut dyn FnMut(&str) -> Flow,
+) -> Result<StreamEnd, AiError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(StreamEnd::Stopped);
+    }
+    let wire = build_request(config, key, req)?;
+    let response = transport.post(config, &wire).map_err(http_error)?;
+    let text = parse_response(config.kind, &response)?;
+    if on_delta(&text) == Flow::Stop || cancel.load(Ordering::Relaxed) {
+        return Ok(StreamEnd::Stopped);
+    }
+    Ok(StreamEnd::Done)
+}
+
+/// Streaming counterpart of `complete_with`, with the key store and transport injected.
+/// Calls `on_delta` for every text fragment as it arrives. `cancel` (an atomic flag) or
+/// `Flow::Stop` closes the connection; `StreamEnd::Stopped` says the user stopped it.
+/// A transport/server that does not stream falls back to the normal `post` (`complete`).
+pub fn complete_stream_with(
+    config: &ProviderConfig,
+    store: &dyn SecretStore,
+    transport: &dyn Transport,
+    req: &ChatRequest,
+    cancel: &AtomicBool,
+    on_delta: &mut dyn FnMut(&str) -> Flow,
+) -> Result<StreamEnd, AiError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(StreamEnd::Stopped);
+    }
+    let key = if config.kind.needs_key() { store.get(config.kind.id()) } else { None };
+    let wire = build_stream_request(config, key.as_ref(), req)?;
+    let mut acc = StreamAcc::new();
+    let result = transport.post_stream(config, &wire, cancel, &mut |chunk| acc.feed(chunk, config.kind, cancel, on_delta));
+    let status = match result {
+        Ok(status) => status,
+        Err(StreamError::Unsupported) => return complete_via_post(config, key.as_ref(), transport, req, cancel, on_delta),
+        Err(StreamError::Cancelled) if acc.stopped || acc.done || acc.error.is_some() || cancel.load(Ordering::Relaxed) => 200,
+        Err(StreamError::Cancelled) => return Ok(StreamEnd::Stopped),
+        Err(StreamError::TooBig) => return Err(AiError::TooBig),
+        Err(StreamError::NotLoopback) => return Err(AiError::NotLocal),
+        Err(StreamError::Network) if acc.stopped || acc.done || cancel.load(Ordering::Relaxed) => 200,
+        Err(StreamError::Network) => return Err(AiError::Network),
+    };
+    if !(200..300).contains(&status) {
+        return Err(AiError::Status(status));
+    }
+    if let Some(error) = acc.error {
+        return Err(sse_error(error));
+    }
+    if acc.stopped || cancel.load(Ordering::Relaxed) {
+        return Ok(StreamEnd::Stopped);
+    }
+    if !acc.done {
+        acc.finish(config.kind, cancel, on_delta);
+    }
+    if let Some(error) = acc.error {
+        return Err(sse_error(error));
+    }
+    if acc.stopped || cancel.load(Ordering::Relaxed) {
+        return Ok(StreamEnd::Stopped);
+    }
+    if !acc.out.is_empty() {
+        return Ok(StreamEnd::Done);
+    }
+    // Servers that ignore `stream: true` may send the plain JSON answer with a non-JSON content type.
+    if let Ok(text) = parse_response(config.kind, &Response { status: 200, body: acc.raw.clone() }) {
+        if !text.is_empty() {
+            if on_delta(&text) == Flow::Stop || cancel.load(Ordering::Relaxed) {
+                return Ok(StreamEnd::Stopped);
+            }
+            return Ok(StreamEnd::Done);
+        }
+    }
+    if acc.done {
+        return Err(AiError::BadResponse);
+    }
+    Err(AiError::BadResponse)
+}
+
+/// Streams `req` from the provider the user chose. Blocking: call from a worker thread.
+pub fn complete_stream(
+    config: &ProviderConfig,
+    req: &ChatRequest,
+    cancel: &AtomicBool,
+    on_delta: &mut dyn FnMut(&str) -> Flow,
+) -> Result<StreamEnd, AiError> {
+    complete_stream_with(config, &CredentialManager, &WinHttp, req, cancel, on_delta)
+}
+
+/// Convenience wrapper without a cancel flag; `Flow::Stop` from `on_delta` still stops the read.
+pub fn stream(config: &ProviderConfig, req: &ChatRequest, on_delta: &mut dyn FnMut(&str) -> Flow) -> Result<StreamEnd, AiError> {
+    complete_stream(config, req, &AtomicBool::new(false), on_delta)
 }
 
 #[cfg(test)]
