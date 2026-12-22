@@ -10,7 +10,7 @@ use crate::saved_sessions::SessionSummary;
 use crate::tile_layouts::TileLayoutView;
 use crate::webpanels::WebPanel;
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabView {
     pub id: u32,
@@ -55,7 +55,7 @@ pub struct TabView {
 }
 
 /// The page actions menu of the active tab: what its site is set to.
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteView {
     pub host: String,
@@ -72,7 +72,7 @@ pub struct SiteView {
 }
 
 /// Tabs shown side by side, in screen order, and how they share the content area.
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct TileView {
     pub ids: Vec<u32>,
     /// One share per column; they add up to 1.
@@ -81,13 +81,13 @@ pub struct TileView {
     pub row: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct GroupView {
     pub name: String,
     pub color: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Memory {
     #[serde(rename = "appMB")]
@@ -97,7 +97,7 @@ pub struct Memory {
 }
 
 /// Agent mode as the UI shows it.
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct AgentView {
     /// Agent mode is turned on in Settings.
     pub enabled: bool,
@@ -106,7 +106,7 @@ pub struct AgentView {
 }
 
 /// The ad and tracker blocker as the UI shows it.
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct BlockerView {
     /// `off`, `trackers` or `ads`.
     pub mode: &'static str,
@@ -163,71 +163,190 @@ pub enum StatePush {
     Patch(String),
 }
 
-/// Caches the serialized JSON of each top-level `State` section and each `TabView` so
-/// routine updates (`PageChanged`, hover URL, `Tick`, tab switch/close) send only changed slices.
+/// The last `State` pushed to the UI, kept in owned form and diffed with `PartialEq`
+/// before serializing so only changed tabs/sections become JSON on each push.
+struct Previous {
+    tabs: Vec<TabView>,
+    tab_json: Vec<String>,
+    permission_prompt: Option<crate::permissions::Prompt>,
+    permissions: Vec<crate::permissions::Entry>,
+    closed_count: usize,
+    workspaces: Vec<String>,
+    groups: Vec<GroupView>,
+    bookmarks: Vec<Bookmark>,
+    history: Vec<HistoryEntry>,
+    notes: Vec<Note>,
+    reading: Vec<ReadingItem>,
+    downloads: Vec<Download>,
+    sessions: Vec<SessionSummary>,
+    memory: Memory,
+    settings: Value,
+    agent: AgentView,
+    ai: crate::ai_service::AiView,
+    obscura: crate::obscura::ObscuraView,
+    blocker: BlockerView,
+    web_panels: Vec<WebPanel>,
+    web_panel: Option<u32>,
+    panel_unread: std::collections::BTreeMap<u32, u32>,
+    tile: Option<TileView>,
+    tile_layouts: Vec<TileLayoutView>,
+    site: Option<SiteView>,
+    profile: crate::profiles::ProfileView,
+    profiles: Vec<crate::profiles::ProfileView>,
+}
+
+impl Previous {
+    fn from_state(state: &State<'_>) -> Self {
+        Self {
+            tabs: state.tabs.clone(),
+            tab_json: state.tabs.iter().map(json_of).collect(),
+            permission_prompt: state.permission_prompt.cloned(),
+            permissions: state.permissions.clone(),
+            closed_count: state.closed_count,
+            workspaces: state.workspaces.to_vec(),
+            groups: state.groups.clone(),
+            bookmarks: state.bookmarks.to_vec(),
+            history: state.history.iter().map(|e| (*e).clone()).collect(),
+            notes: state.notes.to_vec(),
+            reading: state.reading.to_vec(),
+            downloads: state.downloads.to_vec(),
+            sessions: state.sessions.clone(),
+            memory: state.memory.clone(),
+            settings: state.settings.clone(),
+            agent: state.agent.clone(),
+            ai: state.ai.clone(),
+            obscura: state.obscura.clone(),
+            blocker: state.blocker.clone(),
+            web_panels: state.web_panels.to_vec(),
+            web_panel: state.web_panel,
+            panel_unread: state.panel_unread.clone(),
+            tile: state.tile.clone(),
+            tile_layouts: state.tile_layouts.clone(),
+            site: state.site.clone(),
+            profile: state.profile.clone(),
+            profiles: state.profiles.clone(),
+        }
+    }
+
+    fn full_json(&self) -> String {
+        let sections = vec![
+            ("permissionPrompt", json_of(&self.permission_prompt)),
+            ("permissions", json_of(&self.permissions)),
+            ("closedCount", json_of(&self.closed_count)),
+            ("workspaces", json_of(&self.workspaces)),
+            ("groups", json_of(&self.groups)),
+            ("bookmarks", json_of(&self.bookmarks)),
+            ("history", json_of(&self.history)),
+            ("notes", json_of(&self.notes)),
+            ("reading", json_of(&self.reading)),
+            ("downloads", json_of(&self.downloads)),
+            ("sessions", json_of(&self.sessions)),
+            ("memory", json_of(&self.memory)),
+            ("settings", json_of(&self.settings)),
+            ("agent", json_of(&self.agent)),
+            ("ai", json_of(&self.ai)),
+            ("obscura", json_of(&self.obscura)),
+            ("blocker", json_of(&self.blocker)),
+            ("webPanels", json_of(&self.web_panels)),
+            ("webPanel", json_of(&self.web_panel)),
+            ("panelUnread", json_of(&self.panel_unread)),
+            ("tile", json_of(&self.tile)),
+            ("tileLayouts", json_of(&self.tile_layouts)),
+            ("site", json_of(&self.site)),
+            ("profile", json_of(&self.profile)),
+            ("profiles", json_of(&self.profiles)),
+        ];
+        let tabs: Vec<(u32, String)> = self.tabs.iter().map(|t| t.id).zip(self.tab_json.iter().cloned()).collect();
+        assemble_full(&tabs, &sections)
+    }
+}
+
+/// Caches the last `State` sent to the UI so routine updates (`PageChanged`, hover URL,
+/// `Tick`, tab switch/close) serialize and send only the tabs/sections that changed.
 #[derive(Default)]
 pub struct StateCache {
-    initialized: bool,
-    tabs: Vec<(u32, String)>,
-    sections: Vec<(&'static str, String)>,
+    previous: Option<Previous>,
 }
 
 impl StateCache {
     /// Forces the next `diff` to emit a full snapshot (e.g. when the UI sends `ready`).
     pub fn reset(&mut self) {
-        self.initialized = false;
-        self.tabs.clear();
-        self.sections.clear();
+        self.previous = None;
     }
 
-    /// Serializes `state` and returns `Full` on first push, `Patch` with only changed keys on
-    /// subsequent pushes, or `None` when nothing changed.
+    /// Serializes only what changed and returns `Full` on first push, `Patch` with only
+    /// changed keys on subsequent pushes, or `None` when nothing changed.
     pub fn diff(&mut self, state: &State<'_>) -> Option<StatePush> {
-        let next_tabs: Vec<(u32, String)> = state
-            .tabs
-            .iter()
-            .map(|t| (t.id, serde_json::to_string(t).unwrap_or_else(|_| "{}".into())))
-            .collect();
-        let next_sections = serialize_sections(state);
-
-        if !self.initialized {
-            self.initialized = true;
-            self.tabs = next_tabs;
-            self.sections = next_sections;
-            return Some(StatePush::Full(assemble_full(&self.tabs, &self.sections)));
+        if self.previous.is_none() {
+            let prev = Previous::from_state(state);
+            let full = prev.full_json();
+            self.previous = Some(prev);
+            return Some(StatePush::Full(full));
         }
+        let prev = self.previous.as_mut().unwrap();
 
         let mut out = String::from("{");
         let mut first = true;
 
-        let same_ids = self.tabs.len() == next_tabs.len()
-            && self.tabs.iter().zip(&next_tabs).all(|(a, b)| a.0 == b.0);
+        let same_ids = prev.tabs.len() == state.tabs.len()
+            && prev.tabs.iter().zip(&state.tabs).all(|(a, b)| a.id == b.id);
         if same_ids {
-            let changed: Vec<&str> = self
+            let changed: Vec<usize> = prev
                 .tabs
                 .iter()
-                .zip(&next_tabs)
-                .filter_map(|(a, b)| (a.1 != b.1).then_some(b.1.as_str()))
+                .zip(&state.tabs)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i))
                 .collect();
             if !changed.is_empty() {
-                if changed.len() * 2 <= next_tabs.len() && changed.len() <= 8 {
-                    push_raw_array(&mut out, &mut first, "tabUpdates", changed.into_iter());
+                for &i in &changed {
+                    prev.tab_json[i] = json_of(&state.tabs[i]);
+                    prev.tabs[i] = state.tabs[i].clone();
+                }
+                if changed.len() * 2 <= state.tabs.len() && changed.len() <= 8 {
+                    push_raw_array(&mut out, &mut first, "tabUpdates", changed.iter().map(|&i| prev.tab_json[i].as_str()));
                 } else {
-                    push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, s)| s.as_str()));
+                    push_raw_array(&mut out, &mut first, "tabs", prev.tab_json.iter().map(String::as_str));
                 }
             }
         } else {
-            push_raw_array(&mut out, &mut first, "tabs", next_tabs.iter().map(|(_, s)| s.as_str()));
+            prev.tabs = state.tabs.clone();
+            prev.tab_json = state.tabs.iter().map(json_of).collect();
+            push_raw_array(&mut out, &mut first, "tabs", prev.tab_json.iter().map(String::as_str));
         }
 
-        for ((key, next_val), (_, prev_val)) in next_sections.iter().zip(&self.sections) {
-            if next_val != prev_val {
-                push_raw_field(&mut out, &mut first, key, next_val);
-            }
+        macro_rules! emit {
+            ($key:literal, $val:expr) => {
+                if let Some(val) = $val {
+                    push_raw_field(&mut out, &mut first, $key, &val);
+                }
+            };
         }
-
-        self.tabs = next_tabs;
-        self.sections = next_sections;
+        emit!("permissionPrompt", changed_prompt(&mut prev.permission_prompt, state.permission_prompt));
+        emit!("permissions", changed_slice(&mut prev.permissions, &state.permissions));
+        emit!("closedCount", changed_value(&mut prev.closed_count, &state.closed_count));
+        emit!("workspaces", changed_slice(&mut prev.workspaces, state.workspaces));
+        emit!("groups", changed_slice(&mut prev.groups, &state.groups));
+        emit!("bookmarks", changed_slice(&mut prev.bookmarks, state.bookmarks));
+        emit!("history", changed_history(&mut prev.history, &state.history));
+        emit!("notes", changed_slice(&mut prev.notes, state.notes));
+        emit!("reading", changed_slice(&mut prev.reading, state.reading));
+        emit!("downloads", changed_slice(&mut prev.downloads, state.downloads));
+        emit!("sessions", changed_slice(&mut prev.sessions, &state.sessions));
+        emit!("memory", changed_value(&mut prev.memory, &state.memory));
+        emit!("settings", changed_value(&mut prev.settings, state.settings));
+        emit!("agent", changed_value(&mut prev.agent, &state.agent));
+        emit!("ai", changed_value(&mut prev.ai, &state.ai));
+        emit!("obscura", changed_value(&mut prev.obscura, &state.obscura));
+        emit!("blocker", changed_value(&mut prev.blocker, &state.blocker));
+        emit!("webPanels", changed_slice(&mut prev.web_panels, state.web_panels));
+        emit!("webPanel", changed_value(&mut prev.web_panel, &state.web_panel));
+        emit!("panelUnread", changed_value(&mut prev.panel_unread, &state.panel_unread));
+        emit!("tile", changed_value(&mut prev.tile, &state.tile));
+        emit!("tileLayouts", changed_slice(&mut prev.tile_layouts, &state.tile_layouts));
+        emit!("site", changed_value(&mut prev.site, &state.site));
+        emit!("profile", changed_value(&mut prev.profile, &state.profile));
+        emit!("profiles", changed_slice(&mut prev.profiles, &state.profiles));
 
         if first {
             return None;
@@ -237,38 +356,62 @@ impl StateCache {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static JSON_CALLS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+fn json_calls() -> usize {
+    JSON_CALLS.with(|c| c.get())
+}
+
+#[cfg(test)]
+fn reset_json_calls() {
+    JSON_CALLS.with(|c| c.set(0));
+}
+
 fn json_of<T: Serialize>(value: &T) -> String {
+    #[cfg(test)]
+    JSON_CALLS.with(|c| c.set(c.get() + 1));
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
 
-fn serialize_sections(s: &State<'_>) -> Vec<(&'static str, String)> {
-    vec![
-        ("permissionPrompt", json_of(&s.permission_prompt)),
-        ("permissions", json_of(&s.permissions)),
-        ("closedCount", json_of(&s.closed_count)),
-        ("workspaces", json_of(&s.workspaces)),
-        ("groups", json_of(&s.groups)),
-        ("bookmarks", json_of(&s.bookmarks)),
-        ("history", json_of(&s.history)),
-        ("notes", json_of(&s.notes)),
-        ("reading", json_of(&s.reading)),
-        ("downloads", json_of(&s.downloads)),
-        ("sessions", json_of(&s.sessions)),
-        ("memory", json_of(&s.memory)),
-        ("settings", json_of(&s.settings)),
-        ("agent", json_of(&s.agent)),
-        ("ai", json_of(&s.ai)),
-        ("obscura", json_of(&s.obscura)),
-        ("blocker", json_of(&s.blocker)),
-        ("webPanels", json_of(&s.web_panels)),
-        ("webPanel", json_of(&s.web_panel)),
-        ("panelUnread", json_of(&s.panel_unread)),
-        ("tile", json_of(&s.tile)),
-        ("tileLayouts", json_of(&s.tile_layouts)),
-        ("site", json_of(&s.site)),
-        ("profile", json_of(&s.profile)),
-        ("profiles", json_of(&s.profiles)),
-    ]
+fn changed_slice<T: PartialEq + Clone>(prev: &mut Vec<T>, cur: &[T]) -> Option<String> {
+    if prev.as_slice() == cur {
+        return None;
+    }
+    let json = json_of(&cur);
+    *prev = cur.to_vec();
+    Some(json)
+}
+
+fn changed_value<T: PartialEq + Clone>(prev: &mut T, cur: &T) -> Option<String> {
+    if prev == cur {
+        return None;
+    }
+    let json = json_of(cur);
+    *prev = cur.clone();
+    Some(json)
+}
+
+fn changed_prompt(prev: &mut Option<crate::permissions::Prompt>, cur: Option<&crate::permissions::Prompt>) -> Option<String> {
+    if prev.as_ref() == cur {
+        return None;
+    }
+    let json = json_of(&cur);
+    *prev = cur.cloned();
+    Some(json)
+}
+
+fn changed_history(prev: &mut Vec<HistoryEntry>, cur: &[&HistoryEntry]) -> Option<String> {
+    let same = prev.len() == cur.len() && prev.iter().zip(cur).all(|(a, b)| a == *b);
+    if same {
+        return None;
+    }
+    let json = json_of(&cur);
+    *prev = cur.iter().map(|e| (*e).clone()).collect();
+    Some(json)
 }
 
 fn push_raw_field(out: &mut String, first: &mut bool, key: &str, raw: &str) {
