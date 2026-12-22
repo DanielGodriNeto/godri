@@ -31,6 +31,7 @@
     if (waiting) return T.toast.show("A tradução já está em andamento.");
     const tab = S.activeTab();
     if (!isWeb(tab)) return T.toast.show("Abra uma página da web para traduzir.");
+    if (tab.private) return T.toast.show("Tradução indisponível em aba privada: o texto sairia do seu computador.");
     T.toast.show("Traduzindo a página…");
     send(tab.id, systemLang(), false);
   }
