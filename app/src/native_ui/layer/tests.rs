@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use godri_chrome::Rect;
 
-use super::events::{decode_utf16, input_age, restore_focus, swallow_key, too_soon, Generations, Reason};
+use super::events::{decode_utf16, ignores_alt_f4, input_age, restore_focus, swallow_key, too_soon, Generations, Reason, ReleaseKey};
 use super::place::*;
 use super::state::{Open, Slot};
 
@@ -144,6 +144,54 @@ fn a_request_is_answered_on_release() {
         assert!(!super::events::answers_on_release(Kind::Menu, vk));
     }
     assert!(!super::events::answers_on_release(Kind::Permission, 0x09));
+}
+
+/// The whole answer sequence of a request key: arm on press, answer on release.
+#[test]
+fn an_answer_key_answers_only_when_its_own_press_and_release_pair_up() {
+    let late = Duration::from_millis(1_000);
+    let soon = Duration::from_millis(100);
+    let mut key = ReleaseKey::default();
+    key.down(Kind::Permission, 0x0D, false, late);
+    assert!(key.up(0x0D), "press then release answers");
+    assert!(!key.up(0x0D), "one release answers once");
+
+    key.down(Kind::Permission, 0x20, false, late);
+    key.down(Kind::Permission, 0x20, true, late);
+    assert!(key.up(0x20), "a repeat keeps the press armed");
+
+    key.down(Kind::Permission, 0x0D, true, late);
+    assert!(!key.up(0x0D), "a repeat without a press arms nothing");
+
+    assert!(!key.up(0x0D), "release without a press answers nothing");
+
+    key.down(Kind::Permission, 0x0D, false, late);
+    assert!(!key.up(0x20), "another key does not answer");
+    assert!(key.up(0x0D), "the armed key still answers after another key's release");
+
+    key.down(Kind::Permission, 0x0D, false, soon);
+    assert!(!key.up(0x0D), "a press inside the guard arms nothing");
+    key.down(Kind::Permission, 0x1B, false, soon);
+    assert!(key.up(0x1B), "Esc answers even inside the guard");
+}
+
+#[test]
+fn a_press_on_a_menu_or_a_focus_loss_never_answers() {
+    let late = Duration::from_millis(1_000);
+    let mut key = ReleaseKey::default();
+    key.down(Kind::Menu, 0x0D, false, late);
+    assert!(!key.up(0x0D), "menus do not arm");
+
+    key.down(Kind::Permission, 0x0D, false, late);
+    key.lost_focus();
+    assert!(!key.up(0x0D), "a release after the focus left answers nothing");
+}
+
+#[test]
+fn alt_f4_is_ignored_only_while_a_request_is_up() {
+    assert!(ignores_alt_f4(Kind::Permission, 0x73), "Alt+F4 does not close the browser under a request");
+    assert!(!ignores_alt_f4(Kind::Menu, 0x73), "menus keep the system close");
+    assert!(!ignores_alt_f4(Kind::Permission, 0x72), "other keys pass");
 }
 
 /// Real windows. Never run on the user's desktop: use `stealth-run.ps1 -Desktop`
