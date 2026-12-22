@@ -216,10 +216,15 @@ fn prop_proxy_parse_never_emits_injectable_cli_arguments() {
         1000,
         |rng| {
             if rng.gen_bool() {
-                let host = rng.gen_public_domain();
+                let host = if rng.gen_bool() { "[::1]".to_string() } else { rng.gen_public_domain() };
+                let scheme = match rng.gen_range(3) {
+                    0 => "http://",
+                    1 => "socks5://",
+                    _ => "socks5h://",
+                };
                 let port = 1 + rng.gen_range(65535);
                 if rng.gen_bool() {
-                    format!("http://{host}:{port}")
+                    format!("{scheme}{host}:{port}")
                 } else {
                     format!("{host}:{port}")
                 }
@@ -231,10 +236,13 @@ fn prop_proxy_parse_never_emits_injectable_cli_arguments() {
             if let Some(proxy) = Proxy::parse(raw) {
                 let uri = proxy.uri();
                 let win = proxy.winhttp_name();
-                if !uri.starts_with("http://") || uri.contains('@') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                if !(uri.starts_with("http://") || uri.starts_with("socks5://") || uri.starts_with("socks5h://"))
+                    || uri.contains('@')
+                    || uri.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
                     return Err(format!("unsafe proxy uri {uri:?}"));
                 }
-                if win.chars().any(|c| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | ':')) {
+                if win.chars().any(|c| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | ':' | '[' | ']')) {
                     return Err(format!("unsafe winhttp name {win:?}"));
                 }
                 if Proxy::parse(&uri).as_ref() != Some(&proxy) {
@@ -244,6 +252,11 @@ fn prop_proxy_parse_never_emits_injectable_cli_arguments() {
                 if let Some(arg) = manual.chromium_arg() {
                     if arg.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'') {
                         return Err(format!("unsafe chromium arg {arg:?}"));
+                    }
+                }
+                if let Some(args) = manual.chromium_launch_args() {
+                    if args.chars().any(|c| c.is_control() || c == '"' || c == '\'') {
+                        return Err(format!("unsafe chromium args {args:?}"));
                     }
                 }
                 if manual.curl_args().len() != 2 {
