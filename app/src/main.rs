@@ -202,6 +202,8 @@ pub enum UserEvent {
     FeedCandidates(String, String),
     /// A command from an AI agent on the pipe (docs/AI-MODE.md).
     Agent(agent::AgentJob),
+    /// The human answered an agent-tab egress box: request id and whether the request is allowed.
+    EgressResolved(u64, bool),
     /// A PNG of the active page (`None` when the capture failed); `true` when the UI will crop it.
     Shot(capture::Delivery, Option<Vec<u8>>),
     /// A Godri shortcut pressed while a Chromium page had the keyboard.
@@ -1812,6 +1814,7 @@ fn build_model(
         sites: sites.clone(),
         permissions: permissions.clone(),
         env: RefCell::new(env),
+        agent: agent.clone(),
         warm: RefCell::new(None),
         prewarm_queued: Cell::new(false),
     };
@@ -2000,6 +2003,7 @@ impl ApplicationHandler<UserEvent> for App {
                     b.toast(message);
                 }
             }
+            UserEvent::EgressResolved(id, allowed) => webview2_ext::resolve_egress(id, allowed),
         }
     }
 
