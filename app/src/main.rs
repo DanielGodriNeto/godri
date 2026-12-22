@@ -19,6 +19,7 @@ mod ai_test_host;
 mod assistant;
 mod assistant_model;
 mod blocker;
+mod blocker_host;
 mod capture;
 mod chromium_engine;
 mod clear_on_close;
@@ -118,6 +119,7 @@ mod suggest;
 mod tab_meta;
 mod tabs;
 mod translate;
+mod user_lists;
 mod tile;
 mod tile_layouts;
 mod webpanels;
@@ -196,6 +198,8 @@ pub enum UserEvent {
     AiTestDone(String),
     /// An MCP handshake probe ended: the JSON for `onMcpTest`.
     McpTestDone(String),
+    /// A user filter list download ended: the parsed list or a user-facing error.
+    BlockerListFetched(Result<user_lists::FetchedList, String>),
     /// A feed refresh round finished (worker thread).
     FeedsFetched(Vec<feeds::Fetched>),
     /// The feeds a page announces: JSON text from the detection script, and the page URL asked.
@@ -1638,6 +1642,9 @@ impl Browser {
             self.mcp_test(url.as_deref(), index);
             return;
         }
+        if self.blocker_list_command(&cmd) {
+            return;
+        }
         if self.page_action_command(&cmd) {
             return;
         }
@@ -1925,6 +1932,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::TranslateDone(req, json) => b.translate_done(req, &json),
             UserEvent::AiTestDone(json) => b.ai_test_done(&json),
             UserEvent::McpTestDone(json) => b.mcp_test_done(&json),
+            UserEvent::BlockerListFetched(result) => b.blocker_list_fetched(result),
             UserEvent::FeedsFetched(results) => b.feeds_fetched(results),
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),
