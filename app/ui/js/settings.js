@@ -659,11 +659,11 @@
     ] },
     { id: "inicio", title: "Página inicial", icon: "home", lead: "Atalhos, widgets e fundo da página godri://start.", rows: [
       R({ label: "Widget de relógio", type: "toggle", path: "startPage.showClock" }),
-      R({ label: "Widget de clima", desc: "Usa Open-Meteo. Só consulta se houver cidade definida.", type: "toggle", path: "startPage.showWeather" }),
+      R({ label: "Widget de clima", desc: "Usa Open-Meteo só com cidade definida. Desligado, nenhuma consulta é feita. O provedor vê o IP do seu computador; nenhuma localização do sistema é usada.", type: "toggle", path: "startPage.showWeather" }),
       R({ label: "Widget de favoritos", desc: "Os favoritos mais recentes, direto na página inicial.", type: "toggle", path: "startPage.showBookmarks" }),
       R({ label: "Widget de recentes", desc: "As últimas páginas visitadas.", type: "toggle", path: "startPage.showHistory" }),
       R({ label: "Widget do Godri", desc: "Abas por motor, hibernadas e memória. Dados reais.", type: "toggle", path: "startPage.showStats" }),
-      R({ label: "Cidade do clima", desc: "Ex.: Salvador. A cidade é enviada ao Open-Meteo para buscar a previsão.", type: "text", path: "startPage.city", placeholder: "Sua cidade" }),
+      R({ label: "Cidade do clima", desc: "Ex.: Salvador. A cidade é enviada ao Open-Meteo para buscar a previsão; o provedor vê o IP do computador.", type: "text", path: "startPage.city", placeholder: "Sua cidade" }),
       R({ label: "Fundo", desc: "Textura sutil atrás dos atalhos.", type: "custom", kw: "background fundo", render: bgCtl }),
       R({ label: "Atalhos (speed dial)", desc: "Para organizar por grupo, use a própria página inicial.", type: "custom", col: true, kw: "speed dial atalhos sites", render: dialCtl }),
     ] },
@@ -693,7 +693,7 @@
       R({ label: "Limpar ao fechar", desc: "Desligado por padrão. Ao fechar o Godri, apaga o que você marcar. Se o motor não terminar a tempo, a limpeza acontece na próxima abertura, antes de qualquer aba carregar. Não roda se outro Godri estiver aberto no mesmo perfil. Senhas salvas e preenchimento nunca são apagados. Também não são apagados: favoritos, notas, lista de leitura, sessões e layouts salvos, painéis, zoom e ajustes por site e grupos de abas.", type: "custom", col: true, kw: "limpar ao fechar cookies cache apagar sair privacidade", render: clearOnCloseCtl }),
       R({ label: "Permissões dos sites", desc: "Câmera, microfone, localização, notificações e área de transferência. O padrão é perguntar; só aparece aqui o que você pediu para lembrar. Limpar ao fechar só apaga isto se você marcar a opção.", type: "custom", col: true, kw: "permissões permissao camera microfone localizacao notificacoes clipboard revogar sites", render: permissionsCtl }),
       R({ label: "Histórico de navegação", desc: "Apaga todas as páginas visitadas. Não dá para desfazer.", type: "custom", kw: "limpar clear history", render: privacyCtl }),
-      R({ label: "Ícones dos sites", desc: "Os favicons vêm do DuckDuckGo (icons.duckduckgo.com), que recebe o domínio de cada site que você abre. O clima, se ativo, envia a cidade ao Open-Meteo.", type: "info" }),
+      R({ label: "Ícones dos sites", desc: "Os favicons vêm do DuckDuckGo (icons.duckduckgo.com), que recebe o domínio de cada site que você abre. O clima, se ativo, envia a cidade ao Open-Meteo, que vê o IP do computador.", type: "info" }),
     ] },
     { id: "rede", title: "Rede", icon: "shield", lead: "Como o Godri chega à internet.", rows: [
       R({ label: "Proxy", desc: "Escolha o proxy do Windows (padrão), nenhum, ou um proxy HTTP seu. Vale para as abas Chromium e Servo, para sugestões e para listas. Você precisa reiniciar o Godri para a mudança valer. Endereços locais não passam pelo proxy.", type: "custom", col: true, kw: "proxy rede http empresa escola vpn", render: proxyCtl }),
