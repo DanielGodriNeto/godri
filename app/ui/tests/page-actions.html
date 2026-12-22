@@ -88,6 +88,16 @@ T_TEST(async () => {
   pwaItem.click();
   assert(sent.length === n1 + 1 && sent[sent.length - 1].cmd === 'pwa_install', 'site menu sends pwa_install');
   T.menus.close();
+
+  // Cookie notice hiding can be turned off for the site.
+  T.siteActions.menu(d.querySelector('.site-btn') || d.body);
+  await wait(80);
+  const cookieItem = Array.from(d.querySelectorAll('#overlay-root .menu .mi')).find((n) => n.textContent.indexOf('Esconder avisos de cookies') >= 0);
+  assert(cookieItem, 'site menu lists cookie notice hiding');
+  const n2 = sent.length;
+  cookieItem.click();
+  assert(sent.length === n2 + 1 && sent[sent.length - 1].cmd === 'site_pref' && sent[sent.length - 1].fields.hide_cookie_notices === false, 'site menu sends site_pref hide_cookie_notices');
+  T.menus.close();
 });
 </script>
 </body></html>
