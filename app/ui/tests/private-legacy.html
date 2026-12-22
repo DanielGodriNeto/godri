@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:900px;height:600px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Private tabs in the legacy UI: no favicon host request for a private tab, and no suggest query
+// for text typed in a private tab or left pending after a tab switch.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  const sent = [];
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { if (cmd === 'suggest_query') sent.push(fields); realSend(cmd, fields); };
+  const S2 = { ...S.settings() };
+  S.updateSettings((s) => { s.remoteFavicons = true; s.searchSuggest = true; });
+  await wait(50);
+
+  // 1. Favicon: a private tab never asks the icon service for its host.
+  const imgs = (el) => [...el.querySelectorAll('img')].map((i) => i.src);
+  const priv = T.favicon.make('https://secret-bank.example/login', 'Login', 16, true);
+  assert(imgs(priv).length === 0, 'private favicon sends no request: ' + imgs(priv));
+  assert(priv.querySelector('img') === null && priv.style.background, 'private favicon falls back to the letter tile');
+  const pub = T.favicon.make('https://public.example/', 'Public', 16, false);
+  assert(imgs(pub).some((s) => s.includes('icons.duckduckgo.com')), 'normal tab still uses the icon service when on');
+
+  // 2. Suggest: text typed in a private tab is never sent.
+  T.actions.newPrivateTab();
+  await wait(150);
+  const ptab = S.activeTab();
+  assert(ptab && ptab.private === true, 'private tab is active');
+  const input = d.querySelector('input[aria-label="Endereço ou pesquisa"]');
+  T.addressbar.focus();
+  input.value = 'segredo';
+  input.setSelectionRange(7, 7);
+  input.dispatchEvent(new w.InputEvent('input', { inputType: 'insertText', bubbles: true }));
+  await wait(400);
+  assert(sent.length === 0, 'nothing sent from a private tab: ' + JSON.stringify(sent));
+
+  // 3. Suggest: switching tabs during the pause cancels the pending query.
+  T.actions.newTab();
+  await wait(150);
+  const ntab = S.activeTab();
+  assert(ntab && !ntab.private, 'normal tab is active');
+  T.addressbar.focus();
+  input.value = 'abc';
+  input.setSelectionRange(3, 3);
+  input.dispatchEvent(new w.InputEvent('input', { inputType: 'insertText', bubbles: true }));
+  await wait(40);
+  T.actions.selectTab(ptab.id);
+  await wait(400);
+  assert(sent.length === 0, 'pending query dropped on tab switch: ' + JSON.stringify(sent));
+
+  S.updateSettings((s) => { s.remoteFavicons = S2.remoteFavicons; s.searchSuggest = S2.searchSuggest; });
+});
+</script>
+</body></html>
