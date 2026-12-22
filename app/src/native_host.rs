@@ -165,7 +165,8 @@ impl Browser {
     pub(crate) fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
         use native_ui::NativeAction as A;
         let cmd = match act {
-            A::None => return false,
+            // The menu resolves `TogglePanel` itself.
+            A::None | A::TogglePanel(_) => return false,
             A::Redraw => {
                 if let Some(n) = &mut self.native {
                     if !n.has_damage() {

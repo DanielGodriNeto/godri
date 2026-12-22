@@ -160,6 +160,12 @@ fn panel_rows(state: &ChromeState, kind: PanelKind) -> Vec<(&str, &str)> {
 }
 
 pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
+    draw_rail(c, rect, state, theme);
+    draw_panel(c, rect, state, theme);
+}
+
+/// Icon rail at the left edge of `rect`.
+pub fn draw_rail(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let rail = Rect::new(rect.x, rect.y, theme.rail_w(), rect.h);
     c.fill_rect(rail, theme.bg2);
 
@@ -173,7 +179,10 @@ pub fn draw(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
         super::icons::draw(c, super::icons::Icon::from_panel(kind), r, color);
     }
     c.fill_rect(Rect::new(rect.x + theme.rail_w() - 1.0, rect.y, 1.0, rect.h), theme.line_strong);
+}
 
+/// Open panel, one rail width right of `rect.x`.
+pub fn draw_panel(c: &Canvas<'_>, rect: Rect, state: &ChromeState, theme: &Theme) {
     let Some(panel) = panel_rect(rect, state, theme) else {
         return;
     };

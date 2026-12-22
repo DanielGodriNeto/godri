@@ -19,6 +19,7 @@ mod input;
 mod keys;
 mod view;
 mod slices;
+mod shell_v4;
 #[allow(dead_code)]
 mod palette;
 #[allow(dead_code)]

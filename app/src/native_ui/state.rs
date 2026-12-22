@@ -122,6 +122,7 @@ pub enum NativeAction {
     RemoveProfile(String),
     CycleProfileColor,
     LayoutChanged,
+    TogglePanel(godri_chrome::state::PanelKind),
     Redraw,
     None,
 }
@@ -152,6 +153,7 @@ pub struct ChromeState {
     pub(super) parts: slices::Parts,
     /// Regions of the last window key: paint, clicks and the page share them.
     pub(super) layout: layout::Cache,
+ pub(super) shell: layout::Shell,
     /// Window scale factor, so region edges land on physical pixels.
     pub(super) scale: f64,
     pub(super) drafts: drafts::Drafts,
@@ -189,6 +191,7 @@ impl Default for ChromeState {
             parts: slices::Parts::default(),
             layout: layout::Cache::default(),
             scale: 1.0,
+            shell: layout::Shell::default(),
             drafts: drafts::Drafts::default(),
             ime_reset: false,
             ime_stale: false,
@@ -270,12 +273,17 @@ impl ChromeState {
             scale: self.scale,
             compact: theme.compact,
             drawer_w: sidebar::panel_width(self),
+            shell: self.shell,
             ..layout::LayoutKey::default()
         })
     }
 
     pub fn sidebar_rect(&self, width: f64, height: f64, theme: &Theme) -> Rect {
-        self.regions(width, height, theme).sidebar()
+        let regions = self.regions(width, height, theme);
+        match self.shell {
+            layout::Shell::Classic => regions.sidebar(),
+            layout::Shell::V4 => shell_v4::panel_side(&regions, theme),
+        }
     }
 
     pub fn update_scroll_bounds(&mut self, width: f64, height: f64, theme: &Theme) {
@@ -288,7 +296,11 @@ impl ChromeState {
     }
 
     pub fn content_bounds(&self, width: f64, height: f64, theme: &Theme) -> Bounds {
-        let page = self.regions(width, height, theme).content;
+        let regions = self.regions(width, height, theme);
+        let page = match self.shell {
+            layout::Shell::Classic => regions.content,
+            layout::Shell::V4 => shell_v4::page(&regions),
+        };
         Bounds { x: page.x, y: page.y, width: page.w, height: page.h }
     }
 
@@ -304,6 +316,19 @@ impl ChromeState {
             return part;
         }
         let regions = self.regions(width, height, theme);
+        if self.shell == layout::Shell::V4 {
+            let hit = shell_v4::hit_test(self, &regions, theme, x, y);
+            if hit != HitTarget::None {
+                return hit;
+            }
+            let cb = self.content_bounds(width, height, theme);
+            let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+            return if self.snap.active_url.starts_with("godri://") {
+                startpage::hit_test(cr, self, theme, x, y)
+            } else {
+                HitTarget::None
+            };
+        }
         let tb_r = regions.titlebar;
         if tb_r.contains(x, y) {
             return tabbar::hit_test(tb_r, self, theme, x, y);

@@ -181,6 +181,11 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     }
 }
 
+/// The address field and the text area inside it.
+pub fn omni_rects(l: &L) -> (Rect, Rect) {
+    (l.omni, l.address)
+}
+
 pub fn items(l: &L) -> &[Item] {
     &l.items
 }

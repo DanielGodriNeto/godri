@@ -1,6 +1,7 @@
 //! Mouse handling of the chrome state.
 
 use super::*;
+use godri_chrome::state::Slot;
 
 impl ChromeState {
     pub fn on_cursor_move(&mut self, w: f64, h: f64, theme: &Theme, x: f64, y: f64) -> bool {
@@ -114,8 +115,7 @@ impl ChromeState {
                 );
                 if self.omnibox.focused {
                     self.last_click = if dbl { None } else { Some((now, HitTarget::Omnibox)) };
-                    let nav_r = Rect::new(0.0, theme.tabbar_h(), w, theme.toolbar_h());
-                    let tr = toolbar::omnibox_text_rect(nav_r, self, theme);
+                    let tr = self.omnibox_text_rect(w, h, theme);
                     let idx = self.omnibox.index_at_x(measure, x - tr.x, tr.w);
                     if dbl {
                         self.omnibox.select_word_at(idx);
@@ -154,6 +154,7 @@ impl ChromeState {
                 self.last_click = if dbl { None } else { Some((now, HitTarget::DragStrip)) };
                 if dbl { NativeAction::ToggleMaximize } else { NativeAction::DragWindow }
             }
+            HitTarget::Part(Slot::Tabs, n) => shell_v4::workspace_at(self, n),
             _ => {
                 self.open_menu = None;
                 self.menu_selected = None;
