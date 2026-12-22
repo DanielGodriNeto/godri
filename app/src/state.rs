@@ -61,8 +61,12 @@ pub struct SiteView {
     pub host: String,
     /// The zoom the site remembers; null when it remembers none.
     pub zoom: Option<f64>,
-    /// The site may load images.
-    pub images: bool,
+    /// The site's effective image mode: `load`, `third-party` or `all`.
+    pub images: &'static str,
+    /// The site's own image mode, or null when it follows the global default.
+    pub images_override: Option<&'static str>,
+    /// The global default image mode.
+    pub images_default: &'static str,
     /// The site may run scripts.
     pub scripts: bool,
     /// The site is on the user's "never hibernate" list.
@@ -318,11 +322,12 @@ mod tests {
 
     #[test]
     fn site_view_uses_the_documented_names() {
-        let view = SiteView { host: "a.com".into(), zoom: Some(1.25), images: false, scripts: true, never_hibernate: true, scripts_supported: false };
+        let view = SiteView { host: "a.com".into(), zoom: Some(1.25), images: "all", images_override: Some("all"), images_default: "load", scripts: true, never_hibernate: true, scripts_supported: false };
         let json = serde_json::to_value(view).unwrap();
         assert_eq!(json["host"], "a.com");
         assert_eq!(json["zoom"], 1.25);
-        assert_eq!((json["images"].as_bool(), json["scripts"].as_bool(), json["scriptsSupported"].as_bool()), (Some(false), Some(true), Some(false)));
+        assert_eq!((json["images"].as_str(), json["imagesOverride"].as_str(), json["imagesDefault"].as_str()), (Some("all"), Some("all"), Some("load")));
+        assert_eq!((json["scripts"].as_bool(), json["scriptsSupported"].as_bool()), (Some(true), Some(false)));
         assert_eq!(json["neverHibernate"], true);
     }
 
