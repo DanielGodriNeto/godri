@@ -8,7 +8,7 @@
     appIcon: "koi-day", customAppIcon: "",
     tabPosition: "top", newTabAt: "end", closeTabTo: "neighbor", tabCycle: "recent", httpsOnly: false, clearOnClose: { enabled: false, cookies: false, cache: false, history: false, siteData: false, permissions: false, extensions: false }, stackStyle: "flat", panelSide: "left", themeSchedule: { enabled: false, light: "07:00", dark: "19:00", mode: "fixed", place: null }, showStatusBar: true, autoHideUi: false, toolbarOrder: [], toolbarHidden: [], commandChains: [], panels: PANEL_IDS.slice(), hiddenWebPanels: [],
     searchEngine: "duckduckgo", searchSuggest: false, customEngines: [], enginePolicy: "auto", hibernateMinutes: 10, memoryCeilingMb: 2048, proxyMode: "system", proxyServer: "", autoGroup: true, gestures: true, rocker: true, gestureMap: { L: "back", R: "forward", U: "new-tab", D: "none", DR: "close-tab", DL: "none", UL: "none", UR: "none" }, passwords: true, showTechDetails: false, remoteFavicons: false,
-    restoreSession: true, aiSkills: [], automations: [], mcpServers: [], aiBoost: "", downloadDir: "", askDownloadLocation: false, revealDownloads: false, adblock: "off", adblockAllow: [], pdfOrientation: "portrait", pdfMargins: "normal", pdfBackgrounds: false, pdfPaper: "a4", pdfHeaderFooter: false, agentMode: false, agentMaxTabs: 8, homePage: "godri://start", showHomeButton: false, shortcuts: {},
+    restoreSession: true, aiSkills: [], automations: [], workspaceRules: [], mcpServers: [], aiBoost: "", downloadDir: "", askDownloadLocation: false, revealDownloads: false, adblock: "off", adblockAllow: [], pdfOrientation: "portrait", pdfMargins: "normal", pdfBackgrounds: false, pdfPaper: "a4", pdfHeaderFooter: false, agentMode: false, agentMaxTabs: 8, homePage: "godri://start", showHomeButton: false, shortcuts: {},
     startPage: {
       speedDial: [
         { title: "YouTube", url: "https://youtube.com" },
@@ -178,6 +178,41 @@
   }
   const typedCount = (url) => ui.typed[U.host(url)] || 0;
 
+  /* Workspace rules (workspace_rules.rs): host suffix -> workspace, most specific wins, at most 100.
+     They only organize tabs; they never isolate cookies or logins. */
+  const WORKSPACE_RULE_MAX = 100;
+  function isHostSuffix(h) {
+    return !!h && h.length <= 253 && h.split(".").every((l) => l && !l.startsWith("-") && !l.endsWith("-") && /^[a-z0-9-]+$/.test(l));
+  }
+  function cleanHostSuffix(text) {
+    let raw = String(text == null ? "" : text).trim().replace(/\.+$/, "").toLowerCase();
+    if (raw.startsWith("*.")) raw = raw.slice(2);
+    if (raw.startsWith("www.")) raw = raw.slice(4);
+    return isHostSuffix(raw) ? raw : null;
+  }
+  function sanitizeWorkspaceRules(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const r of raw) {
+      if (out.length >= WORKSPACE_RULE_MAX) break;
+      if (!r || typeof r !== "object") continue;
+      const host = cleanHostSuffix(typeof r.hostSuffix === "string" ? r.hostSuffix : r.host_suffix);
+      const ws = typeof r.workspace === "string" ? r.workspace.trim() : "";
+      if (host && ws && ws !== "Agentes") out.push({ hostSuffix: host, workspace: ws });
+    }
+    return out;
+  }
+  const workspaceRules = () => sanitizeWorkspaceRules(state.settings && state.settings.workspaceRules);
+  function workspaceRuleFor(url) {
+    const host = U.host(url || "");
+    if (!host) return null;
+    let best = null;
+    for (const r of workspaceRules()) {
+      if ((host === r.hostSuffix || host.endsWith("." + r.hostSuffix)) && (!best || r.hostSuffix.length > best.hostSuffix.length)) best = r;
+    }
+    return best;
+  }
+
   T.store = {
     ui, PANEL_IDS, DEFAULT_SETTINGS, persist,
     get: () => state,
@@ -185,5 +220,6 @@
     subscribe: (fn) => { subs.add(fn); },
     setState, patchState, optimisticClose, updateSettings, setUi, toggleCollapsed, bumpTyped, typedCount,
     allWorkspaces, defaultWs, tabWs, activeTab, wsTabs, groupInfo,
+    WORKSPACE_RULE_MAX, cleanHostSuffix, sanitizeWorkspaceRules, workspaceRules, workspaceRuleFor,
   };
 })((window.T = window.T || {}));
