@@ -11,6 +11,9 @@ impl ChromeState {
                 }
             }
         }
+        if self.permission_prompt.is_some() && press.key == "F6" && !press.ctrl && !press.alt && !press.shift {
+            return NativeAction::FocusPermission;
+        }
         match (press.ctrl, press.alt, press.shift, press.key) {
             (true, false, false, "t") => {
                 self.stash_draft();
