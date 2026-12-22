@@ -49,6 +49,7 @@
       onMcpTest: (res) => T.aiTools.onMcpTest(res),
       onFeeds: (d) => T.feeds.onFeeds(d),
       onFeedCandidates: (d) => T.feeds.onCandidates(d),
+      onWeather: (d) => T.startpage.onWeather(d),
       onCapture: (url, mode) => T.capture.onCapture(url, mode),
       onWindowState: (s) => T.windowFrame.onWindowState(s),
       onPopupDismiss: () => { T.menus.close(); T.addressbar.closeSuggestions(); },
