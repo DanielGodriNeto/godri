@@ -253,8 +253,12 @@ disk with no `window.ipc`: then it runs on built-in mock state (for design QA).
 ## Extensões (Parte 3)
 
 UI para o núcleo: `ext_list`, `ext_install {text}` (ID ou link da Chrome Web Store), `ext_install_folder` (abre o seletor de pasta),
-`ext_set {id, enabled}`, `ext_remove {id}`. Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled}])`
+`ext_set {id, enabled}`, `ext_remove {id}`. Núcleo para a UI: `window.godri.onExtensions([{id, name, enabled, engine}])`
 e `onToast`. A instalação sempre pede confirmação numa caixa nativa com as permissões do manifest.
+Cada extensão traz o motor que a executa (`engine`: sempre `chromium`, o único que carrega extensões WebView2; Servo não carrega).
+O mapa extensão × motor (`extensions::engine_for` / `applies_to`) decide a rota: a UI pede `ext_list` ao iniciar e, quando a
+aba ativa é Servo e há extensão ligada de outro motor, a barra mostra o aviso "Extensões só no Chromium" com o botão
+"Abrir no Chromium" (troca o motor da aba), sem falha silenciosa.
 A opção `passwords` (padrão `true`) liga o salvar/preencher senhas do Chromium nas abas do usuário.
 
 ## Importar de outro navegador
