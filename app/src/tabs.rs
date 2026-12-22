@@ -430,7 +430,8 @@ impl Tabs {
 
     fn open_with(&mut self, text: &str, settings: &Settings, private: bool, lazy: bool) {
         let url = to_url(text, settings.search_engine());
-        let workspace = self.active_workspace();
+        let rules = settings.workspace_rules();
+        let workspace = tab_policy::workspace_for_new_tab(&url, &self.active_workspace(), private, &rules, &self.workspaces);
         let beside = self.tabs.get(self.active).map(|t| (self.active, t.pinned));
         let hibernated = lazy && lazy_tab_flags(&url, private).0;
         self.push_tab(url.clone(), initial_title(&url), workspace, hibernated);
@@ -499,8 +500,10 @@ impl Tabs {
     fn open_next_to(&mut self, owner: impl Fn(&Tab) -> bool, goal: &Goal, placement: Placement, settings: &Settings) -> bool {
         let Some(source) = self.tabs.iter().position(owner) else { return false };
         let Some(url) = page_menu::goal_url(goal, settings.search_engine()) else { return false };
-        let (workspace, pinned, source_id) = (self.tabs[source].workspace.clone(), self.tabs[source].pinned, self.tabs[source].id);
+        let (source_ws, pinned, source_id) = (self.tabs[source].workspace.clone(), self.tabs[source].pinned, self.tabs[source].id);
         let private = child_is_private(&self.tabs[source]);
+        let rules = settings.workspace_rules();
+        let workspace = tab_policy::workspace_for_new_tab(&url, &source_ws, private, &rules, &self.workspaces);
         let stack = (placement == Placement::Stack).then(|| self.tabs[source].group.clone().unwrap_or_else(|| page_menu::stack_name(&self.tabs[source].url)));
         let active_id = self.tabs.get(self.active).map(|t| t.id);
         self.push_tab(url.clone(), initial_title(&url), workspace, false);
