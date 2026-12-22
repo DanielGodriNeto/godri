@@ -129,6 +129,9 @@ pub enum UiCommand {
     /// `onAssistant(json)` carrying the same `req`. `confirm` lists agent or private tabs the
     /// user approved for this request.
     AssistantAsk { req: u64, mode: crate::assistant::Mode, ids: Vec<u32>, question: Option<String>, confirm: Option<Vec<u32>> },
+    /// "Parar" in the assistant panel: cancels the request `req` (all when absent), closes its
+    /// connection and frees the panel. Silent.
+    AssistantStop { req: Option<u64> },
     /// "Traduzir": the page text of tab `id` goes to the chosen AI model and comes back as
     /// `onTranslate(json)` with the same `req`. `lang` is a language tag such as `pt-BR`.
     /// `confirm` is the user's yes for an agent tab.
@@ -198,7 +201,7 @@ impl UiCommand {
 
     /// Commands that change nothing the UI shows.
     pub fn is_silent(&self) -> bool {
-        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
+        matches!(self, Self::Layout { .. } | Self::Overlay { .. } | Self::PanelLayout { .. } | Self::TileResize { .. } | Self::PageMenuClose | Self::AssistantAsk { .. } | Self::AssistantStop { .. } | Self::ObscuraRun { .. } | Self::Translate { .. } | Self::AiTest | Self::DefaultBrowserGet | Self::DefaultBrowserRegister | Self::DefaultBrowserOpenSettings | Self::McpTest { .. } | Self::FeedsGet | Self::FeedAdd { .. } | Self::FeedRemove { .. } | Self::FeedRefresh | Self::FeedRead { .. } | Self::FeedDetect)
     }
 
     /// Stable short name used in per-action metrics.
@@ -231,7 +234,7 @@ impl Model {
         match cmd {
             C::Ready => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it before this point.
-            C::AssistantAsk { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
+            C::AssistantAsk { .. } | C::AssistantStop { .. } | C::ObscuraRun { .. } | C::PictureInPicture | C::PwaInstall => {}
             C::ObscuraStealth { on, accept_version } => return self.obscura_stealth(on, accept_version, now),
             C::Translate { .. } => {}
             // Needs the event-loop proxy, so `Browser::on_model_command` takes it first.
@@ -871,6 +874,10 @@ mod tests {
         let ask = parse(r#"{"cmd":"assistant_ask","req":4,"mode":"ask","ids":[1,2],"question":"o que?","confirm":[2]}"#);
         assert!(matches!(&ask, Some(UiCommand::AssistantAsk { req: 4, mode: crate::assistant::Mode::Ask, ids, confirm: Some(c), .. }) if ids == &[1, 2] && c == &[2]));
         assert!(ask.is_some_and(|c| c.is_silent()));
+        let stop = parse(r#"{"cmd":"assistant_stop","req":4}"#);
+        assert!(matches!(&stop, Some(UiCommand::AssistantStop { req: Some(4) })));
+        assert!(stop.is_some_and(|c| c.is_silent()));
+        assert!(matches!(parse(r#"{"cmd":"assistant_stop"}"#), Some(UiCommand::AssistantStop { req: None })));
         assert!(matches!(parse(r#"{"cmd":"obscura_stealth","on":true,"accept_version":1}"#), Some(UiCommand::ObscuraStealth { on: true, accept_version: Some(1) })));
         assert!(matches!(parse(r#"{"cmd":"obscura_stealth","on":false}"#), Some(UiCommand::ObscuraStealth { on: false, accept_version: None })));
         let run = parse(r#"{"cmd":"obscura_run","req":3,"task":"achar x"}"#);
