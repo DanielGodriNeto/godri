@@ -1,6 +1,12 @@
 //! When a page loaded in Servo shows signs that it will not work there, the tab moves to
 //! Chromium. The page is probed once after it loads; this module holds the probe script and
 //! the pure decision, so both are tested without an engine.
+//!
+//! Definite failures move the tab at once (`verdict`). Soft signals (a script error on a page
+//! with almost no readable text, or a load that never finishes) only offer "Abrir no Chromium"
+//! (`suggestion` / `stalled`); they never switch the tab on their own.
+
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -9,7 +15,7 @@ use serde::Deserialize;
 /// no source, which a page fills through Media Source Extensions. For non-HTML documents only,
 /// a synchronous same-origin HEAD reads `Content-Disposition` (Servo has no download handler
 /// and its delegate exposes no response headers).
-pub const PROBE_SCRIPT: &str = "(function(){var t=document.body?document.body.innerText:'';\
+pub const PROBE_SCRIPT: &str = "(function(){var t=document.body?document.body.innerText:'',e=window.__godriErrors||0;\
 var v=document.querySelectorAll('video'),m=0;\
 for(var i=0;i<v.length;i++){if(!v[i].getAttribute('src')&&!v[i].querySelector('source'))m++;}\
 var ct=document.contentType||'',cd='';\
@@ -19,7 +25,12 @@ cd=x.getResponseHeader('Content-Disposition')||'';}catch(e){}}\
 return JSON.stringify({visible:t.trim().length+document.images.length\
 +document.querySelectorAll('canvas,video,iframe,svg,input').length,\
 mse_videos:m,has_mse:typeof MediaSource!=='undefined',text:t.slice(0,2000),\
-content_type:ct,content_disposition:cd});})()";
+content_type:ct,content_disposition:cd,script_errors:e});})()";
+
+/// Installs an uncaught-error counter on the page. Evaluated at HeadParsed, so errors thrown
+/// by scripts parsed after the head are counted; errors before that are not seen.
+pub const ERROR_HOOK_SCRIPT: &str = "(function(){if(typeof window.__godriErrors==='undefined'){\
+window.__godriErrors=0;window.addEventListener('error',function(){window.__godriErrors++;},true);}})()";
 
 /// What the probe saw on the page.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -30,6 +41,8 @@ pub struct Probe {
     pub text: String,
     #[serde(default)]
     pub content_disposition: String,
+    #[serde(default)]
+    pub script_errors: u32,
 }
 
 /// Whether a `Content-Disposition` value marks a file download, e.g. `attachment; filename="x"`.
@@ -85,12 +98,37 @@ pub fn verdict(probe: &Probe) -> Option<&'static str> {
     None
 }
 
+/// More readable text than this means a script error did not break the page, so it is not worth
+/// offering another engine (conservative: false positives never interrupt reading).
+const SCRIPT_ERROR_MAX_TEXT: usize = 200;
+
+/// A load that has not completed after this long is treated as stuck and offered Chromium.
+pub const HANG_AFTER: Duration = Duration::from_secs(20);
+
+/// The reason shown when a load never completes; never applied automatically.
+pub const HANG_REASON: &str = "não terminou de carregar";
+
+/// True once a load passed `HANG_AFTER`.
+pub fn stalled(elapsed: Duration) -> bool {
+    elapsed >= HANG_AFTER
+}
+
+/// Why this page may be broken and Chromium is worth offering, without switching the tab.
+/// `None` when `verdict` already moves it, when the page has readable text, or when it looks fine.
+pub fn suggestion(probe: &Probe) -> Option<&'static str> {
+    if verdict(probe).is_some() {
+        return None;
+    }
+    let short = probe.text.trim().chars().count() < SCRIPT_ERROR_MAX_TEXT;
+    (probe.script_errors > 0 && short).then_some("teve erro de script")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn probe(visible: u32, mse_videos: u32, has_mse: bool, text: &str) -> Probe {
-        Probe { visible, mse_videos, has_mse, text: text.into(), content_disposition: String::new() }
+        Probe { visible, mse_videos, has_mse, text: text.into(), content_disposition: String::new(), script_errors: 0 }
     }
 
     fn with_disposition(header: &str) -> Probe {
@@ -194,5 +232,46 @@ mod tests {
         let parsed = parse(json).expect("probe");
         assert_eq!(parsed.content_disposition, "attachment; filename=x");
         assert_eq!(verdict(&parsed), Some("não baixa arquivos"));
+    }
+
+    #[test]
+    fn a_script_error_on_a_short_page_only_suggests_chromium() {
+        let broken = Probe { script_errors: 2, ..probe(50, 0, true, "Carregando...") };
+        assert_eq!(verdict(&broken), None);
+        assert_eq!(suggestion(&broken), Some("teve erro de script"));
+    }
+
+    #[test]
+    fn a_execution_error_on_a_readable_page_never_interrupts_reading() {
+        let article = Probe { script_errors: 3, ..probe(500, 0, true, &"leitura ".repeat(40)) };
+        assert_eq!(verdict(&article), None);
+        assert_eq!(suggestion(&article), None);
+    }
+
+    #[test]
+    fn automatic_fallbacks_are_not_also_suggested_and_fine_pages_never_are() {
+        let blank = Probe { script_errors: 1, ..probe(0, 0, true, "") };
+        assert_eq!(verdict(&blank), Some("abriu em branco"));
+        assert_eq!(suggestion(&blank), None);
+        assert_eq!(suggestion(&probe(120, 0, true, "Example Domain")), None);
+    }
+
+    #[test]
+    fn a_load_only_counts_as_stalled_after_the_threshold() {
+        assert!(!stalled(Duration::from_secs(5)));
+        assert!(!stalled(HANG_AFTER - Duration::from_millis(1)));
+        assert!(stalled(HANG_AFTER));
+        assert!(stalled(HANG_AFTER + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn the_error_hook_and_probe_share_the_counter() {
+        assert!(ERROR_HOOK_SCRIPT.contains("__godriErrors"));
+        assert!(ERROR_HOOK_SCRIPT.contains("addEventListener('error'"));
+        assert!(PROBE_SCRIPT.contains("window.__godriErrors"));
+        let json = r#"{"visible":3,"mse_videos":1,"has_mse":false,"text":"hi","script_errors":2}"#;
+        assert_eq!(parse(json).map(|p| p.script_errors), Some(2));
+        let json = r#"{"visible":3,"mse_videos":1,"has_mse":false,"text":"hi"}"#;
+        assert_eq!(parse(json).map(|p| p.script_errors), Some(0));
     }
 }
