@@ -158,3 +158,40 @@ fn a_cursor_leaving_the_v4_window_repaints_the_hovered_target() {
     assert!(!native.cursor_left());
     assert_eq!(native.state.hovered, HitTarget::WinMin);
 }
+
+#[test]
+fn a_new_memory_sample_repaints_only_its_status_bar_area() {
+    let mut native = chrome(state("godri://start"));
+    let at = native.state.regions(1200.0, 800.0, &native.theme);
+    let area = native.memory_area().expect("shown in the v4 status bar");
+    assert!(native.set_memory_mb(612));
+    assert_eq!(native.state.snap.memory_mb, 612);
+    assert!(!native.damage.full);
+    assert_eq!(native.damage.rects, vec![area]);
+    assert!(area.y >= at.statusbar.y && area.bottom() <= at.statusbar.bottom());
+    assert!(area.w < at.statusbar.w);
+    native.damage = Damage::default();
+    assert!(!native.set_memory_mb(612), "same number, nothing to repaint");
+    assert!(!native.damage.has_damage());
+}
+
+#[test]
+fn memory_is_not_sampled_when_the_v4_number_is_not_on_screen() {
+    let mut classic = chrome(state("godri://start"));
+    classic.state.shell = Shell::Classic;
+    assert_eq!(classic.memory_area(), None);
+    assert!(!classic.set_memory_mb(612));
+    assert!(!classic.damage.has_damage());
+    let mut narrow = chrome(state("godri://start"));
+    narrow.px_size = (300, 800);
+    assert_eq!(narrow.memory_area(), None, "the label is pushed off a very narrow bar");
+}
+
+#[test]
+fn only_the_v4_shell_shows_the_process_tree_memory() {
+    let mut native = chrome(state("godri://start"));
+    assert_eq!(native.memory_label_mb(900, 200), 900);
+    assert_eq!(native.memory_label_mb(0, 200), 200, "before the first sample");
+    native.state.shell = Shell::Classic;
+    assert_eq!(native.memory_label_mb(900, 200), 200, "Classic keeps the app number");
+}
