@@ -27,6 +27,10 @@ fn prop_sensitive_field_folding_and_refusal_resist_obfuscation() {
         "Número do Cartão", "cartao_credito", "cc-num-field", "CVV", "cvc_code",
         "Validade", "codigo_de_seguranca", "tarjeta_numero", "card_holder_name",
     ];
+    const DOC_VARIANTS: &[&str] = &[
+        "CPF", "numero_cpf", "CNPJ", "RG", "numero_rg", "CNH", "Documento de identidade",
+        "Passaporte", "DNI", "Cédula", "Número do RG", "Título de eleitor",
+    ];
     const PW_AUTOCOMPLETE: &[&str] = &["current-password", "new-password", "one-time-code"];
     const CC_AUTOCOMPLETE: &[&str] = &["cc-number", "cc-csc", "cc-exp", "cc-name"];
 
@@ -38,7 +42,7 @@ fn prop_sensitive_field_folding_and_refusal_resist_obfuscation() {
             editable: true,
             ..Default::default()
         };
-        match rng.gen_range(5) {
+        match rng.gen_range(6) {
             0 => {
                 f.kind = "  PaSsWoRd ".into();
                 if refuse_type(&f) != Some("refused_password_field") {
@@ -69,6 +73,18 @@ fn prop_sensitive_field_folding_and_refusal_resist_obfuscation() {
                 }
                 if refuse_type(&f) != Some("refused_password_field") {
                     return Err("obfuscated password hint was not refused".into());
+                }
+            }
+            4 => {
+                let hint = (*rng.choose(DOC_VARIANTS)).to_string();
+                match rng.gen_range(4) {
+                    0 => f.name = hint,
+                    1 => f.id = hint,
+                    2 => f.aria_label = hint,
+                    _ => f.placeholder = hint,
+                }
+                if refuse_type(&f) != Some("refused_document_field") {
+                    return Err(format!("obfuscated document hint was not refused: {hint}"));
                 }
             }
             _ => {
