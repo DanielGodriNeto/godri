@@ -703,6 +703,9 @@ impl Model {
     fn library_command(&mut self, cmd: UiCommand, now: i64) {
         use crate::history_log::Op;
         use UiCommand as C;
+        if let Some(dir) = crate::store::data_dir() {
+            erase_session_copies(&cmd, &dir);
+        }
         let persists = self.tabs.active_persists();
         let lib = &mut self.library;
         let mut history_op = None;
@@ -721,7 +724,7 @@ impl Model {
                 self.tabs.clear_reuse();
                 crate::obscura::audit::erase();
                 crate::embed_index::erase();
-                history_clear = lib.clear_history();
+                history_clear = true;
                 None
             }
             C::HistoryRemove { id } => {
@@ -751,7 +754,7 @@ impl Model {
             _ => None,
         };
         if history_clear {
-            self.clear_history_log();
+            self.clear_history();
         }
         if let Some(op) = history_op {
             self.log_history(op);
@@ -810,6 +813,17 @@ pub enum WindowCommand {
 impl WindowCommand {
     pub fn parse(body: &str) -> Option<Self> {
         serde_json::from_str(body).ok()
+    }
+}
+
+/// The copies of the session in `dir` hold the pages visited: "clear history" takes them too.
+fn erase_session_copies(cmd: &UiCommand, dir: &std::path::Path) {
+    if !matches!(cmd, UiCommand::HistoryClear) {
+        return;
+    }
+    let file = dir.join(crate::session::FILE);
+    if !crate::reuse::remove_copies(&file) {
+        crate::writer::report_lost(&file, true);
     }
 }
 
@@ -1061,5 +1075,22 @@ mod tests {
         let cmd = parse(r#"{"cmd":"overlay","open":false,"popups":[[1,2,30,40]]}"#).unwrap();
         let UiCommand::Overlay { popups, .. } = cmd else { panic!("not an overlay") };
         assert_eq!(popups, vec![[1.0, 2.0, 30.0, 40.0]]);
+    }
+
+    #[test]
+    fn clearing_the_history_takes_the_set_aside_sessions_with_it() {
+        let dir = std::env::temp_dir().join(format!("godri-clear-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [crate::session::FILE.to_string(), format!("{}.corrupt", crate::session::FILE), format!("{}.corrupt.1", crate::session::FILE)];
+        for name in &names {
+            std::fs::write(dir.join(name), "https://a.com/").unwrap();
+        }
+        let there = || names.each_ref().map(|name| dir.join(name).exists());
+
+        erase_session_copies(&UiCommand::parse(r#"{"cmd":"ready"}"#).unwrap(), &dir);
+        assert_eq!(there(), [true, true, true]);
+        erase_session_copies(&UiCommand::parse(r#"{"cmd":"history_clear"}"#).unwrap(), &dir);
+        assert_eq!(there(), [true, false, false]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

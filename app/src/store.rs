@@ -66,13 +66,36 @@ thread_local! {
 pub(crate) fn read_bytes(file: &Path) -> Option<Vec<u8>> {
     match crate::writer::queued(file) {
         Some(bytes) => bytes,
-        None => std::fs::read(file).ok(),
+        None => read_disk(file),
     }
 }
 
-/// `read_bytes` as UTF-8.
+/// Only a missing file means "no data". Any other error is retried briefly; if it stays, the
+/// file is protected: what could not be read is never overwritten.
+fn read_disk(file: &Path) -> Option<Vec<u8>> {
+    let mut waits = [10, 30, 60].into_iter();
+    loop {
+        match std::fs::read(file) {
+            Ok(bytes) => return Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => match waits.next().filter(|_| !crate::writer::is_sealed(file)) {
+                Some(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                None => {
+                    crate::writer::protect(file);
+                    return None;
+                }
+            },
+        }
+    }
+}
+
+/// `read_bytes` as UTF-8; anything else is a corrupt file and is set aside.
 pub(crate) fn read_text(file: &Path) -> Option<String> {
-    String::from_utf8(read_bytes(file)?).ok()
+    let text = String::from_utf8(read_bytes(file)?);
+    if text.is_err() {
+        set_aside(file);
+    }
+    text.ok()
 }
 
 /// Reads and parses `name` under `dir`; `None` when missing or corrupt.
@@ -93,11 +116,47 @@ pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
     load_from(file.parent()?, file.file_name()?.to_str()?)
 }
 
-/// Moves an unreadable file out of the way, keeping its bytes.
+/// The names a copy of `file` can be set aside under: `.corrupt`, then `.corrupt.1`...
+fn asides(file: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (0..1000).map(move |n| {
+        let mut aside = file.as_os_str().to_owned();
+        aside.push(if n == 0 { ".corrupt".to_string() } else { format!(".corrupt.{n}") });
+        PathBuf::from(aside)
+    })
+}
+
+/// The first of them that is not taken, so an earlier copy is never replaced.
+fn free_aside(file: &Path) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    asides(file)
+        .find(|aside| std::fs::symlink_metadata(aside).is_err_and(|e| e.kind() == NotFound))
+        .ok_or_else(|| AlreadyExists.into())
+}
+
+/// Moves an unreadable file out of the way, keeping its bytes and those of earlier copies.
+/// If it cannot be moved it is protected instead.
 pub fn set_aside(file: &Path) {
-    let mut aside = file.as_os_str().to_owned();
-    aside.push(".corrupt");
-    let _ = std::fs::rename(file, PathBuf::from(aside));
+    let moved = free_aside(file).and_then(|aside| std::fs::rename(file, aside));
+    if moved.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+        crate::writer::protect(file);
+    }
+}
+
+/// `set_aside`, unless an identical copy is already kept (a failure that repeats on every start).
+pub fn set_aside_once(file: &Path) {
+    let kept = std::fs::read(file)
+        .is_ok_and(|now| asides(file).any(|aside| std::fs::read(aside).is_ok_and(|old| old == now)));
+    if !kept {
+        set_aside(file);
+    }
+}
+
+/// Keeps a copy aside and leaves `file` where it is, for a replacement that may still fail.
+pub fn copy_aside(file: &Path) -> std::io::Result<()> {
+    match free_aside(file).and_then(|aside| std::fs::copy(file, aside)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Serializes `value` and writes it to `name` inside `dir` atomically.
@@ -145,6 +204,9 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Writes to a sibling temp file, then renames over `path`, so a crash
 /// never leaves a half-written file behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if crate::writer::is_sealed(path) {
+        return Err(std::io::Error::other("file left untouched: it could not be read"));
+    }
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
@@ -152,9 +214,77 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&temp, path)
 }
 
+/// Opens `file` letting others only `share` it (0: not even read), to force real I/O errors.
+#[cfg(test)]
+pub(crate) fn hold(file: &Path, share: u32) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(share).open(file).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EXCLUSIVE: u32 = 0;
+    const READ_ONLY: u32 = 1;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("godri-store-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_overwritten() {
+        let dir = temp_dir("unreadable");
+        let file = dir.join("a.json");
+        std::fs::write(&file, "[1]").unwrap();
+        let held = hold(&file, EXCLUSIVE);
+        assert_eq!(load_from::<Vec<u32>>(&dir, "a.json"), None);
+        drop(held);
+        save_to(&dir, "a.json", &Vec::<u32>::new());
+        assert!(write_atomic(&file, b"[]").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"[1]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_error_that_passes_is_retried() {
+        let dir = temp_dir("transient");
+        let file = dir.join("a.json");
+        std::fs::write(&file, "[1]").unwrap();
+        let held = hold(&file, EXCLUSIVE);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            drop(held);
+        });
+        assert_eq!(load_from::<Vec<u32>>(&dir, "a.json"), Some(vec![1]));
+        release.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_file_that_cannot_be_set_aside_is_never_overwritten() {
+        let dir = temp_dir("no-aside");
+        let file = dir.join("a.json");
+        std::fs::write(&file, "{broken").unwrap();
+        let held = hold(&file, READ_ONLY);
+        assert_eq!(load_from::<Vec<u32>>(&dir, "a.json"), None);
+        drop(held);
+        save_to(&dir, "a.json", &Vec::<u32>::new());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_kept_aside() {
+        let dir = temp_dir("utf8");
+        std::fs::write(dir.join("a.json"), [0xff, 0xfe]).unwrap();
+        assert_eq!(load_from::<Vec<u32>>(&dir, "a.json"), None);
+        assert_eq!(std::fs::read(dir.join("a.json.corrupt")).unwrap(), [0xff, 0xfe]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn resolve_dir_prefers_new_and_falls_back_to_old_only_when_new_is_missing() {
@@ -248,5 +378,33 @@ mod tests {
         write_durable(&file, br#"{"v":3}"#).unwrap();
         assert_eq!(load_from::<serde_json::Value>(&dir, "a.json"), Some(serde_json::json!({"v": 3})));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn setting_aside_never_replaces_an_earlier_copy_and_erasing_takes_all() {
+        let dir = temp_dir("aside-twice");
+        let file = dir.join("a.json");
+        for bytes in ["one", "two", "three"] {
+            std::fs::write(&file, bytes).unwrap();
+            set_aside(&file);
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!([read("a.json.corrupt"), read("a.json.corrupt.1"), read("a.json.corrupt.2")], ["one", "two", "three"]);
+        assert!(crate::reuse::erase_copies(&file));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failure_that_repeats_keeps_one_identical_copy() {
+        let dir = temp_dir("aside-once");
+        let file = dir.join("a.json");
+        for bytes in ["one", "one", "two", "one"] {
+            std::fs::write(&file, bytes).unwrap();
+            set_aside_once(&file);
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!([read("a.json.corrupt"), read("a.json.corrupt.1"), read("a.json.corrupt.2")], ["one", "two", ""]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

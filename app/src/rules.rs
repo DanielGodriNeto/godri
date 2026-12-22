@@ -144,10 +144,19 @@ fn rules_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Rules {
-    rules_path()
-        .and_then(|p| crate::store::read_text(&p))
-        .map(|t| Rules::from_json(&t))
-        .unwrap_or_default()
+    rules_path().map(|p| load_from(&p)).unwrap_or_default()
+}
+
+fn load_from(file: &std::path::Path) -> Rules {
+    let Some(text) = crate::store::read_text(file) else { return Rules::default() };
+    match serde_json::from_str(&text) {
+        Ok(hosts) => Rules { hosts },
+        // Set aside before a save can replace it.
+        Err(_) => {
+            crate::store::set_aside(file);
+            Rules::default()
+        }
+    }
 }
 
 pub fn save(rules: &Rules) {
@@ -203,5 +212,18 @@ mod tests {
                 .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_ascii_lowercase()));
             assert_eq!(host_of(url), expected, "{url}");
         }
+    }
+
+    #[test]
+    fn a_broken_rules_file_is_set_aside_before_anything_can_save_over_it() {
+        let dir = std::env::temp_dir().join(format!("godri-rules-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE);
+        std::fs::write(&file, "{broken").unwrap();
+        load_from(&file);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read(dir.join("engine-rules.json.corrupt")).unwrap(), b"{broken");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

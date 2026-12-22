@@ -223,7 +223,7 @@ impl Permissions {
 // ---- the file edge ----
 
 pub fn load_from(file: &Path) -> Permissions {
-    let Ok(text) = std::fs::read_to_string(file) else { return Permissions::default() };
+    let Some(text) = store::read_text(file) else { return Permissions::default() };
     let parsed = Permissions::parse(&text);
     if parsed.is_empty() && !text.trim().is_empty() && serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(&text).is_err() {
         store::set_aside(file);
@@ -231,11 +231,11 @@ pub fn load_from(file: &Path) -> Permissions {
     parsed
 }
 
-pub fn save_to(file: &Path, permissions: &Permissions) {
+pub fn save_to(file: &Path, permissions: &Permissions) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    let _ = store::write_atomic(file, permissions.to_text().as_bytes());
+    store::write_atomic(file, permissions.to_text().as_bytes())
 }
 
 pub fn file_path() -> Option<PathBuf> {
@@ -420,6 +420,13 @@ pub struct Hub<T> {
     blocked_frames: BTreeSet<u64>,
 }
 
+/// What a change to the saved permissions does to the accesses on disk.
+enum Change {
+    Grant,
+    TakesAway,
+    RevokesAll,
+}
+
 impl<T> Hub<T> {
     pub fn new(store: Permissions, file: Option<PathBuf>) -> Self {
         Self { store, pending: Pending::default(), file, unknown: BTreeSet::new(), blocked_frames: BTreeSet::new() }
@@ -432,10 +439,26 @@ impl<T> Hub<T> {
         Self::new(store, file)
     }
 
-    fn persist(&self) {
-        if let Some(file) = &self.file {
-            save_to(file, &self.store);
+    fn persist(&self, change: Change) {
+        let Some(file) = &self.file else { return };
+        if save_to(file, &self.store).is_ok() {
+            return;
         }
+        // The old file must not bring an access back. It is kept aside for the other sites'
+        // decisions, unless all of them were revoked.
+        match change {
+            Change::Grant => {}
+            Change::TakesAway => crate::store::set_aside(file),
+            Change::RevokesAll => {
+                crate::reuse::gone(file);
+            }
+        }
+        crate::writer::report_lost(file, false);
+    }
+
+    /// The file cannot be written, so it may hold accesses that are not in memory.
+    fn sealed(&self) -> bool {
+        self.file.as_deref().is_some_and(crate::writer::is_sealed)
     }
 
     /// `requesting_url` asks for `kind` inside the page at `top_url`. Nothing is granted without a
@@ -475,7 +498,7 @@ impl<T> Hub<T> {
         let before = self.store.clone();
         let decision = apply_answer(&mut self.store, &prompt, answer);
         if self.store != before {
-            self.persist();
+            self.persist(if answer.remember && !answer.allow { Change::TakesAway } else { Change::Grant });
         }
         Some((decision, handle))
     }
@@ -549,19 +572,20 @@ impl<T> Hub<T> {
             Some(kind) => self.store.revoke(origin, kind),
             None => self.store.revoke_origin(origin),
         };
+        let changed = changed || self.sealed();
         if changed {
-            self.persist();
+            self.persist(Change::TakesAway);
         }
         changed
     }
 
     /// Forgets every remembered decision (the settings page's "revoke all").
     pub fn revoke_all(&mut self) -> bool {
-        if self.store.is_empty() {
+        if self.store.is_empty() && !self.sealed() {
             return false;
         }
         self.store.clear();
-        self.persist();
+        self.persist(Change::RevokesAll);
         true
     }
 }
@@ -595,6 +619,21 @@ pub fn leave_page(hub: &Shared, view_id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_permissions_are_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("godri-permissions-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("permissions.json");
+        std::fs::write(&file, "{}").unwrap();
+        let held = crate::store::hold(&file, 0);
+        let loaded = load_from(&file);
+        drop(held);
+        std::fs::write(&file, "kept").unwrap();
+        assert!(save_to(&file, &loaded).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     impl<T> Hub<T> {
         /// The page itself asking (no frame).
@@ -701,7 +740,7 @@ mod tests {
         let mut p = Permissions::default();
         p.remember("https://a.com", Kind::Notifications, Decision::Block);
         p.remember("http://localhost:3000", Kind::Clipboard, Decision::Allow);
-        save_to(&file, &p);
+        save_to(&file, &p).unwrap();
         assert_eq!(load_from(&file), p);
         assert!(!file.with_extension("json.tmp").exists());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
@@ -1159,5 +1198,76 @@ mod tests {
         hub.note_frame_blocked(1);
         hub.drop_view(1);
         assert!(!hub.take_frame_blocked(1));
+    }
+
+    fn saved_with(tag: &str, decision: Decision) -> PathBuf {
+        let file = temp_file(tag);
+        let mut permissions = Permissions::default();
+        assert!(permissions.remember("https://a.com", Kind::Camera, decision));
+        save_to(&file, &permissions).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_revoked_permission_never_comes_back_from_a_sealed_file() {
+        let cases: [(&str, fn(&mut Hub<&str>) -> bool); 3] = [
+            ("sealed-revoke", |hub| hub.revoke("https://a.com", Some(Kind::Camera))),
+            ("sealed-origin", |hub| hub.revoke("https://a.com", None)),
+            ("sealed-all", |hub| hub.revoke_all()),
+        ];
+        for (tag, revoke) in cases {
+            // Read fine and sealed afterwards, and never read at all (empty in memory).
+            for unread in [false, true] {
+                let file = saved_with(&format!("{tag}-{unread}"), Decision::Allow);
+                let held = unread.then(|| crate::store::hold(&file, 0));
+                let loaded = load_from(&file);
+                drop(held);
+                crate::writer::seal(&file);
+                let mut hub: Hub<&str> = Hub::new(loaded, Some(file.clone()));
+                assert!(revoke(&mut hub), "{tag} {unread}");
+                assert!(load_from(&file).is_empty(), "{tag} {unread}");
+                std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_remembered_block_on_a_sealed_file_drops_the_old_allow() {
+        let file = saved_with("sealed-block", Decision::Allow);
+        crate::writer::seal(&file);
+        let mut hub: Hub<&str> = Hub::new(Permissions::default(), Some(file.clone()));
+        let Outcome::Asked(prompt) = hub.request(Asker::Tab, 1, "https://a.com/x", Kind::Camera, "h", Instant::now()) else { panic!("no prompt") };
+        hub.answer(prompt.id, Answer { allow: false, remember: true });
+        assert!(load_from(&file).is_empty());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_that_cannot_reach_the_disk_is_told() {
+        let file = saved_with("stuck", Decision::Allow);
+        let mut hub: Hub<&str> = Hub::new(load_from(&file), Some(file.clone()));
+        let held = crate::store::hold(&file, 1);
+        assert!(hub.revoke_all());
+        drop(held);
+        let told = crate::writer::TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(told.contains(&(file.clone(), false)));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_that_cannot_be_saved_keeps_the_other_decisions_aside() {
+        let file = saved_with("aside-others", Decision::Allow);
+        let mut both = load_from(&file);
+        assert!(both.remember("https://b.com", Kind::Camera, Decision::Allow));
+        save_to(&file, &both).unwrap();
+        crate::writer::seal(&file);
+        let mut hub: Hub<&str> = Hub::new(load_from(&file), Some(file.clone()));
+        assert!(hub.revoke("https://a.com", Some(Kind::Camera)));
+        assert!(load_from(&file).is_empty());
+        let mut copy = file.as_os_str().to_owned();
+        copy.push(".corrupt");
+        assert!(std::fs::read_to_string(copy).unwrap_or_default().contains("b.com"));
+        assert!(crate::writer::TOLD.lock().unwrap().contains(&(file.clone(), false)));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

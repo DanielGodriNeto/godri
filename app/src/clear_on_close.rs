@@ -156,13 +156,16 @@ pub enum StartAction {
     /// Something is pending but another Godri is running on this profile: leave it alone (a
     /// clear would wipe that one's pages) and let the marker wait for a start with no other.
     Wait,
+    /// The marker is there but cannot be understood: restore nothing and erase nothing.
+    Unknown,
 }
 
 pub fn at_start_in(marker: &Path, first_instance: bool) -> StartAction {
     match (pending_in(marker), first_instance) {
-        (None, _) => StartAction::Normal,
-        (Some(plan), true) => StartAction::ClearFirst(plan),
-        (Some(_), false) => StartAction::Wait,
+        (Ok(None), _) => StartAction::Normal,
+        (Ok(Some(plan)), true) => StartAction::ClearFirst(plan),
+        (Err(_), true) => StartAction::Unknown,
+        (_, false) => StartAction::Wait,
     }
 }
 
@@ -181,17 +184,18 @@ pub fn mark_pending_in(marker: &Path, plan: &Plan) {
     }
 }
 
-/// The plan a previous run left unfinished. A missing, empty or corrupt marker is nothing (a
-/// corrupt one is set aside, not deleted).
-pub fn pending_in(marker: &Path) -> Option<Plan> {
-    let text = std::fs::read_to_string(marker).ok()?;
-    match serde_json::from_str::<Plan>(&text) {
-        Ok(plan) => Some(plan).filter(|p| !p.is_empty()),
-        Err(_) => {
-            store::set_aside(marker);
-            None
-        }
+/// The plan a previous run left unfinished. A missing marker or an empty plan is nothing. An
+/// error means the marker is there but cannot be understood (a corrupt one is set aside, not
+/// deleted).
+pub fn pending_in(marker: &Path) -> std::io::Result<Option<Plan>> {
+    let parsed = match std::fs::read_to_string(marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read.and_then(|text| serde_json::from_str::<Plan>(&text).map_err(|_| std::io::ErrorKind::InvalidData.into())),
+    };
+    if parsed.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidData) {
+        store::set_aside(marker);
     }
+    parsed.map(|plan| Some(plan).filter(|p| !p.is_empty()))
 }
 
 /// Removes the marker once everything in it was erased.
@@ -637,10 +641,10 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_or_empty_marker_is_nothing_and_is_kept_aside() {
+    fn a_corrupt_marker_is_unknown_and_kept_aside_and_an_empty_plan_is_nothing() {
         let marker = temp_marker("corrupt");
         std::fs::write(&marker, "{not json").unwrap();
-        assert_eq!(at_start_in(&marker, true), StartAction::Normal);
+        assert_eq!(at_start_in(&marker, true), StartAction::Unknown);
         assert!(!marker.exists());
         assert!(marker.with_extension("json.corrupt").exists());
         std::fs::write(&marker, "{}").unwrap();
@@ -794,5 +798,16 @@ mod tests {
         assert!(!clear_extension_storage_in(&root.join("EBWebView").join("NotDefault"), &root));
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&other_root).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_marker_is_unknown_and_stays() {
+        let marker = temp_marker("locked");
+        mark_pending_in(&marker, &Plan { history: true, ..Plan::default() });
+        let held = store::hold(&marker, 0);
+        assert_eq!(at_start_in(&marker, true), StartAction::Unknown);
+        drop(held);
+        assert!(marker.exists());
+        std::fs::remove_dir_all(marker.parent().unwrap()).unwrap();
     }
 }

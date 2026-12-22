@@ -56,7 +56,7 @@ enum Msg {
 pub fn load_from(dir: &Path) -> Vec<HistoryEntry> {
     let base: Vec<HistoryEntry> = store::load_from(dir, FILE).unwrap_or_default();
     let mut history: VecDeque<HistoryEntry> = base.into();
-    if let Ok(bytes) = fs::read(dir.join(JOURNAL)) {
+    if let Some(bytes) = store::read_bytes(&dir.join(JOURNAL)) {
         for line in bytes.split(|b| *b == b'\n') {
             if line.is_empty() {
                 continue;
@@ -96,6 +96,10 @@ fn apply(history: &mut VecDeque<HistoryEntry>, op: Op) {
     }
 }
 
+/// Failures reported by tests, instead of the real data folder's `app.log`.
+#[cfg(test)]
+static REPORTED: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+
 /// What the writer thread and the event loop share.
 #[derive(Default)]
 struct Shared {
@@ -113,6 +117,9 @@ struct Writer {
     /// The thread and a channel that disconnects when it ends.
     thread: Option<(JoinHandle<()>, Receiver<()>)>,
     shared: Arc<Shared>,
+    journal: PathBuf,
+    /// A message was already refused and logged: there is no thread.
+    dead: bool,
 }
 
 impl Writer {
@@ -121,13 +128,14 @@ impl Writer {
         let (alive, finished) = mpsc::channel::<()>();
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
+        let journal = dir.join(JOURNAL);
         let handle = std::thread::Builder::new().name("history-writer".into()).spawn(move || {
             let _alive = alive;
             run_writer(&dir, &rx, &theirs);
         });
         match handle {
-            Ok(handle) => Self { tx: Some(Arc::new(tx)), thread: Some((handle, finished)), shared },
-            Err(_) => Self { tx: None, thread: None, shared },
+            Ok(handle) => Self { tx: Some(Arc::new(tx)), thread: Some((handle, finished)), shared, journal, dead: false },
+            Err(_) => Self { tx: None, thread: None, shared, journal, dead: false },
         }
     }
 
@@ -136,6 +144,13 @@ impl Writer {
             Some(tx) => tx.send(msg).err().map(|e| e.0),
             None => Some(msg),
         };
+        if let Some(msg) = &refused {
+            // Logged once; a refused erase every time.
+            let erase = matches!(msg, Msg::Clear(_));
+            if !std::mem::replace(&mut self.dead, true) || erase {
+                report(&self.journal, erase);
+            }
+        }
         match refused {
             Some(Msg::Clear(Some(done)) | Msg::Flush(done)) => done(false),
             Some(Msg::Op(_) | Msg::Compact(_)) => self.shared.failed.store(true, Ordering::SeqCst),
@@ -171,12 +186,33 @@ impl Drop for Writer {
     }
 }
 
+/// Records a failed write and logs it: appends and snapshots once per failing episode,
+/// an erase that failed every time, since what it should have removed is still there.
+fn fail(shared: &Shared, path: &Path, erase: bool) {
+    if !shared.failed.swap(true, Ordering::SeqCst) || erase {
+        report(path, erase);
+    }
+}
+
+fn report(path: &Path, erase: bool) {
+    #[cfg(not(test))]
+    crate::writer::report_lost(path, erase);
+    #[cfg(test)]
+    REPORTED.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), erase));
+}
+
 fn run_writer(dir: &Path, rx: &Receiver<Msg>, shared: &Shared) {
     ensure_trailing_newline(&dir.join(JOURNAL));
-    let failed = |result: std::io::Result<()>| {
-        shared.failed.store(result.is_err(), Ordering::SeqCst);
+    let snapshot = |result: std::io::Result<()>, erase: bool| {
+        match &result {
+            Ok(()) => shared.failed.store(false, Ordering::SeqCst),
+            Err(_) => fail(shared, &dir.join(FILE), erase),
+        }
         result.is_ok()
     };
+    // A file that could not be read stays as it is: a write would replace what it holds, and
+    // new ids could collide with the ones in it. Only an explicit clear still goes through.
+    let frozen = || [FILE, JOURNAL].iter().any(|name| crate::writer::is_sealed(&dir.join(name)));
     while let Ok(first) = rx.recv() {
         // Everything already queued is one batch: one journal handle, one sync.
         let mut journal: Option<fs::File> = None;
@@ -188,38 +224,39 @@ fn run_writer(dir: &Path, rx: &Receiver<Msg>, shared: &Shared) {
                 }
             } else {
                 match msg {
+                    Msg::Op(_) | Msg::Compact(_) if frozen() => shared.failed.store(true, Ordering::SeqCst),
                     Msg::Op(op) => {
                         if append_op(dir, &mut journal, &op).is_err() {
-                            shared.failed.store(true, Ordering::SeqCst);
+                            fail(shared, &dir.join(JOURNAL), false);
                             journal = None;
                         }
                     }
                     Msg::Compact(entries) => {
-                        sync_journal(journal.take(), shared);
-                        failed(compact_files(dir, &entries));
+                        sync_journal(dir, journal.take(), shared);
+                        snapshot(compact_files(dir, &entries), false);
                     }
                     Msg::Clear(done) => {
-                        sync_journal(journal.take(), shared);
-                        let ok = failed(clear_files(dir));
+                        sync_journal(dir, journal.take(), shared);
+                        let ok = snapshot(clear_files(dir), true);
                         if let Some(done) = done {
                             done(ok);
                         }
                     }
                     Msg::Flush(done) => {
-                        sync_journal(journal.take(), shared);
+                        sync_journal(dir, journal.take(), shared);
                         done(!shared.failed.load(Ordering::SeqCst));
                     }
                 }
             }
             next = rx.try_recv().ok();
         }
-        sync_journal(journal, shared);
+        sync_journal(dir, journal, shared);
     }
 }
 
-fn sync_journal(journal: Option<fs::File>, shared: &Shared) {
+fn sync_journal(dir: &Path, journal: Option<fs::File>, shared: &Shared) {
     if journal.is_some_and(|file| file.sync_data().is_err()) {
-        shared.failed.store(true, Ordering::SeqCst);
+        fail(shared, &dir.join(JOURNAL), false);
     }
 }
 
@@ -270,11 +307,11 @@ fn compact_files(dir: &Path, entries: &[HistoryEntry]) -> std::io::Result<()> {
 }
 
 fn clear_files(dir: &Path) -> std::io::Result<()> {
-    // A temp file left by a crash mid-snapshot holds URLs too.
-    let orphans = crate::reuse::remove_tmps(&dir.join(FILE));
+    // Set-aside and temp copies hold URLs too.
+    let copies = [FILE, JOURNAL].iter().fold(true, |all, name| crate::reuse::remove_copies(&dir.join(name)) && all);
     store::write_durable(&dir.join(FILE), b"[]")?;
     clear_journal(dir)?;
-    if orphans { Ok(()) } else { Err(std::io::Error::other("temp file not erased")) }
+    if copies { Ok(()) } else { Err(std::io::Error::other("copy not erased")) }
 }
 
 /// Journal state owned by the model: pending line count and the last compaction.
@@ -613,6 +650,71 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_journal_is_reported_once_per_episode() {
+        let dir = temp_dir("report");
+        let (journal_path, snapshot) = (dir.join(JOURNAL), dir.join(FILE));
+        let reports = || -> Vec<(PathBuf, bool)> {
+            REPORTED.lock().unwrap().iter().filter(|(path, _)| path.starts_with(&dir)).cloned().collect()
+        };
+        let mut journal = Journal::open(dir.clone());
+        let visit = |id| Op::Visit { entry: entry(id, "https://a.example/", "A", 10) };
+        // A folder where the journal should be: no append can work.
+        std::fs::create_dir_all(journal_path.join("keep")).unwrap();
+        journal.record(visit(1));
+        assert!(!flushed(&mut journal));
+        journal.record(visit(2));
+        assert!(!flushed(&mut journal));
+        assert_eq!(reports(), vec![(journal_path.clone(), false)], "once, not per attempt");
+        std::fs::remove_dir_all(&journal_path).unwrap();
+        journal.compact(&VecDeque::new());
+        assert!(flushed(&mut journal));
+        // A new failure after the recovery is news again; a failed clear is an erase.
+        std::fs::remove_file(&snapshot).unwrap();
+        std::fs::create_dir_all(snapshot.join("keep")).unwrap();
+        journal.clear();
+        assert!(!flushed(&mut journal));
+        assert_eq!(reports(), vec![(journal_path, false), (snapshot.clone(), true)]);
+        journal.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_journal_is_not_erased_by_a_compaction() {
+        let dir = temp_dir("unreadable-journal");
+        let line = serde_json::to_string(&Op::Visit { entry: entry(1, "https://a.example/", "A", 10) }).unwrap();
+        std::fs::write(dir.join(JOURNAL), format!("{line}\n")).unwrap();
+        let held = store::hold(&dir.join(JOURNAL), 0);
+        assert!(load_from(&dir).is_empty());
+        drop(held);
+        let mut journal = Journal::open(dir.clone());
+        journal.record(Op::Visit { entry: entry(1, "https://b.example/", "B", 20) });
+        journal.compact(&VecDeque::new());
+        assert!(!flushed(&mut journal), "not saved, and it says so");
+        journal.close();
+        assert_eq!(std::fs::read_to_string(dir.join(JOURNAL)).unwrap(), format!("{line}\n"));
+        assert!(!dir.join(FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dead_history_thread_is_logged_once() {
+        let dir = temp_dir("dead");
+        let reports = || REPORTED.lock().unwrap().iter().filter(|(path, _)| path.starts_with(&dir)).count();
+        let mut journal = Journal::open(dir.clone());
+        journal.flush(|_| panic!("kills the writer thread (expected by this test)"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !journal.writer.thread.as_ref().is_some_and(|(handle, _)| handle.is_finished()) {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        journal.record(Op::Remove { id: 1 });
+        journal.record(Op::Remove { id: 2 });
+        journal.compact(&VecDeque::new());
+        assert_eq!(reports(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn journal_send_never_blocks() {
         let dir = temp_dir("nonblock");
         let mut journal = Journal::open(dir.clone());
@@ -665,6 +767,25 @@ mod tests {
         drop(release);
         waiter.join().unwrap();
         assert!(!dir.join(JOURNAL).exists(), "the queued visit was not written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_history_also_erases_every_set_aside_and_temp_copy() {
+        let dir = temp_dir("clear-copies");
+        let names: Vec<String> = [FILE, JOURNAL]
+            .iter()
+            .flat_map(|name| [".corrupt", ".corrupt.1", ".corrupt.12", ".tmp", ".7.0.tmp"].map(|end| format!("{name}{end}")))
+            .collect();
+        for name in &names {
+            std::fs::write(dir.join(name), "https://a.com/").unwrap();
+        }
+        let mut journal = Journal::open(dir.clone());
+        journal.clear();
+        journal.sync();
+        let left: Vec<&String> = names.iter().filter(|name| dir.join(name).exists()).collect();
+        assert!(left.is_empty(), "{left:?}");
+        drop(journal);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

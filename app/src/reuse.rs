@@ -183,15 +183,9 @@ pub fn erase() {
     }
 }
 
-/// Removes `file` plus the `.corrupt` copy (set aside by `load`) and the `.tmp` copy (left by a
-/// crash mid-save); both can hold site names.
-#[cfg(test)]
-pub(crate) fn erase_at(file: &std::path::Path) {
-    erase_at_checked(file);
-}
-
-/// `erase_at`, saying whether every copy is gone (a copy that never existed counts as gone).
-/// A save still queued for it is dropped first.
+/// Removes `file` plus the `.corrupt` copy (set aside by `load`) and the `.tmp` copies (left by a
+/// crash mid-save); all can hold site names. Says whether every copy is gone (a copy that never
+/// existed counts as gone). A save still queued for it is dropped first.
 pub(crate) fn erase_at_checked(file: &std::path::Path) -> bool {
     let idle = crate::writer::forget(file);
     erase_copies(file) && idle
@@ -199,22 +193,20 @@ pub(crate) fn erase_at_checked(file: &std::path::Path) -> bool {
 
 /// The disk part of `erase_at_checked`, which the writer thread uses.
 pub(crate) fn erase_copies(file: &std::path::Path) -> bool {
-    let mut corrupt = file.as_os_str().to_owned();
-    corrupt.push(".corrupt");
     let main = gone(file);
-    let aside = gone(std::path::Path::new(&corrupt));
-    remove_tmps(file) && main && aside
+    remove_copies(file) && main
 }
 
-fn gone(path: &std::path::Path) -> bool {
+pub(crate) fn gone(path: &std::path::Path) -> bool {
     match std::fs::remove_file(path) {
         Ok(()) => true,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
-/// Removes `<file>.tmp` and every `<file>.*.tmp` a crash left behind. True when none remains.
-pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
+/// Removes every set-aside (`.corrupt`, `.corrupt.N`) and temp (`.tmp`, `.*.tmp`) copy of
+/// `file`. True when none remains.
+pub(crate) fn remove_copies(file: &std::path::Path) -> bool {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else { return false };
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -228,11 +220,17 @@ pub(crate) fn remove_tmps(file: &std::path::Path) -> bool {
         };
         let found = entry.file_name();
         let rest = found.to_str().and_then(|f| f.strip_prefix(name));
-        if rest.is_some_and(|r| r.starts_with('.') && r.ends_with(".tmp")) {
+        if rest.is_some_and(is_copy) {
             all &= gone(&entry.path());
         }
     }
     all
+}
+
+/// Whether `<file><rest>` is a copy of `<file>`.
+fn is_copy(rest: &str) -> bool {
+    let numbered = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (rest.starts_with('.') && rest.ends_with(".tmp")) || rest == ".corrupt" || rest.strip_prefix(".corrupt.").is_some_and(numbered)
 }
 
 /// Removes the temp files that interrupted saves left in `dir`. Only call while no other
@@ -429,7 +427,7 @@ mod tests {
         for name in [FILE_NAME, "site-reuse.json.corrupt", "site-reuse.json.tmp"] {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
-        erase_at(&file);
+        assert!(erase_at_checked(&file));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }

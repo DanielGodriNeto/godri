@@ -425,10 +425,16 @@ fn model_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> GroupModel {
-    model_path()
-        .and_then(|p| crate::store::read_text(&p))
-        .map(|t| GroupModel::from_json(&t))
-        .unwrap_or_else(GroupModel::with_seeds)
+    model_path().map(|p| load_from(&p)).unwrap_or_else(GroupModel::with_seeds)
+}
+
+fn load_from(file: &std::path::Path) -> GroupModel {
+    let Some(text) = crate::store::read_text(file) else { return GroupModel::with_seeds() };
+    // Set aside before a save can replace it; a valid model with no groups stays.
+    if serde_json::from_str::<GroupModel>(&text).is_err() {
+        crate::store::set_aside(file);
+    }
+    GroupModel::from_json(&text)
 }
 
 pub fn save(model: &GroupModel) {
@@ -1033,4 +1039,20 @@ mod eval {
     const MIN_SEED_RECALL: f64 = 0.93;
     const MIN_TRAINED_PRECISION: f64 = 0.90;
     const MIN_TRAINED_RECALL: f64 = 0.96;
+
+    #[test]
+    fn a_broken_model_is_set_aside_and_an_empty_one_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("godri-groups-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("groups.json");
+        std::fs::write(&file, GroupModel { groups: Default::default(), ..GroupModel::with_seeds() }.to_json()).unwrap();
+        load_from(&file);
+        assert!(file.exists());
+        std::fs::write(&file, "{broken").unwrap();
+        load_from(&file);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read(dir.join("groups.json.corrupt")).unwrap(), b"{broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -211,7 +211,7 @@ pub fn registry_path_in(roaming: &Path) -> PathBuf {
 /// vai para `.corrupt`, como os demais arquivos).
 pub fn load_registry_in(roaming: &Path) -> Vec<Profile> {
     let file = registry_path_in(roaming);
-    let Ok(text) = std::fs::read_to_string(&file) else {
+    let Some(text) = store::read_text(&file) else {
         return Vec::new();
     };
     let Ok(mut list) = serde_json::from_str::<Vec<Profile>>(&text) else {
@@ -283,8 +283,9 @@ fn lock_registry() -> Result<RegistryLock, &'static str> {
     Ok(RegistryLock(handle))
 }
 
-fn unique_slug_in(list: &[Profile], base: &str) -> String {
-    if validate_slug(base).is_ok() && !list.iter().any(|p| p.slug == base) {
+fn unique_slug_in(list: &[Profile], base: &str, on_disk: impl Fn(&str) -> bool) -> String {
+    let taken = |slug: &str| list.iter().any(|p| p.slug == slug) || on_disk(slug);
+    if validate_slug(base).is_ok() && !taken(base) {
         return base.to_string();
     }
     for n in 2..1000 {
@@ -295,7 +296,7 @@ fn unique_slug_in(list: &[Profile], base: &str) -> String {
             candidate.pop();
         }
         candidate.push_str(&suffix);
-        if validate_slug(&candidate).is_ok() && !list.iter().any(|p| p.slug == candidate) {
+        if validate_slug(&candidate).is_ok() && !taken(&candidate) {
             return candidate;
         }
     }
@@ -340,6 +341,14 @@ fn copy_default_data(roaming: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `dir` holds anything; one that cannot be listed counts as holding something.
+fn has_content(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 fn create_profile_locked(
     roaming: &Path,
     local: &Path,
@@ -355,6 +364,10 @@ fn create_profile_locked(
         return Err("Cor de perfil invalida.");
     }
     let mut list = load_registry_in(roaming);
+    // Without the list, the folders of an existing profile could be taken for a new one.
+    if crate::writer::is_sealed(&registry_path_in(roaming)) {
+        return Err("Nao foi possivel ler o registro de perfis.");
+    }
     if list.iter().any(|p| p.slug == slug) {
         return Err("Ja existe um perfil com esse slug.");
     }
@@ -370,6 +383,9 @@ fn create_profile_locked(
             let _ = std::fs::remove_dir_all(&local_root);
         }
     };
+    if copy_default && has_content(&data) {
+        return Err("A pasta desse perfil ja tem dados.");
+    }
     if std::fs::create_dir_all(&data).is_err() {
         cleanup();
         return Err("Nao foi possivel criar a pasta do perfil.");
@@ -429,7 +445,8 @@ pub fn create_next_profile_with_copy_in(
         }
     };
     let base = slug_from_name(&name);
-    let slug = unique_slug_in(&list, &base);
+    // A folder left by a lost registry entry belongs to someone else: it is skipped.
+    let slug = unique_slug_in(&list, &base, |slug| data_root_for(roaming, slug).exists() || local_root_for(local, slug).exists());
     let color = palette_color(list.len());
     create_profile_locked(roaming, local, &slug, &name, color, now, copy_default)
 }
@@ -870,11 +887,65 @@ pub fn profile_command(exe: &Path, slug: &str) -> std::process::Command {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_unreadable_registry_is_never_overwritten_nor_built_upon() {
+        let (roam, local) = (temp("held-roam"), temp("held-local"));
+        create_profile_in(&roam, &local, "casa", "Casa", DEFAULT_COLOR, 1).unwrap();
+        let file = registry_path_in(&roam);
+        let before = std::fs::read(&file).unwrap();
+        let held = crate::store::hold(&file, 0);
+        assert!(load_registry_in(&roam).is_empty());
+        drop(held);
+        assert!(save_registry_in(&roam, &[]).is_err());
+        assert!(create_profile_in(&roam, &local, "novo", "Novo", DEFAULT_COLOR, 2).is_err());
+        assert!(!data_root_for(&roam, "novo").exists(), "no folder is touched");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&roam);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("godri-prof-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Keeps a save queued by refusing the rename onto an open file. It starts the process-wide
+    /// writer thread, so it runs in a child test process of its own.
+    #[cfg(windows)]
+    #[test]
+    fn new_profile_copies_the_queued_value_not_the_stale_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const CHILD: &str = "GODRI_TEST_QUEUED_COPY";
+        if std::env::var_os(CHILD).is_none() {
+            // The refused save is logged to `app.log`: keep that out of the real data folder.
+            let appdata = temp("queued-appdata");
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["new_profile_copies_the_queued_value", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env("APPDATA", &appdata)
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&appdata);
+            assert!(status.success());
+            return;
+        }
+        let roaming = temp("queued-src");
+        let dest = temp("queued-dest");
+        let source = store::resolve_dir(&roaming);
+        std::fs::create_dir_all(&source).unwrap();
+        let file = source.join(COPY_FILES[0]);
+        std::fs::write(&file, "old").unwrap();
+        // Read and write sharing only: nobody may replace the file while it is open.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
+        assert!(crate::writer::init(|_, _| {}));
+        assert!(crate::writer::write(&file, b"new".to_vec()));
+        copy_default_data(&roaming, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join(COPY_FILES[0])).unwrap(), b"new");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&roaming);
+        let _ = std::fs::remove_dir_all(&dest);
     }
 
     #[test]
@@ -1213,5 +1284,27 @@ mod tests {
         assert!(validate_open_profile_in(&roam, "fantasma").is_err());
         assert!(validate_open_profile_in(&roam, "CON").is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_profile_never_takes_over_a_folder_that_has_data() {
+        let base = temp("folder-with-data");
+        let (roam, local) = (base.join("roaming"), base.join("local"));
+        let source = roam.join(store::DIR);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("bookmarks.json"), "[]").unwrap();
+        let old = data_root_for(&roam, "copia");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("bookmarks.json"), "[1]").unwrap();
+        std::fs::create_dir_all(local_root_for(&local, "copia-2")).unwrap();
+
+        // The automatic name skips both folders, the data one and the local one.
+        let made = create_next_profile_with_copy_in(&roam, &local, Some("Copia"), true, 1).unwrap();
+        assert_eq!(made.slug, "copia-3");
+        assert!(create_profile_locked(&roam, &local, "copia", "Copia", &palette_color(0), 2, true).is_err());
+        assert_eq!(std::fs::read(old.join("bookmarks.json")).unwrap(), b"[1]");
+        // Registering an existing folder from the command line still works.
+        assert!(ensure_registered_in(&roam, &local, "copia", 3).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

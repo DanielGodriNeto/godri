@@ -66,6 +66,12 @@ fn notice(path: &Path, erase: bool) -> String {
     format!("Não consegui {what} {name}. Vou tentar de novo enquanto o Godri estiver aberto.")
 }
 
+fn lost_notice(path: &Path, erase: bool) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let what = if erase { "apagar" } else { "salvar" };
+    format!("Não consegui {what} {name}.")
+}
+
 /// Erases after the queue drained. The erase runs even when it did not (it drops what is
 /// queued for each file), but then the answer is false and the clear stays pending.
 pub fn erase_after_drain(drain: impl FnOnce() -> bool, erase: impl FnOnce() -> bool) -> bool {
@@ -73,13 +79,27 @@ pub fn erase_after_drain(drain: impl FnOnce() -> bool, erase: impl FnOnce() -> b
     erase() && drained
 }
 
+/// What the user reads when a file was protected because it could not be read.
+fn unreadable_notice(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("Não consegui ler {name}. Não vou alterar esse arquivo até o Godri reiniciar.")
+}
+
 /// Starts the file writer. `notify` runs on its thread and must only post: one call per file.
 pub fn start_writer(notify: impl Fn(String) + Send + Sync + 'static) -> bool {
     let seen = Mutex::default();
     crate::writer::init(move |path, error| {
+        if crate::writer::is_unreadable(error) {
+            crate::writer::log_unreadable(path);
+            notify(unreadable_notice(path));
+            return;
+        }
         let erase = crate::writer::is_erase(error);
         crate::writer::log_failure(path, erase);
-        if first_time(&seen, path, erase) {
+        // A lost save or erase answers something the user just did: told every time.
+        if crate::writer::is_lost(error) {
+            notify(lost_notice(path, erase));
+        } else if first_time(&seen, path, erase) {
             notify(notice(path, erase));
         }
     })
