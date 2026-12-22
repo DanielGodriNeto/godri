@@ -17,6 +17,8 @@ mod state;
 mod input;
 mod keys;
 mod view;
+#[allow(dead_code)]
+mod palette;
 
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
