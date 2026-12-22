@@ -183,15 +183,9 @@ pub fn erase() {
     }
 }
 
-/// Removes `file` plus the `.corrupt` copy (set aside by `load`) and the `.tmp` copy (left by a
-/// crash mid-save); both can hold site names.
-#[cfg(test)]
-pub(crate) fn erase_at(file: &std::path::Path) {
-    erase_at_checked(file);
-}
-
-/// `erase_at`, saying whether every copy is gone (a copy that never existed counts as gone).
-/// A save still queued for it is dropped first.
+/// Removes `file` plus the `.corrupt` copy (set aside by `load`) and the `.tmp` copies (left by a
+/// crash mid-save); all can hold site names. Says whether every copy is gone (a copy that never
+/// existed counts as gone). A save still queued for it is dropped first.
 pub(crate) fn erase_at_checked(file: &std::path::Path) -> bool {
     let idle = crate::writer::forget(file);
     erase_copies(file) && idle
@@ -429,7 +423,7 @@ mod tests {
         for name in [FILE_NAME, "site-reuse.json.corrupt", "site-reuse.json.tmp"] {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
-        erase_at(&file);
+        assert!(erase_at_checked(&file));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
