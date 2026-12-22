@@ -10,6 +10,7 @@ use winit::window::Window;
 
 use crate::blocker::Blocker;
 use crate::chromium_engine::{allows_warm, ChromiumEngine, WarmView};
+use crate::boosts::Boosts;
 use crate::downloads::Downloads;
 use crate::event_scope;
 use crate::engine::{Bounds, Engine, EngineKind};
@@ -94,6 +95,8 @@ pub struct EngineFactory {
     pub blocker: Arc<Blocker>,
     /// Per-site preferences (zoom, images, scripts); the model changes them, the tabs read them.
     pub sites: Rc<RefCell<SitePrefs>>,
+    /// Per-site Boosts (tint, font, dark, zapped, CSS), shared with Chromium views.
+    pub boosts: Rc<RefCell<Boosts>>,
     /// Remembered site permissions and the prompts waiting for the user.
     pub permissions: crate::permissions::Shared,
     /// Shared WebView2 environment (skips re-creating the environment per tab).
@@ -152,6 +155,7 @@ impl EngineFactory {
             self.downloads.clone(),
             self.blocker.clone(),
             self.sites.clone(),
+            self.boosts.clone(),
             self.passwords.get(),
             self.https_only.clone(),
             self.permissions.clone(),
@@ -211,6 +215,7 @@ impl EngineFactory {
                     role,
                     self.blocker.clone(),
                     self.sites.clone(),
+                    self.boosts.clone(),
                     self.passwords.get(),
                     self.https_only.clone(),
                     self.permissions.clone(),
