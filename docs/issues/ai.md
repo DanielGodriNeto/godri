@@ -28,6 +28,15 @@ sequenceDiagram
   Core-->>UI: onAssistant / onAssistantDelta
 ```
 
+## regras declarativas ("quando X, faça Y")
+Motor puro em `app/src/rules_engine.rs`; regras em `settings.aiRules` e log em `settings.aiRulesLog`. Gatilhos fechados: `aba aberta há N min` (1 min a 7 dias), `visitar <host>` (`example.com` ou `*.example.com`) e `for HH:MM` (hora local). Ações fechadas: `fechar aba`, `mover para pilha <nome>` (até 40 caracteres) e `resumir` (somente leitura). Qualquer outra ação é recusada na criação; em especial clicar, digitar, preencher, enviar, baixar, navegar ou executar script retornam `RiskyAction` e nada é gravado.
+
+Criação por texto (`parse_rule_text`): `quando aba aberta há 30 min, fechar aba`, `quando visitar example.com, mover para pilha Trabalho`, `quando for 18:30, resumir`. Limites: 200 caracteres por regra, 50 regras, 100 entradas no log; entradas inválidas em `aiRules` são descartadas ao carregar. Abas privadas, abas de agente e páginas que não sejam http(s) ficam de fora.
+
+O motor recebe um `Clock` injetável (`now_seconds` + `local_time`); `SystemClock` usa o relógio e `GetLocalTime`. `Engine::tick(clock, tabs)` observa as abas: a primeira observação só inicia o relógio (não dispara `visitar`), mudanças de URL disparam `visitar`, `aba aberta` dispara uma vez por aba/regra e `horário` dispara uma vez por minuto/dia com a aba ativa. Toda execução vira `LogEntry` (regra, hora, ação, aba, URL, título, pilha anterior) e `Effect` (`CloseTab`, `MoveToGroup`, `Summarize`); `revoke_log` marca `undone` e devolve `Undo` (`RestoreGroup`, `Reopen`, `Nothing`).
+
+Integração: `Model::poll_rules` roda no `refresh` e no `tick` periódico (agenda de 15 s quando há regras), aplica fechar/mover e persiste o log; `resumir` por ora só fica no log (sem chamada automática ao modelo). Comandos IPC: `rules_create {text}`, `rules_remove {id}`, `rules_toggle {id, enabled}`, `rules_log_revoke {id}`, `rules_log_clear`. UI: categoria "Regras" em Configurações (`app/ui/js/rules.js`), com criação por texto, lista, ligar/desligar, remover, log e revogar. Revogar `mover` devolve a aba à pilha anterior; revogar `fechar` marca o log e orienta usar "Reabrir aba fechada".
+
 ## streaming
 `complete_stream(config, req, on_delta: &mut dyn FnMut(&str) -> Flow)`: OpenAI e LM Studio mandam SSE (`data: {...}` com `choices[0].delta.content`, fim em `[DONE]`); Anthropic manda SSE com `content_block_delta`; Ollama nativo manda NDJSON. Leitura por pedaços no transporte WinHTTP de `ai_http.rs`, com teto total (hoje 1 MiB) e teto por linha. Cancelamento: flag atômica checada a cada pedaço; "Parar" fecha a conexão.
 
