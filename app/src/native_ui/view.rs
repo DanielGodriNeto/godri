@@ -19,7 +19,7 @@ impl NativeChrome {
             cursor_xy: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             theme: theme::from_settings(settings),
-            state: ChromeState::default(),
+            state: ChromeState { scale, ..ChromeState::default() },
             fonts: Fonts::create(scale),
             backbuffer: None,
             cache: RefCell::new(GdiCache::default()),
@@ -69,6 +69,7 @@ impl NativeChrome {
         self.px_size = (px_w, px_h);
         if scale_changed {
             self.scale = scale;
+            self.state.scale = scale;
             self.fonts.destroy();
             self.fonts = Fonts::create(scale);
             self.cache.borrow_mut().clear();
@@ -307,17 +308,13 @@ impl NativeChrome {
             &self.cache,
             &dmg,
             |c| {
-                let tb_r = Rect::new(0.0, 0.0, lw, theme.tabbar_h());
-                let nav_r = Rect::new(0.0, tb_r.bottom(), lw, theme.toolbar_h());
-                let sb_top = (lh - theme.statusbar_h()).max(nav_r.bottom());
-                let sb_r = Rect::new(0.0, sb_top, lw, theme.statusbar_h());
-                let cb = state.content_bounds(lw, lh, theme);
-                let cr = Rect::new(cb.x, cb.y, cb.width, cb.height);
+                let regions = state.regions(lw, lh, theme);
+                let (tb_r, nav_r, sb_r, cr) = (regions.titlebar, regions.toolbar, regions.statusbar, regions.content);
                 if !content_only {
                     c.fill_rect(Rect::new(0.0, 0.0, lw, lh), theme.bg0);
                     tabbar::draw(c, tb_r, state, theme);
                     toolbar::draw(c, nav_r, state, theme);
-                    let side_r = state.sidebar_rect(lw, lh, theme);
+                    let side_r = regions.sidebar();
                     sidebar::draw(c, side_r, state, theme);
                 }
                 if state.snap.active_url.starts_with("godri://") {
