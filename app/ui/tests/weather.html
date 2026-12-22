@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><script src="harness.js"></script>
+<style>iframe{width:1200px;height:760px;border:0}</style></head>
+<body>
+<iframe id="f" src="../index.html"></iframe>
+<script>
+// Weather widget: off sends no request, on asks the core, answers and errors render as text,
+// and the start page never talks to the provider itself.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+T_TEST(async () => {
+  const f = document.getElementById('f');
+  await wait(1500);
+  const w = f.contentWindow, d = f.contentDocument, T = w.T, S = T.store;
+  T.actions.openInternal('godri://start');
+  await wait(200);
+  T.content.render();
+  await wait(100);
+  const refresh = async () => { T.startpage.update(); await wait(60); };
+
+  const sent = [];
+  const orig = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { sent.push(cmd); return orig(cmd, fields); };
+
+  S.updateSettings((s) => { s.startPage.showWeather = false; s.startPage.city = 'Recife'; });
+  sent.length = 0;
+  await refresh();
+  assert(!sent.includes('weather_get'), 'off sends no weather request: ' + sent.join(','));
+
+  S.updateSettings((s) => { s.startPage.showWeather = true; s.startPage.city = 'Recife'; });
+  sent.length = 0;
+  await refresh();
+  assert(sent.includes('weather_get'), 'on asks the core: ' + sent.join(','));
+  await wait(80);
+  await refresh();
+  const widgets = d.querySelector('.widgets');
+  const weather = Array.from(widgets.querySelectorAll('.wg')).find((s) => /Recife/.test(s.textContent));
+  assert(weather, 'weather widget shows the place from onWeather: ' + widgets.textContent);
+  assert(/27°/.test(weather.textContent), 'temperature shown: ' + weather.textContent);
+
+  T.startpage.onWeather({
+    status: 'ok', city: 'Outra', place: 'Outra',
+    data: { temperature_2m: 1, apparent_temperature: 1, precipitation: 0, wind_speed_10m: 0 },
+  });
+  await wait(30);
+  assert(!/1°/.test(widgets.textContent), 'stale answer for another city is ignored');
+
+  T.startpage.onWeather({ status: 'error', city: 'Recife', message: 'Falha <b>simulada</b>' });
+  await refresh();
+  const failed = Array.from(widgets.querySelectorAll('.wg')).find((s) => /Falha/.test(s.textContent));
+  assert(failed && failed.textContent.includes('Falha <b>simulada</b>'), 'core error is shown');
+  assert(!failed.querySelector('b'), 'core error stays plain text');
+
+  const src = await (await fetch('../js/startpage.js')).text();
+  assert(!/\bfetch\s*\(/.test(src), 'start page never fetches directly');
+  assert(!/open-meteo\.com/i.test(src), 'provider address lives only in the core');
+  const settingsSrc = await (await fetch('../js/settings.js')).text();
+  assert(/provedor vê o IP/.test(settingsSrc), 'settings warns that the provider sees the IP');
+});
+</script>
+</body></html>
