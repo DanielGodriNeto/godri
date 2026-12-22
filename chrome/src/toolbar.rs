@@ -272,7 +272,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             state.snap.blocked.to_string()
         };
         let cr = Rect::new(l.shield.x, l.shield.y - 2.0, l.shield.w - 4.0, l.shield.h);
-        c.text(Font::Small, &count, cr, theme.ok, Align::Right);
+        c.text(Font::Small, &count, cr, theme.text, Align::Right);
     }
 
     if state.hovered == HitTarget::SiteActions {
