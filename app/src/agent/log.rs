@@ -2,12 +2,13 @@
 //! type holds nothing else, so typed text, script code, cookies and page
 //! content cannot end up in the file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 const FILE_NAME: &str = "agent.log";
@@ -81,7 +82,7 @@ pub fn append(entry: &Entry) {
 pub fn append_line(file_name: &str, line: &str) {
     let Some(path) = crate::store::path(file_name) else { return };
     let Some(tx) = sender() else { return };
-    let _ = enqueue(tx, Msg::Line(path, line.to_string()));
+    let _ = enqueue(tx, &LOST, Msg::Line(path, line.to_string()));
 }
 
 /// Closes the open log files after draining queued lines. Call before erasing a log
@@ -119,39 +120,60 @@ enum Msg {
     Flush(Box<dyn FnOnce(bool) + Send>),
 }
 
+/// Lines dropped on a full queue, per file, until the worker notes them there.
+type Lost = Mutex<BTreeMap<PathBuf, u64>>;
+static LOST: Lost = Mutex::new(BTreeMap::new());
+
 static SENDER: OnceLock<Option<SyncSender<Msg>>> = OnceLock::new();
 
 fn sender() -> Option<&'static SyncSender<Msg>> {
     SENDER
-        .get_or_init(|| spawn_worker(MAX_BYTES, QUEUE_CAP))
+        .get_or_init(|| spawn_worker(MAX_BYTES, QUEUE_CAP, &LOST))
         .as_ref()
 }
 
-fn spawn_worker(max_bytes: u64, cap: usize) -> Option<SyncSender<Msg>> {
+fn spawn_worker(max_bytes: u64, cap: usize, lost: &'static Lost) -> Option<SyncSender<Msg>> {
     let (tx, rx) = mpsc::sync_channel(cap);
     std::thread::Builder::new()
         .name("agent-log".into())
-        .spawn(move || run_worker(rx, max_bytes))
+        .spawn(move || run_worker(rx, max_bytes, lost))
         .ok()
         .map(|_| tx)
 }
 
-fn run_worker(rx: Receiver<Msg>, max_bytes: u64) {
+fn run_worker(rx: Receiver<Msg>, max_bytes: u64, lost: &Lost) {
     let mut logger = Logger::new(max_bytes);
     while let Ok(msg) = rx.recv() {
         match msg {
-            Msg::Line(path, line) => logger.line(path, line),
+            Msg::Line(path, line) => {
+                logger.line(path, line);
+                logger.note_lost(lost);
+            }
             Msg::Close(done) => {
+                logger.note_lost(lost);
                 logger.close_all();
                 let _ = done.send(());
             }
-            Msg::Flush(done) => done(logger.sync()),
+            Msg::Flush(done) => {
+                logger.note_lost(lost);
+                let ok = logger.sync();
+                if catch_unwind(AssertUnwindSafe(|| done(ok))).is_err() {
+                    logger.note_panic();
+                }
+            }
         }
     }
 }
 
-fn enqueue(tx: &SyncSender<Msg>, msg: Msg) -> bool {
-    tx.try_send(msg).is_ok()
+fn enqueue(tx: &SyncSender<Msg>, lost: &Lost, msg: Msg) -> bool {
+    match tx.try_send(msg) {
+        Ok(()) => true,
+        Err(TrySendError::Full(Msg::Line(path, _))) => {
+            *lost.lock().unwrap_or_else(PoisonError::into_inner).entry(path).or_default() += 1;
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 struct Logger {
@@ -177,6 +199,19 @@ impl Logger {
     fn line(&mut self, path: PathBuf, line: String) {
         let max = self.max_bytes;
         self.failed |= !self.files.entry(path.clone()).or_insert_with(|| Sink::new(path, max)).append(&line);
+    }
+
+    fn note_lost(&mut self, lost: &Lost) {
+        let lost = std::mem::take(&mut *lost.lock().unwrap_or_else(PoisonError::into_inner));
+        for (path, count) in lost {
+            self.line(path, format!("{} dropped count={count}", iso_utc(crate::unix_now())));
+        }
+    }
+
+    /// In `app.log`, next to the logs already open.
+    fn note_panic(&mut self) {
+        let Some(path) = self.files.keys().next().map(|path| path.with_file_name("app.log")) else { return };
+        self.line(path, format!("{} callback panicked file={FILE_NAME}", iso_utc(crate::unix_now())));
     }
 
     fn close_all(&mut self) {
@@ -335,16 +370,16 @@ mod tests {
     #[test]
     fn full_queue_drops_lines_without_blocking() {
         let (tx, _rx) = mpsc::sync_channel::<Msg>(1);
-        assert!(enqueue(&tx, Msg::Line(PathBuf::from("a"), "one".into())));
-        assert!(!enqueue(&tx, Msg::Line(PathBuf::from("b"), "two".into())));
+        assert!(enqueue(&tx, lost(), Msg::Line(PathBuf::from("a"), "one".into())));
+        assert!(!enqueue(&tx, lost(), Msg::Line(PathBuf::from("b"), "two".into())));
     }
 
     #[test]
     fn worker_writes_queued_lines_in_order_and_drains_on_close() {
         let (dir, path) = temp_log("queue");
-        let tx = spawn_worker(MAX_BYTES, 64).unwrap();
+        let tx = spawn_worker(MAX_BYTES, 64, lost()).unwrap();
         for i in 0..20 {
-            assert!(enqueue(&tx, Msg::Line(path.clone(), format!("q{i}"))));
+            assert!(enqueue(&tx, lost(), Msg::Line(path.clone(), format!("q{i}"))));
         }
         let (done, wait) = mpsc::channel();
         tx.send(Msg::Close(done)).unwrap();
@@ -413,9 +448,9 @@ mod tests {
     #[test]
     fn flush_answers_after_the_queued_lines_are_on_disk() {
         let (dir, path) = temp_log("flush");
-        let tx = spawn_worker(MAX_BYTES, 64).unwrap();
+        let tx = spawn_worker(MAX_BYTES, 64, lost()).unwrap();
         for i in 0..20 {
-            assert!(enqueue(&tx, Msg::Line(path.clone(), format!("f{i}"))));
+            assert!(enqueue(&tx, lost(), Msg::Line(path.clone(), format!("f{i}"))));
         }
         let (done, wait) = mpsc::channel();
         flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
@@ -427,7 +462,7 @@ mod tests {
     #[test]
     fn flush_on_a_full_queue_reports_failure_without_blocking() {
         let (tx, _rx) = mpsc::sync_channel::<Msg>(1);
-        assert!(enqueue(&tx, Msg::Line(PathBuf::from("a"), "one".into())));
+        assert!(enqueue(&tx, lost(), Msg::Line(PathBuf::from("a"), "one".into())));
         let (done, wait) = mpsc::channel();
         flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
         assert_eq!(wait.try_recv(), Ok(false));
@@ -437,11 +472,45 @@ mod tests {
     fn flush_reports_a_line_that_could_not_be_written() {
         let (dir, path) = temp_log("flush-fail");
         std::fs::create_dir_all(&path).unwrap();
-        let tx = spawn_worker(MAX_BYTES, 8).unwrap();
-        assert!(enqueue(&tx, Msg::Line(path, "lost".into())));
+        let tx = spawn_worker(MAX_BYTES, 8, lost()).unwrap();
+        assert!(enqueue(&tx, lost(), Msg::Line(path, "lost".into())));
         let (done, wait) = mpsc::channel();
         flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
         assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn lost() -> &'static Lost {
+        Box::leak(Box::default())
+    }
+
+    #[test]
+    fn lines_lost_to_a_full_queue_are_counted_and_written_later() {
+        let (dir, path) = temp_log("lost");
+        let lost = lost();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(1);
+        assert!(enqueue(&tx, lost, Msg::Line(path.clone(), "kept".into())));
+        assert!(!enqueue(&tx, lost, Msg::Line(path.clone(), "lost-1".into())));
+        assert!(!enqueue(&tx, lost, Msg::Line(path.clone(), "lost-2".into())));
+        drop(tx);
+        run_worker(rx, MAX_BYTES, lost);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().filter(|l| l.ends_with(" dropped count=2")).count(), 1, "{text}");
+        assert!(text.contains("kept\n") && !text.contains("lost-"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_panicking_flush_callback_does_not_stop_the_log() {
+        let (dir, path) = temp_log("panic");
+        let tx = spawn_worker(MAX_BYTES, 8, lost()).unwrap();
+        assert!(enqueue(&tx, lost(), Msg::Line(path.clone(), "one".into())));
+        flush_on(&tx, Box::new(|_| panic!("flush done")));
+        let (done, wait) = mpsc::channel();
+        flush_on(&tx, Box::new(move |ok| done.send(ok).unwrap()));
+        assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(true));
+        let noted = std::fs::read_to_string(path.with_file_name("app.log")).unwrap();
+        assert!(noted.contains("callback panicked"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
