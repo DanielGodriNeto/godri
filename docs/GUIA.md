@@ -177,7 +177,7 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 - Os atalhos ficam em grupos, em abas no topo do quadro. O "+" cria um grupo; clique direito numa aba renomeia ou remove o grupo.
 - Widgets: relógio, clima, favoritos, recentes e estatísticas do Godri (as estatísticas só aparecem com "Mostrar detalhes técnicos" ligado em Configurações > Motores).
 - Ligue ou desligue os widgets em Configurações > Página inicial ou nos "Ajustes rápidos".
-- O clima usa a cidade de Configurações > Página inicial > "Cidade do clima". Essa cidade vai ao Open-Meteo.
+- O clima usa a cidade de Configurações > Página inicial > "Cidade do clima". A consulta sai do núcleo por HTTPS ao Open-Meteo (geocodificação da cidade e previsão atual), sem cookies, sem localização do sistema e com cache de 30 minutos na memória. Com o widget desligado, ou sem cidade, nenhuma consulta é feita. O provedor vê o IP do computador; o aviso também aparece na própria opção.
 - Listas: favoritos e recentes, com seis linhas cada. Ligue ou desligue em Configurações > Página inicial.
 - Fundo: escolha entre texturas (Liso, Brasa, Mar, Duo ou Grade) ou use uma imagem própria nos "Ajustes rápidos", em "Usar minha imagem…". A imagem precisa ser PNG, JPEG ou WebP, é reduzida para até 1920 px de largura em JPEG e fica guardada no armazenamento local; os dados guardados precisam caber em 2,5 MB.
 
