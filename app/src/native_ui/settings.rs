@@ -1,7 +1,7 @@
 //! Native Settings panel (Issue #170): pure section/item model plus Win32 GDI drawing.
 
 use super::canvas::{Align, Canvas, Rect};
-use super::theme::{parse_hex, Theme};
+use super::theme::{parse_hex, Theme, SUMI_ACCENTS, WASHI_ACCENTS};
 use super::{ChromeState, HitTarget};
 
 const TOP: f64 = 38.0;
@@ -21,7 +21,16 @@ pub const ACCENTS: &[&str] = &[
     "#4d7cfe",
 ];
 
-const THEME_STYLES: &[&str] = &["koi", "vivaldi", "warm"];
+/// Swatches for the active theme (`style` is the index in `THEME_STYLES`).
+fn accent_swatches(style: usize) -> &'static [&'static str] {
+    match style {
+        3 => SUMI_ACCENTS,
+        4 => WASHI_ACCENTS,
+        _ => ACCENTS,
+    }
+}
+
+const THEME_STYLES: &[&str] = &["koi", "vivaldi", "warm", "sumi", "washi"];
 
 pub const MOD_NAMES: &[&str] = &[
     "Taskbar Flutuante",
@@ -68,13 +77,17 @@ pub struct SettingsSection {
 
 /// Builds the pure settings model from the current chrome/theme state.
 fn theme_style_index(theme: &Theme) -> usize {
-    if theme.bg0 == Theme::koi_dark().bg0 {
-        0
-    } else if theme.bg0 == Theme::warm_dark().bg0 {
-        2
-    } else {
-        1
-    }
+    // `select_bg` identifies the theme: high contrast replaces the surfaces but keeps it.
+    [
+        Theme::koi_dark(),
+        Theme::vivaldi_dark(),
+        Theme::warm_dark(),
+        Theme::sumi_dark(),
+        Theme::washi_light(),
+    ]
+    .iter()
+    .position(|t| t.select_bg == theme.select_bg)
+    .unwrap_or(0)
 }
 
 pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
@@ -84,14 +97,15 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
         "trackers" => 1,
         _ => 2,
     };
-    let accent = ACCENTS.iter().position(|h| parse_hex(h) == Some(theme.accent));
+    let swatches = accent_swatches(style);
+    let accent = swatches.iter().position(|h| parse_hex(h) == Some(theme.accent));
     let ai = state.ai_provider.min(4);
 
     vec![
         SettingsSection {
             title: "Aparência",
             items: vec![
-                SettingItem::choice("Estilo do tema", &["Koi", "Vivaldi", "Quente"], style),
+                SettingItem::choice("Estilo do tema", &["Koi", "Vivaldi", "Quente", "Sumi", "Washi"], style),
                 SettingItem::choice(
                     "Densidade",
                     &["Confortável", "Compacta"],
@@ -99,7 +113,7 @@ pub fn sections(state: &ChromeState, theme: &Theme) -> Vec<SettingsSection> {
                 ),
                 SettingItem {
                     label: "Cor de destaque",
-                    control: SettingControl::Swatches { colors: ACCENTS, selected: accent },
+                    control: SettingControl::Swatches { colors: swatches, selected: accent },
                 },
                 SettingItem::choice("Contraste", &["Normal", "Alto"], usize::from(theme.contrast)),
             ],
@@ -158,10 +172,11 @@ pub struct SettingEdit {
 pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<SettingEdit> {
     use serde_json::json;
     let style = theme_style_index(theme);
-    let accent = ACCENTS
+    let swatches = accent_swatches(style);
+    let accent = swatches
         .iter()
         .position(|h| parse_hex(h) == Some(theme.accent))
-        .unwrap_or(ACCENTS.len() - 1);
+        .unwrap_or(swatches.len() - 1);
     let edit = match idx {
         0 => SettingEdit {
             key: "themeStyle",
@@ -173,7 +188,7 @@ pub fn edit_at(state: &ChromeState, theme: &Theme, idx: usize) -> Option<Setting
         },
         2 => SettingEdit {
             key: "accent",
-            value: json!(ACCENTS[(accent + 1) % ACCENTS.len()]),
+            value: json!(swatches[(accent + 1) % swatches.len()]),
         },
         3 => SettingEdit {
             key: "contrast",
@@ -653,7 +668,7 @@ mod tests {
 
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 1 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente", "Sumi", "Washi"], selected: 1 }
         );
         assert_eq!(
             item(&secs, "Aparência", "Densidade").control,
@@ -703,7 +718,7 @@ mod tests {
         );
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 2 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente", "Sumi", "Washi"], selected: 2 }
         );
 
         state.blocker_mode = "off";
@@ -925,13 +940,38 @@ mod tests {
     }
 
     #[test]
+    fn sumi_and_washi_show_their_own_swatches_with_hanko_first() {
+        let state = ChromeState::default();
+        for (theme, list) in [(Theme::sumi_dark(), SUMI_ACCENTS), (Theme::washi_light(), WASHI_ACCENTS)] {
+            let secs = sections(&state, &theme);
+            assert_eq!(
+                item(&secs, "Aparência", "Cor de destaque").control,
+                SettingControl::Swatches { colors: list, selected: Some(0) }
+            );
+        }
+    }
+
+    #[test]
+    fn theme_row_cycles_through_sumi_and_washi() {
+        let state = ChromeState::default();
+        let next = |theme: &Theme| edit_at(&state, theme, 0).unwrap().value;
+        assert_eq!(next(&Theme::warm_dark()), serde_json::json!("sumi"));
+        assert_eq!(next(&Theme::sumi_dark()), serde_json::json!("washi"));
+        assert_eq!(next(&Theme::washi_light()), serde_json::json!("koi"));
+        assert_eq!(next(&Theme::washi_light().high_contrast()), serde_json::json!("koi"));
+        // The accent row must not get stuck on the value Sumi/Washi ignore.
+        let accent = edit_at(&state, &Theme::sumi_dark(), 2).unwrap().value;
+        assert_eq!(accent, serde_json::json!(SUMI_ACCENTS[1]));
+    }
+
+    #[test]
     fn koi_is_the_default_theme_choice_and_cycles_to_vivaldi() {
         let theme = Theme::koi_dark();
         let state = ChromeState::default();
         let secs = sections(&state, &theme);
         assert_eq!(
             item(&secs, "Aparência", "Estilo do tema").control,
-            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente"], selected: 0 }
+            SettingControl::Choice { options: &["Koi", "Vivaldi", "Quente", "Sumi", "Washi"], selected: 0 }
         );
         assert_eq!(
             item(&secs, "Aparência", "Cor de destaque").control,
