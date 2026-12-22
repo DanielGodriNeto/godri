@@ -6,7 +6,10 @@ use godri_chrome::Rect;
 
 use super::events::{decode_utf16, ignores_alt_f4, input_age, restore_focus, swallow_key, too_soon, Generations, Reason, ReleaseKey};
 use super::place::*;
-use super::state::{scale_for_dpi, Open, Slot};
+use super::state::{scale_for_dpi, set_scale, Inner, Open, Paint, Slot};
+use godri_chrome::Surface;
+use std::cell::RefCell;
+use windows::Win32::Foundation::HWND;
 
 const AREA: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
 
@@ -114,6 +117,39 @@ fn live_owner_dpi_sizes_the_card() {
 #[ignore]
 fn live_owner_dpi_change_resizes_open_card() {
     super::live::owner_dpi_change_resizes_open_card();
+}
+
+#[derive(Default)]
+struct Blank;
+
+impl Paint for Blank {
+    fn paint<S: Surface>(&self, _: &S, _: (f64, f64), _: Rect) {}
+}
+
+#[test]
+fn set_scale_swaps_fonts_only_when_the_scale_changes() {
+    let mut inner: Inner<Blank> = Inner {
+        owner: HWND(std::ptr::null_mut()),
+        owner_alive: true,
+        scale: 1.0,
+        slots: std::array::from_fn(|_| Slot::new()),
+        generations: Generations::default(),
+        fonts: None,
+        cache: RefCell::default(),
+        events: Vec::new(),
+    };
+    // First call creates the fonts: nothing to hand back.
+    assert!(set_scale(&mut inner, 1.0).is_none());
+    assert!(inner.fonts.is_some());
+    // Same scale with fonts present: nothing changes.
+    assert!(set_scale(&mut inner, 1.0).is_none());
+    // New scale: the old fonts come back for the caller to destroy.
+    let mut old = set_scale(&mut inner, 1.5).expect("old fonts");
+    old.destroy();
+    assert!((inner.scale - 1.5).abs() < 1e-9);
+    assert!(inner.fonts.is_some());
+    let mut current = inner.fonts.take().expect("new fonts");
+    current.destroy();
 }
 
 #[test]
