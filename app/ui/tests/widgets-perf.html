@@ -15,8 +15,9 @@ T_TEST(async () => {
   const q = (s) => d.querySelector(s);
   const qa = (s) => Array.from(d.querySelectorAll(s));
 
-  // Keep weather offline/deterministic: pending fetch leaves the widget in its loading state.
-  w.fetch = () => new Promise(() => {});
+  // Keep weather offline/deterministic: no weather_get answer leaves the widget in its loading state.
+  const realSend = T.ipc.send;
+  T.ipc.send = (cmd, fields) => { if (cmd !== "weather_get") realSend(cmd, fields); };
   const raw = JSON.parse(JSON.stringify(S.get()));
   raw.tabs.forEach((t) => { t.active = t.url === 'godri://start'; });
   raw.settings.showTechDetails = false;
