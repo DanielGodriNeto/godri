@@ -19,6 +19,9 @@ mod ai_test_host;
 mod assistant;
 mod assistant_model;
 mod blocker;
+mod boost_actions;
+mod boost_host;
+mod boosts;
 mod capture;
 mod chromium_engine;
 mod clear_on_close;
@@ -214,6 +217,8 @@ pub enum UserEvent {
     TileFocus(u32),
     /// The page menu of the Chromium view `u64` asks to open a page.
     PageMenuOpen(u64, page_menu::Placement, page_menu::Goal),
+    /// The zap picker posted a selector: view id, page URI and selector.
+    BoostPick(u64, String, String),
     /// The page menu of the Chromium view `u64` asks to save the selected excerpt `String` as a note.
     PageNote(u64, String),
     /// A Chromium user tab view `u64` requested a popup (`window.open`, `target=_blank`).
@@ -1641,6 +1646,9 @@ impl Browser {
         if self.page_action_command(&cmd) {
             return;
         }
+        if self.boost_command(&cmd) {
+            return;
+        }
         if self.feed_command(&cmd) {
             return;
         }
@@ -1792,6 +1800,7 @@ fn build_model(
     let blocker = Arc::new(blocker::Blocker::default());
     let bounds = window_bounds(window);
     let sites = Rc::new(RefCell::new(site_prefs::load()));
+    let boosts = Rc::new(RefCell::new(boosts::load()));
     let permissions: permissions::Shared = Rc::new(RefCell::new(permissions::Hub::open()));
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
     startup_trace::mark("build_model: start");
@@ -1810,6 +1819,7 @@ fn build_model(
         downloads: downloads.clone(),
         blocker: blocker.clone(),
         sites: sites.clone(),
+        boosts: boosts.clone(),
         permissions: permissions.clone(),
         env: RefCell::new(env),
         warm: RefCell::new(None),
@@ -1850,6 +1860,7 @@ fn build_model(
         tile_layouts: tile_layouts::load(),
         downloads,
         sites,
+        boosts,
         permissions,
         agent,
         blocker,
@@ -1938,6 +1949,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Rocker(sender, gesture) => b.page_rocker(sender, gesture),
             UserEvent::ServoMenu { seq, selection } => b.show_servo_menu(seq, selection),
             UserEvent::PageMenuOpen(view_id, placement, goal) => b.page_menu_open(view_id, placement, &goal),
+            UserEvent::BoostPick(view_id, uri, selector) => b.boost_picked(view_id, &uri, &selector),
             UserEvent::PageNote(view_id, text) => b.page_note(view_id, &text),
             UserEvent::NewWindowOpen(view_id, url) => b.page_menu_open(view_id, page_menu::Placement::Foreground, &page_menu::Goal::Address(url)),
             UserEvent::PageMenuProbe(json) => b.page_menu_probe(&json),
