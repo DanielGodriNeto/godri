@@ -743,7 +743,11 @@ impl Browser {
     /// files go and the marker is removed. Failed or timed out: the marker stays and the next
     /// start clears before loading any tab.
     fn clear_before_exit(&mut self) {
-        let waiting = self.model.permissions.borrow_mut().drain();
+        let waiting = {
+            let mut hub = self.model.permissions.borrow_mut();
+            hub.auth_drain();
+            hub.drain()
+        };
         permissions::deny_all(waiting);
         use clear_on_close::{marker_path, may_clear, run_exit_in};
         let plan = self.model.settings.clear_on_close();
@@ -1796,7 +1800,7 @@ fn build_model(
     sites.borrow_mut().set_default_zoom(settings.default_zoom());
     startup_trace::mark("build_model: start");
     let https_only = Rc::new(Cell::new(settings.https_only()));
-    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone());
+    let servo = factory::ServoSlot::new(window.clone(), proxy.clone(), blocker.clone(), sites.clone(), https_only.clone(), permissions.clone());
     let downloads = Rc::new(RefCell::new(Downloads::default()));
     let factory = EngineFactory {
         window: window.clone(),
