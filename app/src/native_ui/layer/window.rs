@@ -17,11 +17,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::super::canvas::{Canvas, Fonts, GdiBackbuffer};
+use super::super::canvas::{Canvas, GdiBackbuffer};
 use super::events::{answers_on_release, decode_utf16, ignores_alt_f4, input_age, swallow_key, too_soon, Button, Event, Handle, Reason};
 use super::ime::place_ime;
 use super::place::{dismiss_on_deactivate, Kind};
-use super::state::{dismiss, emit, rearm_permission, sync, Paint, Shared, Slot};
+use super::state::{dismiss, emit, rearm_permission, sync, Paint, Shared};
 
 pub(super) const SUBCLASS_ID: usize = 0x004B_3134;
 const WM_APP_OUTSIDE: u32 = WM_APP + 0x14;
@@ -62,20 +62,8 @@ pub(super) unsafe extern "system" fn owner_proc<P: Paint>(
         WM_ACTIVATE if wparam.0 & 0xFFFF != WA_INACTIVE as usize => {
             rearm_if_from_outside(shared, HWND(lparam.0 as *mut c_void));
         }
-        WM_DPICHANGED if shared.inner.borrow().owner_alive => {
-            let old = {
-                let mut inner = shared.inner.borrow_mut();
-                inner.scale = (wparam.0 & 0xFFFF) as f64 / 96.0;
-                inner.cache.borrow_mut().clear();
-                inner.slots.iter_mut().for_each(Slot::forget_size);
-                let scale = inner.scale;
-                inner.fonts.replace(Fonts::create(scale))
-            };
-            if let Some(mut fonts) = old {
-                fonts.destroy();
-            }
-            sync(shared);
-        }
+        // The owner's DPI is read by `sync` itself; this message only triggers it.
+        WM_DPICHANGED if shared.inner.borrow().owner_alive => sync(shared),
         WM_NCDESTROY => {
             shared.inner.borrow_mut().owner_alive = false;
             let _ = RemoveWindowSubclass(hwnd, Some(owner_proc::<P>), SUBCLASS_ID);
