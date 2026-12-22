@@ -377,3 +377,224 @@ pub struct Boosts {
     boosts: BTreeMap<String, Boost>,
 }
 
+impl Boosts {
+    fn from_map(map: BTreeMap<String, Boost>) -> Self {
+        let mut boosts = BTreeMap::new();
+        for (key, boost) in map {
+            let Some(host) = normalize_host(&key) else { continue };
+            let Some(boost) = boost.from_disk(&host) else { continue };
+            if boosts.len() >= MAX_BOOSTS && !boosts.contains_key(&host) {
+                break;
+            }
+            boosts.insert(host, boost);
+        }
+        Self { boosts }
+    }
+
+    /// The Boost for `host` (normalized), if any.
+    pub fn get(&self, host: &str) -> Option<&Boost> {
+        let host = normalize_host(host)?;
+        self.boosts.get(&host)
+    }
+
+    /// The Boost for the page at `url`: exact host match (no `www.`, no subdomain).
+    pub fn for_url(&self, url: &str) -> Option<&Boost> {
+        if self.boosts.is_empty() {
+            return None;
+        }
+        let key = host_of_url(url)?;
+        self.boosts.get(&key)
+    }
+
+    /// Replaces the Boost of its host; an empty Boost removes the entry. False when a new
+    /// host would pass `MAX_BOOSTS`; Err for invalid fields.
+    pub fn set(&mut self, boost: Boost) -> Result<bool, &'static str> {
+        let host = normalize_host(&boost.host).ok_or(HOST_REFUSED)?;
+        let boost = boost.cleaned(&host)?;
+        if boost.is_empty() {
+            self.boosts.remove(&host);
+            return Ok(true);
+        }
+        if !self.boosts.contains_key(&host) && self.boosts.len() >= MAX_BOOSTS {
+            return Ok(false);
+        }
+        self.boosts.insert(host, boost);
+        Ok(true)
+    }
+
+    /// Removes the Boost for `host`; returns true when there was one.
+    pub fn remove(&mut self, host: &str) -> bool {
+        normalize_host(host).is_some_and(|h| self.boosts.remove(&h).is_some())
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.boosts.len()
+    }
+
+    fn map(&self) -> &BTreeMap<String, Boost> {
+        &self.boosts
+    }
+}
+
+pub fn load() -> Boosts {
+    store::load::<BTreeMap<String, Boost>>(FILE).map(Boosts::from_map).unwrap_or_default()
+}
+
+pub fn save(boosts: &Boosts) {
+    store::save(FILE, boosts.map());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_sanitization_refuses_network_and_injection() {
+        for bad in [
+            "@import url(x.css);",
+            "@IMPORT 'x.css';",
+            "@im/**/port 'x';",
+            "body{background:url(http://evil.example/x.png)}",
+            "body{background:URL( \"https://evil.example/x\")}",
+            "body{background:url(data:image/png;base64,AAAA)}",
+            "div{width:expression(alert(1))}",
+            "body{}</style><script>alert(1)</script>",
+            "body{background:image-set(\"https://evil.example/x\")}",
+            "body{background:\\75rl(https://evil.example)}",
+            "@import/*x*/ 'x.css';",
+        ] {
+            assert!(sanitize_css(bad).is_err(), "should refuse: {bad}");
+        }
+        let too_big = format!("body{{color:red}}/*{}*/", "a".repeat(MAX_CSS_BYTES));
+        assert_eq!(sanitize_css(&too_big), Err(CSS_TOO_BIG));
+        assert_eq!(sanitize_css("a".repeat(MAX_CSS_BYTES + 1).as_str()), Err(CSS_TOO_BIG));
+    }
+
+    #[test]
+    fn css_sanitization_keeps_plain_rules() {
+        assert_eq!(sanitize_css("   "), Ok(None));
+        let css = "body { color: #fff; }\n@media (max-width: 600px) { .ad { display: none !important; } }";
+        assert_eq!(sanitize_css(css), Ok(Some(css.to_string())));
+        assert_eq!(sanitize_css(&"a".repeat(MAX_CSS_BYTES)), Ok(Some("a".repeat(MAX_CSS_BYTES))));
+    }
+
+    #[test]
+    fn host_normalization_and_exact_match() {
+        assert_eq!(normalize_host("WWW.Example.COM").as_deref(), Some("example.com"));
+        assert_eq!(normalize_host("A.com").as_deref(), Some("a.com"));
+        assert_eq!(normalize_host("sub.a.com").as_deref(), Some("sub.a.com"));
+        assert_eq!(normalize_host("https://a.com/x"), None);
+        assert_eq!(normalize_host(""), None);
+        let mut boost = Boost::default();
+        boost.host = "A.COM".into();
+        boost.dark = true;
+        let mut boosts = Boosts::default();
+        assert_eq!(boosts.set(boost), Ok(true));
+        assert!(boosts.for_url("https://a.com/page").is_some());
+        assert!(boosts.for_url("https://www.A.COM/page").is_some());
+        assert!(boosts.for_url("https://b.com/").is_none());
+        assert!(boosts.for_url("https://sub.a.com/").is_none());
+        assert!(boosts.for_url("godri://start").is_none());
+        assert_eq!(boosts.get("a.com").unwrap().host, "a.com");
+    }
+
+    #[test]
+    fn empty_boost_removes_and_defaults_are_not_stored() {
+        let mut boosts = Boosts::default();
+        let mut boost = Boost::default();
+        boost.host = "a.com".into();
+        boost.font = Some("Inter".into());
+        assert_eq!(boosts.set(boost), Ok(true));
+        assert_eq!(boosts.len(), 1);
+        let mut empty = Boost::default();
+        empty.host = "a.com".into();
+        assert_eq!(boosts.set(empty), Ok(true));
+        assert_eq!(boosts.len(), 0);
+    }
+
+    #[test]
+    fn selectors_are_validated_and_hostile_ones_are_dropped() {
+        for ok in ["#ad", ".banner", "body > main .ad:not(.keep)", "a[href=\"x\"]", ":root", "div:nth-of-type(2)"] {
+            assert!(Selector::new(ok).is_some(), "should accept: {ok}");
+        }
+        for bad in ["", "   ", "a{display:none}", "a;b", "a}body{", "@import x", "a<b", "a, b", "a\\:b", "a /*x*/", "a[href=\"x]", "a:hover:"] {
+            assert!(Selector::new(bad).is_none(), "should refuse: {bad}");
+        }
+        let mut boost = Boost::default();
+        boost.host = "a.com".into();
+        boost.zapped = vec![Selector("a{".into()), Selector("ok".into()), Selector("ok".into())];
+        let clean = boost.cleaned("a.com").unwrap();
+        assert_eq!(clean.zapped, vec![Selector("ok".into())]);
+    }
+
+    #[test]
+    fn font_is_validated() {
+        assert_eq!(sanitize_font("  Segoe UI  "), Ok(Some("Segoe UI".into())));
+        assert_eq!(sanitize_font("Inter, Arial").map(|o| o.is_some()), Ok(true));
+        for bad in ["Arial}</style>", "x;y", "x{y}", "x\\y", "<b>"] {
+            assert!(sanitize_font(bad).is_err(), "should refuse: {bad}");
+        }
+        assert_eq!(sanitize_font(&"a".repeat(MAX_FONT_CHARS + 1)), Err(FONT_REFUSED));
+    }
+
+    #[test]
+    fn stylesheet_contains_only_enabled_parts() {
+        let boost = Boost {
+            host: "a.com".into(),
+            tint: Some(Hsl { h: 200.0, s: 70.0, l: 50.0 }),
+            font: Some("Inter".into()),
+            dark: true,
+            zapped: vec![Selector("#ad".into())],
+            css: Some("main{max-width:60rem}".into()),
+        };
+        let css = boost.stylesheet();
+        assert!(css.contains("hsl(200 70% 50%)"), "{css}");
+        assert!(css.contains("font-family:Inter!important"), "{css}");
+        assert!(css.contains("color-scheme:dark"), "{css}");
+        assert!(css.contains("#ad{display:none!important}"), "{css}");
+        assert!(css.contains("main{max-width:60rem}"), "{css}");
+        assert!(Boost { host: "a.com".into(), ..Default::default() }.stylesheet().is_empty());
+    }
+
+    #[test]
+    fn persistence_roundtrip_cleans_bad_saved_data() {
+        let dir = std::env::temp_dir().join(format!("godri-boosts-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bad = Boost::default();
+        bad.host = "evil.com".into();
+        bad.css = Some("@import url(x)".into());
+        bad.font = Some("Arial; color:red".into());
+        bad.dark = true;
+        let mut map = BTreeMap::new();
+        map.insert("BAD.COM".to_string(), bad);
+        map.insert(
+            "ok.com".to_string(),
+            Boost { host: "ok.com".into(), css: Some("body{color:red}".into()), ..Default::default() },
+        );
+        store::save_to(&dir, FILE, &map);
+        let loaded: BTreeMap<String, Boost> = store::load_from(&dir, FILE).unwrap();
+        let boosts = Boosts::from_map(loaded);
+        assert_eq!(boosts.len(), 2);
+        let evil = boosts.get("bad.com").unwrap();
+        assert!(evil.css.is_none() && evil.font.is_none() && evil.dark, "dangerous fields dropped, safe kept");
+        assert_eq!(boosts.get("ok.com").unwrap().css.as_deref(), Some("body{color:red}"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn zap_messages_parse_only_with_prefix() {
+        assert_eq!(parse_zap_message("godri.boost.zap:#ad > .x"), Some("#ad > .x"));
+        assert_eq!(parse_zap_message("godri.boost.zap:   "), None);
+        assert_eq!(parse_zap_message("godri.cosmetic.dirty"), None);
+    }
+
+    #[test]
+    fn zap_script_posts_prefixed_selector_and_guards_cancel() {
+        assert!(ZAP_SCRIPT.contains("godri.boost.zap:"));
+        assert!(ZAP_SCRIPT.contains("Escape"));
+        assert!(ZAP_SCRIPT.contains("try{") && ZAP_SCRIPT.ends_with("catch(e){return {status:'error',message:String(e&&e.message||e)};}})()"));
+        assert!(!ZAP_SCRIPT.contains("</script"));
+    }
+}
