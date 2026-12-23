@@ -137,7 +137,7 @@ fn run_icons(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
         return Err("--scale must be 1 or 2".into());
     }
     let px = (size * scale) as i32;
-    let sw_px = (1.6 * px as f64 / 24.0).max(1.0);
+    let sw_px = godri_chrome::icons::stroke_px(px as f64);
     let count = Icon::ALL.len();
     let cols = 10usize.min(count.max(1));
     let rows = (count + cols - 1) / cols;
