@@ -239,3 +239,27 @@ fn the_bold_domain_is_always_the_real_host() {
         assert!(drawn.right() <= l.address.right() + 0.01, "{window} {drawn:?}");
     }
 }
+
+#[test]
+fn security_label_is_whole_or_gives_way_to_the_icon() {
+    let theme = Theme::sumi_dark();
+    for (security, label, min_w) in [
+        (Security::Insecure, "Não seguro", INSECURE_LABEL_W),
+        (Security::CertError, "Certificado inválido", CERT_ERROR_LABEL_W),
+    ] {
+        let s = state("http://example.com", security);
+        for window in (390..=1280).step_by(10).map(f64::from) {
+            let l = layout(bar(window), &s, &theme);
+            let rec = paint(&s, window);
+            let boxes = rec.boxes.borrow();
+            // Never cut: a drawn label gets its full measured width.
+            if let Some((_, r)) = boxes.iter().find(|(t, _)| t == label) {
+                assert!(r.w >= min_w - 0.01, "{label} at {window}: {r:?}");
+                assert!(l.padlock.w >= min_w + 22.0 - 0.01, "{label} at {window}");
+            }
+            // Otherwise the icon and the line still warn, and the host stays.
+            assert!(rec.icons.borrow().contains(&Icon::Warn), "{label} at {window}");
+            assert!(rec.texts.borrow().iter().any(|t| t == "example.com"), "{label} at {window}");
+        }
+    }
+}
