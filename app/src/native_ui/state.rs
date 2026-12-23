@@ -232,11 +232,15 @@ impl ChromeState {
 
     pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
         let switched = snap.active_id != self.snap.active_id;
+        let reveal = switched || snap.tabs.len() != self.snap.tabs.len();
         let was_focused = self.omnibox.focused;
         if switched {
             self.stash_draft();
         }
         self.snap = snap;
+        if reveal {
+            self.chrome.tab_reveal = true;
+        }
         self.parts.mark_stale();
         self.drafts.retain_live(&self.chrome.snap.tabs);
         let url = Self::display_url(&self.snap.active_url).to_string();
@@ -283,8 +287,17 @@ impl ChromeState {
             return false;
         }
         self.tabs = tabs;
+        self.tab_reveal = true;
         self.parts.mark_stale();
         true
+    }
+
+    pub fn tab_column(&self, width: f64, height: f64, theme: &Theme) -> Option<Rect> {
+        if self.shell != layout::Shell::V4 {
+            return None;
+        }
+        let r = self.regions(width, height, theme).tabs;
+        godri_chrome::tabbar::v4::accepts_wheel(r).then_some(r)
     }
 
     /// The one geometry of the window, computed once per change of its key.
