@@ -483,6 +483,22 @@ pub fn on_navigation_start(view: &wry::WebView, started: impl Fn(&str) + 'static
     let _ = unsafe { view.webview().add_NavigationStarting(&handler, &mut token) };
 }
 
+/// Calls `completed` with whether each navigation of the view succeeded. A failed navigation
+/// (for example the error page of a certificate error) reports `false`.
+pub fn on_navigation_completed(view: &wry::WebView, completed: impl Fn(bool) + 'static) {
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut success = BOOL(0);
+        // SAFETY: valid out pointer on the event args.
+        unsafe { args.IsSuccess(&mut success)? };
+        completed(success.as_bool());
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: the handler is reference counted by WebView2 for the life of the view.
+    let _ = unsafe { view.webview().add_NavigationCompleted(&handler, &mut token) };
+}
+
 /// Calls `reported` with the request URI of each server certificate error. Observe only: the
 /// handler does not set the engine's action, so WebView2 keeps its default and nothing is
 /// allowed here. Returns `false` when the runtime has no `ICoreWebView2_14`; the caller then
