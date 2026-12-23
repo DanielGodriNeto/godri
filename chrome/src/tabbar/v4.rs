@@ -53,6 +53,8 @@ pub struct L {
     /// Deslocamento vertical efetivo (px) da lista de abas não fixadas.
     scroll_offset: f64,
     max_scroll: f64,
+    /// Área visível da lista de abas (recorte do desenho).
+    clip: Rect,
     items: Vec<Item>,
 }
 
@@ -74,18 +76,19 @@ fn letter(title: &str) -> String {
     title.chars().find(|c| c.is_alphanumeric()).map_or_else(String::new, |c| c.to_uppercase().collect())
 }
 
-fn add_tab(l: &mut L, state: &ChromeState, index: usize, rect: Rect) {
+fn add_tab(l: &mut L, state: &ChromeState, index: usize, full: Rect, shown: Rect) {
     let tab = &state.snap.tabs[index];
-    push(&mut l.items, HitTarget::Tab(tab.id), rect, Role::Tab);
+    push(&mut l.items, HitTarget::Tab(tab.id), shown, Role::Tab);
     if let Some(item) = l.items.last_mut() {
         item.flags.selected = tab.active;
     }
-    let closable = !tab.pinned && l.form != Form::Icons && (rect.w >= 72.0 || (tab.active && rect.w >= 54.0));
+    let closable = !tab.pinned && l.form != Form::Icons && (full.w >= 72.0 || (tab.active && full.w >= 54.0));
     if closable {
-        let close = Rect::new(rect.right() - 24.0, rect.y + (rect.h - 18.0) / 2.0, 18.0, 18.0);
+        let ch = shown.h.min(18.0);
+        let close = Rect::new(shown.right() - 24.0, shown.y + (shown.h - ch) / 2.0, 18.0, ch);
         push(&mut l.items, HitTarget::TabClose(tab.id), close, Role::Button);
     }
-    l.entries.push(Entry { index, id: tab.id, rect, letter: letter(&tab.title) });
+    l.entries.push(Entry { index, id: tab.id, rect: full, letter: letter(&tab.title) });
 }
 
 fn form_of(rect: Rect) -> Form {
@@ -115,6 +118,7 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
         summary_private: false,
         scroll_offset: 0.0,
         max_scroll: 0.0,
+        clip: rect,
         items: Vec::new(),
     };
     match form {
@@ -235,7 +239,8 @@ fn row(l: &mut L, state: &ChromeState) {
         if at + widths[k] > x + room + 0.01 {
             break;
         }
-        add_tab(l, state, list[k], Rect::new(at, y, widths[k], TAB_H));
+        let r = Rect::new(at, y, widths[k], TAB_H);
+        add_tab(l, state, list[k], r, r);
         at += widths[k] + GAP;
     }
 }
@@ -287,50 +292,52 @@ fn column(l: &mut L, state: &ChromeState) {
     let tabs = &state.snap.tabs;
     let grid = if icons { 0 } else { list.iter().filter(|&&i| tabs[i].pinned).count() };
     let cell = (inner - 3.0 * 4.0) / 4.0;
-    let mut shown = 0;
-    for (k, &index) in list[..grid].iter().enumerate() {
-        let (col, line) = ((k % 4) as f64, (k / 4) as f64);
-        let r = Rect::new(left + col * (cell + 4.0), y + line * (TAB_H + 4.0), cell, TAB_H);
-        if r.bottom() > end {
-            break;
-        }
-        add_tab(l, state, index, r);
-        shown = k + 1;
-    }
-    if shown > 0 {
-        y += shown.div_ceil(4) as f64 * (TAB_H + 4.0) + 2.0;
-    }
-
-    let rest = &list[grid..];
+    let grid_rows = grid.div_ceil(4);
+    let pinned_h = if grid > 0 { grid_rows as f64 * (TAB_H + 4.0) + 2.0 } else { 0.0 };
     let top = y;
     let viewport = (end - top).max(0.0);
     let step = TAB_H + GAP;
-    let n = rest.len();
-    let content = if n == 0 { 0.0 } else { n as f64 * step - GAP };
+    let n = list.len() - grid;
+    let content = if n > 0 {
+        pinned_h + n as f64 * step - GAP
+    } else if grid > 0 {
+        (grid_rows - 1) as f64 * (TAB_H + 4.0) + TAB_H
+    } else {
+        0.0
+    };
     let max = (content - viewport).max(0.0);
     let mut offset = state.tab_offset.clamp(0.0, max);
     if state.tab_reveal {
-        if let Some(k) = rest.iter().position(|&i| tabs[i].active) {
-            let a = k as f64 * step;
+        if let Some(p) = list.iter().position(|&i| tabs[i].active) {
+            let a = if p < grid { (p / 4) as f64 * (TAB_H + 4.0) } else { pinned_h + (p - grid) as f64 * step };
+            let b = a + TAB_H;
             if a - offset < 0.0 {
                 offset = a;
-            } else if a + TAB_H - offset > viewport {
-                offset = a + TAB_H - viewport;
+            } else if b - offset > viewport {
+                offset = b - viewport;
             }
             offset = offset.clamp(0.0, max);
         }
     }
     l.scroll_offset = offset;
     l.max_scroll = max;
-    for (k, &index) in rest.iter().enumerate() {
-        let ty = top + k as f64 * step - offset;
-        if ty < top - 0.01 {
+    l.clip = Rect::new(area.x, top, area.w, viewport);
+    let bottom_edge = top + viewport;
+    for (p, &index) in list.iter().enumerate() {
+        let (x, w, a) = if p < grid {
+            let (col, line) = ((p % 4) as f64, (p / 4) as f64);
+            (left + col * (cell + 4.0), cell, line * (TAB_H + 4.0))
+        } else {
+            (left, inner, pinned_h + (p - grid) as f64 * step)
+        };
+        let full = Rect::new(x, top + a - offset, w, TAB_H);
+        let vis_top = full.y.max(top);
+        let vis_bot = full.bottom().min(bottom_edge);
+        if vis_bot - vis_top <= 0.01 {
             continue;
         }
-        if ty + TAB_H > end + 0.01 {
-            break;
-        }
-        add_tab(l, state, index, Rect::new(left, ty, inner, TAB_H));
+        let shown = Rect::new(x, vis_top, w, vis_bot - vis_top);
+        add_tab(l, state, index, full, shown);
     }
 }
 
