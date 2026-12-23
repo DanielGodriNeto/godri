@@ -287,6 +287,7 @@ impl ChromeState {
             compact: theme.compact,
             drawer_w: sidebar::panel_width(self),
             shell: self.shell,
+            inset_top: if self.parts.findbar.own.open { super::findbar::BAND_H } else { 0.0 },
             ..layout::LayoutKey::default()
         })
     }
@@ -420,5 +421,20 @@ mod tests {
         let tabs = vec![test_tab(1, false, true), test_tab(2, true, false)];
         let snap = snapshot_from_tabs(&tabs, false, None);
         assert!(!snap.active_private);
+    }
+
+    #[test]
+    fn open_find_bar_gets_a_visible_band_over_the_page() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        let closed = state.regions(1200.0, 800.0, &theme);
+        assert_eq!(closed.banner.h, 0.0);
+        state.parts.findbar.own.open = true;
+        let open = state.regions(1200.0, 800.0, &theme);
+        let bar = super::findbar::layout(open.banner, &state, &theme);
+        let items = super::findbar::items(&bar);
+        assert!(!items.is_empty(), "open find bar has no controls");
+        assert!(items.iter().all(|i| i.rect.h > 0.0), "find bar controls have no height");
+        assert!(open.content.y >= open.banner.y + open.banner.h - 0.5, "page is not moved below the bar");
     }
 }
