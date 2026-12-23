@@ -1,5 +1,5 @@
 //! Resolution-independent vector icons defined in the canonical 24x24 grid
-//! (`icons/icons.txt`, 2-unit padding, 1.6-unit round strokes).
+//! (`icons/icons.txt`, 2-unit padding, 2-unit strokes).
 
 use crate::state::PanelKind;
 use crate::surface::{Color, Rect, Surface};
@@ -258,7 +258,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) 
 }
 
 /// Default vector fallback: flattens the canonical path into polylines mapped
-/// into `bounds` with a 1.6-unit stroke (at least 1px).
+/// into `bounds` with a 2-unit stroke (at least 1px).
 pub fn draw_path<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) {
     if bounds.w <= 0.0 || bounds.h <= 0.0 {
         return;
@@ -267,7 +267,7 @@ pub fn draw_path<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Co
     let ox = bounds.x + (bounds.w - side) * 0.5;
     let oy = bounds.y + (bounds.h - side) * 0.5;
     let scale = side / 24.0;
-    let width = (1.6 * scale).max(1.0);
+    let width = stroke_px(side);
     let map = |x: f64, y: f64| (ox + x * scale, oy + y * scale);
 
     let mut poly: Vec<(f64, f64)> = Vec::new();
@@ -445,6 +445,19 @@ pub fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
 }
 
 /// Per-pixel anti-aliased stroke coverage for `icon` at a `w x h` physical bitmap.
+/// Stroke width in device pixels for an icon drawn in a `side` px square.
+/// The set uses 2-unit strokes on a 24-unit grid, so the width scales with the
+/// physical size and is never rounded. Minimum 1 px.
+pub fn stroke_px(side: f64) -> f64 {
+    (2.0 * side.max(1.0) / 24.0).max(1.0)
+}
+
+/// Samples per pixel edge for the coverage mask (8x8 = 64 levels of alpha).
+const SUBSAMPLES: usize = 8;
+
+/// Alpha mask of `icon` at `w` x `h` device pixels, stroke `sw_px` wide.
+/// Each pixel is sampled on an 8x8 grid. A sample is inside when it lies
+/// within half the stroke width of a segment. Alpha = inside / 64.
 pub fn coverage(icon: Icon, w: i32, h: i32, sw_px: f64) -> Vec<u8> {
     let mut out = vec![0u8; (w.max(0) * h.max(0)) as usize];
     if w <= 0 || h <= 0 {
@@ -454,41 +467,44 @@ pub fn coverage(icon: Icon, w: i32, h: i32, sw_px: f64) -> Vec<u8> {
     let ox = (w as f64 - side) * 0.5;
     let oy = (h as f64 - side) * 0.5;
     let scale = side / 24.0;
-    let half = (sw_px * 0.5).max(0.5);
+    let half = sw_px * 0.5;
+    let half2 = half * half;
     let segs: Vec<(f64, f64, f64, f64)> = flatten(icon.path())
         .into_iter()
-        .map(|(x1, y1, x2, y2)| {
-            (ox + x1 * scale, oy + y1 * scale, ox + x2 * scale, oy + y2 * scale)
-        })
+        .map(|(x1, y1, x2, y2)| (ox + x1 * scale, oy + y1 * scale, ox + x2 * scale, oy + y2 * scale))
         .collect();
     if segs.is_empty() {
         return out;
     }
+    let total = (SUBSAMPLES * SUBSAMPLES) as f64;
+    let step = 1.0 / SUBSAMPLES as f64;
     for y in 0..h {
-        let py = y as f64 + 0.5;
         for x in 0..w {
-            let px = x as f64 + 0.5;
-            let mut best = f64::MAX;
-            for &(x1, y1, x2, y2) in &segs {
-                let dx = x2 - x1;
-                let dy = y2 - y1;
-                let len2 = dx * dx + dy * dy;
-                let t = if len2 > 1e-9 {
-                    (((px - x1) * dx + (py - y1) * dy) / len2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let cx = x1 + t * dx;
-                let cy = y1 + t * dy;
-                let d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-                if d2 < best {
-                    best = d2;
+            let mut inside = 0usize;
+            for sj in 0..SUBSAMPLES {
+                let py = y as f64 + (sj as f64 + 0.5) * step;
+                for si in 0..SUBSAMPLES {
+                    let px = x as f64 + (si as f64 + 0.5) * step;
+                    let hit = segs.iter().any(|&(x1, y1, x2, y2)| {
+                        let dx = x2 - x1;
+                        let dy = y2 - y1;
+                        let len2 = dx * dx + dy * dy;
+                        let t = if len2 > 1e-9 {
+                            (((px - x1) * dx + (py - y1) * dy) / len2).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let qx = px - (x1 + t * dx);
+                        let qy = py - (y1 + t * dy);
+                        qx * qx + qy * qy <= half2
+                    });
+                    if hit {
+                        inside += 1;
+                    }
                 }
             }
-            let d = best.sqrt();
-            let a = (half + 0.5 - d).clamp(0.0, 1.0);
-            if a > 0.0 {
-                out[(y * w + x) as usize] = (a * 255.0).round() as u8;
+            if inside > 0 {
+                out[(y * w + x) as usize] = ((inside as f64 / total) * 255.0).round() as u8;
             }
         }
     }
@@ -540,11 +556,39 @@ mod tests {
     #[test]
     fn coverage_is_non_empty_and_bounded() {
         for &icon in Icon::ALL {
-            let mask = coverage(icon, 24, 24, 1.6);
+            let mask = coverage(icon, 24, 24, stroke_px(24.0));
             assert_eq!(mask.len(), 24 * 24);
             assert!(mask.iter().any(|&a| a > 0), "empty coverage for {}", icon.name());
         }
-        assert_eq!(coverage(Icon::Close, 0, 24, 1.6).len(), 0);
+        assert_eq!(coverage(Icon::Close, 0, 24, stroke_px(24.0)).len(), 0);
+    }
+
+    #[test]
+    fn stroke_is_two_units_scaled_and_never_below_one_pixel() {
+        assert!((stroke_px(24.0) - 2.0).abs() < 1e-9);
+        assert!((stroke_px(16.0) - 4.0 / 3.0).abs() < 1e-9);
+        assert_eq!(stroke_px(4.0), 1.0);
+    }
+
+    #[test]
+    fn every_icon_has_a_full_mask_at_each_ui_size() {
+        for &icon in Icon::ALL {
+            for side in [12, 16, 20, 24] {
+                let mask = coverage(icon, side, side, stroke_px(side as f64));
+                assert_eq!(mask.len(), (side * side) as usize);
+                assert!(mask.iter().any(|&a| a >= 128), "{} empty at {side}", icon.name());
+            }
+        }
+    }
+
+    #[test]
+    fn ink_matches_stroke_area_for_a_straight_line() {
+        // Minus is one horizontal run of 14 units. Ink must equal stroke x length.
+        let side = 16;
+        let mask = coverage(Icon::Minus, side, side, stroke_px(side as f64));
+        let ink: f64 = mask.iter().map(|&a| a as f64 / 255.0).sum();
+        let expected = stroke_px(side as f64) * 14.0 * side as f64 / 24.0;
+        assert!((ink - expected).abs() / expected < 0.08, "ink {ink} vs {expected}");
     }
 
     #[test]
