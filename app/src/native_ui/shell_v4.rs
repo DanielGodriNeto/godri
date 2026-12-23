@@ -108,6 +108,7 @@ pub fn zoom_chip(state: &ChromeState, at: &Layout, theme: &Theme) -> Option<Rect
 
 /// Everything around the page.
 pub fn draw(c: &canvas::Canvas<'_>, state: &ChromeState, at: &Layout, theme: &Theme) {
+    strip::remember_labels(c, state);
     let bar = strip::layout(at.toolbar, state, theme);
     c.fill_rect(at.titlebar, theme.chrome);
     strip::draw(c, &bar, state, theme);
