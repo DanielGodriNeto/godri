@@ -162,7 +162,7 @@ pub struct ChromeState {
     pub profile_editing: Option<String>,
     pub profile_remove: Option<String>,
     /// State and stored layout of every slice listed in `slices`.
-    pub(super) parts: slices::Parts,
+    pub(crate) parts: slices::Parts,
     /// Regions of the last window key: paint, clicks and the page share them.
     pub(super) layout: layout::Cache,
  pub(super) shell: layout::Shell,
