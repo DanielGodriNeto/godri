@@ -335,7 +335,8 @@ impl Model {
             C::ProfileRename { slug, name } => return self.rename_profile(&slug, &name),
             C::ProfileRemove { slug } => return self.remove_profile(&slug),
             C::ProfileColorCycle => return self.cycle_profile_color(),
-            C::Navigate { .. } | C::Swap | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
+            C::Swap => return self.tabs.swap_engine(),
+            C::Navigate { .. } | C::Back | C::Forward | C::Reload | C::Stop | C::Zoom { .. } => {
                 self.page_command(cmd);
             }
             C::NewTab { .. }
@@ -649,7 +650,6 @@ impl Model {
         use UiCommand as C;
         match cmd {
             C::Navigate { text } => self.tabs.navigate(&text, &self.settings),
-            C::Swap => self.tabs.swap_engine(),
             C::Back => self.tabs.with_active(|e| e.back()),
             C::Forward => self.tabs.with_active(|e| e.forward()),
             C::Reload => self.tabs.with_active(|e| e.reload()),
