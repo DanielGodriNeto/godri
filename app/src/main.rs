@@ -1899,7 +1899,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Hover(url) => b.push_hover(&url),
-            UserEvent::FindResult(json) => b.find_result(&json),
+            UserEvent::FindResult(json) => {
+                b.find_result(&json);
+                b.native_find_result(&json);
+            }
             UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
             UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
             UserEvent::PwaPage(json) => b.pwa_page(&json),
