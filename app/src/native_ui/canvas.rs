@@ -285,7 +285,7 @@ impl Drop for GdiCache {
 }
 
 fn icon_sw_px(w: i32, h: i32) -> f64 {
-    (1.6 * w.min(h) as f64 / 24.0).max(1.0)
+    godri_chrome::icons::stroke_px(w.min(h) as f64)
 }
 
 fn icon_key(icon: Icon, w: i32, h: i32, color: Color) -> IconKey {
@@ -817,7 +817,7 @@ mod tests {
         assert_ne!(a, icon_key(Icon::Back, 16, 16, 0x445566));
         assert_ne!(a, icon_key(Icon::Back, 24, 16, 0x112233));
         assert_ne!(a, icon_key(Icon::Forward, 16, 16, 0x112233));
-        let expected: f64 = (1.6_f64 * 16.0 / 24.0).max(1.0);
+        let expected: f64 = godri_chrome::icons::stroke_px(16.0);
         assert_eq!(icon_sw_px(16, 16), expected);
         assert_eq!(icon_sw_px(4, 4), 1.0);
     }
