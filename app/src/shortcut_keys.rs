@@ -90,9 +90,9 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
-/// Native UI: Ctrl+F is left to the page, so WebView2 opens its own find bar.
+/// Native UI: Ctrl+F is owned by the native find bar, so the page never sees it.
 pub fn swallow_native(press: &KeyPress) -> bool {
-    swallow(press) && !(press.ctrl && !press.shift && !press.alt && press.key == "f")
+    swallow(press)
 }
 
 /// Native UI picks its own key filter: the page-bound one lets Ctrl+F reach WebView2.
@@ -437,7 +437,7 @@ mod tests {
     fn ctrl_f_is_left_to_the_page_only_in_native_ui() {
         let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
         assert!(swallow(&f), "web bar keeps Ctrl+F");
-        assert!(!swallow_native(&f), "native UI lets WebView2 find");
+        assert!(swallow_native(&f), "native UI owns Ctrl+F");
         let k = KeyPress { key: "k", ctrl: true, shift: false, alt: false };
         assert!(swallow_native(&k), "other combinations stay owned");
     }
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn native_filter_is_chosen_by_ui() {
         let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
-        assert!(!filter_for(true)(&f), "native UI lets WebView2 find");
+        assert!(filter_for(true)(&f), "native UI owns Ctrl+F");
         assert!(filter_for(false)(&f), "web bar keeps Ctrl+F");
     }
 
