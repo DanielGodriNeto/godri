@@ -277,9 +277,18 @@
     return [p.secure ? "" : p.scheme, h("b", null, p.host), p.rest];
   }
 
+  /* Same cleanup as the Rust side: C0 controls and spaces at the ends, tab/CR/LF removed, backslash read as slash. */
+  function cleanUrl(url) {
+    return String(url || "").replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, "").replace(/[\t\r\n]/g, "").replace(/\\/g, "/");
+  }
+
+  function isHttpUrl(url) {
+    return /^http:\/\//i.test(cleanUrl(url));
+  }
+
   function isLocalHost(url) {
     try {
-      const h = new URL(url).hostname;
+      const h = new URL(cleanUrl(url)).hostname;
       return h === "localhost" || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(h) || h === "[::1]";
     } catch (_) {
       return false;
@@ -288,15 +297,16 @@
 
   function secIcon(t) {
     const internal = !t || U.isInternal(t.url);
-    const secure = t && /^https:/i.test(t.url);
+    const secure = t && /^https:/i.test(cleanUrl(t.url));
     const local = !internal && !secure && t && isLocalHost(t.url);
-    const key = internal ? "int" : secure ? "sec" : local ? "loc" : "warn";
+    const warn = !internal && !secure && !local && t && isHttpUrl(t.url);
+    const key = internal ? "int" : secure ? "sec" : local ? "loc" : warn ? "warn" : "neu";
     if (key === prev.sec) return;
     prev.sec = key;
-    el.sec.className = "sec" + (internal || local ? " int" : secure ? "" : " warn");
-    el.sec.replaceChildren(T.icon(internal || local ? "info" : secure ? "lock" : "warn", 14));
-    if (!internal && !secure && !local) el.sec.appendChild(h("span", { class: "sec-text" }, "Não seguro"));
-    el.sec.title = internal ? "Página interna do Godri" : secure ? "Conexão segura (HTTPS)" : local ? "Endereço local" : "Conexão não segura";
+    el.sec.className = "sec" + (warn ? " warn" : internal || local || key === "neu" ? " int" : "");
+    el.sec.replaceChildren(T.icon(warn ? "warn" : secure ? "lock" : "info", 14));
+    if (warn) el.sec.appendChild(h("span", { class: "sec-text" }, "Não seguro"));
+    el.sec.title = internal ? "Página interna do Godri" : secure ? "Conexão segura (HTTPS)" : local ? "Endereço local" : warn ? "Conexão não segura" : "Sem aviso de conexão";
   }
 
   function engineBadge(t) {
