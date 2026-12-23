@@ -14,9 +14,6 @@ pub struct FindResult {
     pub n: u32,
     /// True when a match was selected and scrolled into view.
     pub ok: bool,
-    /// Position of the selected match, 1-based; absent when unknown or nothing is selected.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<u32>,
 }
 
 /// Script for one search step. `clear` drops the selection instead of searching.
@@ -26,17 +23,11 @@ pub fn script(text: &str, backwards: bool, clear: bool) -> String {
     format!(
         "(function(q,back,clear){{try{{var s=window.getSelection();\
          if(clear||!q){{s.removeAllRanges();return {{n:0,ok:false}};}}\
-         var all=document.createRange();all.selectNodeContents(document.body);\
-         var body=all.toString().toLowerCase(),lq=q.toLowerCase(),n=0,i=0;\
+         var body=(document.body?document.body.innerText:'').toLowerCase(),lq=q.toLowerCase(),n=0,i=0;\
          while((i=body.indexOf(lq,i))>=0){{n++;i+=lq.length;}}\
          var ok=window.find(q,false,back,true,false,false,false);\
          if(!ok)return {{n:n,ok:false}};\
-         var r=s.getRangeAt(0),pre=document.createRange();\
-         pre.setStart(document.body,0);pre.setEnd(r.startContainer,r.startOffset);\
-         var before=pre.toString().toLowerCase(),at=1,j=0;\
-         while((j=before.indexOf(lq,j))>=0){{at++;j+=lq.length;}}\
-         at=Math.min(at,n);\
-         return {{n:n,ok:true,at:at}};}}catch(e){{return null;}}}})({quoted},{backwards},{clear})"
+         return {{n:n,ok:true}};}}catch(e){{return null;}}}})({quoted},{backwards},{clear})"
     )
 }
 
@@ -54,7 +45,7 @@ const SERVO_FIND: &str = r#"(function(q,back,clear){try{
 var st=window.__godriFind||(window.__godriFind={q:'',marks:[],i:-1});
 var plain='background:#ffd54a;color:#000',cur='background:#ff9632;color:#000';
 var undo=function(){st.marks.forEach(function(m){var p=m.parentNode;if(!p)return;p.replaceChild(document.createTextNode(m.textContent),m);p.normalize();});st.marks=[];st.i=-1;};
-var answer=function(n,at){return JSON.stringify({n:n,ok:n>0,at:n>0?at:null});};
+var answer=function(n){return JSON.stringify({n:n,ok:n>0});};
 if(clear||!q){undo();st.q='';return JSON.stringify({n:0,ok:false});}
 var lq=q.toLowerCase();
 var live=st.marks.length>0&&st.marks.every(function(m){return m.isConnected;});
@@ -76,16 +67,16 @@ tail.parentNode.insertBefore(m,tail);m.appendChild(tail);group.unshift(m);}
 st.marks=st.marks.concat(group);}
 st.i=-1;}
 var total=st.marks.length;
-if(!total)return answer(0,null);
+if(!total)return answer(0);
 if(st.i>=0)st.marks[st.i].style.cssText=plain;
 st.i=st.i<0?(back?total-1:0):(st.i+(back?-1:1)+total)%total;
 var now=st.marks[st.i];now.style.cssText=cur;
 try{now.scrollIntoView({block:'center'});}catch(e){}
-return answer(total,st.i+1);
+return answer(total);
 }catch(e){return JSON.stringify({n:0,ok:false});}})"#;
 
-/// Reads the page's answer. Page scripts can lie, so only the three known
-/// fields (`n`, `ok`, `at`) survive, and the UI gets a freshly serialised copy.
+/// Reads the page's answer. Page scripts can lie, so only the two known
+/// fields (`n`, `ok`) survive, and the UI gets a freshly serialised copy.
 pub fn parse_result(json: &str) -> Option<String> {
     let result: FindResult = serde_json::from_str(json).ok()?;
     serde_json::to_string(&result).ok()
@@ -124,8 +115,8 @@ mod tests {
     #[test]
     fn keeps_only_known_fields_of_the_answer() {
         assert_eq!(parse_result(r#"{"n":3,"ok":true,"x":"<script>"}"#).as_deref(), Some(r#"{"n":3,"ok":true}"#));
-        assert_eq!(parse_result(r#"{"n":12,"ok":true,"at":3}"#).as_deref(), Some(r#"{"n":12,"ok":true,"at":3}"#));
-        assert_eq!(parse_result(r#"{"n":12,"ok":true,"at":3,"x":"<script>"}"#).as_deref(), Some(r#"{"n":12,"ok":true,"at":3}"#));
+        assert_eq!(parse_result(r#"{"n":12,"ok":true,"at":3}"#).as_deref(), Some(r#"{"n":12,"ok":true}"#));
+        assert_eq!(parse_result(r#"{"n":12,"ok":true,"at":3,"x":"<script>"}"#).as_deref(), Some(r#"{"n":12,"ok":true}"#));
         assert_eq!(parse_result(r#"{"n":0,"ok":false,"at":null}"#).as_deref(), Some(r#"{"n":0,"ok":false}"#));
         assert_eq!(parse_result("null"), None);
         assert_eq!(parse_result(r#"{"n":-1,"ok":true}"#), None);
@@ -140,10 +131,10 @@ mod tests {
     }
 
     #[test]
-    fn chromium_script_counts_and_positions_on_the_same_range_basis() {
+    fn chromium_script_counts_the_visible_text_only() {
         let s = script("needle", false, false);
-        assert!(s.contains("selectNodeContents"), "{s}");
-        assert!(!s.contains("innerText"), "{s}");
-        assert!(s.contains("Math.min(at,n)"), "{s}");
+        assert!(s.contains("innerText"), "{s}");
+        assert!(!s.contains("createRange"), "{s}");
+        assert!(!s.contains("Math.min"), "{s}");
     }
 }
