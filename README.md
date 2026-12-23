@@ -22,12 +22,12 @@ Comparison with Vivaldi (draft, performance not yet measured): [docs/COMPARISON.
 - **Private tabs**: private tabs with shortcut (`Ctrl+Shift+N`), visible indicator, private theme and start-page notice; private tabs are skipped by hibernation.
 - **Tab discard and hibernation**: background tabs drop their engine and restore URL, title and scroll position when selected again. Hibernation respects the per-site "never hibernate" list and skips tabs with media, calls, downloads, forms or private tabs. Measured with 100 tabs: 3498.7 MB → 503.2 MB (-85.6%), see [docs/WEBVIEW2-DISCARD.md](docs/WEBVIEW2-DISCARD.md).
 - **Low idle cost**: event-driven background work instead of constant polling. Measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
-- **Tab management**: top or vertical tab strip, workspaces with domain rules, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
+- **Tab management**: top tab strip in the native UI (vertical tabs exist only in the web UI with `--webview-ui`; UI v4 does not read the tab position in this release), workspaces with domain rules, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
 - **Picture-in-Picture**: PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
 - **PWAs**: install a site as an app (shortcut plus entry in the local web-app registry). No app list/removal UI or Start Menu integration yet.
 - **Built-in tools**: local atomic notes, reader mode, reading list, history, bookmarks, downloads with adaptive parallel segmented download and persistent resume.
 - **Omnibox editing**: real caret, selection, horizontal scroll, clipboard shortcuts, arrow/Home/End navigation and IME preedit in the native address bar.
-- **Command palette**: `Ctrl+K` (or `F2`) to run actions, switch tabs and open settings.
+- **Command palette**: `F2` to run actions (bound in the native UI code; `Ctrl+K` is not yet confirmed by a manual test in this release), switch tabs and open settings.
 - **Parallel translation**: page translation splits text into chunks processed by a bounded worker pool, keeping original order and falling back sequentially when throttled.
 - **Clear on close**: documented storage matrix plus optional cleanup of popups, DevTools, extension storage, UI localStorage, and active named profile Servo folders.
 - **Mouse gestures**: back/forward and navigation gestures on page content.
