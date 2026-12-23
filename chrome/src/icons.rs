@@ -260,6 +260,24 @@ pub fn draw<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) 
 /// Side, in logical px, of the navigation and shield icons of the Classic bar.
 /// At 100% the stroke is 2 px; at 150% and 200% it is 3 and 4 px (`stroke_px`).
 pub const BAR_ICON_PX: f64 = 20.0;
+/// Bar icon sizes (device-independent px). One table, one rule: `draw_centered`.
+/// Each size is picked so the visible ink matches: arrows and reload ~16 px,
+/// shield ~16x19, gear 18x18 (measured with `coverage` at 100%).
+pub const ARROW_ICON_PX: f64 = 24.0;
+pub const RELOAD_ICON_PX: f64 = 18.0;
+pub const SHIELD_ICON_PX: f64 = 21.0;
+/// Tab strip and window buttons: 18 px, stroke 2 at 100%.
+pub const TAB_ICON_PX: f64 = 18.0;
+
+/// Size in px of a toolbar icon (nav, shield, site).
+pub fn bar_icon_px(icon: Icon) -> f64 {
+    match icon {
+        Icon::Back | Icon::Forward => ARROW_ICON_PX,
+        Icon::Reload => RELOAD_ICON_PX,
+        Icon::Shield => SHIELD_ICON_PX,
+        _ => BAR_ICON_PX,
+    }
+}
 
 /// Draws `icon` as a `size` px square centred in `r`. One rule for every bar
 /// slot: the slot keeps its size and click area; only the drawing shrinks.
@@ -742,12 +760,29 @@ mod tests {
     }
 
     #[test]
-    fn bar_icon_is_20_logical_px_with_stroke_2_3_4_at_100_150_200() {
-        for (scale, device, stroke) in [(1.0, 20.0, 2.0), (1.5, 30.0, 3.0), (2.0, 40.0, 4.0)] {
-            let side = BAR_ICON_PX * scale;
-            assert_eq!(side, device);
-            assert_eq!(stroke_px(side), stroke, "stroke at {scale}x");
+    fn bar_and_tab_icon_sizes_keep_stroke_2_3_4_at_100_150_200() {
+        // (size in logical px, expected stroke at 100%, 150%, 200%)
+        let sizes = [
+            (ARROW_ICON_PX, 2.0, 3.0, 4.0),
+            (RELOAD_ICON_PX, 2.0, 3.0, 3.0),
+            (SHIELD_ICON_PX, 2.0, 3.0, 4.0),
+            (BAR_ICON_PX, 2.0, 3.0, 4.0),
+            (TAB_ICON_PX, 2.0, 3.0, 3.0),
+        ];
+        for (size, s1, s15, s2) in sizes {
+            assert_eq!(stroke_px(size), s1, "stroke of {size}px at 100%");
+            assert_eq!(stroke_px(size * 1.5), s15, "stroke of {size}px at 150%");
+            assert_eq!(stroke_px(size * 2.0), s2, "stroke of {size}px at 200%");
         }
+    }
+
+    #[test]
+    fn bar_icon_px_gives_each_toolbar_icon_its_own_size() {
+        assert_eq!(bar_icon_px(Icon::Back), 24.0);
+        assert_eq!(bar_icon_px(Icon::Forward), 24.0);
+        assert_eq!(bar_icon_px(Icon::Reload), 18.0);
+        assert_eq!(bar_icon_px(Icon::Shield), 21.0);
+        assert_eq!(bar_icon_px(Icon::Settings), 20.0);
     }
 
     #[test]
