@@ -19,8 +19,8 @@ T_TEST(async () => {
   T.settingsPage.goto('desempenho');
   await wait(300);
   const text = d.querySelector('.set-main').textContent;
-  ['Hibernar abas inativas', 'Teto de memória', 'Liberar memória agora'].forEach((t) => assert(text.includes(t), 'row ' + t));
-  assert(text.includes('2 GB'), 'default ceiling shown as 2 GB');
+  ['Hibernar abas inativas', 'Liberar memória agora'].forEach((t) => assert(text.includes(t), 'row ' + t));
+  assert(!text.includes('Teto de memória'), 'the ceiling does nothing, so its row is hidden');
   T.settingsPage.goto('abas');
   await wait(300);
   assert(!d.querySelector('.set-main').textContent.includes('Hibernar abas inativas'), 'hibernation moved out of Abas');
