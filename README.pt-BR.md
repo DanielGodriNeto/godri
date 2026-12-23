@@ -52,7 +52,7 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
 
 - Roteamento por site entre Chromium e Servo, com volta ao Chromium quando o Servo falha ou mostra página vazia.
 - Abas em segundo plano liberam o motor e guardam URL, título e rolagem. Ao selecionar de novo, a página volta.
-- Abas privadas (`Ctrl+Shift+N`), com indicador visível e sem hibernação.
+- Abas privadas (`Ctrl+Shift+N`), sem hibernação.
 - Perfis com `--profile <slug>`. Cada perfil guarda os próprios dados.
 - Bloqueio de anúncios e rastreadores com listas baixadas em tempo de execução. Nenhuma lista fica no repositório.
 - Assistente de IA que usa as suas chaves de API (guardadas no Gerenciador de Credenciais do Windows). Botões ou links de comprar, enviar, enviar formulário, excluir ou confirmar pedem confirmação quando o texto deixa isso claro. Nesta beta ele funciona só na UI web (`--webview-ui`). Veja [Estado e limites](#estado-e-limites).
@@ -138,17 +138,17 @@ target\release\godri.exe --webview-ui
 | `Ctrl+Tab` | Próxima aba |
 | `Ctrl+1` a `Ctrl+9` | Selecionar aba |
 | `Ctrl+L` ou `F6` | Focar a barra de endereço |
-| `F2` | Paleta de comandos |
+| `F2` | Paleta de comandos (só na UI web) |
 | `Alt+Esquerda` / `Alt+Direita` | Voltar / avançar |
 | `Ctrl+R` ou `F5` | Recarregar |
-| `Ctrl+F`, `F3` | Localizar, localizar próximo |
+| `Ctrl+F`, `F3` | Localizar, localizar próximo (a interface nativa ainda não tem barra de localizar) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Ampliar / reduzir / restaurar zoom |
-| `Ctrl+D` | Favoritar |
+| `Ctrl+D` | Favoritar (sem confirmação visual na interface nativa) |
 | `F9` | Modo leitor |
 | `Ctrl+Shift+S` / `Ctrl+Shift+A` | Captura de tela |
 | `F10` | Menu principal |
 
-Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. Clique antes na interface. Na interface nativa, com o foco numa página Chromium, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` e `Ctrl+Shift+N` podem não funcionar. Isso está em verificação. Os atalhos de zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) na interface nativa ainda não foram confirmados por teste manual nesta versão. O zoom funciona pelos botões da interface.
+Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. Clique antes na interface. Na interface nativa, a paleta de comandos (`F2`) e a barra de localizar ainda não existem. `Ctrl+K` leva o foco à barra de endereço. `Ctrl+D` favorita sem confirmação visual. `Ctrl+Shift+N` abre aba privada, mas a interface nativa ainda não mostra indicador. Com o foco numa página Chromium, `Ctrl+F` ainda não foi verificado. Os atalhos de zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) na interface nativa ainda não foram confirmados por teste manual nesta versão. O zoom funciona pelos botões da interface.
 
 ## Privacidade
 
@@ -172,6 +172,8 @@ Não há instalador. O perfil padrão fica em `%APPDATA%\Godri`.
 ## Estado e limites
 
 - **Beta.** Serve para navegação do dia a dia em testes. Espere arestas.
+- **Problema conhecido.** nos testes, este build fechou de repente em alguns sites reais, incluindo a Wikipedia. Estamos investigando; uma beta corrigida virá depois.
+- **Lacunas da interface nativa.** A paleta de comandos (`F2`) fica só na UI web. A interface nativa ainda não tem barra de localizar nem indicador de aba privada, e `Ctrl+D` não dá confirmação visual.
 - **Só Windows.**
 - **Perfis compartilham as chaves de IA e o canal do agente.** Dados, armazenamento do WebView2 e do Servo, e origens de extensões são por perfil.
 - **PiP, PWA e importação** funcionam só na UI web (`--webview-ui`).
