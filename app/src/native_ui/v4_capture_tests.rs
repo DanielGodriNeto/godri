@@ -51,6 +51,8 @@ fn cases() -> Vec<Case> {
         Case { name: "left-100-washi", theme: washi, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "left-100-640x480", w: 640.0, h: 480.0, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "left-100-ativa-http", active_http: true, ..base("", TabsPosition::Left, 1.0) },
+        Case { name: "left-150-ativa-http", active_http: true, ..base("", TabsPosition::Left, 1.5) },
+        Case { name: "left-640-ativa-http", w: 640.0, active_http: true, ..base("", TabsPosition::Left, 1.0) },
     ]
 }
 
@@ -202,5 +204,22 @@ fn v4_capture_tab_cases() {
         let w = (case.w * case.scale).round() as i32;
         let h = (case.h * case.scale).round() as i32;
         write_bmp(&Path::new(&dir).join(format!("{}.bmp", case.name)), &bytes, w, h);
+    }
+}
+
+#[test]
+#[ignore = "mede a largura real dos rótulos de segurança; só imprime"]
+fn v4_medir_rotulos_seguranca() {
+    for scale in [1.0, 1.5] {
+        let fonts = Fonts::create(scale);
+        let cache = RefCell::new(GdiCache::default());
+        unsafe {
+            let mem = CreateCompatibleDC(None);
+            let canvas = Canvas { dc: mem, fonts: &fonts, scale, cache: &cache };
+            for label in ["Não seguro", "Certificado inválido"] {
+                eprintln!("MEDIDA scale={scale} font=Small label={label:?} w={:.2}", godri_chrome::Surface::text_width(&canvas, godri_chrome::Font::Small, label));
+            }
+            let _ = DeleteDC(mem);
+        }
     }
 }
