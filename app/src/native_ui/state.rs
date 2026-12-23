@@ -162,7 +162,8 @@ pub struct ChromeState {
     pub(super) parts: slices::Parts,
     /// Regions of the last window key: paint, clicks and the page share them.
     pub(super) layout: layout::Cache,
- pub(super) shell: layout::Shell,
+    pub(super) shell: layout::Shell,
+    pub tabs: layout::TabsPosition,
     /// Window scale factor, so region edges land on physical pixels.
     pub(super) scale: f64,
     pub(super) drafts: drafts::Drafts,
@@ -202,6 +203,7 @@ impl Default for ChromeState {
             layout: layout::Cache::default(),
             scale: 1.0,
             shell: layout::Shell::default(),
+            tabs: layout::TabsPosition::Top,
             drafts: drafts::Drafts::default(),
             ime_reset: false,
             ime_stale: false,
@@ -275,6 +277,16 @@ impl ChromeState {
         self.apply_snapshot(snap);
     }
 
+    /// Sets the tab position. Returns `true` when it changed.
+    pub fn set_tabs_position(&mut self, tabs: layout::TabsPosition) -> bool {
+        if self.tabs == tabs {
+            return false;
+        }
+        self.tabs = tabs;
+        self.parts.mark_stale();
+        true
+    }
+
     /// The one geometry of the window, computed once per change of its key.
     pub(super) fn regions(&self, width: f64, height: f64, theme: &Theme) -> layout::Layout {
         self.layout.get(layout::LayoutKey {
@@ -284,6 +296,7 @@ impl ChromeState {
             compact: theme.compact,
             drawer_w: sidebar::panel_width(self),
             shell: self.shell,
+            tabs: self.tabs,
             ..layout::LayoutKey::default()
         })
     }
@@ -450,5 +463,24 @@ mod tests {
         tab1.active = false;
         tab2.active = true;
         assert_eq!(snapshot_from_tabs(&[tab1, tab2], false, None).ui.security, Security::Unknown);
+    }
+
+    #[test]
+    fn set_tabs_position_recomputes_layout_once() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState {
+            shell: layout::Shell::V4,
+            tabs: layout::TabsPosition::Top,
+            ..Default::default()
+        };
+        let top = state.regions(1280.0, 800.0, &theme);
+        assert_eq!(state.layout.computed.get(), 1);
+        assert!(state.set_tabs_position(layout::TabsPosition::Left));
+        let left = state.regions(1280.0, 800.0, &theme);
+        assert_eq!(state.layout.computed.get(), 2);
+        assert_ne!(left.tabs, top.tabs);
+        assert_ne!(left.content, top.content);
+        assert_eq!(state.regions(1280.0, 800.0, &theme), left);
+        assert_eq!(state.layout.computed.get(), 2);
     }
 }
