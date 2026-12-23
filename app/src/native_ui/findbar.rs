@@ -26,11 +26,13 @@ pub struct Own {
     pub open: bool,
     pub query: String,
     /// Matches the page reported for `query`; `None` until it answers.
-    pub count: Option<Count>,
+    pub count: Option<u32>,
     /// Reason the search could not start on the active tab.
     pub notice: Notice,
     /// When the pending debounced search should run.
     pub due: Option<Instant>,
+    /// Tab and address the count and notice belong to.
+    pub scope: (Option<u32>, String),
 }
 
 /// Why a find-in-page step did not run.
@@ -40,13 +42,6 @@ pub enum Notice {
     None,
     NoPage,
     Unsupported,
-}
-
-/// What the page reported: the match in focus (1-based) when known, and the total.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Count {
-    pub at: Option<u32>,
-    pub total: u32,
 }
 
 /// Running animations; empty while idle.
@@ -71,9 +66,9 @@ const CLOSE: u32 = 3;
 
 /// What the count line says. Nothing before a search. "Busca indisponível neste motor" when
 /// the engine cannot search. "Nenhuma página para pesquisar" when there is no active page.
-/// "a de total" when the position is known, "n resultados" when only the total is.
-/// "Sem resultados" only when the page confirmed zero.
-pub fn count_label(query: &str, notice: Notice, count: Option<Count>) -> Option<String> {
+/// Otherwise the total only: "N resultados", "1 resultado". "Sem resultados" only when the
+/// page reported zero.
+pub fn count_label(query: &str, notice: Notice, count: Option<u32>) -> Option<String> {
     if query.is_empty() {
         return None;
     }
@@ -83,10 +78,9 @@ pub fn count_label(query: &str, notice: Notice, count: Option<Count>) -> Option<
         Notice::None => {}
     }
     match count? {
-        Count { total: 0, .. } => Some("Sem resultados".to_owned()),
-        Count { at: Some(at), total } => Some(format!("{at} de {total}")),
-        Count { at: None, total: 1 } => Some("1 resultado".to_owned()),
-        Count { at: None, total } => Some(format!("{total} resultados")),
+        0 => Some("Sem resultados".to_owned()),
+        1 => Some("1 resultado".to_owned()),
+        total => Some(format!("{total} resultados")),
     }
 }
 
@@ -272,10 +266,10 @@ pub fn on_text(state: &mut ChromeState, typed: &str) -> Option<NativeAction> {
     text(&mut state.parts.findbar.own, typed)
 }
 
-/// Stores the page's answer for the current search.
-pub fn set_count(state: &mut ChromeState, count: Count) {
+/// Stores the total the page reported for the current search.
+pub fn set_count(state: &mut ChromeState, total: u32) {
     let own = &mut state.parts.findbar.own;
-    own.count = Some(count);
+    own.count = Some(total);
     own.notice = Notice::None;
 }
 
@@ -284,6 +278,19 @@ pub fn set_notice(state: &mut ChromeState, notice: Notice) {
     let own = &mut state.parts.findbar.own;
     own.count = None;
     own.notice = notice;
+}
+
+/// Records the tab and address now shown. A new tab or a new address drops the pending
+/// search, the count and the notice, because they belong to the old page. True if it dropped them.
+pub fn scope_changed(own: &mut Own, tab: Option<u32>, url: &str) -> bool {
+    if own.scope.0 == tab && own.scope.1 == url {
+        return false;
+    }
+    own.scope = (tab, url.to_owned());
+    own.count = None;
+    own.notice = Notice::None;
+    own.due = None;
+    true
 }
 
 pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
@@ -327,7 +334,7 @@ mod tests {
 
     #[test]
     fn escape_closes_and_clears_the_highlight() {
-        let mut own = Own { open: true, query: "x".into(), count: Some(Count { at: Some(1), total: 3 }), notice: Notice::None, due: None };
+        let mut own = Own { open: true, query: "x".into(), count: Some(3), ..Own::default() };
         let action = key(&mut own, &press("Escape", false, false));
         assert_eq!(action, Some(NativeAction::FindEnd));
         assert!(!own.open);
@@ -337,7 +344,7 @@ mod tests {
     #[test]
     fn typing_searches_and_forgets_the_old_count() {
         let base = Instant::now();
-        let mut own = Own { open: true, query: String::new(), count: Some(Count { at: None, total: 4 }), notice: Notice::Unsupported, due: None };
+        let mut own = Own { open: true, query: String::new(), count: Some(4), notice: Notice::Unsupported, ..Own::default() };
         let action = text_at(&mut own, "ab", base);
         assert_eq!(own.query, "ab");
         assert_eq!(own.count, None);
@@ -349,7 +356,7 @@ mod tests {
     #[test]
     fn empty_query_clears_instead_of_searching() {
         let base = Instant::now();
-        let mut own = Own { open: true, query: "a".into(), count: None, notice: Notice::None, due: None };
+        let mut own = Own { open: true, query: "a".into(), ..Own::default() };
         let action = key_at(&mut own, &press("Backspace", false, false), base);
         assert_eq!(action, Some(NativeAction::Redraw));
         assert_eq!(take_due(&mut own, base + SEARCH_DELAY), Some(NativeAction::Find { text: String::new(), backwards: false, clear: true }));
@@ -391,19 +398,18 @@ mod tests {
 
     #[test]
     fn count_label_states() {
-        let c = |at, total| Some(Count { at, total });
-        assert_eq!(count_label("", Notice::None, c(None, 3)), None);
+        assert_eq!(count_label("", Notice::None, Some(3)), None);
         assert_eq!(count_label("a", Notice::None, None), None);
-        assert_eq!(count_label("a", Notice::None, c(None, 0)).as_deref(), Some("Sem resultados"));
-        assert_eq!(count_label("a", Notice::None, c(None, 1)).as_deref(), Some("1 resultado"));
-        assert_eq!(count_label("a", Notice::None, c(None, 5)).as_deref(), Some("5 resultados"));
-        assert_eq!(count_label("a", Notice::None, c(Some(2), 5)).as_deref(), Some("2 de 5"));
-        assert_eq!(count_label("a", Notice::None, c(Some(1), 1)).as_deref(), Some("1 de 1"));
+        assert_eq!(count_label("a", Notice::None, Some(0)).as_deref(), Some("Sem resultados"));
+        assert_eq!(count_label("a", Notice::None, Some(1)).as_deref(), Some("1 resultado"));
+        assert_eq!(count_label("a", Notice::None, Some(5)).as_deref(), Some("5 resultados"));
+        assert_eq!(count_label("a", Notice::NoPage, Some(5)).as_deref(), Some("Nenhuma página para pesquisar"));
+        assert_eq!(count_label("a", Notice::Unsupported, None).as_deref(), Some("Busca indisponível neste motor"));
     }
 
     #[test]
     fn unsupported_engine_says_so_and_never_shows_zero() {
-        let c = Some(Count { at: None, total: 0 });
+        let c = Some(0);
         assert_eq!(count_label("a", Notice::Unsupported, c).as_deref(), Some("Busca indisponível neste motor"));
         assert_eq!(count_label("a", Notice::Unsupported, None).as_deref(), Some("Busca indisponível neste motor"));
         assert_eq!(count_label("a", Notice::NoPage, None).as_deref(), Some("Nenhuma página para pesquisar"));
@@ -421,8 +427,20 @@ mod tests {
         assert_eq!(state.parts.findbar.own.count, None);
         set_notice(&mut state, Notice::NoPage);
         assert_eq!(state.parts.findbar.own.notice, Notice::NoPage);
-        set_count(&mut state, Count { at: Some(1), total: 2 });
+        set_count(&mut state, 2);
         assert_eq!(state.parts.findbar.own.notice, Notice::None);
-        assert_eq!(state.parts.findbar.own.count, Some(Count { at: Some(1), total: 2 }));
+        assert_eq!(state.parts.findbar.own.count, Some(2));
+    }
+
+    #[test]
+    fn scope_change_drops_pending_search_count_and_notice() {
+        let base = Instant::now();
+        let mut own = Own { open: true, query: "a".into(), count: Some(2), notice: Notice::NoPage, due: Some(base), ..Own::default() };
+        assert!(scope_changed(&mut own, Some(1), "https://a.test/"));
+        assert_eq!((own.count, own.notice, own.due), (None, Notice::None, None));
+        own.due = Some(base);
+        assert!(!scope_changed(&mut own, Some(1), "https://a.test/"));
+        assert_eq!(own.due, Some(base));
+        assert!(scope_changed(&mut own, Some(1), "https://b.test/"));
     }
 }
