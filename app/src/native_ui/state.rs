@@ -55,6 +55,7 @@ pub fn snapshot_from_tabs(tabs: &[TabView], maximized: bool, toast: Option<Strin
             s.can_back = t.can_back;
             s.can_forward = t.can_forward;
             s.loading = t.loading;
+            s.ui.security = godri_chrome::contract::page_security(&t.url, t.loading);
             s.hover = t.hover_url.clone();
             s.zoom_pct = (t.zoom * 100.0).round() as u32;
             s.tiled = t.tiled;
@@ -416,5 +417,38 @@ mod tests {
         let tabs = vec![test_tab(1, false, true), test_tab(2, true, false)];
         let snap = snapshot_from_tabs(&tabs, false, None);
         assert!(!snap.active_private);
+    }
+
+    #[test]
+    fn snapshot_sets_ui_security_for_active_tab() {
+        use godri_chrome::contract::Security;
+
+        let mut http = test_tab(1, true, false);
+        http.url = "http://example.com/".into();
+        assert_eq!(snapshot_from_tabs(&[http.clone()], false, None).ui.security, Security::Insecure);
+
+        let mut http_loading = http.clone();
+        http_loading.loading = true;
+        assert_eq!(snapshot_from_tabs(&[http_loading], false, None).ui.security, Security::Unknown);
+
+        let https = test_tab(2, true, false);
+        assert_eq!(snapshot_from_tabs(&[https.clone()], false, None).ui.security, Security::Unknown);
+
+        let mut local = test_tab(3, true, false);
+        local.url = "http://localhost:3000/".into();
+        assert_eq!(snapshot_from_tabs(&[local], false, None).ui.security, Security::Unknown);
+
+        let mut empty = test_tab(4, true, false);
+        empty.url = String::new();
+        assert_eq!(snapshot_from_tabs(&[empty], false, None).ui.security, Security::Unknown);
+
+        let mut tab1 = http;
+        let mut tab2 = https;
+        tab1.active = true;
+        tab2.active = false;
+        assert_eq!(snapshot_from_tabs(&[tab1.clone(), tab2.clone()], false, None).ui.security, Security::Insecure);
+        tab1.active = false;
+        tab2.active = true;
+        assert_eq!(snapshot_from_tabs(&[tab1, tab2], false, None).ui.security, Security::Unknown);
     }
 }
