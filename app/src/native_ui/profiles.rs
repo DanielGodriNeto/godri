@@ -2,6 +2,7 @@
 
 use super::canvas::{Align, Canvas, Rect};
 use super::settings::MOD_NAMES;
+use super::icons::Icon;
 use super::theme::{parse_hex, Theme};
 use super::{ChromeState, HitTarget};
 
@@ -146,7 +147,7 @@ pub(super) fn draw_profile_row(c: &Canvas<'_>, row: Rect, state: &ChromeState, k
                 Some(theme.line_strong),
             );
             if state.profile_copy {
-                c.text(c.fonts.small, "✓", box_r, theme.bg0, Align::Center);
+                c.draw_icon(Icon::Check, box_r, theme.bg0);
             }
             c.text(
                 c.fonts.small,
