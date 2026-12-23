@@ -83,6 +83,9 @@ pub struct PermissionReq {
     pub expired: bool,
 }
 
+/// Site security state shown in the address bar.
+/// `Secure` is reserved until an engine confirms it (the app does not set it now).
+/// `CertError` is never set: no tab engine reports certificate errors yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Security {
     #[default]
@@ -90,6 +93,37 @@ pub enum Security {
     Secure,
     Insecure,
     CertError,
+}
+
+fn starts_ascii_ci(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+pub fn is_local_url(url: &str) -> bool {
+    let url = url.trim();
+    let authority = url
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+        .unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+pub fn page_security(url: &str, loading: bool) -> Security {
+    if loading {
+        return Security::Unknown;
+    }
+    let url = url.trim();
+    if starts_ascii_ci(url, "http://") && !is_local_url(url) {
+        Security::Insecure
+    } else {
+        Security::Unknown
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,5 +312,22 @@ mod tests {
             item(HitTarget::Omnibox, Rect::new(10.0, 10.0, 20.0, 20.0), Role::Label, true),
         ];
         assert_eq!(hit(&over_button, 15.0, 15.0), HitTarget::Back);
+    }
+
+    #[test]
+    fn page_security_classifies_urls() {
+        assert_eq!(page_security("http://example.com", false), Security::Insecure);
+        assert_eq!(page_security("HTTP://EXAMPLE.COM", false), Security::Insecure);
+        assert_eq!(page_security("https://example.com", false), Security::Unknown);
+        assert_eq!(page_security("http://localhost:3000/x", false), Security::Unknown);
+        assert_eq!(page_security("http://127.0.0.1/", false), Security::Unknown);
+        assert_eq!(page_security("http://[::1]:8080/", false), Security::Unknown);
+        assert_eq!(page_security("http://localhost.example.com/", false), Security::Insecure);
+        assert_eq!(page_security("http://evil.example@localhost/", false), Security::Unknown);
+        assert_eq!(page_security("http://localhost@evil.example/", false), Security::Insecure);
+        assert_eq!(page_security("godri://start", false), Security::Unknown);
+        assert_eq!(page_security("about:blank", false), Security::Unknown);
+        assert_eq!(page_security("", false), Security::Unknown);
+        assert_eq!(page_security("http://example.com", true), Security::Unknown);
     }
 }
