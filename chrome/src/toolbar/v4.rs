@@ -19,6 +19,12 @@ const OMNI_MAX: f64 = 760.0;
 const GAP: f64 = 6.0;
 const INSECURE: &str = "Não seguro";
 const CERT_ERROR: &str = "Certificado inválido";
+/// Widths of the security labels in `Font::Small`, logical px, measured with the
+/// GDI canvas at 100% (70.0 and 112.0) and 150% (68.0 and 113.33). The larger value wins.
+pub const INSECURE_LABEL_W: f64 = 70.0;
+pub const CERT_ERROR_LABEL_W: f64 = 114.0;
+/// Icon, its gap and a 2 px margin around the label.
+const LABEL_PAD: f64 = 24.0;
 const PLACEHOLDER: &str = "Buscar, digitar endereço ou ? para perguntar";
 
 /// What the address bar shows on its left side.
@@ -123,8 +129,8 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     let url = ChromeState::display_url(&snap.active_url);
     let site = site_of(state, url);
     let mut block = match site {
-        Site::Insecure => 90.0,
-        Site::CertError => 140.0,
+        Site::Insecure => INSECURE_LABEL_W + LABEL_PAD,
+        Site::CertError => CERT_ERROR_LABEL_W + LABEL_PAD,
         _ => 28.0,
     };
     // The label gives way before the domain does: icon and line still warn.
