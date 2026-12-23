@@ -55,7 +55,7 @@ Most browsers ship one engine and one interface. Godri tests a different split:
 - Private tabs (`Ctrl+Shift+N`), with a visible indicator and no hibernation.
 - Profiles with `--profile <slug>`. Each profile keeps its own data.
 - Ad and tracker blocking with filter lists downloaded at runtime. No list lives in the repository.
-- An AI assistant that takes your own API keys (kept in Windows Credential Manager). Sensitive or destructive actions always ask first. In this beta it works in the web UI (`--webview-ui`) only. See [Status and limits](#status-and-limits).
+- An AI assistant that takes your own API keys (kept in Windows Credential Manager). Buy, send, submit, delete and confirm buttons or links ask first when their text shows it. In this beta it works in the web UI (`--webview-ui`) only. See [Status and limits](#status-and-limits).
 - Reader mode, notes, reading list, history, bookmarks and segmented downloads with resume.
 
 <details>
