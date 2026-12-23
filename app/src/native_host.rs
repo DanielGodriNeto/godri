@@ -28,6 +28,10 @@ impl Browser {
                 self.window.is_maximized(),
                 self.native_toast.clone(),
             );
+            if let Some(active) = views.iter().find(|t| t.active) {
+                let cert = self.model.tabs.active_cert_error();
+                snap.ui.security = godri_chrome::contract::security_with_cert(&active.url, cert.as_deref());
+            }
             snap.bookmarks = self
                 .model
                 .library
