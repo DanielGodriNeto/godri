@@ -76,7 +76,7 @@ fn paint_with(s: &ChromeState, window: f64, char_w: f64) -> Rec {
     let theme = Theme::sumi_dark();
     let rec = Rec::new(char_w);
     // Same order the shell uses: measure with this surface, then layout, then draw.
-    measure_labels(&rec);
+    remember_labels(&rec, s);
     let l = layout(bar(window), s, &theme);
     draw(&rec, &l, s, &theme);
     rec
@@ -313,7 +313,7 @@ fn alternating_windows_keep_their_own_measure() {
     let theme = Theme::sumi_dark();
     for char_w in [7.4, 10.0, 7.4, 10.0] {
         let rec = Rec::new(char_w);
-        measure_labels(&rec);
+        remember_labels(&rec, &s);
         let l = layout(bar(1000.0), &s, &theme);
         let before = l.padlock.w;
         draw(&rec, &l, &s, &theme);
@@ -321,4 +321,25 @@ fn alternating_windows_keep_their_own_measure() {
         let again = layout(bar(1000.0), &s, &theme);
         assert_eq!(before, again.padlock.w, "layout changed for char_w {char_w}");
     }
+}
+
+#[test]
+fn touch_and_draw_share_the_padlock_of_each_window_scale() {
+    let theme = Theme::sumi_dark();
+    let sa = state("http://example.com", Security::Insecure);
+    let sb = state("http://example.com", Security::Insecure);
+    let (ra, rb) = (Rec::new(7.4), Rec::new(10.0));
+    let mut widths = Vec::new();
+    for (s, rec) in [(&sa, &ra), (&sb, &rb), (&sa, &ra), (&sb, &rb)] {
+        remember_labels(rec, s);
+        let drawn = layout(bar(1000.0), s, &theme);
+        draw(rec, &drawn, s, &theme);
+        let touched = layout(bar(1000.0), s, &theme);
+        assert_eq!((drawn.padlock.x, drawn.padlock.w), (touched.padlock.x, touched.padlock.w));
+        widths.push(drawn.padlock.w);
+    }
+    assert_ne!(widths[0], widths[1], "windows with other scales must not share a measure");
+    assert_eq!(widths[0], widths[2]);
+    assert_eq!(widths[1], widths[3]);
+    assert!(ra.texts.borrow().iter().any(|t| t == "Não seguro"));
 }
