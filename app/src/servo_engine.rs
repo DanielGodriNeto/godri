@@ -211,6 +211,13 @@ impl<K: Eq + std::hash::Hash + Copy> HttpsGate<K> {
     }
 }
 
+/// Servo never loads `about:` pages other than `about:blank`. `about:memory` asks every
+/// engine for a memory report, which can crash the process.
+fn is_blocked_about(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("about:") && lower != "about:blank"
+}
+
 struct Delegate {
     proxy: EventLoopProxy<UserEvent>,
     blocker: Arc<Blocker>,
@@ -511,6 +518,11 @@ impl WebViewDelegate for Delegate {
     /// Drops the images of sites with images off, and ad and tracker requests; the page's own
     /// load only restarts the count.
     fn load_web_resource(&self, webview: WebView, load: servo::WebResourceLoad) {
+        if is_blocked_about(load.request.url.as_url().as_str()) {
+            let url = load.request.url.as_url().clone();
+            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            return;
+        }
         if self.is_warm(webview.id()) {
             return;
         }
@@ -1529,6 +1541,17 @@ mod tests {
         assert!(prefs.dom_parallel_css_parsing_enabled);
         assert!(prefs.layout_style_sharing_cache_enabled);
         assert!(prefs.js_offthread_compilation_enabled);
+    }
+
+    #[test]
+    fn about_pages_are_blocked_except_blank() {
+        assert!(is_blocked_about("about:memory"));
+        assert!(is_blocked_about("ABOUT:Memory"));
+        assert!(is_blocked_about("about:config"));
+        assert!(is_blocked_about(" about:srcdoc "));
+        assert!(!is_blocked_about("about:blank"));
+        assert!(!is_blocked_about("https://example.com/about:memory"));
+        assert!(!is_blocked_about("https://example.com/"));
     }
 
     #[test]
