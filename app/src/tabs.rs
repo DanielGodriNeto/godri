@@ -31,6 +31,37 @@ mod private;
 
 pub use agent::{AgentInfo, AgentTab};
 
+/// Outcome of attempting to start a find-in-page step on the active tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindStart {
+    NoPage,
+    Unsupported,
+    Started,
+}
+
+fn classify_find(has_engine: bool, started: bool) -> FindStart {
+    if !has_engine {
+        FindStart::NoPage
+    } else if started {
+        FindStart::Started
+    } else {
+        FindStart::Unsupported
+    }
+}
+
+#[cfg(test)]
+mod find_start_tests {
+    use super::{classify_find, FindStart};
+
+    #[test]
+    fn classifies_no_page_unsupported_and_started() {
+        assert_eq!(classify_find(false, false), FindStart::NoPage);
+        assert_eq!(classify_find(false, true), FindStart::NoPage);
+        assert_eq!(classify_find(true, false), FindStart::Unsupported);
+        assert_eq!(classify_find(true, true), FindStart::Started);
+    }
+}
+
 pub const START_PAGE: &str = "godri://start";
 const DEFAULT_WORKSPACE: &str = "Geral";
 const MIN_ZOOM: f64 = 0.25;
@@ -1305,13 +1336,13 @@ impl Tabs {
         )
     }
 
-    /// Starts a find-in-page step on the active tab. False when its engine
-    /// cannot run a search (hibernated or internal tabs). The page's
-    /// answer reaches the UI later as `UserEvent::FindResult`.
-    pub fn find(&self, text: &str, backwards: bool, clear: bool) -> bool {
+    /// Outcome of starting a find-in-page step on the active tab.
+    pub fn find_step(&self, text: &str, backwards: bool, clear: bool) -> FindStart {
         let proxy = self.factory.proxy.clone();
+        let mut has_engine = false;
         let mut started = false;
         self.with_active(|engine| {
+            has_engine = true;
             started = engine.find(
                 text,
                 backwards,
@@ -1323,7 +1354,14 @@ impl Tabs {
                 }),
             );
         });
-        started
+        classify_find(has_engine, started)
+    }
+
+    /// Starts a find-in-page step on the active tab. False when its engine
+    /// cannot run a search (hibernated or internal tabs). The page's
+    /// answer reaches the UI later as `UserEvent::FindResult`.
+    pub fn find(&self, text: &str, backwards: bool, clear: bool) -> bool {
+        matches!(self.find_step(text, backwards, clear), FindStart::Started)
     }
 
     /// Gives the keyboard focus back to the active tab's page.
