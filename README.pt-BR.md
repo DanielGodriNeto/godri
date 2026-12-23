@@ -11,10 +11,17 @@ Por padrão (`Automático`), um site vai para o motor guardado para ele. Sem mem
 > **Beta.** Só Windows, executável sem assinatura, nível de teste. Leia [Estado e limites](#estado-e-limites) antes de depender dele.
 
 <p align="center">
-  <img src="docs/shots/overlay-menu-over-page.png" alt="Interface nativa do Godri com o menu sobreposto a uma página web" width="840" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.png" />
+    <img src="docs/media/hero-light.png" alt="Logo do Godri nos temas escuro e claro, com a carpa koi desenhada em caracteres ASCII" width="840" />
+  </picture>
+  <br/><sub>Ilustração, não é captura do app.</sub>
 </p>
 
-<!-- PENDING VISUAL (docs/midia-lancamento): hero-dark.png e hero-light.png em <picture> no lugar da imagem acima. Alt: "Janela do Godri nos temas escuro e claro, uma aba com a página inicial koi". -->
+<p align="center">
+  <img src="docs/shots/overlay-menu-over-page.png" alt="Interface nativa do Godri com o menu sobreposto a uma página web" width="840" />
+  <br/><sub>Captura real: o menu sobreposto a uma página web.</sub>
+</p>
 
 ## Por que existe
 
@@ -24,7 +31,11 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
 - **Interface nativa.** A interface padrão é desenhada em Rust com Win32 GDI e ClearType. Ela não roda uma página web para desenhar a própria barra. A UI web continua disponível com `--webview-ui`.
 - **Um koi.** A interface nativa tem uma simulação de carpa koi. Ela aparece no fundo da página inicial e faz parte da identidade visual do app. É um detalhe pequeno, mas é o motivo de a interface não parecer a de qualquer outro navegador.
 
-<!-- PENDING VISUAL: koi.gif junto ao item "Um koi". Alt: "Carpa koi animada nadando na página inicial nativa". -->
+<p align="center">
+  <img src="docs/media/koi.gif" alt="Carpa koi animada, desenhada em caracteres ASCII, nadando em loop" width="840" />
+  <br/><sub>Renderizado no Chrome headless a partir do fundo Koi da página inicial web (<code>app/ui/js/koi.js</code>). A página inicial nativa roda a mesma simulação (<code>app/src/native_ui/koi.rs</code>). Este GIF não é captura do app.</sub>
+</p>
+
 <!-- PENDING VISUAL: classic.png, v4-sumi.png, v4-washi.png num bloco "Telas". Alts: "Interface Classic, barra de abas no topo"; "UI v4 no tema sumi"; "UI v4 no tema washi". -->
 
 ## Destaques
@@ -70,7 +81,12 @@ Método, CPU ociosa e início estão em [docs/PERFORMANCE.md](docs/PERFORMANCE.m
 
 ## Arquitetura
 
-<!-- PENDING VISUAL: engines.svg, o mesmo fluxo do diagrama abaixo. Alt: "O Godri envia cada site para o Chromium ou para o Servo". -->
+<p align="center">
+  <img src="docs/media/engines.svg" alt="O Godri envia cada aba para o Servo ou para o Chromium, com a mesma interface nativa" width="840" />
+</p>
+
+O diagrama (texto em inglês) mostra a mesma interface nativa em Rust. Cada aba usa um motor: o Servo, embutido, ou o Chromium, pelo WebView2. A interface é a mesma nos dois casos.
+
 
 ```mermaid
 flowchart LR
