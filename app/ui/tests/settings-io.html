@@ -19,7 +19,7 @@ T_TEST(async () => {
 
   // Export carries only the allowlist.
   const mine = JSON.parse(JSON.stringify(D));
-  Object.assign(mine, { downloadDir: 'C:/Users/x/Dl', agentMode: true, searchEngine: 'google', httpsOnly: true, adblock: 'ads', newTabAt: 'afterActive' });
+  Object.assign(mine, { downloadDir: 'D:/Downloads', agentMode: true, searchEngine: 'google', httpsOnly: true, adblock: 'ads', newTabAt: 'afterActive' });
   mine.startPage.city = 'Salvador';
   const out = JSON.parse(IO.exportText(mine));
   sensitive.forEach((k) => assert(!(k in out), 'not exported: ' + k));
