@@ -35,11 +35,13 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
         c.text(Font::Ui, label, r, if current { theme.text } else { theme.text2 }, Align::Center);
     }
 
-    for entry in &l.entries {
-        if let Some(tab) = state.snap.tabs.get(entry.index) {
-            draw_tab(c, l, entry, tab, state, theme);
+    c.with_clip(l.clip, || {
+        for entry in &l.entries {
+            if let Some(tab) = state.snap.tabs.get(entry.index) {
+                draw_tab(c, l, entry, tab, state, theme);
+            }
         }
-    }
+    });
 
     for item in &l.items {
         let r = item.rect;
