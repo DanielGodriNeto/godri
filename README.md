@@ -2,15 +2,19 @@
 
 **Every site gets the engine it deserves.**
 
-Godri is a Windows browser written in Rust. One window, two engines: Chromium (through WebView2) for pages that need full compatibility, and Servo, embedded in the same process, for pages it renders well. The router picks one per site and can switch when a page fails.
+Godri is a Windows browser written in Rust. One window, two engines: Chromium (through WebView2) for pages that need full compatibility, and Servo, embedded in the same process, for pages it renders well.
 
-[Download the beta from Releases](../../releases) · [Português](README.pt-BR.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+By default (`Auto`), a site goes to the engine remembered for it. Without a memory, it goes to Chromium if it is on the built-in list, and to Servo otherwise. If Servo fails on a page, that tab moves to Chromium and the choice is remembered for the site. You can also switch any tab by hand.
+
+[Download v0.3.0-beta.1](../../releases/tag/v0.3.0-beta.1) · [Português](README.pt-BR.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > **Beta.** Windows only, unsigned executable, playtest-grade. Read [Status and limits](#status-and-limits) before you rely on it.
 
 <p align="center">
   <img src="docs/shots/overlay-menu-over-page.png" alt="Godri native interface with the overlay menu open over a web page" width="840" />
 </p>
+
+<!-- PENDING VISUAL (docs/midia-lancamento): replace the image above with a <picture> using hero-dark.png (prefers-color-scheme: dark) and hero-light.png. Alt: "Godri window in dark and light themes, one tab with the koi start page". -->
 
 ## Why it exists
 
@@ -19,6 +23,9 @@ Most browsers ship one engine and one interface. Godri tests a different split:
 - **Two engines per tab.** Chromium handles the sites that need it. Servo, written in Rust, handles the sites it can render. A site can move between them without losing cookies.
 - **A native interface.** The default UI is drawn in Rust with Win32 GDI and ClearType. It does not run a web page for its chrome. A web UI stays available with `--webview-ui`.
 - **A koi.** The native UI carries a koi simulation. It is the background of the start page and part of the app's visual identity. It is a small thing, but it is the reason the interface does not look like every other browser.
+
+<!-- PENDING VISUAL: koi.gif (animated koi, 24 fps max, under 2 MB) next to the "A koi" bullet above. Alt: "Animated koi swimming in the native start page". -->
+<!-- PENDING VISUAL: classic.png, v4-sumi.png, v4-washi.png in a "Screens" block here. Alts: "Classic interface, tab strip on top"; "UI v4 in the sumi theme"; "UI v4 in the washi theme". -->
 
 ## Highlights
 
@@ -62,6 +69,8 @@ Memory, measured on 2026-12-09 on Windows 11 with the release build of `main` at
 Method, idle CPU and startup numbers are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Godri does not claim a 100× gain. The performance floors are listed there.
 
 ## Architecture
+
+<!-- PENDING VISUAL: engines.svg, the same flow as the diagram below, for pages that do not render Mermaid. Alt: "Godri routes each site to Chromium or Servo". -->
 
 ```mermaid
 flowchart LR
