@@ -73,11 +73,10 @@ impl Surface for Rec {
 }
 
 fn paint_with(s: &ChromeState, window: f64, char_w: f64) -> Rec {
-    let warm = Rec::new(char_w);
     let theme = Theme::sumi_dark();
-    let l0 = layout(bar(window), s, &theme);
-    draw(&warm, &l0, s, &theme);
     let rec = Rec::new(char_w);
+    // Same order the shell uses: measure with this surface, then layout, then draw.
+    measure_labels(&rec);
     let l = layout(bar(window), s, &theme);
     draw(&rec, &l, s, &theme);
     rec
@@ -298,5 +297,28 @@ fn security_label_is_whole_or_gives_way_to_the_icon() {
             }
         }
         assert!(saw_hidden, "{label}: expected at least one window where the label hides");
+    }
+}
+
+#[test]
+fn the_first_draw_already_shows_the_whole_label_with_a_wider_font() {
+    let s = state("http://example.com", Security::Insecure);
+    let rec = paint_with(&s, 1000.0, 10.0);
+    assert!(rec.texts.borrow().iter().any(|t| t == "Não seguro"), "label missing on first draw: {:?}", rec.texts.borrow());
+}
+
+#[test]
+fn alternating_windows_keep_their_own_measure() {
+    let s = state("http://example.com", Security::Insecure);
+    let theme = Theme::sumi_dark();
+    for char_w in [7.4, 10.0, 7.4, 10.0] {
+        let rec = Rec::new(char_w);
+        measure_labels(&rec);
+        let l = layout(bar(1000.0), &s, &theme);
+        let before = l.padlock.w;
+        draw(&rec, &l, &s, &theme);
+        assert!(rec.texts.borrow().iter().any(|t| t == "Não seguro"));
+        let again = layout(bar(1000.0), &s, &theme);
+        assert_eq!(before, again.padlock.w, "layout changed for char_w {char_w}");
     }
 }
