@@ -211,11 +211,16 @@ impl<K: Eq + std::hash::Hash + Copy> HttpsGate<K> {
     }
 }
 
-/// Servo never loads `about:` pages other than `about:blank`. `about:memory` asks every
-/// engine for a memory report, which can crash the process.
+/// Servo never loads `about:` pages other than `about:blank` and `about:srcdoc` (iframes). `about:memory`
+/// asks every engine for a memory report, which can crash the process.
 fn is_blocked_about(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("about:") && lower != "about:blank"
+    lower.starts_with("about:") && lower != "about:blank" && lower != "about:srcdoc"
+}
+
+/// True for a context-menu line that changes the page's text.
+fn changes_text(native: &Native) -> bool {
+    matches!(native, Native::Cut | Native::Paste)
 }
 
 /// True when a key press may change a form field's text: typed characters, deletes, Enter (it can
@@ -231,7 +236,7 @@ fn key_changes_text(key: &WKey, pressed: bool, command: bool) -> bool {
             matches!(lower.as_str(), "v" | "x" | "z" | "y")
         }
         WKey::Character(_) => true,
-        WKey::Named(WNamed::Backspace | WNamed::Delete | WNamed::Enter | WNamed::Process) => true,
+        WKey::Named(WNamed::Backspace | WNamed::Delete | WNamed::Enter | WNamed::Space | WNamed::Process) => true,
         WKey::Named(_) => false,
         WKey::Dead(_) | WKey::Unidentified(_) => true,
     }
@@ -275,6 +280,8 @@ struct Delegate {
     /// Tabs whose page holds typed text nothing has sent yet, with the address of the document
     /// the text was typed into. Cleared when a navigation to another address completes.
     form_dirty: RefCell<HashMap<servo::WebViewId, String>>,
+    /// Counts the text edits seen (keys, paste, cut); see `Engine::form_edits`.
+    form_edits: std::cell::Cell<u64>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -459,6 +466,7 @@ impl Delegate {
     fn mark_form_dirty(&self, webview: &WebView) {
         let address = webview.url().map(|u| u.to_string()).unwrap_or_default();
         self.form_dirty.borrow_mut().insert(webview.id(), address);
+        self.form_edits.set(self.form_edits.get().wrapping_add(1));
     }
 
     /// A page finished loading: when its address is no longer the one the text was typed into,
@@ -818,6 +826,7 @@ impl ServoHost {
                 gesture_ids: RefCell::new(HashMap::new()),
                 gesture_ate: Cell::new(false),
                 form_dirty: RefCell::new(HashMap::new()),
+                form_edits: std::cell::Cell::new(0),
             }),
             active: RefCell::new(None),
             warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
@@ -995,6 +1004,12 @@ impl ServoHost {
         let what = servo_menu::chosen(&pending.entries, index)?.clone();
         match what {
             Do::Native(native) => {
+                // Paste and cut change the page's text, so mark the tab before Servo acts.
+                if changes_text(&native) {
+                    if let Some(view) = self.active.borrow().as_ref().filter(|v| v.id() == pending.webview) {
+                        self.delegate.mark_form_dirty(view);
+                    }
+                }
                 pending.menu.select(action_of(native));
                 None
             }
@@ -1386,6 +1401,10 @@ impl Engine for ServoEngine {
         self.host.delegate.form_dirty_of(self.view.id())
     }
 
+    fn form_edits(&self) -> u64 {
+        self.host.delegate.form_edits.get()
+    }
+
     fn set_bounds(&self, bounds: Bounds) {
         self.host.set_bounds(bounds);
     }
@@ -1621,7 +1640,8 @@ mod tests {
         assert!(is_blocked_about("about:memory"));
         assert!(is_blocked_about("ABOUT:Memory"));
         assert!(is_blocked_about("about:config"));
-        assert!(is_blocked_about(" about:srcdoc "));
+        assert!(is_blocked_about("about:srcdocx"));
+        assert!(!is_blocked_about(" about:srcdoc "));
         assert!(!is_blocked_about("about:blank"));
         assert!(!is_blocked_about("https://example.com/about:memory"));
         assert!(!is_blocked_about("https://example.com/"));
@@ -1643,6 +1663,15 @@ mod tests {
         assert!(!key_changes_text(&typed("t"), true, true), "app shortcut");
         assert!(!key_changes_text(&Key::Named(NamedKey::ArrowLeft), true, false));
         assert!(!key_changes_text(&typed("a"), false, false), "key release");
+        assert!(key_changes_text(&Key::Named(NamedKey::Space), true, false), "space types a space");
+    }
+
+    #[test]
+    fn menu_paste_and_cut_mark_a_form_dirty() {
+        assert!(changes_text(&Native::Paste));
+        assert!(changes_text(&Native::Cut));
+        assert!(!changes_text(&Native::Copy));
+        assert!(!changes_text(&Native::SelectAll));
     }
 
     #[test]
