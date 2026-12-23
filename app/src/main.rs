@@ -121,6 +121,8 @@ mod site_info;
 mod site_prefs;
 mod settings;
 mod sha256;
+#[cfg(debug_assertions)]
+mod key_drive;
 mod shortcut_keys;
 mod state;
 mod startup_trace;
@@ -227,6 +229,9 @@ pub enum UserEvent {
     Shot(capture::Delivery, Option<Vec<u8>>),
     /// A Godri shortcut pressed while a Chromium page had the keyboard.
     Key(shortcut_keys::KeyPress),
+    /// A line from the debug key driver (debug builds only).
+    #[cfg(debug_assertions)]
+    DebugCommand(key_drive::Command),
     /// A gesture message: the sending view's id and the stroke pattern.
     Gesture(u64, String),
     /// A two-button (rocker) gesture from the active page: sending view and fixed action.
@@ -1914,6 +1919,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::FeedCandidates(url, json) => b.feed_candidates(&url, &json),
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),
             UserEvent::Key(press) => b.page_key(&press),
+            #[cfg(debug_assertions)]
+            UserEvent::DebugCommand(cmd) => b.debug_command(cmd),
             UserEvent::TileFocus(id) => {
                 // A click in the page takes the focus: the palette closes. Chromium only; Servo sends no focus event.
                 if b.native.as_mut().is_some_and(|n| n.dismiss_palette(std::time::Instant::now())) {
@@ -2317,6 +2324,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some(boot_settings) = boot_settings() else { return Ok(()) };
     net_proxy::init(boot_settings.net_proxy());
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    #[cfg(debug_assertions)]
+    key_drive::start(event_loop.create_proxy());
     startup_trace::mark("event loop built");
     let notices = event_loop.create_proxy();
     closing::start_writer(move |message| {
