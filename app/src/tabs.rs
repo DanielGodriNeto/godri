@@ -1326,6 +1326,11 @@ impl Tabs {
         started
     }
 
+    /// Gives the keyboard focus back to the active tab's page.
+    pub fn focus_page(&self) {
+        self.with_active(|engine| engine.focus_page());
+    }
+
     /// Starts reading the active tab's page for the reader view. False when
     /// it cannot (hibernated, internal or agent tabs). The article
     /// reaches the event loop later as `UserEvent::Reader`.
