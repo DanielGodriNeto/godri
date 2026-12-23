@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460" font-family="Segoe UI, Arial, sans-serif">
+  <rect x="0" y="0" width="960" height="460" rx="14" fill="#f6f8fa" stroke="#8c959f" stroke-width="1"/>
+  <text x="480" y="46" text-anchor="middle" font-size="22" font-weight="600" fill="#1f2328">Godri: one native UI, one engine per tab</text>
+
+  <rect x="60" y="74" width="840" height="78" rx="10" fill="#ffffff" stroke="#8c959f"/>
+  <text x="84" y="106" font-size="16" font-weight="600" fill="#1f2328">Native UI (Rust)</text>
+  <text x="84" y="131" font-size="14" fill="#424a53">Tabs, address bar, panels, settings. Drawn by Godri, not by a web engine.</text>
+
+  <path d="M480 152 L480 176" stroke="#8c959f" stroke-width="2"/>
+  <path d="M480 176 L260 196 M480 176 L700 196" stroke="#8c959f" stroke-width="2" fill="none"/>
+  <path d="M260 196 L260 214 M700 196 L700 214" stroke="#8c959f" stroke-width="2" fill="none"/>
+
+  <rect x="60" y="214" width="400" height="170" rx="10" fill="#ffffff" stroke="#e8412c" stroke-width="2"/>
+  <text x="84" y="248" font-size="18" font-weight="600" fill="#1f2328">Engine A: Servo</text>
+  <text x="84" y="276" font-size="14" fill="#424a53">Rust web engine, embedded in the</text>
+  <text x="84" y="296" font-size="14" fill="#424a53">native window. Tab content is drawn</text>
+  <text x="84" y="316" font-size="14" fill="#424a53">by Servo inside Godri.</text>
+
+  <rect x="500" y="214" width="400" height="170" rx="10" fill="#ffffff" stroke="#0969da" stroke-width="2"/>
+  <text x="524" y="248" font-size="18" font-weight="600" fill="#1f2328">Engine B: Chromium (WebView2)</text>
+  <text x="524" y="276" font-size="14" fill="#424a53">Chromium rendering through the</text>
+  <text x="524" y="296" font-size="14" fill="#424a53">WebView2 runtime that Windows already</text>
+  <text x="524" y="316" font-size="14" fill="#424a53">ships. Tab content is drawn by Chromium.</text>
+
+  <text x="480" y="420" text-anchor="middle" font-size="14" fill="#424a53">Each tab picks one engine. The native UI stays the same for both.</text>
+</svg>
