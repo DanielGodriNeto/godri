@@ -22,6 +22,7 @@ impl NativeChrome {
             state: ChromeState {
                 scale,
                 shell: shell_v4::from_env(std::env::var("GODRI_UI_V4").ok().as_deref()),
+                tabs: layout::TabsPosition::from_settings(settings),
                 ..ChromeState::default()
             },
             fonts: Fonts::create(scale),
@@ -48,6 +49,14 @@ impl NativeChrome {
     pub fn invalidate_full(&mut self) {
         self.state.parts.mark_stale();
         self.damage.mark_full();
+    }
+
+    pub fn set_tabs_position(&mut self, tabs: layout::TabsPosition) -> bool {
+        if !self.state.set_tabs_position(tabs) {
+            return false;
+        }
+        self.damage.mark_full();
+        true
     }
 
     pub fn invalidate_rect(&mut self, r: Rect) {
