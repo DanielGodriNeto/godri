@@ -163,19 +163,63 @@ fn the_current_space_is_never_dropped_from_the_row() {
 #[derive(Default)]
 struct Rec {
     icons: RefCell<Vec<Icon>>,
+    clips: RefCell<Vec<Rect>>,
+    stack: RefCell<Vec<Rect>>,
+    texts: RefCell<Vec<(Rect, Option<Rect>)>>,
+    icon_places: RefCell<Vec<(Icon, Rect, Option<Rect>)>>,
 }
 
 impl Surface for Rec {
     fn fill_rect(&self, _: Rect, _: Color) {}
     fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
-    fn text(&self, _: Font, _: &str, _: Rect, _: Color, _: Align) {}
+    fn text(&self, _: Font, _: &str, r: Rect, _: Color, _: Align) {
+        let outer = self.stack.borrow().first().copied();
+        self.texts.borrow_mut().push((r, outer));
+    }
     fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
     fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
     fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
     fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
     fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
-    fn draw_icon(&self, icon: Icon, _: Rect, _: Color) {
+    fn with_clip<F: FnOnce()>(&self, r: Rect, f: F) {
+        self.clips.borrow_mut().push(r);
+        self.stack.borrow_mut().push(r);
+        f();
+        self.stack.borrow_mut().pop();
+    }
+    fn draw_icon(&self, icon: Icon, bounds: Rect, _: Color) {
         self.icons.borrow_mut().push(icon);
+        let outer = self.stack.borrow().first().copied();
+        self.icon_places.borrow_mut().push((icon, bounds, outer));
+    }
+}
+
+#[test]
+fn tabs_draw_inside_the_clip_and_buttons_outside() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 1);
+    assert!(scroll_by(&mut s, col, &theme, 20.0));
+    let l = layout(col, &s, &theme);
+    let rec = Rec::default();
+    draw(&rec, &l, &s, &theme);
+    assert!(rec.clips.borrow().contains(&l.clip));
+    let texts = rec.texts.borrow();
+    let tab_texts: Vec<_> = texts.iter().filter(|(_, o)| o.is_some()).collect();
+    assert!(!tab_texts.is_empty());
+    for (_, outer) in &tab_texts {
+        assert_eq!(*outer, Some(l.clip));
+    }
+    for (r, outer) in texts.iter().filter(|(_, o)| o.is_none()) {
+        assert!(r.y < l.clip.y, "texto sem recorte deve ser fixo acima da lista");
+        let _ = outer;
+    }
+    let places = rec.icon_places.borrow();
+    let buttons: Vec<_> = places.iter().filter(|(i, _, _)| *i == Icon::Plus || *i == Icon::ChevronDown).collect();
+    assert!(buttons.iter().any(|(i, _, _)| *i == Icon::Plus));
+    for (_, bounds, outer) in buttons {
+        assert_eq!(*outer, None);
+        assert!(bounds.y >= l.clip.bottom() - 0.01);
     }
 }
 
@@ -371,17 +415,29 @@ fn tiny_column_no_panic() {
         for item in items(&l) {
             assert!(item.rect.w >= 0.0 && item.rect.h >= 0.0);
         }
+        for item in items(&l).iter().filter(|i| matches!(i.target, HitTarget::Tab(_))) {
+            assert!(item.rect.y >= l.clip.y - 0.01 && item.rect.bottom() <= l.clip.bottom() + 0.01);
+        }
+        for item in items(&l).iter().filter(|i| matches!(i.target, HitTarget::TabClose(_))) {
+            assert!(item.rect.y >= l.clip.y - 0.01 && item.rect.bottom() <= l.clip.bottom() + 0.01);
+        }
+        if l.clip.h >= TAB_H {
+            assert!(items(&l).iter().any(|i| matches!(i.target, HitTarget::Tab(_))));
+        }
     }
 }
 
 #[test]
 fn logical_sizes_150_percent() {
     let theme = Theme::sumi_dark();
-    let rects: Vec<Rect> = [1.0_f64, 1.5_f64]
-        .into_iter()
-        .map(|scale| Rect::new(0.0, 40.0, 232.0, 1200.0 / scale - 40.0))
-        .collect();
-    assert_ne!(rects[0], rects[1]);
+    let mut rects = Vec::new();
+    for scale in [1.0_f64, 1.5_f64] {
+        for width in [232.0, 48.0] {
+            rects.push(Rect::new(0.0, 40.0, width, 1200.0 / scale - 40.0));
+        }
+    }
+    assert_ne!(rects[0], rects[2]);
+    assert_ne!(rects[1], rects[3]);
     for rect in rects {
         let mut s = state(40, 0, 1);
         assert!(scroll_by(&mut s, rect, &theme, 200.0));
