@@ -555,6 +555,8 @@ pub struct ChromeState {
     pub hovered: HitTarget,
     pub suggestions: Vec<String>,
     pub blocker_mode: &'static str,
+    pub tab_offset: f64,
+    pub tab_reveal: bool,
 }
 
 impl Default for ChromeState {
@@ -565,6 +567,8 @@ impl Default for ChromeState {
             hovered: HitTarget::None,
             suggestions: Vec::new(),
             blocker_mode: "ads",
+            tab_offset: 0.0,
+            tab_reveal: true,
         }
     }
 }
