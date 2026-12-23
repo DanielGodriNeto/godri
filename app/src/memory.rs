@@ -11,8 +11,6 @@ type Handle = *mut c_void;
 
 /// Last tree sample taken off the event loop by the ticker thread.
 static CACHED_TREE_MB: AtomicU64 = AtomicU64::new(0);
-/// Counter incremented each time `CACHED_TREE_MB` is refreshed.
-static CACHED_TREE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Last tree sample for the status bar only. Hibernation must not read it: showing a number
 /// never unloads tabs.
@@ -136,7 +134,6 @@ pub fn tree_megabytes() -> u64 {
 pub fn refresh_tree_megabytes() -> u64 {
     let mb = tree_megabytes();
     CACHED_TREE_MB.store(mb, Ordering::Relaxed);
-    CACHED_TREE_SEQ.fetch_add(1, Ordering::Relaxed);
     mb
 }
 
@@ -217,7 +214,7 @@ pub fn request_tree_refresh(done: impl Fn(u64) + Send + 'static) -> bool {
         .name("godri-memory".into())
         .spawn(move || {
             run_refresh_worker(&REFRESH_GATE, MIN_SAMPLE_GAP, || {
-                let mb = refresh_tree_megabytes();
+                let mb = tree_megabytes();
                 DISPLAY_TREE_MB.store(mb, Ordering::Relaxed);
                 done(mb);
                 mb
@@ -233,11 +230,6 @@ pub fn request_tree_refresh(done: impl Fn(u64) + Send + 'static) -> bool {
 /// Last sampled tree size in MB; cheap to read on the event loop.
 pub fn cached_tree_megabytes() -> u64 {
     CACHED_TREE_MB.load(Ordering::Relaxed)
-}
-
-/// Sequence number of the last cached tree sample.
-pub fn cached_tree_seq() -> u64 {
-    CACHED_TREE_SEQ.load(Ordering::Relaxed)
 }
 
 /// Last number sampled for the status bar in MB; 0 before the first sample.
@@ -526,7 +518,6 @@ mod tests {
 
     #[test]
     fn a_requested_sample_runs_off_the_calling_thread_and_reports_back() {
-        let before_seq = cached_tree_seq();
         let (send, receive) = std::sync::mpsc::channel();
         assert!(request_tree_refresh(move |mb| {
             let _ = send.send((std::thread::current().id(), mb));
@@ -534,8 +525,7 @@ mod tests {
         let (worker, mb) = receive.recv_timeout(Duration::from_secs(10)).expect("a sample");
         assert_ne!(worker, std::thread::current().id());
         assert!(mb > 0, "the tree holds at least this process");
-        assert!(cached_tree_megabytes() > 0, "the worker sample feeds the hibernation ceiling");
-        assert!(cached_tree_seq() > before_seq, "the sample sequence advances");
+        assert_eq!(cached_tree_megabytes(), 0, "the display sample must not reach the hibernation ceiling");
         assert!(display_tree_megabytes() > 0);
     }
 
