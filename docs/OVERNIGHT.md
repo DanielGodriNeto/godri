@@ -99,7 +99,7 @@ Em série, por disputarem `tabs.rs`, `settings.js` ou `webview2_ext.rs`: M2, P4.
 - O compat.ps1 também depende de `~/.claude/scripts/stealth-run.ps1`, fora do repo.
 
 ### 2026-12-10: M2 (S) e P4.2 (entregue)
-- M2: `memoryCeilingMb` (padrão 2048, 0 desliga), `hibernate::plan` (descarga por tempo e por pressão de memória, uma aba por tick), proteção de abas com som e durante downloads, e sinal de formulário sujo por script de página com nonce próprio e `Engine::form_dirty`.
+- M2: `memoryCeilingMb` (padrão 2048), `hibernate::plan` (descarga por tempo; a descarga por pressão de memória nunca disparou, porque nenhum código preenchia a medida da árvore de processos), proteção de abas com som e durante downloads, e sinal de formulário sujo por script de página com nonce próprio e `Engine::form_dirty`. O sinal valia só para Chromium até a correção em `fix/servo-memreport`, que passou a marcar abas Servo.
 - P4.2: sonda pós-carga do Servo. Cai para o Chromium se a página abre em branco, recusa o navegador (só em páginas curtas) ou precisa de MediaSource.
 - Revisão: o script injetado guarda a própria referência de `window.ipc.postMessage` (a página não lê o nonce trocando a função); frases de recusa só valem em página curta, para um artigo não cair para o Chromium.
 - Pulado: a camada de probabilidade por host do M2, que guarda histórico por site (dado pessoal), à espera de decisão do dono; os sinais de console e de "sem desenho" do P4.2; o campo do teto na UI.
