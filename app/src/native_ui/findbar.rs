@@ -3,12 +3,15 @@
 //! clears the highlight. The page's answer comes back as a count (`set_count`).
 
 use std::borrow::Cow;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use godri_chrome::contract::{hit, Item, ItemFlags, Role};
 use godri_chrome::{Align, Font, Surface};
 
 use super::*;
+
+/// Delay before typed find text triggers a search.
+pub const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
 /// Width of the search field.
 const FIELD_W: f64 = 260.0;
@@ -24,8 +27,19 @@ pub struct Own {
     pub query: String,
     /// Matches the page reported for `query`; `None` until it answers.
     pub count: Option<Count>,
-    /// The engine cannot search the active tab.
-    pub unsupported: bool,
+    /// Reason the search could not start on the active tab.
+    pub notice: Notice,
+    /// When the pending debounced search should run.
+    pub due: Option<Instant>,
+}
+
+/// Why a find-in-page step did not run.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    #[default]
+    None,
+    NoPage,
+    Unsupported,
 }
 
 /// What the page reported: the match in focus (1-based) when known, and the total.
@@ -56,14 +70,17 @@ const NEXT: u32 = 2;
 const CLOSE: u32 = 3;
 
 /// What the count line says. Nothing before a search. "Busca indisponível neste motor" when
-/// the engine cannot search. "a de total" when the position is known, "n resultados" when only
-/// the total is. "Sem resultados" only when the page confirmed zero.
-pub fn count_label(query: &str, unsupported: bool, count: Option<Count>) -> Option<String> {
+/// the engine cannot search. "Nenhuma página para pesquisar" when there is no active page.
+/// "a de total" when the position is known, "n resultados" when only the total is.
+/// "Sem resultados" only when the page confirmed zero.
+pub fn count_label(query: &str, notice: Notice, count: Option<Count>) -> Option<String> {
     if query.is_empty() {
         return None;
     }
-    if unsupported {
-        return Some("Busca indisponível neste motor".to_owned());
+    match notice {
+        Notice::Unsupported => return Some("Busca indisponível neste motor".to_owned()),
+        Notice::NoPage => return Some("Nenhuma página para pesquisar".to_owned()),
+        Notice::None => {}
     }
     match count? {
         Count { total: 0, .. } => Some("Sem resultados".to_owned()),
@@ -85,12 +102,17 @@ fn open(own: &mut Own) {
 fn close(own: &mut Own) -> NativeAction {
     own.open = false;
     own.count = None;
-    own.unsupported = false;
+    own.notice = Notice::None;
+    own.due = None;
     NativeAction::FindEnd
 }
 
 /// Keys while the bar is open (and Ctrl+F, which opens it). `None` leaves the key to the page.
 pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
+    key_at(own, press, Instant::now())
+}
+
+pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAction> {
     if press.key == "f" && press.ctrl && !press.shift && !press.alt {
         open(own);
         return Some(NativeAction::Redraw);
@@ -101,26 +123,53 @@ pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
     let plain = !press.ctrl && !press.alt;
     match press.key {
         "Escape" => Some(close(own)),
-        "F3" if plain => Some(search(own, press.shift)),
-        "Enter" if plain => Some(search(own, press.shift)),
+        "F3" if plain => {
+            own.due = None;
+            Some(search(own, press.shift))
+        }
+        "Enter" if plain => {
+            own.due = None;
+            Some(search(own, press.shift))
+        }
         "Backspace" if plain => {
             own.query.pop();
             own.count = None;
-            own.unsupported = false;
-            Some(search(own, false))
+            own.notice = Notice::None;
+            own.due = Some(now + SEARCH_DELAY);
+            Some(NativeAction::Redraw)
         }
         _ => None,
     }
 }
 
-/// Typed text becomes the query and searches at once.
+/// Typed text becomes the query and schedules a debounced search.
 pub fn text(own: &mut Own, typed: &str) -> Option<NativeAction> {
+    text_at(own, typed, Instant::now())
+}
+
+pub fn text_at(own: &mut Own, typed: &str, now: Instant) -> Option<NativeAction> {
     if !own.open {
         return None;
     }
     own.query.extend(typed.chars().filter(|c| !c.is_control()));
     own.count = None;
-    own.unsupported = false;
+    own.notice = Notice::None;
+    own.due = Some(now + SEARCH_DELAY);
+    Some(NativeAction::Redraw)
+}
+
+/// Deadline of the pending debounced search, if any.
+pub fn next_due(own: &Own) -> Option<Instant> {
+    own.due
+}
+
+/// Fires the pending debounced search once `now` reaches its deadline.
+pub fn take_due(own: &mut Own, now: Instant) -> Option<NativeAction> {
+    let due = own.due?;
+    if now < due {
+        return None;
+    }
+    own.due = None;
     Some(search(own, false))
 }
 
@@ -202,7 +251,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
         c.round_rect(item.rect, 6.0, theme.bg2, Some(theme.line));
         c.text(Font::Small, label, item.rect, theme.text2, Align::Center);
     }
-    if let (Some(at), Some(label)) = (l.count_at, count_label(&own.query, own.unsupported, own.count)) {
+    if let (Some(at), Some(label)) = (l.count_at, count_label(&own.query, own.notice, own.count)) {
         c.text(Font::Small, &label, at, theme.text2, Align::Left);
     }
 }
@@ -227,14 +276,14 @@ pub fn on_text(state: &mut ChromeState, typed: &str) -> Option<NativeAction> {
 pub fn set_count(state: &mut ChromeState, count: Count) {
     let own = &mut state.parts.findbar.own;
     own.count = Some(count);
-    own.unsupported = false;
+    own.notice = Notice::None;
 }
 
-/// The engine cannot search the active tab.
-pub fn set_unsupported(state: &mut ChromeState) {
+/// Records why the active tab could not be searched.
+pub fn set_notice(state: &mut ChromeState, notice: Notice) {
     let own = &mut state.parts.findbar.own;
     own.count = None;
-    own.unsupported = true;
+    own.notice = notice;
 }
 
 pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
@@ -278,7 +327,7 @@ mod tests {
 
     #[test]
     fn escape_closes_and_clears_the_highlight() {
-        let mut own = Own { open: true, query: "x".into(), count: Some(Count { at: Some(1), total: 3 }), unsupported: false };
+        let mut own = Own { open: true, query: "x".into(), count: Some(Count { at: Some(1), total: 3 }), notice: Notice::None, due: None };
         let action = key(&mut own, &press("Escape", false, false));
         assert_eq!(action, Some(NativeAction::FindEnd));
         assert!(!own.open);
@@ -287,51 +336,93 @@ mod tests {
 
     #[test]
     fn typing_searches_and_forgets_the_old_count() {
-        let mut own = Own { open: true, query: String::new(), count: Some(Count { at: None, total: 4 }), unsupported: true };
-        let action = text(&mut own, "ab");
+        let base = Instant::now();
+        let mut own = Own { open: true, query: String::new(), count: Some(Count { at: None, total: 4 }), notice: Notice::Unsupported, due: None };
+        let action = text_at(&mut own, "ab", base);
         assert_eq!(own.query, "ab");
         assert_eq!(own.count, None);
-        assert!(!own.unsupported);
-        assert_eq!(action, Some(NativeAction::Find { text: "ab".into(), backwards: false, clear: false }));
+        assert_eq!(own.notice, Notice::None);
+        assert_eq!(action, Some(NativeAction::Redraw));
+        assert_eq!(take_due(&mut own, base + SEARCH_DELAY), Some(NativeAction::Find { text: "ab".into(), backwards: false, clear: false }));
     }
 
     #[test]
     fn empty_query_clears_instead_of_searching() {
-        let mut own = Own { open: true, query: "a".into(), count: None };
-        let action = key(&mut own, &press("Backspace", false, false));
-        assert_eq!(action, Some(NativeAction::Find { text: String::new(), backwards: false, clear: true }));
+        let base = Instant::now();
+        let mut own = Own { open: true, query: "a".into(), count: None, notice: Notice::None, due: None };
+        let action = key_at(&mut own, &press("Backspace", false, false), base);
+        assert_eq!(action, Some(NativeAction::Redraw));
+        assert_eq!(take_due(&mut own, base + SEARCH_DELAY), Some(NativeAction::Find { text: String::new(), backwards: false, clear: true }));
+    }
+
+    #[test]
+    fn typing_waits_for_the_delay() {
+        let base = Instant::now();
+        let mut own = Own { open: true, ..Own::default() };
+        assert_eq!(text_at(&mut own, "a", base), Some(NativeAction::Redraw));
+        assert_eq!(take_due(&mut own, base), None);
+        assert_eq!(
+            take_due(&mut own, base + SEARCH_DELAY),
+            Some(NativeAction::Find { text: "a".into(), backwards: false, clear: false })
+        );
+        assert_eq!(take_due(&mut own, base + SEARCH_DELAY), None);
+    }
+
+    #[test]
+    fn enter_searches_at_once_and_drops_the_pending_search() {
+        let base = Instant::now();
+        let mut own = Own { open: true, ..Own::default() };
+        assert_eq!(text_at(&mut own, "a", base), Some(NativeAction::Redraw));
+        assert_eq!(
+            key(&mut own, &press("Enter", false, false)),
+            Some(NativeAction::Find { text: "a".into(), backwards: false, clear: false })
+        );
+        assert_eq!(own.due, None);
+    }
+
+    #[test]
+    fn escape_drops_the_pending_search() {
+        let base = Instant::now();
+        let mut own = Own { open: true, ..Own::default() };
+        assert_eq!(text_at(&mut own, "a", base), Some(NativeAction::Redraw));
+        assert_eq!(key(&mut own, &press("Escape", false, false)), Some(NativeAction::FindEnd));
+        assert_eq!(own.due, None);
     }
 
     #[test]
     fn count_label_states() {
         let c = |at, total| Some(Count { at, total });
-        assert_eq!(count_label("", false, c(None, 3)), None);
-        assert_eq!(count_label("a", false, None), None);
-        assert_eq!(count_label("a", false, c(None, 0)).as_deref(), Some("Sem resultados"));
-        assert_eq!(count_label("a", false, c(None, 1)).as_deref(), Some("1 resultado"));
-        assert_eq!(count_label("a", false, c(None, 5)).as_deref(), Some("5 resultados"));
-        assert_eq!(count_label("a", false, c(Some(2), 5)).as_deref(), Some("2 de 5"));
-        assert_eq!(count_label("a", false, c(Some(1), 1)).as_deref(), Some("1 de 1"));
+        assert_eq!(count_label("", Notice::None, c(None, 3)), None);
+        assert_eq!(count_label("a", Notice::None, None), None);
+        assert_eq!(count_label("a", Notice::None, c(None, 0)).as_deref(), Some("Sem resultados"));
+        assert_eq!(count_label("a", Notice::None, c(None, 1)).as_deref(), Some("1 resultado"));
+        assert_eq!(count_label("a", Notice::None, c(None, 5)).as_deref(), Some("5 resultados"));
+        assert_eq!(count_label("a", Notice::None, c(Some(2), 5)).as_deref(), Some("2 de 5"));
+        assert_eq!(count_label("a", Notice::None, c(Some(1), 1)).as_deref(), Some("1 de 1"));
     }
 
     #[test]
     fn unsupported_engine_says_so_and_never_shows_zero() {
         let c = Some(Count { at: None, total: 0 });
-        assert_eq!(count_label("a", true, c).as_deref(), Some("Busca indisponível neste motor"));
-        assert_eq!(count_label("a", true, None).as_deref(), Some("Busca indisponível neste motor"));
-        assert_eq!(count_label("", true, None), None);
+        assert_eq!(count_label("a", Notice::Unsupported, c).as_deref(), Some("Busca indisponível neste motor"));
+        assert_eq!(count_label("a", Notice::Unsupported, None).as_deref(), Some("Busca indisponível neste motor"));
+        assert_eq!(count_label("a", Notice::NoPage, None).as_deref(), Some("Nenhuma página para pesquisar"));
+        assert_eq!(count_label("", Notice::Unsupported, None), None);
+        assert_eq!(count_label("", Notice::NoPage, None), None);
     }
 
     #[test]
-    fn set_unsupported_replaces_count_and_set_count_clears_it() {
+    fn set_notice_replaces_count_and_set_count_clears_it() {
         let mut state = ChromeState::default();
         state.parts.findbar.own.open = true;
         state.parts.findbar.own.query = "a".into();
-        set_unsupported(&mut state);
-        assert!(state.parts.findbar.own.unsupported);
+        set_notice(&mut state, Notice::Unsupported);
+        assert_eq!(state.parts.findbar.own.notice, Notice::Unsupported);
         assert_eq!(state.parts.findbar.own.count, None);
+        set_notice(&mut state, Notice::NoPage);
+        assert_eq!(state.parts.findbar.own.notice, Notice::NoPage);
         set_count(&mut state, Count { at: Some(1), total: 2 });
-        assert!(!state.parts.findbar.own.unsupported);
+        assert_eq!(state.parts.findbar.own.notice, Notice::None);
         assert_eq!(state.parts.findbar.own.count, Some(Count { at: Some(1), total: 2 }));
     }
 }
