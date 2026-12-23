@@ -8,8 +8,19 @@ fn favorite_command(url: &str, title: &str) -> Option<UiCommand> {
 }
 
 impl Browser {
+    fn relayout_native(&mut self) {
+        if let Some(n) = &mut self.native {
+            let bounds = n.content_bounds();
+            self.model.tabs.set_layout(bounds);
+            n.refresh_panel_scroll();
+            n.invalidate_full();
+        }
+        self.window.request_redraw();
+    }
+
     pub(crate) fn sync_native(&mut self) {
         self.ensure_feeds_loaded();
+        let mut tabs_changed = false;
         if let Some(native) = &mut self.native {
             let views = self.model.tabs.view();
             let mut snap = native_ui::snapshot_from_tabs(
@@ -143,12 +154,15 @@ impl Browser {
             native.state.profile = profile;
             native.state.profiles = profiles;
             native.state.permission_prompt = permission_prompt;
-            native.set_tabs_position(tabs);
+            tabs_changed = native.set_tabs_position(tabs);
             native.refresh_panel_scroll();
             native.invalidate_full();
             if self.startup.first_paint_done {
                 self.window.request_redraw();
             }
+        }
+        if tabs_changed {
+            self.relayout_native();
         }
     }
 
@@ -166,12 +180,16 @@ impl Browser {
             UiCommand::SettingsSet { settings: serde_json::Value::Object(obj) },
             unix_now(),
         );
+        let mut tabs_changed = false;
         if let Some(native) = &mut self.native {
             native.theme = native_ui::theme::from_settings(&self.model.settings);
-            native.set_tabs_position(native_ui::TabsPosition::from_settings(&self.model.settings));
+            tabs_changed = native.set_tabs_position(native_ui::TabsPosition::from_settings(&self.model.settings));
             native.refresh_panel_scroll();
             native.invalidate_full();
             self.window.request_redraw();
+        }
+        if tabs_changed {
+            self.relayout_native();
         }
         if let Some(message) = toast {
             self.native_toast = Some(message);
@@ -310,13 +328,7 @@ impl Browser {
                 UiCommand::Select { id: tab.id }
             }
             A::LayoutChanged => {
-                if let Some(n) = &mut self.native {
-                    let bounds = n.content_bounds();
-                    self.model.tabs.set_layout(bounds);
-                    n.refresh_panel_scroll();
-                    n.invalidate_full();
-                }
-                self.window.request_redraw();
+                self.relayout_native();
                 return false;
             }
             A::WinMin => {
