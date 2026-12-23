@@ -52,7 +52,7 @@ Most browsers ship one engine and one interface. Godri tests a different split:
 
 - Per-site routing between Chromium and Servo, with fallback to Chromium when Servo fails or shows an empty page.
 - Background tabs drop their engine and keep URL, title and scroll position. Selecting them again restores the page.
-- Private tabs (`Ctrl+Shift+N`), with a visible indicator and no hibernation.
+- Private tabs (`Ctrl+Shift+N`), with no hibernation.
 - Profiles with `--profile <slug>`. Each profile keeps its own data.
 - Ad and tracker blocking with filter lists downloaded at runtime. No list lives in the repository.
 - An AI assistant that takes your own API keys (kept in Windows Credential Manager). Buy, send, submit, delete and confirm buttons or links ask first when their text shows it. In this beta it works in the web UI (`--webview-ui`) only. See [Status and limits](#status-and-limits).
@@ -136,17 +136,17 @@ target\release\godri.exe --webview-ui
 | `Ctrl+Tab` | Next tab |
 | `Ctrl+1` to `Ctrl+9` | Select tab |
 | `Ctrl+L` or `F6` | Focus address bar |
-| `F2` | Command palette |
+| `F2` | Command palette (web UI only) |
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `Ctrl+R` or `F5` | Reload |
-| `Ctrl+F`, `F3` | Find, find next |
+| `Ctrl+F`, `F3` | Find, find next (no find bar in the native UI yet) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
-| `Ctrl+D` | Bookmark |
+| `Ctrl+D` | Bookmark (no visual confirmation in the native UI) |
 | `F9` | Reader mode |
 | `Ctrl+Shift+S` / `Ctrl+Shift+A` | Screenshot capture |
 | `F10` | Main menu |
 
-Limits: with focus on a Servo page, browser shortcuts do not work. Click the interface first. In the native UI with focus on a Chromium page, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` and `Ctrl+Shift+N` may not work yet. This is in verification. The zoom shortcuts (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) in the native UI were not yet confirmed by a manual test for this version. Zoom works through the on-screen buttons.
+Limits: with focus on a Servo page, browser shortcuts do not work. Click the interface first. In the native UI, the command palette (`F2`) and a find bar do not exist yet. `Ctrl+K` moves focus to the address bar. `Ctrl+D` saves a bookmark with no visual confirmation. `Ctrl+Shift+N` opens a private tab, but the native UI shows no indicator yet. With focus on a Chromium page, `Ctrl+F` has not been verified. The zoom shortcuts (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) in the native UI were not yet confirmed by a manual test for this version. Zoom works through the on-screen buttons.
 
 ## Privacy
 
@@ -170,6 +170,8 @@ There is no installer. The default profile stays in `%APPDATA%\Godri`.
 ## Status and limits
 
 - **Beta.** Good enough for everyday browsing in testing. Expect rough edges.
+- **Known issue.** during testing this build closed unexpectedly on some real websites, including Wikipedia. We are investigating; a fixed beta will follow.
+- **Native UI gaps.** The command palette (`F2`) is web UI only. The native UI has no find bar yet and no private-tab indicator, and `Ctrl+D` gives no visual confirmation.
 - **Windows only.**
 - **Profiles share AI keys and the agent channel.** Data, WebView2 and Servo storage, and extension origins are per profile.
 - **PiP, PWA and import** work only in the web UI (`--webview-ui`).
