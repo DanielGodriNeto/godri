@@ -62,7 +62,7 @@ fn each_tab_position_at_1280_by_800() {
 fn drawer_mesa_and_agent_footer_at_1280_by_800() {
     let base = key(1280.0, 800.0);
     let drawer = compute(LayoutKey { drawer_w: 328.0, ..base });
-    assert_eq!(drawer.drawer, rect(890.0, 46.0, 328.0, 724.0));
+    assert_eq!(drawer.drawer, rect(890.0, 84.0, 328.0, 686.0));
     assert_eq!(drawer.content, compute(base).content);
     let float = compute(LayoutKey { mesa_open: true, ..base });
     assert_eq!(float.mesa, rect(872.0, 86.0, 360.0, 682.0));
@@ -167,13 +167,13 @@ fn narrow_windows_at_640_and_below() {
     assert_eq!(left.content, rect(48.0, 40.0, 552.0, 736.0));
     let open = LayoutKey { drawer_w: 328.0, mesa_open: true, mesa_push_w: 400.0, ..key(640.0, 800.0) };
     let l = compute(open);
-    assert_eq!(l.drawer, rect(250.0, 46.0, 328.0, 724.0));
+    assert_eq!(l.drawer, rect(250.0, 84.0, 328.0, 686.0));
     assert_eq!(l.mesa, rect(8.0, 86.0, 584.0, 682.0));
     assert_eq!(l.content.w, 600.0);
     let xs = compute(LayoutKey { width: 600.0, tabs: TabsPosition::Left, ..open });
     assert_eq!(xs.rail.w, 0.0);
     assert_eq!(xs.tabs, rect(0.0, 40.0, 600.0, 38.0));
-    assert_eq!(xs.drawer, rect(6.0, 46.0, 588.0, 724.0));
+    assert_eq!(xs.drawer, rect(6.0, 84.0, 588.0, 686.0));
 }
 
 fn overlaps(a: Rect, b: Rect) -> bool {
