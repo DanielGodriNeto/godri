@@ -134,11 +134,45 @@ fn loading_and_unconfirmed_pages_never_draw_a_lock() {
     let mut loading = state("https://example.com", Security::Secure);
     loading.snap.loading = true;
     let unknown = state("https://example.com", Security::Unknown);
-    for s in [loading, unknown] {
+    let secure = state("https://example.com", Security::Secure);
+    for s in [loading, unknown, secure] {
         assert!(!paint(&s, 1000.0).icons.borrow().contains(&Icon::Lock));
     }
-    let secure = state("https://example.com", Security::Secure);
-    assert!(paint(&secure, 1000.0).icons.borrow().contains(&Icon::Lock));
+}
+
+#[test]
+fn page_security_paint_matches_policy() {
+    let paint_url = |url: &str, loading: bool| {
+        let sec = crate::contract::page_security(url, loading);
+        let mut s = state(url, sec);
+        s.snap.loading = loading;
+        paint(&s, 1000.0)
+    };
+
+    let http = paint_url("http://example.com", false);
+    assert!(http.texts.borrow().iter().any(|t| t == "Não seguro"));
+
+    let https = paint_url("https://example.com", false);
+    assert!(!https.icons.borrow().contains(&Icon::Lock));
+    assert!(!https.texts.borrow().iter().any(|t| t == "Não seguro"));
+    assert!(https.circles.borrow().is_empty());
+
+    let local = paint_url("http://localhost:3000", false);
+    assert!(!local.texts.borrow().iter().any(|t| t == "Não seguro"));
+
+    let fake_local = paint_url("http://localhost.example.com", false);
+    assert!(fake_local.texts.borrow().iter().any(|t| t == "Não seguro"));
+
+    let loopback = paint_url("http://127.0.0.1:8080", false);
+    assert!(!loopback.texts.borrow().iter().any(|t| t == "Não seguro"));
+
+    let start = paint_url("godri://start", false);
+    assert!(!start.texts.borrow().iter().any(|t| t == "Não seguro"));
+
+    let loading_https = paint_url("https://example.com", true);
+    assert!(!loading_https.circles.borrow().is_empty());
+    assert!(!loading_https.icons.borrow().contains(&Icon::Lock));
+    assert!(!loading_https.texts.borrow().iter().any(|t| t == "Não seguro"));
 }
 
 #[test]
