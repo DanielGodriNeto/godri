@@ -148,6 +148,7 @@ fn with_gestures(
     view_id: u64,
     proxy: EventLoopProxy<UserEvent>,
     form_dirty: Rc<Cell<bool>>,
+    form_edits: Rc<Cell<u64>>,
     info: Rc<RefCell<PageInfo>>,
 ) -> wry::WebViewBuilder {
     if !role.has_gestures() {
@@ -171,6 +172,7 @@ fn with_gestures(
                 let _ = proxy.send_event(UserEvent::Rocker(view_id, gesture));
             } else if let Some(dirty) = crate::form_guard::from_message(&form_nonce, request.body()) {
                 form_dirty.set(dirty);
+                form_edits.set(form_edits.get().wrapping_add(1));
             } else if let Some((x, y)) = crate::scroll_memory::from_message(&scroll_nonce, request.body()) {
                 info.borrow_mut().scroll = (x, y);
             }
@@ -496,6 +498,8 @@ pub struct ChromiumEngine {
     guard: Rc<PageGuard>,
     /// The page holds typed text nothing has sent yet.
     form_dirty: Rc<Cell<bool>>,
+    /// Edits the page reported, counted; see `Engine::form_edits`.
+    form_edits: Rc<Cell<u64>>,
     /// Prompts this view raised are denied when it goes away.
     permissions: crate::permissions::Shared,
     /// Attached WebView2 request filter, toggled with the blocker and site preferences.
@@ -649,6 +653,7 @@ impl ChromiumEngine {
         }
         let builder = with_downloads(crate::extensions::enable(builder), downloads.clone(), proxy.clone(), for_agent, window_hwnd(window));
         let form_dirty = Rc::new(Cell::new(false));
+        let form_edits = Rc::new(Cell::new(0u64));
         let load_dirty = form_dirty.clone();
         let pending_scroll = Rc::new(Cell::new(None));
         let load_scroll = pending_scroll.clone();
@@ -670,7 +675,7 @@ impl ChromiumEngine {
         let view_slot = Rc::new(OnceCell::<Rc<wry::WebView>>::new());
         let load_view = view_slot.clone();
         let build_span = crate::startup_trace::span("ChromiumEngine::build_as_child");
-        let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone(), info.clone())
+        let view = with_gestures(builder, role, view_id, gesture_proxy, form_dirty.clone(), form_edits.clone(), info.clone())
             .with_navigation_handler(navigation)
             // Load the first page only after the blocking handlers are registered below;
             // navigating here would race the DOMContentLoaded/NavigationCompleted listeners.
@@ -842,6 +847,7 @@ impl ChromiumEngine {
             info,
             guard,
             form_dirty,
+            form_edits,
             permissions,
             request_filter,
         })
@@ -1072,6 +1078,10 @@ impl Engine for ChromiumEngine {
 
     fn form_dirty(&self) -> bool {
         self.form_dirty.get()
+    }
+
+    fn form_edits(&self) -> u64 {
+        self.form_edits.get()
     }
 
     fn audible(&self) -> bool {
