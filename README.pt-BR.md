@@ -4,7 +4,7 @@
 
 O Godri é um navegador para Windows escrito em Rust. Uma janela, dois motores: o Chromium (pelo WebView2) para páginas que precisam de compatibilidade total, e o Servo, embutido no mesmo processo, para páginas que ele renderiza bem.
 
-Por padrão (`Automático`), um site vai para o motor guardado para ele. Sem memória, vai para o Chromium se estiver na lista embutida, e para o Servo nos demais. Se o Servo falhar numa página, a aba passa para o Chromium e a escolha fica guardada para o site. Você também pode trocar a aba à mão.
+Por padrão (`Automático`), um site vai para o motor guardado para ele. Sem memória, vai para o Chromium se estiver na lista embutida, e para o Servo nos demais. Se o Servo falhar numa página, a aba passa para o Chromium e a escolha fica guardada para o site. Abas privadas não guardam essa escolha. Você também pode trocar a aba à mão.
 
 [Baixar a v0.3.0-beta.1](../../releases/tag/v0.3.0-beta.1) · [English](README.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -155,7 +155,7 @@ Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. 
 - As chaves de API de IA ficam no Gerenciador de Credenciais do Windows. O app sobrescreve os buffers de chave que controla depois do uso. Não garante que não restem cópias na memória.
 - As listas de bloqueio de anúncios são baixadas por HTTPS em tempo de execução e atualizadas toda semana.
 - O que é apagado ao fechar está documentado por tipo de armazenamento em [docs/GUIA.md](docs/GUIA.md).
-- O assistente de IA pede confirmação para toda ação sensível ou destrutiva e verifica o conteúdo que sai em relação à tarefa atual.
+- O assistente de IA pede sua confirmação antes de clicar em comprar, enviar, enviar formulário, excluir ou confirmar, e antes de sair dos sites da tarefa.
 
 ## Instalar pelo zip da release
 
