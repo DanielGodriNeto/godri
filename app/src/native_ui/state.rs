@@ -455,7 +455,8 @@ mod tests {
 
         let mut http_loading = http.clone();
         http_loading.loading = true;
-        assert_eq!(snapshot_from_tabs(&[http_loading], false, None).ui.security, Security::Unknown);
+        // HTTP stays insecure while loading; only the indicator shape changes (chrome test).
+        assert_eq!(snapshot_from_tabs(&[http_loading], false, None).ui.security, Security::Insecure);
 
         let https = test_tab(2, true, false);
         assert_eq!(snapshot_from_tabs(&[https.clone()], false, None).ui.security, Security::Unknown);
