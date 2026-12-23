@@ -33,6 +33,6 @@ O conjunto de ícones vetoriais (`icons/icons.txt`, gerado para `chrome/src/icon
 | Microsoft (Segoe UI / Segoe UI Variable / Bahnschrift / Cascadia Mono) | Proprietária (fontes do sistema) | Tipografia da UI web e nativa, referenciada por nome nas pilhas de fontes; nenhuma fonte distribuída (`app/ui/css/tokens.css`, `app/src/native_ui/canvas.rs`). |
 | [sccache](https://github.com/mozilla/sccache) | Apache-2.0 | Ferramenta de cache de compilação avaliada em pesquisa; não adotada no build. |
 | [LLVM](https://llvm.org/) (`rust-lld`) | Apache-2.0 WITH LLVM-exception | Linker configurado em `.cargo/config.toml` e perfis de build documentados em `docs/BUILD-PERF.md`. |
-| [Tabler Icons](https://github.com/tabler/tabler-icons) / [Lucide](https://github.com/lucide-icons/lucide) | MIT / ISC | Referência de grade 24x24 e traço; nenhum ícone copiado (arte original). |
+| [Lucide](https://github.com/lucide-icons/lucide) | ISC (partes MIT, de Feather, Cole Bemis) | Conjunto de ícones da barra e das abas: os caminhos vetoriais de `icons/icons.txt` vêm do Lucide 0.511.0, convertidos para curvas M/L/C/Z pelo gerador. Tabler Icons: referência de grade 24x24, nenhum ícone copiado. |
 | [Pillow](https://python-pillow.org) | MIT-CMU | Dependência de build de `scripts/make-icon.py` e `assets/icons/koi-g/v2/engine.py` para gerar/tratar imagens; não embutida no runtime. |
 | [Node.js](https://github.com/nodejs/node) | MIT | Harness de benchmark e checagem da UI com CDP puro via WebSocket nativo (`bench/action-suite.mjs`, `scripts/ui-check.mjs`); não embutido no runtime. |
