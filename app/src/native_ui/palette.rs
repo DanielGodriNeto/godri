@@ -17,6 +17,8 @@ const ROW_H: f64 = 30.0;
 const MAX_ROWS: usize = 8;
 /// Distance from the top of the window to the palette.
 const TOP: f64 = 64.0;
+/// Hit target for the palette box itself, so clicks inside do not close it.
+const FRAME: u32 = u32::MAX;
 
 /// A command the palette can run. Each one maps to an action that already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,16 +137,19 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     let y = rect.y + TOP;
     let height = ROW_H * (1.0 + shown.len() as f64) + 8.0;
     let frame = Rect::new(x, y, BOX_W, height);
-    let items = shown
-        .iter()
-        .enumerate()
-        .map(|(row, &cmd)| Item {
-            target: HitTarget::Part(Slot::Palette, cmd as u32),
-            rect: Rect::new(x + 4.0, y + 4.0 + ROW_H * (row as f64 + 1.0), BOX_W - 8.0, ROW_H),
-            role: Role::ListItem,
-            flags: ItemFlags { enabled: true, selected: row == own.selected, checked: false, focusable: false },
-        })
-        .collect();
+    let mut items = Vec::with_capacity(shown.len() + 1);
+    items.push(Item {
+        target: HitTarget::Part(Slot::Palette, FRAME),
+        rect: frame,
+        role: Role::TextInput,
+        flags: ItemFlags { enabled: true, selected: false, checked: false, focusable: false },
+    });
+    items.extend(shown.iter().enumerate().map(|(row, &cmd)| Item {
+        target: HitTarget::Part(Slot::Palette, cmd as u32),
+        rect: Rect::new(x + 4.0, y + 4.0 + ROW_H * (row as f64 + 1.0), BOX_W - 8.0, ROW_H),
+        role: Role::ListItem,
+        flags: ItemFlags { enabled: true, selected: row == own.selected, checked: false, focusable: false },
+    }));
     L { items, shown, frame: Some(frame) }
 }
 
@@ -154,6 +159,7 @@ pub fn items(l: &L) -> &[Item] {
 
 pub fn item_name<'a>(_l: &'a L, _state: &'a ChromeState, target: HitTarget) -> Cow<'a, str> {
     match target {
+        HitTarget::Part(Slot::Palette, FRAME) => Cow::Borrowed("Buscar comando"),
         HitTarget::Part(Slot::Palette, cmd) => Cow::Borrowed(COMMANDS.get(cmd as usize).map_or("", |c| c.0)),
         _ => Cow::Borrowed(""),
     }
@@ -171,8 +177,8 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
     let shown_query = if own.query.is_empty() { "Digite um comando" } else { own.query.as_str() };
     let query_color = if own.query.is_empty() { theme.text3 } else { theme.text };
     c.text(Font::Ui, shown_query, query_row, query_color, Align::Left);
-    for (row, item) in l.items.iter().enumerate() {
-        if row == own.selected {
+    for (row, item) in l.items.iter().filter(|i| i.target != HitTarget::Part(Slot::Palette, FRAME)).enumerate() {
+        if row == own.selected || state.hovered == item.target {
             c.round_rect(item.rect, 6.0, theme.bg3, None);
         }
         let label_rect = Rect::new(item.rect.x + 10.0, item.rect.y, item.rect.w - 20.0, item.rect.h);
@@ -199,11 +205,18 @@ fn run(state: &mut ChromeState, index: usize) -> Option<NativeAction> {
     Some(action(cmd))
 }
 
-/// Command rows are clicked directly; a click on anything else leaves it to the slice below.
+/// Clicks inside the box stay open; command rows run; clicks outside close the palette.
 pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAction> {
+    if !state.parts.palette.own.open {
+        return None;
+    }
     match target {
-        HitTarget::Part(Slot::Palette, cmd) if state.parts.palette.own.open => run(state, *cmd as usize),
-        _ => None,
+        HitTarget::Part(Slot::Palette, FRAME) => Some(NativeAction::Redraw),
+        HitTarget::Part(Slot::Palette, cmd) => run(state, *cmd as usize),
+        _ => {
+            close(&mut state.parts.palette.own);
+            Some(NativeAction::Redraw)
+        }
     }
 }
 
@@ -314,5 +327,63 @@ mod tests {
         for (_, _, cmd) in COMMANDS {
             let _ = action(*cmd);
         }
+    }
+
+    fn key(k: &'static str) -> KeyPress {
+        KeyPress { key: k, ctrl: false, shift: false, alt: false }
+    }
+
+    #[test]
+    fn f2_opens_then_closes_palette() {
+        let mut state = ChromeState::default();
+        assert!(!state.parts.palette.own.open);
+        assert_eq!(on_key(&mut state, &key("F2")), Some(NativeAction::Redraw));
+        assert!(state.parts.palette.own.open);
+        assert_eq!(on_key(&mut state, &key("F2")), Some(NativeAction::Redraw));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn escape_closes_palette() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_key(&mut state, &key("Escape")), Some(NativeAction::Redraw));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn arrow_down_then_enter_runs_second_filtered_command() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        state.parts.palette.own.query = "nova".to_owned();
+        let expected = action(COMMANDS[filter("nova")[1]].2);
+        assert_eq!(on_key(&mut state, &key("ArrowDown")), Some(NativeAction::Redraw));
+        assert_eq!(on_key(&mut state, &key("Enter")), Some(expected));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn click_outside_closes_palette() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_click(&mut state, &HitTarget::None), Some(NativeAction::Redraw));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn click_frame_keeps_palette_open() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_click(&mut state, &HitTarget::Part(Slot::Palette, FRAME)), Some(NativeAction::Redraw));
+        assert!(state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn click_command_row_runs_its_action() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        let expected = action(COMMANDS[0].2);
+        assert_eq!(on_click(&mut state, &HitTarget::Part(Slot::Palette, 0)), Some(expected));
+        assert!(!state.parts.palette.own.open);
     }
 }
