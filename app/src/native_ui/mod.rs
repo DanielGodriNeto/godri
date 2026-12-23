@@ -9,6 +9,7 @@ pub mod koi;
 pub mod layer;
 #[allow(dead_code)]
 mod layout;
+pub use layout::TabsPosition;
 pub mod menus;
 mod profiles;
 pub mod settings;
