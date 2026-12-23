@@ -127,6 +127,14 @@ fn close(own: &mut Own) {
     own.selected = 0;
 }
 
+/// Closes the palette when the page takes the focus, for example after a click in the page.
+/// True if it was open.
+pub fn dismiss(state: &mut ChromeState) -> bool {
+    let open = state.parts.palette.own.open;
+    close(&mut state.parts.palette.own);
+    open
+}
+
 pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     let own = &state.parts.palette.own;
     if !own.open {
@@ -385,5 +393,19 @@ mod tests {
         let expected = action(COMMANDS[0].2);
         assert_eq!(on_click(&mut state, &HitTarget::Part(Slot::Palette, 0)), Some(expected));
         assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn page_focus_closes_an_open_palette() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert!(dismiss(&mut state));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn page_focus_on_a_closed_palette_reports_nothing() {
+        let mut state = ChromeState::default();
+        assert!(!dismiss(&mut state));
     }
 }
