@@ -85,7 +85,7 @@ pub struct PermissionReq {
 
 /// Site security state shown in the address bar.
 /// `Secure` is reserved until an engine confirms it (the app does not set it now).
-/// `CertError` is never set: no tab engine reports certificate errors yet.
+/// `CertError` is set from the tab engine's certificate error (Chromium only; Servo reports none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Security {
     #[default]
