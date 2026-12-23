@@ -14,6 +14,12 @@ impl ChromeState {
         if self.permission_prompt.is_some() && press.key == "F6" && !press.ctrl && !press.alt && !press.shift {
             return NativeAction::FocusPermission;
         }
+        if let Some(act) = palette::on_key(self, press) {
+            return act;
+        }
+        if let Some(act) = findbar::key(&mut self.parts.findbar.own, press) {
+            return act;
+        }
         match (press.ctrl, press.alt, press.shift, press.key) {
             (true, false, false, "t") => {
                 self.stash_draft();
@@ -262,4 +268,25 @@ pub(super) fn winit_to_press(logical: &Key, physical: PhysicalKey, ctrl: bool, s
         },
     };
     crate::shortcut_keys::translate(vk, ctrl, shift, alt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_f2_opens_palette() {
+        let mut state = ChromeState::default();
+        let press = KeyPress { key: "F2", ctrl: false, shift: false, alt: false };
+        let _ = state.on_shortcut(&press);
+        assert!(state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn shortcut_ctrl_f_opens_findbar() {
+        let mut state = ChromeState::default();
+        let press = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
+        let _ = state.on_shortcut(&press);
+        assert!(state.parts.findbar.own.open);
+    }
 }
