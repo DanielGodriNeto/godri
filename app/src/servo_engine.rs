@@ -1368,6 +1368,10 @@ impl Engine for ServoEngine {
         true
     }
 
+    fn focus_page(&self) {
+        self.view.set_focused(true);
+    }
+
     fn servo_id(&self) -> Option<servo::WebViewId> {
         Some(self.view.id())
     }
