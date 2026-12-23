@@ -732,7 +732,6 @@
     ] },
     { id: "desempenho", title: "Desempenho", icon: "bolt", lead: "Memória e abas em segundo plano. Abas com som, em download ou com formulário alterado não são descarregadas.", rows: [
       R({ label: "Hibernar abas inativas", desc: "Descarrega o motor depois deste tempo sem uso. 0 = nunca.", kw: "memória hibernação ram", type: "slider", path: "hibernateMinutes", min: 0, max: 120, step: 5, fmt: (v) => (v === 0 ? "Nunca" : v + " min") }),
-      R({ label: "Teto de memória", desc: "Quando o Godri e seus processos passam deste valor, a aba parada há mais tempo é descarregada, uma por vez. 0 = sem teto.", type: "slider", path: "memoryCeilingMb", min: 0, max: 8192, step: 256, kw: "memória ram limite teto", fmt: (v) => (v === 0 ? "Sem teto" : (v / 1024).toFixed(v % 1024 ? 2 : 0).replace(/\.?0+$/, "") + " GB") }),
       R({ label: "Liberar memória agora", desc: "Hibernar as abas em segundo plano. Ficam de fora as ativas, fixadas, com som ou com formulário alterado; nada acontece durante um download.", type: "custom", kw: "memória liberar hibernar agora ram", render: () => h("button", { class: "btn", onClick: () => T.panels.hibernateIdle() }, T.icon("moon", 14), "Hibernar abas inativas") }),
     ] },
     { id: "paineis", title: "Painéis", icon: "panel", lead: "O painel lateral e quais atalhos aparecem na barra.", rows: [

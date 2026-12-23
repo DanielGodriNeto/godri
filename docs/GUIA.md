@@ -36,7 +36,7 @@ Os atalhos são os padrões. Você pode mudá-los em Configurações > Atalhos.
 ### Hibernar abas
 - Use "Hibernar aba" no menu da aba, ou "Hibernar aba atual" na paleta.
 - Hibernação automática: abas paradas hibernam sozinhas. O tempo é ajustável em Configurações > Desempenho.
-- Também em Desempenho: teto de memória e "Liberar memória agora".
+- Também em Desempenho: "Liberar memória agora". O campo "Teto de memória" saiu da tela: o teto não descarregava abas, então não tinha efeito. O valor salvo continua sendo lido, sem erro.
 - Limite: a aba ativa não hiberna. Na hibernação automática, abas fixadas, lado a lado, privadas, da IA, com som, em chamada, de sites marcados como "Nunca hibernar" (no menu de ações do site) ou com formulário alterado ficam de fora; nada hiberna durante um download.
 
 ### Ctrl+Tab

@@ -246,8 +246,6 @@ pub enum UserEvent {
     /// A Servo page menu is waiting for the UI to draw it.
     /// Servo wants a page menu: `seq` numbers it, `selection` is what the page has selected.
     ServoMenu { seq: u64, selection: Option<String> },
-    /// Servo answered a memory report request; parsed per tab and discarded.
-    ServoMemoryReport(Box<servo::profile_traits::mem::MemoryReportResult>),
     /// Search suggestions for the numbered request `seq` (the engine's phrases, maybe none).
     Suggestions(u64, Vec<String>),
     /// A history page was embedded in the background: history id and its vector.
@@ -1538,7 +1536,6 @@ impl Browser {
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
         self.feeds_tick();
-        self.poll_servo_memory();
         let app_mb = memory::app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
         if self.model.tick() || memory_changed {
@@ -1551,19 +1548,6 @@ impl Browser {
 
     fn needs_memory_poll(&self, downloading: bool) -> bool {
         !downloading && self.model.settings.memory_ceiling_mb() > 0 && self.model.tabs.has_unloadable()
-    }
-
-    /// Asks Servo for a per-tab memory report when the sampling policy allows it.
-    fn poll_servo_memory(&mut self) {
-        let now = Instant::now();
-        let ceiling = self.model.settings.memory_ceiling_mb();
-        if !self.model.tabs.servo_memory_due(now, ceiling) {
-            return;
-        }
-        self.model.tabs.note_servo_memory_sample(now);
-        if let Some(host) = self.model.tabs.servo_host() {
-            let _ = host.request_memory_report(self.proxy.clone());
-        }
     }
 
     /// Schedules the next real deadline; `None` means sleep until the next input event.
@@ -1602,9 +1586,6 @@ impl Browser {
             merge(at);
         } else {
             self.memory_poll = None;
-        }
-        if let Some(at) = self.model.tabs.servo_memory_deadline(now, self.model.settings.memory_ceiling_mb()) {
-            merge(at);
         }
         if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
             merge(self.clock_deadline);
@@ -1845,11 +1826,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PageChanged => {
                 if b.model.refresh(unix_now()) {
                     b.push_state();
-                }
-            }
-            UserEvent::ServoMemoryReport(report) => {
-                if b.model.tabs.apply_servo_memory_report(&report) {
-                    b.push_state_only();
                 }
             }
             UserEvent::StateChanged => {
