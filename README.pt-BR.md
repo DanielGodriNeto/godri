@@ -4,7 +4,7 @@
 
 O Godri é um navegador para Windows escrito em Rust. Uma janela, dois motores: o Chromium (pelo WebView2) para páginas que precisam de compatibilidade total, e o Servo, embutido no mesmo processo, para páginas que ele renderiza bem. O roteador escolhe um motor por site e pode trocar quando uma página falha.
 
-[Baixar a beta nas Releases](../../releases) · [English](README.md)
+[Baixar a beta nas Releases](../../releases) · [English](README.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > **Beta.** Só Windows, executável sem assinatura, nível de teste. Leia [Estado e limites](#estado-e-limites) antes de depender dele.
 
@@ -138,7 +138,6 @@ Não há instalador. O perfil padrão fica em `%APPDATA%\Godri`.
 
 - **Beta.** Serve para navegação do dia a dia em testes. Espere arestas.
 - **Só Windows.**
-- **Sem licença ainda.** O repositório não tem arquivo `LICENSE` na raiz, então o código não é open source sob uma licença. [CREDITS.md](CREDITS.md) lista as licenças de terceiros.
 - **Perfis compartilham as chaves de IA e o canal do agente.** Dados, armazenamento do WebView2 e do Servo, e origens de extensões são por perfil.
 - **PiP, PWA e importação** funcionam só na UI web (`--webview-ui`).
 - **PWAs** não têm lista de gerenciamento, fluxo de remoção nem entrada no Menu Iniciar.
@@ -172,4 +171,16 @@ Ao testar localmente, isole `APPDATA`, `LOCALAPPDATA` e `WEBVIEW2_USER_DATA_FOLD
 
 ## Créditos
 
-O Godri usa trabalho de projetos open source: Servo, bindings do WebView2, wry, winit, windows-rs, adblock-rust e outros. [CREDITS.md](CREDITS.md) lista cada projeto, a licença dele e se o código foi copiado ou só usado como referência.
+O Godri usa trabalho de projetos open source: Servo, bindings do WebView2, wry, winit, windows-rs, adblock-rust e outros. [CREDITS.md](CREDITS.md) lista cada projeto, a licença dele e se o código foi copiado ou só usado como referência. Componentes de terceiros mantêm as próprias licenças (o Servo, por exemplo, é MPL-2.0).
+
+## Licença
+
+O Godri é licenciado sob a [Licença Apache 2.0](LICENSE). Você pode usar, modificar e distribuir, inclusive comercialmente. Se redistribuir o código ou um derivado, mantenha os avisos do [NOTICE](NOTICE), no app, na documentação ou no repositório.
+
+Crédito pronto para copiar:
+
+```
+Based on Godri (https://github.com/DanielGodriNeto/godri), Apache-2.0
+```
+
+Se usar só ideias, um crédito é bem-vindo, mas a licença não exige: licença de código não cobre ideias.
