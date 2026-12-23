@@ -90,6 +90,15 @@ fn private_corner(slot: Rect) -> Rect {
     Rect::new(slot.x + 2.0, slot.y + 2.0, 9.0, 9.0)
 }
 
+/// Padlock as a solid body with a square shackle. At 12-14 px a stroked outline
+/// would drop to 1 px, so the body is filled and the shackle is 2 px.
+fn draw_lock<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
+    let body_y = r.y + r.h * 0.45;
+    c.round_rect(Rect::new(r.x, body_y, r.w, r.h - (body_y - r.y)), 1.0, color, None);
+    let (x0, x1, top) = (r.x + r.w * 0.25, r.x + r.w * 0.75, r.y + 1.0);
+    c.polyline(&[(x0, body_y), (x0, top), (x1, top), (x1, body_y)], color, 2.0);
+}
+
 fn close_visible(state: &ChromeState, tab: &ChromeTab, slot: &Slot) -> bool {
     if tab.pinned || slot.compact || state.snap.tabs.len() <= 1 {
         return false;
@@ -310,8 +319,7 @@ pub fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, 
 
 /// Fallback favicon when a tab has no site icon: the globe drawn at 14 px, centred in `slot`.
 fn draw_fallback_favicon<S: Surface + ?Sized>(c: &S, slot: Rect, color: Color) {
-    let fav = Rect::new(slot.x + (slot.w - 14.0) * 0.5, slot.y + (slot.h - 14.0) * 0.5, 14.0, 14.0);
-    icons::draw(c, Icon::Globe, fav, color);
+    icons::draw_centered(c, Icon::Globe, slot, icons::TAB_ICON_PX, color);
 }
 
 fn fill_rounded_top<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
@@ -338,12 +346,12 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         c.round_rect(l.workspace, 6.0, theme.bg3, None);
     }
     let ws = if state.snap.workspace.is_empty() { "Geral" } else { state.snap.workspace.as_str() };
-    let ws_icon = Rect::new(l.workspace.x + 6.0, l.workspace.y + (l.workspace.h - 14.0) * 0.5, 14.0, 14.0);
-    icons::draw(c, Icon::Layers, ws_icon, theme.text2);
-    let ws_text = Rect::new(l.workspace.x + 22.0, l.workspace.y, (l.workspace.w - 38.0).max(0.0), l.workspace.h);
+    let ws_icon = Rect::new(l.workspace.x + 4.0, l.workspace.y, icons::TAB_ICON_PX, l.workspace.h);
+    icons::draw_centered(c, Icon::Layers, ws_icon, icons::TAB_ICON_PX, theme.text2);
+    let ws_text = Rect::new(l.workspace.x + 24.0, l.workspace.y, (l.workspace.w - 46.0).max(0.0), l.workspace.h);
     c.text(Font::Small, ws, ws_text, theme.text2, Align::Left);
-    let ws_arrow = Rect::new(l.workspace.right() - 16.0, l.workspace.y + (l.workspace.h - 14.0) * 0.5, 14.0, 14.0);
-    icons::draw(c, Icon::ChevronDown, ws_arrow, theme.text3);
+    let ws_arrow = Rect::new(l.workspace.right() - 22.0, l.workspace.y, icons::TAB_ICON_PX, l.workspace.h);
+    icons::draw_centered(c, Icon::ChevronDown, ws_arrow, icons::TAB_ICON_PX, theme.text3);
 
     // Stack color lines.
     for line in &l.stack_lines {
@@ -359,7 +367,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         let color = if tab.active { theme.text } else { theme.text2 };
         draw_fallback_favicon(c, slot.rect, color);
         if tab.private {
-            icons::draw(c, Icon::Lock, private_corner(slot.rect), theme.text2);
+            draw_lock(c, private_corner(slot.rect), theme.text2);
         }
         if tab.loading || tab.audible {
             let dot_color = if tab.loading {
@@ -385,7 +393,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         if slot.compact {
             draw_fallback_favicon(c, slot.rect, fg);
             if tab.private {
-                icons::draw(c, Icon::Lock, private_corner(slot.rect), theme.text2);
+                draw_lock(c, private_corner(slot.rect), theme.text2);
             }
             if tab.loading || tab.audible {
                 let dot_color = if tab.loading {
@@ -407,18 +415,18 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             c.round_rect(dot, 3.0, theme.accent, None);
             left += 14.0;
         } else if tab.audible {
-            let snd = Rect::new(left, slot.rect.y + (slot.rect.h - 12.0) * 0.5, 12.0, 12.0);
+            let snd = Rect::new(left, slot.rect.y, icons::TAB_ICON_PX, slot.rect.h);
             let color = if tab.muted { theme.text3 } else { theme.accent };
-            icons::draw(c, Icon::Sound, snd, color);
-            left += 14.0;
+            icons::draw_centered(c, Icon::Sound, snd, icons::TAB_ICON_PX, color);
+            left += 20.0;
         } else if tab.url.starts_with("godri://start") {
             let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
             draw_godri_emblem(c, fav, 14.0, theme);
             left += 19.0;
         }
         if tab.private {
-            let lock = Rect::new(left, slot.rect.y + (slot.rect.h - 12.0) * 0.5, 12.0, 12.0);
-            icons::draw(c, Icon::Lock, lock, if tab.active { theme.text } else { theme.text2 });
+            let lock = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 12.0, 14.0);
+            draw_lock(c, lock, if tab.active { theme.text } else { theme.text2 });
             left += 16.0;
         }
 
@@ -434,7 +442,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
                 c.round_rect(cr, 4.0, theme.bg4, None);
             }
             let x_color = if state.hovered == HitTarget::TabClose(tab.id) { theme.text } else { theme.text3 };
-            icons::draw(c, Icon::Close, cr, x_color);
+            icons::draw_centered(c, Icon::Close, cr, icons::TAB_ICON_PX, x_color);
         }
     }
 
@@ -452,13 +460,12 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
     if state.hovered == HitTarget::NewTab {
         c.round_rect(l.new_tab, 6.0, theme.bg3, None);
     }
-    icons::draw(c, Icon::Plus, l.new_tab, theme.text2);
+    icons::draw_centered(c, Icon::Plus, l.new_tab, icons::TAB_ICON_PX, theme.text2);
 
     // Subtle circular open-tabs dropdown ('v') before window controls.
     let tl_fill = if state.hovered == HitTarget::TabListBtn { theme.bg3 } else { theme.bg1 };
     c.round_rect(l.tab_list, l.tab_list.w * 0.5, tl_fill, Some(theme.line));
-    let tl_icon = Rect::new(l.tab_list.x + 4.0, l.tab_list.y + 4.0, (l.tab_list.w - 8.0).max(8.0), (l.tab_list.h - 8.0).max(8.0));
-    icons::draw(c, Icon::ChevronDown, tl_icon, theme.text2);
+    icons::draw_centered(c, Icon::ChevronDown, l.tab_list, icons::TAB_ICON_PX, theme.text2);
 
     draw_window_controls(c, [l.win_min, l.win_max, l.win_close], state, theme);
 }
@@ -486,8 +493,7 @@ pub fn draw_window_controls<S: Surface + ?Sized>(c: &S, [min, max, close]: [Rect
             (true, _) => theme.text,
             (false, _) => theme.text2,
         };
-        let ir = Rect::new(r.x + (r.w - 18.0) * 0.5, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0);
-        icons::draw(c, icon, ir, color);
+        icons::draw_centered(c, icon, r, icons::TAB_ICON_PX, color);
     }
 }
 
