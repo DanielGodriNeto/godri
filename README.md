@@ -4,7 +4,7 @@
 
 Godri is a Windows browser written in Rust. One window, two engines: Chromium (through WebView2) for pages that need full compatibility, and Servo, embedded in the same process, for pages it renders well.
 
-By default (`Auto`), a site goes to the engine remembered for it. Without a memory, it goes to Chromium if it is on the built-in list, and to Servo otherwise. If Servo fails on a page, that tab moves to Chromium and the choice is remembered for the site. You can also switch any tab by hand.
+By default (`Auto`), a site goes to the engine remembered for it. Without a memory, it goes to Chromium if it is on the built-in list, and to Servo otherwise. If Servo fails on a page, that tab moves to Chromium and the choice is remembered for the site. Private tabs do not remember it. You can also switch any tab by hand.
 
 [Download v0.3.0-beta.1](../../releases/tag/v0.3.0-beta.1) · [Português](README.pt-BR.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -153,7 +153,7 @@ Limits: with focus on a Servo page, browser shortcuts do not work. Click the int
 - AI provider keys go to Windows Credential Manager. The app overwrites the key buffers it controls after use. It does not guarantee that no copies remain in memory.
 - Ad and tracker lists download over HTTPS at runtime and refresh weekly.
 - Clearing data on close is documented per storage type in [docs/GUIA.md](docs/GUIA.md).
-- The AI assistant confirms every sensitive or destructive action, and checks outgoing content against the current task.
+- The AI assistant asks for your yes before it clicks a buy, send, submit, delete or confirm control, and before it leaves the sites of the task.
 
 ## Install from the release zip
 
