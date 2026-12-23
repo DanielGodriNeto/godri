@@ -3,7 +3,6 @@
 //! reserved and hit-tested, because the koi is painted by the host.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 
 use crate::contract::{self, Item, ItemFlags, Role, Security};
 use crate::icons::Icon;
@@ -25,34 +24,27 @@ pub const INSECURE_LABEL_W: f64 = 70.0;
 pub const CERT_ERROR_LABEL_W: f64 = 114.0;
 /// Icon, its gap and a 2 px margin around the label.
 const LABEL_PAD: f64 = 24.0;
-const PROBE: &str = "0123456789 Aa";
 const PLACEHOLDER: &str = "Buscar, digitar endereço ou ? para perguntar";
 
-#[derive(Clone, Copy)]
-struct LabelCache {
-    probe: u64,
-    insecure: f64,
-    cert: f64,
+/// Security label widths measured with the real font of one window. They live in
+/// `ChromeState`, so draw and hit-test of a window read the same value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelWidths {
+    pub insecure: f64,
+    pub cert: f64,
 }
 
-thread_local! {
-    static LABEL_CACHE: RefCell<Option<LabelCache>> = const { RefCell::new(None) };
+impl LabelWidths {
+    pub const FALLBACK: Self = Self { insecure: INSECURE_LABEL_W, cert: CERT_ERROR_LABEL_W };
 }
 
-/// Measures the security labels with the real font of `c`. Call it with the same
-/// surface, before `layout`, so the frame's rectangles use the current widths.
-/// The cache is one thread-local entry keyed by the probe width: a surface with another
-/// scale changes the probe and the next call measures again. `layout` has no surface,
-/// so two windows on one thread are only correct when each one calls this before its layout.
-pub fn measure_labels<S: Surface + ?Sized>(c: &S) {
-    let probe = c.text_width(Font::Small, PROBE).to_bits();
-    LABEL_CACHE.with(|cache| {
-        if cache.borrow().is_some_and(|e| e.probe == probe) {
-            return;
-        }
-        let insecure = c.text_width(Font::Small, INSECURE);
-        let cert = c.text_width(Font::Small, CERT_ERROR);
-        *cache.borrow_mut() = Some(LabelCache { probe, insecure, cert });
+/// Measures the security labels with the real font of `c` and stores them in `state`.
+/// Call it with the window's surface before `layout` in each frame, so that frame already
+/// uses the current widths.
+pub fn remember_labels<S: Surface + ?Sized>(c: &S, state: &ChromeState) {
+    state.toolbar_labels.set(LabelWidths {
+        insecure: c.text_width(Font::Small, INSECURE),
+        cert: c.text_width(Font::Small, CERT_ERROR),
     });
 }
 
@@ -159,11 +151,8 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
 
     let url = ChromeState::display_url(&snap.active_url);
     let site = site_of(state, url);
-    let (insecure_w, cert_w) = LABEL_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .map_or((INSECURE_LABEL_W, CERT_ERROR_LABEL_W), |e| (e.insecure, e.cert))
-    });
+    let labels = state.toolbar_labels.get();
+    let (insecure_w, cert_w) = (labels.insecure, labels.cert);
     let mut block = match site {
         Site::Insecure => insecure_w + LABEL_PAD,
         Site::CertError => cert_w + LABEL_PAD,
@@ -266,7 +255,6 @@ fn icon_in<S: Surface + ?Sized>(c: &S, icon: Icon, r: Rect, size: f64, color: Co
 }
 
 pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
-    measure_labels(c);
     c.fill_rect(l.strip, theme.chrome);
     c.fill_rect(Rect::new(l.strip.x, l.strip.bottom() - 1.0, l.strip.w, 1.0), theme.line);
 
