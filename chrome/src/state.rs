@@ -557,6 +557,8 @@ pub struct ChromeState {
     pub blocker_mode: &'static str,
     pub tab_offset: f64,
     pub tab_reveal: bool,
+    /// Security label widths measured by this window's last draw (see `toolbar::v4`).
+    pub toolbar_labels: std::cell::Cell<crate::toolbar::v4::LabelWidths>,
 }
 
 impl Default for ChromeState {
@@ -569,6 +571,7 @@ impl Default for ChromeState {
             blocker_mode: "ads",
             tab_offset: 0.0,
             tab_reveal: true,
+            toolbar_labels: std::cell::Cell::new(crate::toolbar::v4::LabelWidths::FALLBACK),
         }
     }
 }
