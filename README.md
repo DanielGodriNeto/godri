@@ -31,6 +31,8 @@ Most browsers ship one engine and one interface. Godri tests a different split:
   <br/><sub>Rendered in headless Chrome from the web start page's Koi background (<code>app/ui/js/koi.js</code>). The native start page runs the same simulation (<code>app/src/native_ui/koi.rs</code>). This GIF is not a capture of the app.</sub>
 </p>
 
+[Logo studies (work in progress)](https://github.com/DanielGodriNeto/godri-logos)
+
 ## Screens
 
 <p align="center">
