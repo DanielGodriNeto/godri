@@ -33,6 +33,24 @@ T_TEST(async () => {
   await wait(100);
   assert(sec().classList.contains('int'), 'internal pages are neutral: ' + sec().className + ' / ' + T.store.activeTab().url);
   assert(!sec().textContent.includes('Não seguro'), 'internal pages hide the warning text');
+
+  w.godri.onState(Object.assign({}, base, { tabs: [tab('http://localhost:3000/')] }));
+  T.addressbar.render();
+  await wait(100);
+  assert(!sec().classList.contains('warn'), 'localhost is not flagged: ' + sec().className);
+  assert(!sec().textContent.includes('Não seguro'), 'localhost hides the warning text');
+
+  w.godri.onState(Object.assign({}, base, { tabs: [tab('http://127.0.0.1:8080/')] }));
+  T.addressbar.render();
+  await wait(100);
+  assert(!sec().classList.contains('warn'), '127.0.0.1 is not flagged: ' + sec().className);
+  assert(!sec().textContent.includes('Não seguro'), '127.0.0.1 hides the warning text');
+
+  w.godri.onState(Object.assign({}, base, { tabs: [tab('http://localhost.example.com/')] }));
+  T.addressbar.render();
+  await wait(100);
+  assert(sec().classList.contains('warn'), 'localhost.example.com is flagged: ' + sec().className);
+  assert(sec().textContent.includes('Não seguro'), 'localhost.example.com shows the warning text');
 });
 </script>
 </body></html>
