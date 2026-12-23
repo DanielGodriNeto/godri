@@ -1,45 +1,130 @@
 # Godri
 
-A Windows desktop browser written in Rust. Godri routes each site between two engines in one window: **Chromium via WebView2** for pages that need full compatibility, and **Servo** embedded directly in the process where it renders well. The interface is a native vector UI (Koi Ink) drawn with Win32 GDI/ClearType, with a web-based UI fallback (`--webview-ui`).
+**Every site gets the engine it deserves.**
 
-Godri also ships an optional AI layer: a BYOM assistant (API keys kept in the Windows Credential Manager), an agent mode that drives tabs through a local authenticated pipe, and a small set of deterministic per-site automations.
+Godri is a Windows browser written in Rust. One window, two engines: Chromium (through WebView2) for pages that need full compatibility, and Servo, embedded in the same process, for pages it renders well. The router picks one per site and can switch when a page fails.
 
-> **Status: playtest build.** The browser works and is usable for everyday browsing, but it is an in-progress project with known limits. See [Status and limits](#status-and-limits).
+[Download the beta from Releases](../../releases) · [Português](README.pt-BR.md)
 
-Comparison with Vivaldi (draft, performance not yet measured): [docs/COMPARISON.md](docs/COMPARISON.md).
-
-## Screenshots
+> **Beta.** Windows only, unsigned executable, playtest-grade. Read [Status and limits](#status-and-limits) before you rely on it.
 
 <p align="center">
-  <img src="docs/shots/overlay-menu-over-page.png" alt="Godri native UI with overlay menu over a web page" width="840" />
+  <img src="docs/shots/overlay-menu-over-page.png" alt="Godri native interface with the overlay menu open over a web page" width="840" />
 </p>
 
-## Features
+## Why it exists
 
-- **Dual engine**: per-site routing between Chromium (WebView2) and Servo, with automatic fallback to Chromium when Servo fails or renders an empty page, carrying cookies across the switch.
-- **Profiles**: separate profiles via `--profile <slug>` or the avatar/settings selector (in both native UI and `--webview-ui`), with create, rename (preserving slug), atomic remove (with confirmation, never default), and optional copy of bookmarks/history/settings from default (never passwords, cookies, or keys).
-- **Import from other browsers** (web UI only, `--webview-ui`): with explicit consent, import preferences, extensions, passwords (CSV, stored in Windows Credential Manager) and cookies from Vivaldi, Chrome, Edge and Brave profiles.
-- **Private tabs**: private tabs with shortcut (`Ctrl+Shift+N`), visible indicator, private theme and start-page notice; private tabs are skipped by hibernation.
-- **Tab discard and hibernation**: background tabs drop their engine and restore URL, title and scroll position when selected again. Hibernation respects the per-site "never hibernate" list and skips tabs with media, calls, downloads, forms or private tabs. Measured with 100 tabs: 3498.7 MB → 503.2 MB (-85.6%), see [docs/WEBVIEW2-DISCARD.md](docs/WEBVIEW2-DISCARD.md).
-- **Low idle cost**: event-driven background work instead of constant polling. Measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
-- **Tab management**: top tab strip in the native UI (vertical tabs exist only in the web UI with `--webview-ui`; UI v4 does not read the tab position in this release), workspaces with domain rules, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
-- **Picture-in-Picture** (web UI only, `--webview-ui`): PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
-- **PWAs** (web UI only, `--webview-ui`): install a site as an app (shortcut plus entry in the local web-app registry). No app list/removal UI or Start Menu integration yet.
-- **Built-in tools**: local atomic notes, reader mode, reading list, history, bookmarks, downloads with adaptive parallel segmented download and persistent resume.
-- **Omnibox editing**: real caret, selection, horizontal scroll, clipboard shortcuts, arrow/Home/End navigation and IME preedit in the native address bar.
-- **Command palette**: `F2` to run actions (bound in the native UI code; `Ctrl+K` is not yet confirmed by a manual test in this release), switch tabs and open settings.
-- **Parallel translation**: page translation splits text into chunks processed by a bounded worker pool, keeping original order and falling back sequentially when throttled.
-- **Clear on close**: documented storage matrix plus optional cleanup of popups, DevTools, extension storage, UI localStorage, and active named profile Servo folders.
-- **Mouse gestures**: back/forward and navigation gestures on page content.
-- **Per-site automations & policies**: rules that apply reader mode or mute when a matching site finishes loading, plus global and per-site image policies.
-- **AI and agents**: assistant panel with safe DOM-only markdown rendering, provider configuration (OpenAI-compatible and local endpoints, secrets zeroed in memory), AI guard that always confirms sensitive/destructive actions, sensitive form fields, and out-of-task egress, Obscura stealth mode with consent (checks DNS resolution and final URL/redirects on the Godri side before showing content), and an agent CLI under the "Agentes" workspace.
-- **Native sidebar & UI security**: Feeds and AI side panels rewritten in Rust, plus restrictive CSP on the internal UI protocol.
-- **Ad and tracker blocking**: filter lists are downloaded at runtime over HTTPS and refreshed weekly; no list is bundled in the repository.
-- **Other**: Start Page with speed dials/widgets, settings with search, light/dark themes and accent colors, native taskbar Jump List, `--new-tab`, `--new-window`, `--private`.
+Most browsers ship one engine and one interface. Godri tests a different split:
+
+- **Two engines per tab.** Chromium handles the sites that need it. Servo, written in Rust, handles the sites it can render. A site can move between them without losing cookies.
+- **A native interface.** The default UI is drawn in Rust with Win32 GDI and ClearType. It does not run a web page for its chrome. A web UI stays available with `--webview-ui`.
+- **A koi.** The native UI carries a koi simulation. It is the background of the start page and part of the app's visual identity. It is a small thing, but it is the reason the interface does not look like every other browser.
+
+## Highlights
+
+- Per-site routing between Chromium and Servo, with fallback to Chromium when Servo fails or shows an empty page.
+- Background tabs drop their engine and keep URL, title and scroll position. Selecting them again restores the page.
+- Private tabs (`Ctrl+Shift+N`), with a visible indicator and no hibernation.
+- Profiles with `--profile <slug>`. Each profile keeps its own data.
+- Ad and tracker blocking with filter lists downloaded at runtime. No list lives in the repository.
+- An AI assistant that takes your own API keys (kept in Windows Credential Manager). Sensitive or destructive actions always ask first.
+- Reader mode, notes, reading list, history, bookmarks and segmented downloads with resume.
+
+<details>
+<summary><strong>What works today, and where</strong></summary>
+
+| Area | Native UI (default) | Web UI (`--webview-ui`) |
+|---|---|---|
+| Top tab strip | yes | yes |
+| Vertical tabs | no | yes |
+| Picture-in-Picture | no | yes, Chromium pages only |
+| Install a site as a PWA | no | yes, no removal list yet |
+| Import from other browsers | no | yes, with consent |
+| Extensions | Chromium only | Chromium only |
+
+UI v4 is optional (`GODRI_UI_V4=1`). It does not read the tab position in this release.
+
+</details>
+
+## How it compares with Vivaldi
+
+[docs/COMPARISON.md](docs/COMPARISON.md) lists where Vivaldi is ahead today, where Godri differs, and what is not measured yet. Short version: Vivaldi has far more features. Godri is an experiment in engines and memory.
+
+Memory, measured on 2026-12-09 on Windows 11 with the release build of `main` at `438c849`. Five tabs, one run per browser, shared and noisy machine:
+
+| Browser | 5 tabs (MB, private working set) |
+|---|---|
+| Chrome | 400 |
+| Godri, Chromium forced | 424 |
+| Godri, Servo auto | 553 |
+| Vivaldi | 604 |
+
+Method, idle CPU and startup numbers are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Godri does not claim a 100× gain. The performance floors are listed there.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Native UI in Rust<br/>Win32 GDI, tabs, omnibox"] --> R["Router<br/>per site"]
+    R -->|"needs full compatibility"| C["Chromium<br/>via WebView2"]
+    R -->|"renders well"| S["Servo<br/>embedded"]
+    C -. "cookies carry over" .-> S
+    UI --> P["Profiles<br/>per-profile data"]
+    UI --> A["AI layer<br/>keys in Credential Manager"]
+```
+
+Design details live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/IPC.md](docs/IPC.md).
+
+## Quick start
+
+Requirements: Windows 10 or 11, a recent stable Rust toolchain, and the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+
+```powershell
+cargo build --release -p godri
+target\release\godri.exe servo.org youtube.com
+```
+
+Each argument opens a tab. Or use the release zip: check `SHA256SUMS`, extract everything and run `godri.exe`. The executable is not signed, so SmartScreen may warn. Details are in [Install from the release zip](#install-from-the-release-zip).
+
+Start the web UI fallback:
+
+```powershell
+target\release\godri.exe --webview-ui
+```
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+T` | New tab |
+| `Ctrl+Shift+N` | New private tab |
+| `Ctrl+W` | Close tab |
+| `Ctrl+Shift+T` | Reopen closed tab |
+| `Ctrl+Tab` | Next tab |
+| `Ctrl+1` to `Ctrl+9` | Select tab |
+| `Ctrl+L` or `F6` | Focus address bar |
+| `F2` | Command palette |
+| `Alt+Left` / `Alt+Right` | Back / forward |
+| `Ctrl+R` or `F5` | Reload |
+| `Ctrl+F`, `F3` | Find, find next |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
+| `Ctrl+D` | Bookmark |
+| `F9` | Reader mode |
+| `Ctrl+Shift+S` / `Ctrl+Shift+A` | Screenshot capture |
+| `F10` | Main menu |
+
+Limits: with focus on a Servo page, browser shortcuts do not work. Click the interface first. In the native UI with focus on a Chromium page, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` and `Ctrl+Shift+N` may not work yet. This is in verification.
+
+## Privacy
+
+- AI provider keys go to Windows Credential Manager. They are zeroed in memory after use.
+- Ad and tracker lists download over HTTPS at runtime and refresh weekly.
+- Clearing data on close is documented per storage type in [docs/GUIA.md](docs/GUIA.md).
+- The AI assistant confirms every sensitive or destructive action, and checks outgoing content against the current task.
 
 ## Install from the release zip
 
-Requirements: 64-bit Windows 10/11 and the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). The runtime is not in the zip.
+Requirements: 64-bit Windows 10 or 11, and the WebView2 Runtime. The runtime is not in the zip.
 
 1. From the [releases page](../../releases), download `godri-v<version>-win64.zip` and `SHA256SUMS`.
 2. Check the hash: `(Get-FileHash <zip> -Algorithm SHA256).Hash.ToLower()`, and compare it with the matching line in `SHA256SUMS`.
@@ -47,80 +132,59 @@ Requirements: 64-bit Windows 10/11 and the Microsoft Edge WebView2 Runtime (prei
 
 There is no installer. The default profile stays in `%APPDATA%\Godri`.
 
-**SmartScreen:** the executable is not code-signed, so Windows may show "Windows protected your PC". Check the SHA256 first. If it matches and you still want to run it, click **More info** and then **Run anyway**. A matching hash shows the file is the one published here; it does not vouch for the code.
+**SmartScreen:** the executable is not code-signed. If Windows shows "Windows protected your PC", check the SHA256 first. If it matches, click **More info**, then **Run anyway**. A matching hash shows the file is the published one. It does not vouch for the code.
 
-## Build and run
+## Status and limits
 
-Requirements: Windows 10/11, a recent stable Rust toolchain, and the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+- **Beta.** Good enough for everyday browsing in testing. Expect rough edges.
+- **Windows only.**
+- **No license yet.** The repository has no top-level `LICENSE` file, so the code is not open source under a license. [CREDITS.md](CREDITS.md) lists third-party licenses.
+- **Profiles share AI keys and the agent channel.** Data, WebView2 and Servo storage, and extension origins are per profile.
+- **PiP, PWA and import** work only in the web UI (`--webview-ui`).
+- **PWAs** have no management list, removal flow or Start Menu entry.
+- **No http warning** in the Classic UI yet.
+- **Servo** shares one process for all its tabs. It has no per-site process isolation.
+- **Performance figures** come from one noisy machine. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
-```powershell
-cargo build --release -p godri
-target\release\godri.exe servo.org youtube.com
-```
+## Roadmap
 
-Each argument opens a tab. `Ctrl+T` new tab, `Ctrl+L` address bar, `Ctrl+K` command palette; click the `SERVO` / `CHROMIUM` badge to switch engines for the current site.
+The full plan is in [docs/ROADMAP.md](docs/ROADMAP.md). It has seven parts. The main ones:
 
-Shortcut limit: with focus on a Servo page, browser shortcuts do not work; keys go only to the page. Click the browser interface first.
+1. Window foundation.
+2. Address bar.
+3. Passwords and extensions, with Chromium as the first target.
+4. Visual polish.
+5. Sidebar, start page and status.
+6. Extras.
+7. AI setup and improvements.
 
-Shortcut limit: with focus on a Chromium page in the native UI, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` and `Ctrl+Shift+N` may not work. Status: in verification.
+## Contributing
 
-To use the web UI fallback instead of the native vector UI:
-
-```powershell
-target\release\godri.exe --webview-ui
-```
-
-When testing locally, isolate `APPDATA`, `LOCALAPPDATA` and `WEBVIEW2_USER_DATA_FOLDER` so benchmarks and experiments do not touch your regular profile.
-
-User guide (Portuguese): [docs/GUIA.md](docs/GUIA.md).
-
-## Tests
+Open an issue before a large change. For code, keep one logical change per commit, and run the tests before you push:
 
 ```powershell
 cargo test --release -p godri --locked
 ```
 
-Some tests start local servers and can fail under heavy parallel load. If one fails, run it alone by name, for example `cargo test --release -p godri --locked server_without_ranges_falls_back_to_simple_download`.
+Some tests start local servers and fail under heavy parallel load. Run such a test alone by name.
 
-## Status and limits
+When you test locally, isolate `APPDATA`, `LOCALAPPDATA` and `WEBVIEW2_USER_DATA_FOLDER`. Then your regular profile stays untouched.
 
-Godri is honest about where it stands:
+<details>
+<summary><strong>Tests</strong></summary>
 
-- **No 100× claim.** Measured figures and the proven performance floors are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
-- **Profiles share global resources**: AI provider keys (Windows Credential Manager) and the local agent channel are shared across all profiles; data, WebView2/Servo storage and extension origins are per profile.
-- **PiP** is Chromium-only and its state comes from the page.
-- **PWAs** have no management list, removal flow or Start Menu integration; shortcut creation uses synchronous XHR.
-- **Automations** are intentionally limited to reader mode and mute; AI skills are configured in the UI, and the MCP integration has no tools/tokens yet.
-- **Servo** shares one process for all its tabs and has no per-site process isolation. Printing/screenshots of Servo surfaces use `GODRI_SNAPSHOT` rather than `PrintWindow`.
-- Performance figures come from a shared, noisy test machine; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for method and limits.
-- Default-browser registration is only written to HKCU on an explicit click and is not reverted automatically.
-- Known open items and risks are tracked in the issue tracker; the project is still a playtest build, so expect rough edges.
+```powershell
+cargo test --release -p godri --locked
+```
 
-## Credits and license
+Example of a single test run by name: `cargo test --release -p godri --locked server_without_ranges_falls_back_to_simple_download`.
 
-Godri builds on the work of many open-source projects. Attribution, original licenses and notes on what was actually copied or only used as inspiration are in [CREDITS.md](CREDITS.md). In short: the Godri code, native chrome, icons and Koi vector art are original to this repository; third-party components (Servo, WebView2 bindings, wry/winit, windows-rs, adblock-rust, and others) remain under their own licenses, and filter lists are downloaded at runtime and never committed.
+</details>
 
-This repository does not currently include a top-level `LICENSE` file. Third-party components and referenced projects keep their respective licenses; see [CREDITS.md](CREDITS.md) before redistributing or reusing code.
+## Credits
+
+Godri builds on open-source work: Servo, WebView2 bindings, wry, winit, windows-rs, adblock-rust and others. [CREDITS.md](CREDITS.md) lists each project, its license, and whether its code was copied or only used as a reference.
 
 ## Português
 
-O Godri é um navegador desktop para Windows escrito em Rust. Ele usa o **Chromium via WebView2** para sites que exigem compatibilidade total e o **Servo** embarcado para os que ele renderiza bem, trocando de motor automaticamente por site. A interface é nativa e vetorial (Koi Ink), com fallback para UI web via `--webview-ui`.
-
-Recursos principais: perfis separados com `--profile <slug>` e seletor na interface (nativa e `--webview-ui`) com criar, renomear, remover e cópia seletiva do padrão, importação de preferências, extensões, senhas (CSV) e cookies de outros navegadores com consentimento, abas privadas, omnibox com edição real (cursor, seleção, rolagem, IME), descarte/hibernação de abas em segundo plano respeitando "nunca hibernar", mídia, chamadas e downloads (medição com 100 abas: 3498,7 MB → 503,2 MB, ver docs/WEBVIEW2-DISCARD.md), PiP (somente Chromium), PWA, notas locais atômicas, modo leitor, tradução em paralelo com pool limitado, paleta de comandos (`Ctrl+K`), gestos de mouse, automações por site e política de imagens, bloqueio de anúncios com listas baixadas em runtime, assistente de IA com renderer markdown DOM-only e chaves zeradas em memória no Credential Manager, modo agente com guardas de ação destrutiva/campos sensíveis/egress e Obscura com checagem de DNS e redirect final.
-
-Instalar pelo zip da release (Windows 10/11 de 64 bits com WebView2 Runtime): baixe o zip e o `SHA256SUMS` na [página de releases](../../releases), confira o hash com `Get-FileHash`, extraia tudo e execute `godri.exe`. O executável não é assinado; o SmartScreen pode avisar. Se avisar, confira o SHA256 antes e, se decidir executar, clique em **Mais informações** e **Executar assim mesmo**.
-
-Atalho limitado: com o foco numa página Servo, os atalhos do navegador não funcionam; as teclas vão só para a página. Clique antes na interface.
-
-Atalho limitado: com o foco numa página Chromium na interface nativa, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` e `Ctrl+Shift+N` podem não funcionar. Situação: em verificação.
-
-Compilar e rodar:
-
-```powershell
-cargo build --release -p godri
-target\release\godri.exe exemplo.com
-```
-
-Testes: `cargo test --release -p godri --locked`. Se um teste com servidor local falhar sob carga paralela, rode-o sozinho pelo nome.
-
-Estado real: não há ganho de 100× afirmado; números e pisos de desempenho em docs/PERFORMANCE.md; Perfis compartilham as chaves de IA e o canal do agente entre perfis (dados, WebView2/Servo e extensões ficam separados por perfil); PiP é só no Chromium; PWA ainda não tem lista/remoção nem integração com o Menu Iniciar. Guia de uso: [docs/GUIA.md](docs/GUIA.md). Créditos e licenças de terceiros: [CREDITS.md](CREDITS.md). O repositório ainda não tem um arquivo `LICENSE` na raiz.
+Leia o [README em português](README.pt-BR.md).
