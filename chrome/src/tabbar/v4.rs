@@ -35,7 +35,6 @@ struct Entry {
     index: usize,
     id: u32,
     rect: Rect,
-    letter: String,
 }
 
 #[derive(Clone, Debug)]
@@ -65,10 +64,6 @@ fn order(state: &ChromeState) -> Vec<usize> {
     list
 }
 
-fn letter(title: &str) -> String {
-    title.chars().find(|c| c.is_alphanumeric()).map_or_else(String::new, |c| c.to_uppercase().collect())
-}
-
 fn add_tab(l: &mut L, state: &ChromeState, index: usize, rect: Rect) {
     let tab = &state.snap.tabs[index];
     push(&mut l.items, HitTarget::Tab(tab.id), rect, Role::Tab);
@@ -80,7 +75,7 @@ fn add_tab(l: &mut L, state: &ChromeState, index: usize, rect: Rect) {
         let close = Rect::new(rect.right() - 24.0, rect.y + (rect.h - 18.0) / 2.0, 18.0, 18.0);
         push(&mut l.items, HitTarget::TabClose(tab.id), close, Role::Button);
     }
-    l.entries.push(Entry { index, id: tab.id, rect, letter: letter(&tab.title) });
+    l.entries.push(Entry { index, id: tab.id, rect });
 }
 
 pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
