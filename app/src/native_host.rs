@@ -106,6 +106,7 @@ impl Browser {
                 .active_view_id()
                 .and_then(|view| self.model.permissions.borrow().current_prompt_for(view).cloned());
 
+            let tabs = native_ui::TabsPosition::from_settings(&self.model.settings);
             let snap_changed = snap != native.state.snap;
             let profile = self.model.profile.clone();
             let profiles = self.model.profiles.clone();
@@ -119,7 +120,8 @@ impl Browser {
                 || native.state.mods != mods
                 || native.state.profile != profile
                 || native.state.profiles != profiles
-                || native.state.permission_prompt != permission_prompt;
+                || native.state.permission_prompt != permission_prompt
+                || native.state.tabs != tabs;
             if !snap_changed && !state_changed {
                 return;
             }
@@ -141,6 +143,7 @@ impl Browser {
             native.state.profile = profile;
             native.state.profiles = profiles;
             native.state.permission_prompt = permission_prompt;
+            native.set_tabs_position(tabs);
             native.refresh_panel_scroll();
             native.invalidate_full();
             if self.startup.first_paint_done {
@@ -165,6 +168,7 @@ impl Browser {
         );
         if let Some(native) = &mut self.native {
             native.theme = native_ui::theme::from_settings(&self.model.settings);
+            native.set_tabs_position(native_ui::TabsPosition::from_settings(&self.model.settings));
             native.refresh_panel_scroll();
             native.invalidate_full();
             self.window.request_redraw();
