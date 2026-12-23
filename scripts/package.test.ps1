@@ -40,6 +40,8 @@ function New-Fixture([string]$CaseName, [byte[]]$ExeBytes) {
 
     Set-Content -LiteralPath (Join-Path $rootDir 'README.md') -Value "# Fake Godri`nNo local paths."
     Set-Content -LiteralPath (Join-Path $rootDir 'CREDITS.md') -Value '# Credits'
+    Set-Content -LiteralPath (Join-Path $rootDir 'LICENSE') -Value 'fake license'
+    Set-Content -LiteralPath (Join-Path $rootDir 'NOTICE') -Value 'fake notice'
     Set-Content -LiteralPath (Join-Path $rootDir '.env') -Value 'KEY=value'
     Set-Content -LiteralPath (Join-Path $rootDir 'guia\index.md') -Value '# Guia'
 
@@ -94,7 +96,9 @@ try {
         $expected = @(
             "$pkgName/CREDITS.md",
             "$pkgName/godri.exe",
+            "$pkgName/LICENSE",
             "$pkgName/msvcp140.dll",
+            "$pkgName/NOTICE",
             "$pkgName/README.md",
             "$pkgName/SHA256SUMS",
             "$pkgName/THIRD-PARTY-NOTICES.txt",
@@ -145,8 +149,15 @@ try {
 
     # 4. Missing LICENSE without -AllowMissingLicense exits non-zero.
     $fx4 = New-Fixture 'missing-license' $plainExe
+    Remove-Item -LiteralPath (Join-Path $fx4.Root 'LICENSE')
     $code4 = Invoke-Package $fx4 -AllowLocalPaths
     Record 'missing-license' ($code4 -ne 0) "exit=$code4"
+
+    # 4b. Missing NOTICE exits non-zero, even with -AllowMissingLicense.
+    $fx4b = New-Fixture 'missing-notice' $plainExe
+    Remove-Item -LiteralPath (Join-Path $fx4b.Root 'NOTICE')
+    $code4b = Invoke-Package $fx4b -AllowLocalPaths -AllowMissingLicense
+    Record 'missing-notice' ($code4b -ne 0) "exit=$code4b"
 
     # 5. Personal path in README exits non-zero.
     $fx5 = New-Fixture 'readme-leak' $plainExe
