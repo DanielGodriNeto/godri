@@ -119,6 +119,7 @@ impl NativeChrome {
             self.fonts = Fonts::create(scale);
             self.cache.borrow_mut().clear();
         }
+        self.state.tab_reveal = true;
         self.state.parts.mark_stale();
         self.damage.mark_full();
         true
@@ -237,15 +238,29 @@ impl NativeChrome {
         act
     }
 
-    /// Native mouse wheel: only scrolls when the pointer is over an open side panel.
+    /// Native mouse wheel: scrolls the V4 tab column or an open side panel.
     pub fn on_wheel(&mut self, line_delta: f64, pixel_delta: f64) -> bool {
+        let (w, h) = self.logical_size();
+        let (cx, cy) = self.cursor_xy;
+        if let Some(col) = self.state.tab_column(w, h, &self.theme) {
+            if col.contains(cx, cy) {
+                let dy = if line_delta.abs() > 0.001 {
+                    line_delta * godri_chrome::tabbar::v4::ROW_STEP
+                } else {
+                    pixel_delta / self.scale
+                };
+                let changed = godri_chrome::tabbar::v4::scroll_by(&mut self.state, col, &self.theme, -dy);
+                if changed {
+                    self.invalidate_rect(col);
+                }
+                return changed;
+            }
+        }
         if self.state.active_panel.is_none() {
             return false;
         }
-        let (w, h) = self.logical_size();
         let side = self.state.sidebar_rect(w, h, &self.theme);
         let panel_x = side.x + self.theme.rail_w();
-        let (cx, cy) = self.cursor_xy;
         if cx < panel_x || cx >= side.x + side.w || cy < side.y || cy >= side.bottom() {
             return false;
         }
