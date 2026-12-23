@@ -261,6 +261,19 @@ struct PendingMenu {
 /// Asks the page for the selected text, capped; empty when nothing is selected.
 const SELECTION_SCRIPT: &str = "(function(){var s=String(window.getSelection?window.getSelection():'');return s.length>2000?s.slice(0,2000):s})()";
 
+/// Diagnostic switches for the 0xC0000374 crash hunt. Each one is read from the environment;
+/// unset means the normal behaviour. Logs the active switches once per run.
+pub(crate) const DIAG_FLAGS: [&str; 3] = ["GODRI_DIAG_GC_DEFAULT", "GODRI_DIAG_NO_JIT", "GODRI_DIAG_NO_TRIM"];
+
+pub(crate) fn diag_flag(name: &str) -> bool {
+    static LOG: std::sync::Once = std::sync::Once::new();
+    LOG.call_once(|| {
+        let active: Vec<&str> = DIAG_FLAGS.into_iter().filter(|f| std::env::var_os(f).is_some()).collect();
+        eprintln!("[diag] active switches: {}", if active.is_empty() { "none".to_owned() } else { active.join(", ") });
+    });
+    std::env::var_os(name).is_some()
+}
+
 /// Bounds in-memory caches, session history pipelines, worker pools, and SpiderMonkey GC
 /// growth, and disables unused XR/gamepad features while keeping CSS/JS fast paths enabled.
 fn tune_preferences(preferences: &mut servo::Preferences) {
@@ -269,10 +282,15 @@ fn tune_preferences(preferences: &mut servo::Preferences) {
     preferences.session_history_max_length = SESSION_HISTORY_LIMIT;
     preferences.thread_pool_async_runtime_workers_max = ASYNC_RUNTIME_WORKERS_MAX;
     preferences.thread_pool_canvas_workers = CANVAS_WORKERS_MAX;
-    preferences.js_mem_gc_empty_chunk_count_min = 0;
-    preferences.js_mem_gc_high_frequency_low_limit_mb = 64;
-    preferences.js_mem_gc_high_frequency_high_limit_mb = 256;
-    preferences.js_mem_gc_malloc_threshold_base_mb = 24;
+    if !diag_flag("GODRI_DIAG_GC_DEFAULT") {
+        preferences.js_mem_gc_empty_chunk_count_min = 0;
+        preferences.js_mem_gc_high_frequency_low_limit_mb = 64;
+        preferences.js_mem_gc_high_frequency_high_limit_mb = 256;
+        preferences.js_mem_gc_malloc_threshold_base_mb = 24;
+    }
+    if diag_flag("GODRI_DIAG_NO_JIT") {
+        preferences.js_disable_jit = true;
+    }
     preferences.dom_webxr_enabled = false;
     preferences.dom_webxr_glwindow_enabled = false;
     preferences.dom_webxr_hands_enabled = false;
