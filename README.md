@@ -153,7 +153,7 @@ Limits: with focus on a Servo page, browser shortcuts do not work. Click the int
 - AI provider keys go to Windows Credential Manager. The app overwrites the key buffers it controls after use. It does not guarantee that no copies remain in memory.
 - Ad and tracker lists download over HTTPS at runtime and refresh weekly.
 - Clearing data on close is documented per storage type in [docs/GUIA.md](docs/GUIA.md).
-- The AI assistant asks for your yes before it clicks a buy, send, submit, delete or confirm control, and before it leaves the sites of the task.
+- When the AI agent is on, it asks for your yes before it clicks a button or link whose text looks like buy, send, submit, delete or confirm, and before it leaves the site of the task. The check goes by the text, so a button with a vague label can slip through, and typing into a field does not ask. Keep an eye on it.
 
 ## Install from the release zip
 
