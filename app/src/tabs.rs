@@ -1164,6 +1164,10 @@ impl Tabs {
     /// Manual swap of the active tab; the choice is remembered for the site.
     pub fn swap_engine(&mut self) {
         let current = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
+        // A swap rebuilds the page, so unsent form text would be lost: keep the page.
+        if current.is_some_and(|e| e.form_dirty()) {
+            return;
+        }
         let Some(kind) = current.map(|e| e.kind().other()) else { return };
         self.rebuild_on(self.active, kind);
     }
