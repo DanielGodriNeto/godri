@@ -190,8 +190,15 @@ impl Browser {
     pub(crate) fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
         let was_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
         let moves = moves_focus(&act);
+        let new_tab = opens_tab(&act);
         let quit = self.dispatch_native_action(act);
         let now_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
+        if new_tab {
+            if let Some(n) = &self.native {
+                n.take_keyboard();
+            }
+            self.window.set_ime_allowed(true);
+        }
         if returns_focus(was_open, now_open, moves) {
             self.model.tabs.focus_page();
         }
@@ -423,10 +430,17 @@ impl Browser {
     }
 }
 
-/// True for actions that put the focus somewhere on purpose: the address bar and the find bar.
+/// True for actions that put the focus somewhere on purpose: the address bar, the find bar,
+/// and a new tab, which opens with the address bar focused.
 fn moves_focus(act: &native_ui::NativeAction) -> bool {
     use native_ui::NativeAction as A;
-    matches!(act, A::FocusOmnibox | A::Find { .. } | A::FindEnd)
+    matches!(act, A::FocusOmnibox | A::Find { .. } | A::FindEnd | A::NewTab(_) | A::NewPrivateTab)
+}
+
+/// True for the actions that open a tab.
+fn opens_tab(act: &native_ui::NativeAction) -> bool {
+    use native_ui::NativeAction as A;
+    matches!(act, A::NewTab(_) | A::NewPrivateTab)
 }
 
 /// True when the palette was open and is now closed by an action that leaves the focus alone.
@@ -459,6 +473,15 @@ mod focus_tests {
     #[test]
     fn a_command_that_moves_the_focus_keeps_it() {
         assert!(!returns_focus(true, false, moves_focus(&A::FocusOmnibox)));
+    }
+
+    #[test]
+    fn a_new_tab_takes_the_focus_to_the_bar_not_the_page() {
+        for act in [A::NewTab(None), A::NewPrivateTab] {
+            assert!(opens_tab(&act));
+            assert!(!returns_focus(true, false, moves_focus(&act)));
+        }
+        assert!(!opens_tab(&A::Redraw));
     }
 
     #[test]
