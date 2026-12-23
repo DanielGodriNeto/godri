@@ -218,6 +218,25 @@ fn is_blocked_about(url: &str) -> bool {
     lower.starts_with("about:") && lower != "about:blank"
 }
 
+/// True when a key press may change a form field's text: typed characters, deletes, Enter (it can
+/// submit), paste, cut and undo/redo with Ctrl or Cmd. Releases, arrows, copy and other app
+/// shortcuts do not. Unknown keys count, to be safe.
+fn key_changes_text(key: &WKey, pressed: bool, command: bool) -> bool {
+    if !pressed {
+        return false;
+    }
+    match key {
+        WKey::Character(c) if command => {
+            let lower = c.to_ascii_lowercase();
+            matches!(lower.as_str(), "v" | "x" | "z" | "y")
+        }
+        WKey::Character(_) => true,
+        WKey::Named(WNamed::Backspace | WNamed::Delete | WNamed::Enter | WNamed::Process) => true,
+        WKey::Named(_) => false,
+        WKey::Dead(_) | WKey::Unidentified(_) => true,
+    }
+}
+
 struct Delegate {
     proxy: EventLoopProxy<UserEvent>,
     blocker: Arc<Blocker>,
@@ -253,6 +272,9 @@ struct Delegate {
     /// True after a right-button drag was eaten as a gesture, so Servo's own context menu is
     /// skipped once; cleared on the next right-button press.
     gesture_ate: Cell<bool>,
+    /// Tabs whose page holds typed text nothing has sent yet, with the address of the document
+    /// the text was typed into. Cleared when a navigation to another address completes.
+    form_dirty: RefCell<HashMap<servo::WebViewId, String>>,
 }
 
 /// A Servo context menu Godri shows in its own UI, and what each line does.
@@ -429,6 +451,26 @@ impl Delegate {
         self.blocked.borrow().get(&webview).copied().unwrap_or(0)
     }
 
+    fn form_dirty_of(&self, webview: servo::WebViewId) -> bool {
+        self.form_dirty.borrow().contains_key(&webview)
+    }
+
+    /// Records that the page's document now holds text not yet sent.
+    fn mark_form_dirty(&self, webview: &WebView) {
+        let address = webview.url().map(|u| u.to_string()).unwrap_or_default();
+        self.form_dirty.borrow_mut().insert(webview.id(), address);
+    }
+
+    /// A page finished loading: when its address is no longer the one the text was typed into,
+    /// the old document is gone and so is its text.
+    fn clear_form_dirty_after_navigation(&self, webview: &WebView) {
+        let now = webview.url().map(|u| u.to_string()).unwrap_or_default();
+        let mut dirty = self.form_dirty.borrow_mut();
+        if dirty.get(&webview.id()).is_some_and(|marked| *marked != now) {
+            dirty.remove(&webview.id());
+        }
+    }
+
     fn is_warm(&self, id: servo::WebViewId) -> bool {
         self.warm_ids.borrow().contains(&id)
     }
@@ -481,6 +523,7 @@ impl Delegate {
         self.https.release(id);
         self.clear_hover(id);
         self.blocked.borrow_mut().remove(&id);
+        self.form_dirty.borrow_mut().remove(&id);
         self.clear_menu_for(id);
         self.unmark_warm(id);
         self.claimed_warm.borrow_mut().retain(|x| *x != id);
@@ -668,6 +711,9 @@ impl WebViewDelegate for Delegate {
             }
             return;
         }
+        if status == LoadStatus::Complete {
+            self.clear_form_dirty_after_navigation(&webview);
+        }
         let _ = self.proxy.send_event(UserEvent::PageChanged);
         if status == LoadStatus::HeadParsed {
             run_scriptlets(&webview, &self.blocker);
@@ -771,6 +817,7 @@ impl ServoHost {
                 deferred: Rc::new(Deferred::default()),
                 gesture_ids: RefCell::new(HashMap::new()),
                 gesture_ate: Cell::new(false),
+                form_dirty: RefCell::new(HashMap::new()),
             }),
             active: RefCell::new(None),
             warm: RefCell::new(WarmPool::new(MAX_WARM_VIEWS)),
@@ -971,6 +1018,9 @@ impl ServoHost {
         }
         let active = self.active.borrow();
         let Some(view) = active.as_ref() else { return };
+        if self.marks_form_dirty(event) {
+            self.delegate.mark_form_dirty(view);
+        }
         let input = self.translate(event);
         self.track_gesture(event, view.id());
         if let Some(input) = input {
@@ -1021,6 +1071,21 @@ impl ServoHost {
                 let _ = self.delegate.proxy.send_event(UserEvent::Gesture(id, strokes));
             }
             _ => {}
+        }
+    }
+
+    /// True when the event may change a form field's text: see `key_changes_text`. IME text and
+    /// dropped files count too, to be safe.
+    fn marks_form_dirty(&self, event: &WindowEvent) -> bool {
+        let mods = self.modifiers.get();
+        let command = mods.contains(Modifiers::CONTROL) || mods.contains(Modifiers::META);
+        match event {
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                key_changes_text(&key.logical_key, key.state == ElementState::Pressed, command)
+            }
+            WindowEvent::Ime(winit::event::Ime::Commit(_) | winit::event::Ime::Preedit(..))
+            | WindowEvent::DroppedFile(_) => true,
+            _ => false,
         }
     }
 
@@ -1317,6 +1382,10 @@ impl Engine for ServoEngine {
         self.hide();
     }
 
+    fn form_dirty(&self) -> bool {
+        self.host.delegate.form_dirty_of(self.view.id())
+    }
+
     fn set_bounds(&self, bounds: Bounds) {
         self.host.set_bounds(bounds);
     }
@@ -1552,6 +1621,24 @@ mod tests {
         assert!(!is_blocked_about("about:blank"));
         assert!(!is_blocked_about("https://example.com/about:memory"));
         assert!(!is_blocked_about("https://example.com/"));
+    }
+
+    #[test]
+    fn only_text_changing_keys_mark_a_form_dirty() {
+        use winit::keyboard::{Key, NamedKey};
+        let typed = |s: &str| Key::Character(s.into());
+        assert!(key_changes_text(&typed("a"), true, false));
+        assert!(key_changes_text(&typed("A"), true, false));
+        assert!(key_changes_text(&Key::Named(NamedKey::Backspace), true, false));
+        assert!(key_changes_text(&Key::Named(NamedKey::Delete), true, false));
+        assert!(key_changes_text(&Key::Named(NamedKey::Enter), true, false));
+        assert!(key_changes_text(&typed("v"), true, true), "paste");
+        assert!(key_changes_text(&typed("X"), true, true), "cut");
+        assert!(key_changes_text(&Key::Dead(None), true, false), "unknown keys count");
+        assert!(!key_changes_text(&typed("c"), true, true), "copy keeps the text");
+        assert!(!key_changes_text(&typed("t"), true, true), "app shortcut");
+        assert!(!key_changes_text(&Key::Named(NamedKey::ArrowLeft), true, false));
+        assert!(!key_changes_text(&typed("a"), false, false), "key release");
     }
 
     #[test]
