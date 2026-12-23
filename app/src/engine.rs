@@ -44,6 +44,12 @@ pub trait Engine {
     fn set_zoom(&self, level: f64);
     /// True while the page is still loading.
     fn loading(&self) -> bool;
+    /// URI of the last certificate error for this tab, if one is stored. The default is
+    /// `None`: Servo has no certificate signal (its delegate in servo-0.8.0 offers none), so it
+    /// stays neutral.
+    fn cert_error(&self) -> Option<String> {
+        None
+    }
     fn set_visible(&self, visible: bool);
     /// Pauses a page that is not on screen to save CPU and memory; showing it
     /// resumes it. A no-op where the engine cannot.
