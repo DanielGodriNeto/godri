@@ -55,7 +55,7 @@ pub fn snapshot_from_tabs(tabs: &[TabView], maximized: bool, toast: Option<Strin
             s.can_back = t.can_back;
             s.can_forward = t.can_forward;
             s.loading = t.loading;
-            s.ui.security = godri_chrome::contract::page_security(&t.url, t.loading);
+            s.ui.security = godri_chrome::contract::page_security(&t.url);
             s.hover = t.hover_url.clone();
             s.zoom_pct = (t.zoom * 100.0).round() as u32;
             s.tiled = t.tiled;

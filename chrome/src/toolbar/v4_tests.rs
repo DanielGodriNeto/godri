@@ -143,7 +143,7 @@ fn loading_and_unconfirmed_pages_never_draw_a_lock() {
 #[test]
 fn page_security_paint_matches_policy() {
     let paint_url = |url: &str, loading: bool| {
-        let sec = crate::contract::page_security(url, loading);
+        let sec = crate::contract::page_security(url);
         let mut s = state(url, sec);
         s.snap.loading = loading;
         paint(&s, 1000.0)
@@ -151,6 +151,9 @@ fn page_security_paint_matches_policy() {
 
     let http = paint_url("http://example.com", false);
     assert!(http.texts.borrow().iter().any(|t| t == "Não seguro"));
+
+    let http_loading = paint_url("http://example.com", true);
+    assert!(http_loading.texts.borrow().iter().any(|t| t == "Não seguro"));
 
     let https = paint_url("https://example.com", false);
     assert!(!https.icons.borrow().contains(&Icon::Lock));

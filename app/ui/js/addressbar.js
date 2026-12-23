@@ -280,7 +280,7 @@
   function isLocalHost(url) {
     try {
       const h = new URL(url).hostname;
-      return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+      return h === "localhost" || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(h) || h === "[::1]";
     } catch (_) {
       return false;
     }
@@ -288,7 +288,7 @@
 
   function secIcon(t) {
     const internal = !t || U.isInternal(t.url);
-    const secure = t && /^https:/.test(t.url);
+    const secure = t && /^https:/i.test(t.url);
     const local = !internal && !secure && t && isLocalHost(t.url);
     const key = internal ? "int" : secure ? "sec" : local ? "loc" : "warn";
     if (key === prev.sec) return;

@@ -95,13 +95,18 @@ pub enum Security {
     CertError,
 }
 
-fn starts_ascii_ci(s: &str, prefix: &str) -> bool {
+pub(crate) fn starts_ascii_ci(s: &str, prefix: &str) -> bool {
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
 pub fn is_local_url(url: &str) -> bool {
-    let url = url.trim();
-    let authority = url
+    let cleaned: String = url
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    let authority = cleaned
         .split_once("://")
         .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
         .unwrap_or("");
@@ -111,13 +116,16 @@ pub fn is_local_url(url: &str) -> bool {
     } else {
         host.split(':').next().unwrap_or("")
     };
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback();
+    }
+    host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-pub fn page_security(url: &str, loading: bool) -> Security {
-    if loading {
-        return Security::Unknown;
-    }
+pub fn page_security(url: &str) -> Security {
     let url = url.trim();
     if starts_ascii_ci(url, "http://") && !is_local_url(url) {
         Security::Insecure
@@ -316,18 +324,22 @@ mod tests {
 
     #[test]
     fn page_security_classifies_urls() {
-        assert_eq!(page_security("http://example.com", false), Security::Insecure);
-        assert_eq!(page_security("HTTP://EXAMPLE.COM", false), Security::Insecure);
-        assert_eq!(page_security("https://example.com", false), Security::Unknown);
-        assert_eq!(page_security("http://localhost:3000/x", false), Security::Unknown);
-        assert_eq!(page_security("http://127.0.0.1/", false), Security::Unknown);
-        assert_eq!(page_security("http://[::1]:8080/", false), Security::Unknown);
-        assert_eq!(page_security("http://localhost.example.com/", false), Security::Insecure);
-        assert_eq!(page_security("http://evil.example@localhost/", false), Security::Unknown);
-        assert_eq!(page_security("http://localhost@evil.example/", false), Security::Insecure);
-        assert_eq!(page_security("godri://start", false), Security::Unknown);
-        assert_eq!(page_security("about:blank", false), Security::Unknown);
-        assert_eq!(page_security("", false), Security::Unknown);
-        assert_eq!(page_security("http://example.com", true), Security::Unknown);
+        assert_eq!(page_security("http://example.com"), Security::Insecure);
+        assert_eq!(page_security("HTTP://EXAMPLE.COM"), Security::Insecure);
+        assert_eq!(page_security("https://example.com"), Security::Unknown);
+        assert_eq!(page_security("http://localhost:3000/x"), Security::Unknown);
+        assert_eq!(page_security("http://127.0.0.1/"), Security::Unknown);
+        assert_eq!(page_security("http://127.0.0.2/"), Security::Unknown);
+        assert_eq!(page_security("http://[::1]:8080/"), Security::Unknown);
+        assert_eq!(page_security("http://127.0.0.1.evil.com/"), Security::Insecure);
+        assert_eq!(page_security("http://localhost.example.com/"), Security::Insecure);
+        assert_eq!(page_security("http://evil.example@localhost/"), Security::Unknown);
+        assert_eq!(page_security("http://localhost@evil.example/"), Security::Insecure);
+        assert_eq!(page_security("http://evil.example\\@localhost/"), Security::Insecure);
+        assert_eq!(page_security("http://evil.example\t\n@localhost/"), Security::Insecure);
+        assert_eq!(page_security("godri://start"), Security::Unknown);
+        assert_eq!(page_security("about:blank"), Security::Unknown);
+        assert_eq!(page_security(""), Security::Unknown);
+        assert_eq!(page_security("HTTP://127.0.0.1.EVIL.COM/"), Security::Insecure);
     }
 }

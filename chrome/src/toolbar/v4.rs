@@ -51,12 +51,10 @@ fn site_of(state: &ChromeState, url: &str) -> Site {
     if url.is_empty() {
         return Site::Start;
     }
-    if state.snap.loading {
-        return Site::Pending;
-    }
     match state.snap.ui.security {
         Security::Insecure => Site::Insecure,
         Security::CertError => Site::CertError,
+        Security::Unknown | Security::Secure if state.snap.loading => Site::Pending,
         Security::Unknown | Security::Secure => Site::Neutral,
     }
 }
