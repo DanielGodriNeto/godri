@@ -2,7 +2,7 @@
 //! that already exist. Enter runs the picked one, Esc or F2 closes it and returns the keyboard.
 
 use std::borrow::Cow;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use godri_chrome::contract::{hit, Item, ItemFlags, Role};
 use godri_chrome::{Align, Font, Surface};
@@ -45,6 +45,9 @@ pub const COMMANDS: &[(&str, &str, Cmd)] = &[
     ("Zoom 100%", "Ctrl+0", Cmd::ZoomReset),
 ];
 
+/// Page focus events this soon after opening are late WebView2 events, not user clicks.
+const PAGE_FOCUS_GRACE: Duration = Duration::from_millis(300);
+
 /// State only this slice reads; `ChromeState` holds it.
 #[derive(Default)]
 pub struct Own {
@@ -52,6 +55,8 @@ pub struct Own {
     pub query: String,
     /// Index into the filtered list, not into `COMMANDS`.
     pub selected: usize,
+    /// When F2 opened the palette.
+    pub opened_at: Option<Instant>,
 }
 
 /// Running animations; empty while idle.
@@ -123,16 +128,20 @@ pub fn step_selection(selected: usize, count: usize, forward: bool) -> usize {
 
 fn close(own: &mut Own) {
     own.open = false;
+    own.opened_at = None;
     own.query.clear();
     own.selected = 0;
 }
 
 /// Closes the palette when the page takes the focus, for example after a click in the page.
-/// True if it was open.
-pub fn dismiss(state: &mut ChromeState) -> bool {
-    let open = state.parts.palette.own.open;
-    close(&mut state.parts.palette.own);
-    open
+/// Focus events within `PAGE_FOCUS_GRACE` of opening are late and ignored. True if it closed.
+pub fn dismiss(state: &mut ChromeState, now: Instant) -> bool {
+    let own = &mut state.parts.palette.own;
+    if !own.open || own.opened_at.is_some_and(|at| now.saturating_duration_since(at) < PAGE_FOCUS_GRACE) {
+        return false;
+    }
+    close(own);
+    true
 }
 
 pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
@@ -210,6 +219,9 @@ fn item_label(l: &L, item: &Item) -> &'static str {
 fn run(state: &mut ChromeState, index: usize) -> Option<NativeAction> {
     let (_, _, cmd) = *COMMANDS.get(index)?;
     close(&mut state.parts.palette.own);
+    if matches!(cmd, Cmd::NewTab | Cmd::NewPrivateTab) {
+        state.open_new_tab_bar();
+    }
     Some(action(cmd))
 }
 
@@ -237,6 +249,7 @@ pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction>
             close(own);
         } else {
             own.open = true;
+            own.opened_at = Some(Instant::now());
         }
         return Some(NativeAction::Redraw);
     }
@@ -399,13 +412,36 @@ mod tests {
     fn page_focus_closes_an_open_palette() {
         let mut state = ChromeState::default();
         state.parts.palette.own.open = true;
-        assert!(dismiss(&mut state));
+        assert!(dismiss(&mut state, Instant::now()));
         assert!(!state.parts.palette.own.open);
     }
 
     #[test]
     fn page_focus_on_a_closed_palette_reports_nothing() {
         let mut state = ChromeState::default();
-        assert!(!dismiss(&mut state));
+        assert!(!dismiss(&mut state, Instant::now()));
+    }
+
+    #[test]
+    fn late_page_focus_right_after_opening_is_ignored() {
+        let base = Instant::now();
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        state.parts.palette.own.opened_at = Some(base);
+        assert!(!dismiss(&mut state, base + Duration::from_millis(299)));
+        assert!(state.parts.palette.own.open);
+        assert!(dismiss(&mut state, base + Duration::from_millis(300)));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn new_tab_commands_open_a_tab_and_focus_the_bar() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_key(&mut state, &key("Enter")), Some(NativeAction::NewTab(None)));
+        assert!(state.omnibox.focused);
+        state.parts.palette.own.open = true;
+        state.parts.palette.own.selected = 1;
+        assert_eq!(on_key(&mut state, &key("Enter")), Some(NativeAction::NewPrivateTab));
     }
 }
