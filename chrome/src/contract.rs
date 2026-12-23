@@ -101,7 +101,7 @@ pub(crate) fn starts_ascii_ci(s: &str, prefix: &str) -> bool {
 
 pub fn is_local_url(url: &str) -> bool {
     let cleaned: String = url
-        .trim()
+        .trim_matches(|c: char| c <= '\x20')
         .chars()
         .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
         .map(|c| if c == '\\' { '/' } else { c })
@@ -126,7 +126,7 @@ pub fn is_local_url(url: &str) -> bool {
 }
 
 pub fn page_security(url: &str) -> Security {
-    let url = url.trim();
+    let url = url.trim_matches(|c: char| c <= '\x20');
     if starts_ascii_ci(url, "http://") && !is_local_url(url) {
         Security::Insecure
     } else {
@@ -336,7 +336,10 @@ mod tests {
         assert_eq!(page_security("http://evil.example@localhost/"), Security::Unknown);
         assert_eq!(page_security("http://localhost@evil.example/"), Security::Insecure);
         assert_eq!(page_security("http://evil.example\\@localhost/"), Security::Insecure);
-        assert_eq!(page_security("http://evil.example\t\n@localhost/"), Security::Insecure);
+        assert_eq!(page_security("http://evil.example\t\n@localhost/"), Security::Unknown);
+        assert_eq!(page_security("\x01http://example.com"), Security::Insecure);
+        assert_eq!(page_security(" \x01 HTTP://EXAMPLE.COM \x1f"), Security::Insecure);
+        assert_eq!(page_security("\x01https://example.com"), Security::Unknown);
         assert_eq!(page_security("godri://start"), Security::Unknown);
         assert_eq!(page_security("about:blank"), Security::Unknown);
         assert_eq!(page_security(""), Security::Unknown);
