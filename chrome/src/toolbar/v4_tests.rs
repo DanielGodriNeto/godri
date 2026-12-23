@@ -32,6 +32,7 @@ struct Rec {
     icons: RefCell<Vec<Icon>>,
     fills: RefCell<Vec<(Rect, Color)>>,
     boxes: RefCell<Vec<(String, Rect)>>,
+    circles: RefCell<Vec<(f64, f64, f64)>>,
 }
 
 impl Surface for Rec {
@@ -46,7 +47,9 @@ impl Surface for Rec {
     fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
     fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
     fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
-    fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn circle(&self, cx: f64, cy: f64, r: f64, _: Option<Color>, _: Option<(Color, f64)>) {
+        self.circles.borrow_mut().push((cx, cy, r));
+    }
     fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
     fn draw_icon(&self, icon: Icon, _: Rect, _: Color) {
         self.icons.borrow_mut().push(icon);
