@@ -19,6 +19,8 @@ const FIELD_W: f64 = 260.0;
 const BTN_W: f64 = 72.0;
 const PAD: f64 = 8.0;
 const GAP: f64 = 6.0;
+/// Height of the band the bar takes over the page while it is open.
+pub const BAND_H: f64 = 40.0;
 
 /// State only this slice reads; `ChromeState` holds it.
 #[derive(Default)]
@@ -185,7 +187,7 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     if !own.open {
         return L::default();
     }
-    let h = rect.h.min(40.0).max(0.0);
+    let h = rect.h.min(BAND_H).max(0.0);
     let y = rect.y + (rect.h - h) * 0.5;
     let mut x = rect.x + PAD;
     let field = Rect::new(x, y + 4.0, FIELD_W, h - 8.0);
