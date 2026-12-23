@@ -267,8 +267,6 @@ pub struct Tabs {
     last_trim: Option<Instant>,
     /// Pending thumbnail capture timer for the active Chromium tab.
     thumb_due: ThumbQueue,
-    /// Sequence number of the last tree sample that triggered a ceiling unload.
-    last_ceiling_unload_seq: Option<u64>,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -299,7 +297,6 @@ impl Tabs {
             views: ViewStates::default(),
             last_trim: None,
             thumb_due: ThumbQueue::default(),
-            last_ceiling_unload_seq: None,
         }
     }
 
@@ -955,7 +952,6 @@ impl Tabs {
             tab.loading = false;
         }
         self.views.tabs.clear();
-        self.last_ceiling_unload_seq = None;
         all
     }
 
@@ -1627,9 +1623,7 @@ impl Tabs {
         let now = Instant::now();
         self.touch_shown_at(now);
         let candidates = self.candidates();
-        let seq = crate::memory::cached_tree_seq();
-        let pressure_mb = if hibernate::ceiling_step_ready(self.last_ceiling_unload_seq, seq) { used_mb } else { 0 };
-        let plan = hibernate::plan(&candidates, now, minutes, pressure_mb, ceiling_mb, downloading);
+        let plan = hibernate::plan(&candidates, now, minutes, used_mb, ceiling_mb, downloading);
         let suspended_any = !plan.suspend.is_empty();
         for id in plan.suspend {
             if let Some(i) = self.position(id) {
@@ -1643,9 +1637,6 @@ impl Tabs {
         let mut any = false;
         for id in plan.unload {
             any |= self.hibernate(id);
-        }
-        if any {
-            self.last_ceiling_unload_seq = Some(seq);
         }
         let over_ceiling = ceiling_mb > 0 && used_mb > ceiling_mb;
         if over_ceiling {
@@ -1831,7 +1822,7 @@ impl Tabs {
                 private: t.private,
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
-                // Sem medição por aba; a UI mostra indisponível.
+                // No per-tab measurement; the UI shows it as unavailable.
                 tab_mb: None,
                 hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),
                 can_back: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_back()),
