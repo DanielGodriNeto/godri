@@ -11,10 +11,17 @@ By default (`Auto`), a site goes to the engine remembered for it. Without a memo
 > **Beta.** Windows only, unsigned executable, playtest-grade. Read [Status and limits](#status-and-limits) before you rely on it.
 
 <p align="center">
-  <img src="docs/shots/overlay-menu-over-page.png" alt="Godri native interface with the overlay menu open over a web page" width="840" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.png" />
+    <img src="docs/media/hero-light.png" alt="Godri logo in the dark and light themes, with koi drawn in ASCII characters" width="840" />
+  </picture>
+  <br/><sub>Illustration, not a screenshot of the app.</sub>
 </p>
 
-<!-- PENDING VISUAL (docs/midia-lancamento): replace the image above with a <picture> using hero-dark.png (prefers-color-scheme: dark) and hero-light.png. Alt: "Godri window in dark and light themes, one tab with the koi start page". -->
+<p align="center">
+  <img src="docs/shots/overlay-menu-over-page.png" alt="Godri native interface with the overlay menu open over a web page" width="840" />
+  <br/><sub>Real screenshot: the overlay menu open over a web page.</sub>
+</p>
 
 ## Why it exists
 
@@ -24,7 +31,11 @@ Most browsers ship one engine and one interface. Godri tests a different split:
 - **A native interface.** The default UI is drawn in Rust with Win32 GDI and ClearType. It does not run a web page for its chrome. A web UI stays available with `--webview-ui`.
 - **A koi.** The native UI carries a koi simulation. It is the background of the start page and part of the app's visual identity. It is a small thing, but it is the reason the interface does not look like every other browser.
 
-<!-- PENDING VISUAL: koi.gif (animated koi, 24 fps max, under 2 MB) next to the "A koi" bullet above. Alt: "Animated koi swimming in the native start page". -->
+<p align="center">
+  <img src="docs/media/koi.gif" alt="Animated koi drawn in ASCII characters, swimming in a loop" width="840" />
+  <br/><sub>Rendered in headless Chrome from the web start page's Koi background (<code>app/ui/js/koi.js</code>). The native start page runs the same simulation (<code>app/src/native_ui/koi.rs</code>). This GIF is not a capture of the app.</sub>
+</p>
+
 <!-- PENDING VISUAL: classic.png, v4-sumi.png, v4-washi.png in a "Screens" block here. Alts: "Classic interface, tab strip on top"; "UI v4 in the sumi theme"; "UI v4 in the washi theme". -->
 
 ## Highlights
@@ -70,7 +81,10 @@ Method, idle CPU and startup numbers are in [docs/PERFORMANCE.md](docs/PERFORMAN
 
 ## Architecture
 
-<!-- PENDING VISUAL: engines.svg, the same flow as the diagram below, for pages that do not render Mermaid. Alt: "Godri routes each site to Chromium or Servo". -->
+<p align="center">
+  <img src="docs/media/engines.svg" alt="Godri routes each tab to Servo or Chromium, with the same native UI" width="840" />
+</p>
+
 
 ```mermaid
 flowchart LR
