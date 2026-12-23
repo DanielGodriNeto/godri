@@ -175,12 +175,12 @@ impl Browser {
         self.push_state();
     }
 
-    /// Sends the page's find answer to the native find bar. Servo and pages
-    /// without a count send nothing, so the bar keeps no count for them.
+    /// Sends the page's find answer to the native find bar. A page that cannot
+    /// answer sends nothing, so the bar shows no count for it.
     pub(crate) fn native_find_result(&mut self, json: &str) {
         let Ok(result) = serde_json::from_str::<crate::find::FindResult>(json) else { return };
         if let Some(native) = &mut self.native {
-            native.set_find_count(result.n);
+            native.set_find_count(result.n, result.at);
         }
     }
 
@@ -226,7 +226,17 @@ impl Browser {
                 return false;
             }
             A::Find { text, backwards, clear } => {
-                let _ = self.model.tabs.find(&text, backwards, clear);
+                if !self.model.tabs.find(&text, backwards, clear) {
+                    if let Some(native) = &mut self.native {
+                        native.set_find_unsupported();
+                    }
+                    self.window.request_redraw();
+                }
+                return false;
+            }
+            A::FindEnd => {
+                let _ = self.model.tabs.find("", false, true);
+                self.model.tabs.focus_page();
                 return false;
             }
             A::ToggleSetting(idx) => {
