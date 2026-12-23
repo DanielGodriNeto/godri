@@ -133,6 +133,10 @@ pub trait Engine {
     fn form_dirty(&self) -> bool {
         false
     }
+    /// Counts the edits the page has seen; it grows with every key or paste that may change text.
+    fn form_edits(&self) -> u64 {
+        0
+    }
     /// True while the page is muted.
     fn muted(&self) -> bool {
         false
