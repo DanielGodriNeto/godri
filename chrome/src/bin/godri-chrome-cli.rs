@@ -13,7 +13,7 @@ fn usage() {
     eprintln!("  bench  [--tabs N] [--iters N]");
     eprintln!("  pieces [--tabs N] [--iters N] [--json]");
     eprintln!("  icons  [--size 24] [--scale 1|2] [--out file.ppm]");
-    eprintln!("  toolbar [--out-dir DIR] [--label NAME] [--scales 1,1.5,2] [--themes sumi,washi]");
+    eprintln!("  toolbar [--out-dir DIR] [--label NAME] [--scales 1,1.5,2] [--themes sumi,washi] [--tab-states]");
 }
 
 fn parse_num(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<usize, String> {
@@ -424,7 +424,7 @@ fn write_ppm(path: &str, r: &Raster) -> Result<(), String> {
 }
 
 /// Estado de exemplo: três abas, a do meio ativa, página com histórico.
-fn toolbar_sample_state() -> ChromeState {
+fn toolbar_sample_state(tab_states: bool) -> ChromeState {
     let mut state = ChromeState::default();
     state.open_tab("Início");
     state.open_tab("Documentação do Godri");
@@ -435,6 +435,17 @@ fn toolbar_sample_state() -> ChromeState {
     state.snap.can_back = true;
     state.snap.can_forward = false;
     state.snap.loading = false;
+    if tab_states {
+        // Audible tab (sound icon) and private tab (padlock) for the icon review.
+        for tab in state.snap.tabs.iter_mut() {
+            if tab.title == "Documentação do Godri" {
+                tab.audible = true;
+            }
+            if tab.title == "Notas" {
+                tab.private = true;
+            }
+        }
+    }
     state
 }
 
@@ -444,6 +455,7 @@ fn run_toolbar(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
     let mut scales = vec![1.0f64];
     let mut themes = vec!["sumi".to_string(), "washi".to_string()];
     let mut width = 1000.0f64;
+    let mut tab_states = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out-dir" => out_dir = args.next().ok_or("--out-dir expects a path")?,
@@ -459,6 +471,7 @@ fn run_toolbar(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
                 let v = args.next().ok_or("--themes expects a list")?;
                 themes = v.split(',').map(|s| s.trim().to_string()).collect();
             }
+            "--tab-states" => tab_states = true,
             "--width" => width = args.next().and_then(|v| v.parse().ok()).ok_or("--width expects a number")?,
             "-h" | "--help" => {
                 usage();
@@ -474,7 +487,7 @@ fn run_toolbar(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
             other => return Err(format!("unknown theme: {other}")),
         };
         for &scale in &scales {
-            let state = toolbar_sample_state();
+            let state = toolbar_sample_state(tab_states);
             let (tb, nb) = (theme.tabbar_h(), theme.toolbar_h());
             let r = Raster::new(width, tb + nb, scale, theme.bg0);
             tabbar::draw(&r, Rect::new(0.0, 0.0, width, tb), &state, &theme);
