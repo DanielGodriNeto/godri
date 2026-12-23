@@ -267,10 +267,8 @@ pub struct Tabs {
     last_trim: Option<Instant>,
     /// Pending thumbnail capture timer for the active Chromium tab.
     thumb_due: ThumbQueue,
-    /// Last Servo memory report per tab id (only tab ids and bytes are kept).
-    memory: crate::memory::MemoryReporter,
-    /// When the last Servo memory report was requested.
-    last_memory_sample: Option<Instant>,
+    /// Sequence number of the last tree sample that triggered a ceiling unload.
+    last_ceiling_unload_seq: Option<u64>,
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -301,8 +299,7 @@ impl Tabs {
             views: ViewStates::default(),
             last_trim: None,
             thumb_due: ThumbQueue::default(),
-            memory: crate::memory::MemoryReporter::default(),
-            last_memory_sample: None,
+            last_ceiling_unload_seq: None,
         }
     }
 
@@ -594,7 +591,6 @@ impl Tabs {
     fn close_tab(&mut self, id: u32, settings: &Settings, remember: bool) {
         let Some(i) = self.position(id) else { return };
         let tab = self.tabs.remove(i);
-        self.memory.forget(tab.id);
         self.thumb_due.cancel(tab.id);
         self.views.tabs.remove(&tab.id);
         self.tile.remove(id);
@@ -959,8 +955,7 @@ impl Tabs {
             tab.loading = false;
         }
         self.views.tabs.clear();
-        self.memory = crate::memory::MemoryReporter::default();
-        self.last_memory_sample = None;
+        self.last_ceiling_unload_seq = None;
         all
     }
 
@@ -1552,7 +1547,6 @@ impl Tabs {
         tab.hibernated = true;
         tab.loading = false;
         let id = tab.id;
-        self.memory.forget(id);
         self.views.tabs.remove(&id);
         true
     }
@@ -1633,7 +1627,9 @@ impl Tabs {
         let now = Instant::now();
         self.touch_shown_at(now);
         let candidates = self.candidates();
-        let plan = hibernate::plan(&candidates, now, minutes, used_mb, ceiling_mb, downloading);
+        let seq = crate::memory::cached_tree_seq();
+        let pressure_mb = if hibernate::ceiling_step_ready(self.last_ceiling_unload_seq, seq) { used_mb } else { 0 };
+        let plan = hibernate::plan(&candidates, now, minutes, pressure_mb, ceiling_mb, downloading);
         let suspended_any = !plan.suspend.is_empty();
         for id in plan.suspend {
             if let Some(i) = self.position(id) {
@@ -1647,6 +1643,9 @@ impl Tabs {
         let mut any = false;
         for id in plan.unload {
             any |= self.hibernate(id);
+        }
+        if any {
+            self.last_ceiling_unload_seq = Some(seq);
         }
         let over_ceiling = ceiling_mb > 0 && used_mb > ceiling_mb;
         if over_ceiling {
@@ -1676,67 +1675,6 @@ impl Tabs {
     pub fn counts(&self) -> (usize, usize) {
         let live = self.tabs.iter().filter(|t| t.engine.is_some()).count();
         (live, self.tabs.iter().filter(|t| t.hibernated).count())
-    }
-
-    // ---- Servo memory ----
-
-    /// True when any live tab is a Servo page.
-    pub fn has_servo_tabs(&self) -> bool {
-        self.tabs.iter().any(|t| t.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Servo))
-    }
-
-    /// True when a Servo tab is on screen now.
-    fn visible_servo(&self) -> bool {
-        self.shown_views()
-            .iter()
-            .any(|(i, _)| self.tabs.get(*i).and_then(|t| t.engine.as_ref()).is_some_and(|e| e.kind() == EngineKind::Servo))
-    }
-
-    /// True when the sampling policy asks for a Servo memory report now.
-    pub fn servo_memory_due(&self, now: Instant, ceiling_mb: u64) -> bool {
-        self.has_servo_tabs()
-            && crate::memory::should_sample(
-                now,
-                self.last_memory_sample,
-                self.visible_servo(),
-                self.memory.sum_megabytes(),
-                ceiling_mb,
-            )
-    }
-
-    /// Next time a Servo memory report should be asked for; `None` when the policy is idle.
-    pub fn servo_memory_deadline(&self, now: Instant, ceiling_mb: u64) -> Option<Instant> {
-        if !self.has_servo_tabs() {
-            return None;
-        }
-        if !self.visible_servo() && !crate::memory::over_ceiling(self.memory.sum_megabytes(), ceiling_mb) {
-            return None;
-        }
-        Some(self.last_memory_sample.map_or(now, |at| at + crate::memory::SAMPLE_INTERVAL))
-    }
-
-    pub fn note_servo_memory_sample(&mut self, now: Instant) {
-        self.last_memory_sample = Some(now);
-    }
-
-    /// Stores the last report per open Servo tab, discarding URLs before anything is kept.
-    /// True when a shown value changed.
-    pub fn apply_servo_memory_report(&mut self, report: &servo::profile_traits::mem::MemoryReportResult) -> bool {
-        let targets: Vec<(u32, String)> = self
-            .tabs
-            .iter()
-            .filter(|t| t.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::Servo))
-            .map(|t| (t.id, t.url.clone()))
-            .collect();
-        let refs: Vec<(u32, &str)> = targets.iter().map(|(id, url)| (*id, url.as_str())).collect();
-        let before = self.memory.clone();
-        self.memory.apply_report(report, &refs);
-        self.memory != before
-    }
-
-    /// Last sampled Servo memory of tab `id` in MB; `None` when there is no report for it.
-    pub fn tab_megabytes(&self, id: u32) -> Option<u64> {
-        self.memory.tab_megabytes(id)
     }
 
     // ---- organization ----
@@ -1893,7 +1831,8 @@ impl Tabs {
                 private: t.private,
                 reader: t.reader.is_some(),
                 tiled: tiled.contains(&t.id),
-                tab_mb: self.tab_megabytes(t.id),
+                // Sem medição por aba; a UI mostra indisponível.
+                tab_mb: None,
                 hover_url: (i == self.active).then(|| t.engine.as_ref().and_then(|e| e.hover_url())).flatten(),
                 can_back: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_back()),
                 can_forward: i != self.active || t.engine.as_ref().is_none_or(|e| e.can_go_forward()),
