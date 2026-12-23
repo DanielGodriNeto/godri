@@ -138,7 +138,7 @@ pub enum ConnectionBadge {
 }
 
 pub fn connection_badge(url: &str) -> Option<ConnectionBadge> {
-    let url = url.trim();
+    let url = url.trim_matches(|c: char| c <= '\x20');
     if url.is_empty() || url.eq_ignore_ascii_case("about:blank") {
         return None;
     }
