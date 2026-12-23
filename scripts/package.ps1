@@ -115,6 +115,7 @@ $licenseFiles = @(Get-ChildItem -LiteralPath $root -File | Where-Object Name -Ma
 if ($licenseFiles.Count -eq 0 -and -not $AllowMissingLicense) {
     throw "No LICENSE file in the repository root. The license is the user's decision: add one, or pass -AllowMissingLicense for a private test package."
 }
+if (-not (Test-Path -LiteralPath (Join-Path $root 'NOTICE') -PathType Leaf)) { throw 'No NOTICE file in the repository root.' }
 
 $name = "godri-v$Version-win64"
 $OutDir = (New-Item -ItemType Directory -Force $OutDir).FullName
@@ -124,7 +125,7 @@ try {
     $stage = (New-Item -ItemType Directory -Path (Join-Path $temp $name)).FullName
     Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'godri.exe')
     Copy-Item -LiteralPath $crt -Destination $stage
-    Get-ChildItem -LiteralPath $root -File | Where-Object Name -Match '^(README|CREDITS|LICENSE)([-._].*)?$' |
+    Get-ChildItem -LiteralPath $root -File | Where-Object Name -Match '^(README|CREDITS|LICENSE|NOTICE)([-._].*)?$' |
         ForEach-Object {
             if (Select-String -LiteralPath $_.FullName -Pattern '[A-Z]:[\\/]Users[\\/]' -Quiet) { throw "Personal path found in $($_.Name)" }
             Copy-Item -LiteralPath $_.FullName -Destination $stage
