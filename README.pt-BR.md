@@ -55,7 +55,7 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
 - Abas privadas (`Ctrl+Shift+N`), com indicador visível e sem hibernação.
 - Perfis com `--profile <slug>`. Cada perfil guarda os próprios dados.
 - Bloqueio de anúncios e rastreadores com listas baixadas em tempo de execução. Nenhuma lista fica no repositório.
-- Assistente de IA que usa as suas chaves de API (guardadas no Gerenciador de Credenciais do Windows). Ações sensíveis ou destrutivas sempre pedem confirmação. Nesta beta ele funciona só na UI web (`--webview-ui`). Veja [Estado e limites](#estado-e-limites).
+- Assistente de IA que usa as suas chaves de API (guardadas no Gerenciador de Credenciais do Windows). Botões ou links de comprar, enviar, enviar formulário, excluir ou confirmar pedem confirmação quando o texto deixa isso claro. Nesta beta ele funciona só na UI web (`--webview-ui`). Veja [Estado e limites](#estado-e-limites).
 - Modo leitor, notas, lista de leitura, histórico, favoritos e downloads segmentados com retomada.
 
 <details>
