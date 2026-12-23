@@ -1536,14 +1536,6 @@ impl Browser {
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
         self.feeds_tick();
-        if self.model.settings.memory_ceiling_mb() > 0 && self.model.tabs.counts().0 > 0 {
-            // The ceiling needs a fresh sample even when the UI is hidden, so this does not go
-            // through `request_memory_sample` (which only samples for the visible status bar).
-            let proxy = self.proxy.clone();
-            memory::request_tree_refresh(move |mb| {
-                let _ = proxy.send_event(UserEvent::TreeMemory(mb));
-            });
-        }
         let app_mb = memory::app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
         if self.model.tick() || memory_changed {
