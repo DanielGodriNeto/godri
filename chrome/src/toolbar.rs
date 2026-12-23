@@ -22,6 +22,7 @@ const SUGG_GAP: f64 = 4.0;
 const SUGG_PAD: f64 = 4.0;
 const SUGG_ITEM_H: f64 = 30.0;
 const BADGE_W: f64 = 46.0;
+const INSECURE_BADGE_W: f64 = 72.0;
 
 #[derive(Clone, Debug)]
 pub struct Layout {
@@ -83,10 +84,10 @@ pub fn omnibox_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
 /// Drawable text area inside the omnibox, after the optional connection badge.
 pub fn omnibox_text_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
     let omni = omnibox_rect(rect, state, theme);
-    let text_x = if connection_badge(&state.snap.active_url).is_some() {
-        omni.x + 8.0 + BADGE_W + 2.0
-    } else {
-        omni.x + 10.0
+    let text_x = match connection_badge(&state.snap.active_url, state.snap.loading) {
+        Some(ConnectionBadge::Insecure) => omni.x + 8.0 + INSECURE_BADGE_W + 2.0,
+        Some(_) => omni.x + 8.0 + BADGE_W + 2.0,
+        None => omni.x + 10.0,
     };
     let text_right = (omni.right() - 8.0).max(text_x);
     Rect::new(text_x, omni.y, text_right - text_x, omni.h)
@@ -132,13 +133,14 @@ fn suggest_item_rect(dd: Rect, i: usize) -> Rect {
 pub enum ConnectionBadge {
     Https,
     Local,
+    Insecure,
 }
 
 fn starts_ascii_ci(s: &str, prefix: &str) -> bool {
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
-pub fn connection_badge(url: &str) -> Option<ConnectionBadge> {
+pub fn connection_badge(url: &str, loading: bool) -> Option<ConnectionBadge> {
     let url = url.trim();
     if url.is_empty() || url.eq_ignore_ascii_case("about:blank") {
         return None;
@@ -146,24 +148,14 @@ pub fn connection_badge(url: &str) -> Option<ConnectionBadge> {
     if starts_ascii_ci(url, "godri://") || starts_ascii_ci(url, "about:") || starts_ascii_ci(url, "file://") {
         return Some(ConnectionBadge::Local);
     }
-    let authority = url
-        .split_once("://")
-        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
-        .unwrap_or("");
-    let host = authority.rsplit('@').next().unwrap_or("");
-    let host = if let Some(rest) = host.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host.split(':').next().unwrap_or("")
-    };
-    if host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "::1"
-    {
+    if crate::contract::is_local_url(url) {
         return Some(ConnectionBadge::Local);
     }
     if starts_ascii_ci(url, "https://") {
         return Some(ConnectionBadge::Https);
+    }
+    if !loading && starts_ascii_ci(url, "http://") {
+        return Some(ConnectionBadge::Insecure);
     }
     None
 }
@@ -213,12 +205,13 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         };
         c.round_rect(l.omni, OMNI_R, theme.bg2, Some(border));
 
-        if let Some(badge) = connection_badge(&state.snap.active_url) {
-            let (label, color) = match badge {
-                ConnectionBadge::Https => ("HTTPS", theme.ok),
-                ConnectionBadge::Local => ("LOCAL", theme.text3),
+        if let Some(badge) = connection_badge(&state.snap.active_url, state.snap.loading) {
+            let (label, color, width) = match badge {
+                ConnectionBadge::Https => ("HTTPS", theme.ok, BADGE_W),
+                ConnectionBadge::Local => ("LOCAL", theme.text3, BADGE_W),
+                ConnectionBadge::Insecure => ("Não seguro", theme.warn, INSECURE_BADGE_W),
             };
-            let br = Rect::new(l.omni.x + 8.0, l.omni.y, BADGE_W, l.omni.h);
+            let br = Rect::new(l.omni.x + 8.0, l.omni.y, width, l.omni.h);
             c.text(Font::Small, label, br, color, Align::Left);
         }
 
@@ -447,16 +440,19 @@ mod tests {
 
     #[test]
     fn connection_badge_classifies_urls() {
-        assert_eq!(connection_badge("https://example.com"), Some(ConnectionBadge::Https));
-        assert_eq!(connection_badge("HTTPS://EXAMPLE.COM"), Some(ConnectionBadge::Https));
-        assert_eq!(connection_badge("godri://start"), Some(ConnectionBadge::Local));
-        assert_eq!(connection_badge("about:blank"), None);
-        assert_eq!(connection_badge("ABOUT:BLANK"), None);
-        assert_eq!(connection_badge("http://localhost:3000/x"), Some(ConnectionBadge::Local));
-        assert_eq!(connection_badge("http://127.0.0.1:8080"), Some(ConnectionBadge::Local));
-        assert_eq!(connection_badge("http://[::1]:8080"), Some(ConnectionBadge::Local));
-        assert_eq!(connection_badge("http://example.com"), None);
-        assert_eq!(connection_badge(""), None);
+        assert_eq!(connection_badge("https://example.com", false), Some(ConnectionBadge::Https));
+        assert_eq!(connection_badge("https://example.com", true), Some(ConnectionBadge::Https));
+        assert_eq!(connection_badge("HTTPS://EXAMPLE.COM", false), Some(ConnectionBadge::Https));
+        assert_eq!(connection_badge("godri://start", false), Some(ConnectionBadge::Local));
+        assert_eq!(connection_badge("about:blank", false), None);
+        assert_eq!(connection_badge("ABOUT:BLANK", false), None);
+        assert_eq!(connection_badge("http://localhost:3000/x", false), Some(ConnectionBadge::Local));
+        assert_eq!(connection_badge("http://127.0.0.1:8080", false), Some(ConnectionBadge::Local));
+        assert_eq!(connection_badge("http://[::1]:8080", false), Some(ConnectionBadge::Local));
+        assert_eq!(connection_badge("http://localhost.example.com", false), Some(ConnectionBadge::Insecure));
+        assert_eq!(connection_badge("http://example.com", false), Some(ConnectionBadge::Insecure));
+        assert_eq!(connection_badge("http://example.com", true), None);
+        assert_eq!(connection_badge("", false), None);
     }
 
     #[test]
