@@ -235,3 +235,27 @@ fn check(k: LayoutKey, l: Layout) {
         assert!(!overlaps(button, l.toolbar), "{k:?}");
     }
 }
+
+#[test]
+fn tab_position_tiling_at_standard_small_and_scaled_windows() {
+    let cases = [
+        (1280.0, 800.0, 1.0),
+        (640.0, 480.0, 1.0),
+        (500.0, 400.0, 1.0),
+        (1280.0, 800.0, 1.5),
+    ];
+    for (w, h, scale) in cases {
+        for tabs in [TabsPosition::Top, TabsPosition::Bottom, TabsPosition::Left, TabsPosition::Right] {
+            let k = LayoutKey { tabs, scale, ..key(w, h) };
+            let l = compute(k);
+            assert!(!overlaps(l.tabs, l.content), "{k:?}: tabs {:?} overlaps content {:?}", l.tabs, l.content);
+            for r in [l.tabs, l.content] {
+                assert!(
+                    r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 1e-6 && r.bottom() <= h + 1e-6,
+                    "{k:?}: {r:?} outside window"
+                );
+            }
+            check_tiling(k, l);
+        }
+    }
+}
