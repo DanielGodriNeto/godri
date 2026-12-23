@@ -52,6 +52,8 @@ struct PageInfo {
     muted: bool,
     /// Last scroll offset reported by the page, kept in memory for discard/restore.
     scroll: (f64, f64),
+    /// Certificate error of this tab, memory only (see `cert_alert`).
+    cert: crate::cert_alert::CertAlert,
 }
 
 /// The Win32 handle of the app window, 0 when it cannot be read (a dialog then has no owner).
@@ -270,6 +272,20 @@ fn with_blocking(view: &Rc<wry::WebView>, role: ViewRole, blocker: Arc<Blocker>,
     let (script_view, script_sites, nav_guard, nav_active) = (Rc::downgrade(view), sites, guard, active.clone());
     let nav_filter = requests.clone();
     let scripts_enabled = Cell::new(true);
+    // Observe-only certificate signal. Older runtimes raise no event: the tab stays neutral.
+    let cert_info = info.clone();
+    if !crate::webview2_ext::on_server_certificate_error(view, move |uri| {
+        cert_info.borrow_mut().cert.error_detected(uri);
+    }) {
+        static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("godri: runtime sem evento de certificado (ICoreWebView2_14); aviso desligado");
+        }
+    }
+    let done_info = info.clone();
+    crate::webview2_ext::on_navigation_completed(view, move |success| {
+        done_info.borrow_mut().cert.navigation_completed(success);
+    });
     crate::webview2_ext::on_navigation_start(view, move |uri| {
         if !nav_active.get() {
             return;
@@ -982,6 +998,10 @@ impl Engine for ChromiumEngine {
 
     fn loading(&self) -> bool {
         self.info.borrow().loading
+    }
+
+    fn cert_error(&self) -> Option<String> {
+        self.info.borrow().cert.uri().map(str::to_owned)
     }
 
     fn set_visible(&self, visible: bool) {
