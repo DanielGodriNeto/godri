@@ -90,16 +90,6 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
-/// Native UI: Ctrl+F is owned by the native find bar, so the page never sees it.
-pub fn swallow_native(press: &KeyPress) -> bool {
-    swallow(press)
-}
-
-/// Native UI picks its own key filter: the page-bound one lets Ctrl+F reach WebView2.
-pub fn filter_for(native: bool) -> fn(&KeyPress) -> bool {
-    if native { swallow_native } else { swallow }
-}
-
 /// Shortcuts that act once per press: a held key must not repeat them.
 pub fn fires_once(press: &KeyPress) -> bool {
     press.ctrl && !press.alt && matches!((press.key, press.shift), ("t", false) | ("n", true) | ("d", false))
@@ -434,12 +424,11 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_f_is_left_to_the_page_only_in_native_ui() {
+    fn ctrl_f_is_kept_from_the_page() {
         let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
-        assert!(swallow(&f), "web bar keeps Ctrl+F");
-        assert!(swallow_native(&f), "native UI owns Ctrl+F");
+        assert!(swallow(&f), "the native find bar owns Ctrl+F");
         let k = KeyPress { key: "k", ctrl: true, shift: false, alt: false };
-        assert!(swallow_native(&k), "other combinations stay owned");
+        assert!(swallow(&k), "other combinations stay owned");
     }
 
     #[test]
@@ -454,13 +443,6 @@ mod tests {
             replay_script(&private),
             "window.godri&&window.godri.onKey&&window.godri.onKey({key:\"n\",ctrlKey:true,shiftKey:true,altKey:false})"
         );
-    }
-
-    #[test]
-    fn native_filter_is_chosen_by_ui() {
-        let f = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
-        assert!(filter_for(true)(&f), "native UI owns Ctrl+F");
-        assert!(filter_for(false)(&f), "web bar keeps Ctrl+F");
     }
 
     #[test]
