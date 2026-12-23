@@ -40,6 +40,12 @@ impl NativeChrome {
         self.scale
     }
 
+    /// Moves the Win32 keyboard focus from the page child to this window.
+    pub fn focus_keyboard(&self) {
+        // SAFETY: our own window, on its thread.
+        let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd)) };
+    }
+
     pub fn content_bounds(&self) -> Bounds {
         let (w, h) = self.logical_size();
         self.state.content_bounds(w, h, &self.theme)
@@ -56,10 +62,20 @@ impl NativeChrome {
         self.invalidate_full();
     }
 
-    /// Shows that the active engine cannot search the page.
-    pub fn set_find_unsupported(&mut self) {
-        super::findbar::set_unsupported(&mut self.state);
+    /// Shows a notice in the find bar when the search could not start.
+    pub fn set_find_notice(&mut self, notice: super::findbar::Notice) {
+        super::findbar::set_notice(&mut self.state, notice);
         self.invalidate_full();
+    }
+
+    /// Deadline of the pending debounced find search, if any.
+    pub fn next_search_due(&self) -> Option<Instant> {
+        super::findbar::next_due(&self.state.parts.findbar.own)
+    }
+
+    /// Fires the pending debounced find search if its deadline has passed.
+    pub fn take_search_due(&mut self, now: Instant) -> Option<NativeAction> {
+        super::findbar::take_due(&mut self.state.parts.findbar.own, now)
     }
 
     pub fn invalidate_rect(&mut self, r: Rect) {
