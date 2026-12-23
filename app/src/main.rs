@@ -1168,6 +1168,12 @@ impl Browser {
             self.window.focus_window();
             let act = native.state.on_shortcut(press);
             let _ = self.handle_native_action(act);
+            if let Some(n) = self.native.as_ref().filter(|n| {
+                n.state.parts.palette.own.open || n.state.parts.findbar.own.open
+            }) {
+                n.focus_keyboard();
+                self.window.set_ime_allowed(true);
+            }
             return;
         }
         if let Some(ui) = &self.ui {
@@ -1537,6 +1543,10 @@ impl Browser {
 
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
+        let find_due = self.native.as_mut().and_then(|n| n.take_search_due(Instant::now()));
+        if let Some(act) = find_due {
+            let _ = self.handle_native_action(act);
+        }
         self.feeds_tick();
         self.poll_servo_memory();
         let app_mb = memory::app_megabytes();
@@ -1604,6 +1614,9 @@ impl Browser {
             self.memory_poll = None;
         }
         if let Some(at) = self.model.tabs.servo_memory_deadline(now, self.model.settings.memory_ceiling_mb()) {
+            merge(at);
+        }
+        if let Some(at) = self.native.as_ref().and_then(|n| n.next_search_due()) {
             merge(at);
         }
         if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
