@@ -257,8 +257,8 @@ pub fn draw<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) 
     c.draw_icon(icon, bounds, color);
 }
 
-/// Default vector fallback: flattens the canonical path into polylines mapped
-/// into `bounds` with a 2-unit stroke (at least 1px).
+/// Default vector fallback: maps the canonical path into `bounds`, snaps axis
+/// aligned lines to whole device pixels and strokes it with a whole-pixel width.
 pub fn draw_path<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) {
     if bounds.w <= 0.0 || bounds.h <= 0.0 {
         return;
@@ -266,9 +266,7 @@ pub fn draw_path<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Co
     let side = bounds.w.min(bounds.h);
     let ox = bounds.x + (bounds.w - side) * 0.5;
     let oy = bounds.y + (bounds.h - side) * 0.5;
-    let scale = side / 24.0;
     let width = stroke_px(side);
-    let map = |x: f64, y: f64| (ox + x * scale, oy + y * scale);
 
     let mut poly: Vec<(f64, f64)> = Vec::new();
     let flush = |c: &S, poly: &mut Vec<(f64, f64)>| {
@@ -277,18 +275,12 @@ pub fn draw_path<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Co
         }
         poly.clear();
     };
-    for (x1, y1, x2, y2) in flatten(icon.path()) {
-        let a = map(x1, y1);
-        if poly.is_empty() {
-            poly.push(a);
-        } else {
-            let last = *poly.last().unwrap();
-            if (last.0 - a.0).abs() > 1e-9 || (last.1 - a.1).abs() > 1e-9 {
-                flush(c, &mut poly);
-                poly.push(a);
-            }
+    for (x1, y1, x2, y2) in device_segments(icon, ox, oy, side, width) {
+        if poly.last().is_none_or(|l| (l.0 - x1).abs() > 1e-9 || (l.1 - y1).abs() > 1e-9) {
+            flush(c, &mut poly);
+            poly.push((x1, y1));
         }
-        poly.push(map(x2, y2));
+        poly.push((x2, y2));
     }
     flush(c, &mut poly);
 }
@@ -444,38 +436,120 @@ pub fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
     segments
 }
 
-/// Per-pixel anti-aliased stroke coverage for `icon` at a `w x h` physical bitmap.
-/// Stroke width in device pixels for an icon drawn in a `side` px square.
-/// The set uses 2-unit strokes on a 24-unit grid, so the width scales with the
-/// physical size and is never rounded. Minimum 1 px.
+/// A device-space line segment (x1, y1, x2, y2) in physical pixels.
+type Seg = (f64, f64, f64, f64);
+
+/// Stroke width in whole physical pixels for an icon drawn in a `side` px square.
+/// The set uses 2-unit strokes on a 24-unit grid, rounded to a whole pixel and
+/// never below 1 px: 16 px -> 1, 20/24 -> 2, 32 -> 3, 48 -> 4.
 pub fn stroke_px(side: f64) -> f64 {
-    (2.0 * side.max(1.0) / 24.0).max(1.0)
+    (2.0 * side.max(1.0) / 24.0).round().max(1.0)
+}
+
+fn is_odd_width(width: f64) -> bool {
+    (width.round() as i64) % 2 == 1
+}
+
+/// Maps the canonical path into device pixels for a `side` px square at (ox, oy).
+/// Odd stroke widths centre the drawing on a pixel centre (half-pixel shift), so
+/// a centred stroke covers whole pixels and mirror pairs stay exact.
+fn device_segments(icon: Icon, ox: f64, oy: f64, side: f64, width: f64) -> Vec<Seg> {
+    // A 1 px stroke at 16 px needs one pixel of inset: snapping the bottom and
+    // right edges to pixel centres would otherwise land on the border pixel.
+    let inset = if width <= 1.0 { 1.0 } else { 0.0 };
+    let scale = (side - 2.0 * inset) / 24.0;
+    let shift = if is_odd_width(width) { 0.5 } else { 0.0 };
+    let map = |x: f64, y: f64| {
+        (ox + inset + x * scale + shift, oy + inset + y * scale + shift)
+    };
+    let raw: Vec<Seg> = flatten(icon.path())
+        .into_iter()
+        .map(|(x1, y1, x2, y2)| {
+            let a = map(x1, y1);
+            let b = map(x2, y2);
+            (a.0, a.1, b.0, b.1)
+        })
+        .collect();
+    snap_axis_aligned(&raw, width)
+}
+
+/// Snaps the endpoints of horizontal and vertical segments (length >= 0.5 px) to
+/// the pixel grid: centre of a pixel for odd widths, pixel edge for even widths.
+/// A point shared by several segments gets the same snapped coordinate everywhere.
+/// Curves and diagonals keep their exact coordinates.
+fn snap_axis_aligned(segs: &[Seg], width: f64) -> Vec<Seg> {
+    let odd = is_odd_width(width);
+    let snap = |v: f64| if odd { v.floor() + 0.5 } else { v.round() };
+    let key = |x: f64, y: f64| ((x * 1e4).round() as i64, (y * 1e4).round() as i64);
+    let mut sx = std::collections::HashMap::new();
+    let mut sy = std::collections::HashMap::new();
+    for &(x1, y1, x2, y2) in segs {
+        let len = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
+        if len < 1e-9 {
+            // A closing Z on the start point: nothing to snap, and snapping
+            // it would move a shared curve endpoint off its mirror position.
+            continue;
+        }
+        if len < 0.05 {
+            // A dot (zero-length segment) snaps on both axes.
+            for (x, y) in [(x1, y1), (x2, y2)] {
+                sx.insert(key(x, y), snap(x));
+                sy.insert(key(x, y), snap(y));
+            }
+            continue;
+        }
+        if len < 0.5 {
+            continue;
+        }
+        if (y1 - y2).abs() < 1e-6 {
+            for (x, y) in [(x1, y1), (x2, y2)] {
+                sy.insert(key(x, y), snap(y));
+            }
+        }
+        if (x1 - x2).abs() < 1e-6 {
+            for (x, y) in [(x1, y1), (x2, y2)] {
+                sx.insert(key(x, y), snap(x));
+            }
+        }
+    }
+    let point = |x: f64, y: f64| {
+        let k = key(x, y);
+        (sx.get(&k).copied().unwrap_or(x), sy.get(&k).copied().unwrap_or(y))
+    };
+    segs.iter()
+        .map(|&(x1, y1, x2, y2)| {
+            let a = point(x1, y1);
+            let b = point(x2, y2);
+            (a.0, a.1, b.0, b.1)
+        })
+        .collect()
 }
 
 /// Samples per pixel edge for the coverage mask (8x8 = 64 levels of alpha).
 const SUBSAMPLES: usize = 8;
 
 /// Alpha mask of `icon` at `w` x `h` device pixels, stroke `sw_px` wide.
-/// Each pixel is sampled on an 8x8 grid. A sample is inside when it lies
-/// within half the stroke width of a segment. Alpha = inside / 64.
+/// The icon fills the largest centred square. Each pixel is sampled on an 8x8
+/// grid. A sample is inside when it lies within half the stroke width of a
+/// segment. Alpha = inside / 64.
 pub fn coverage(icon: Icon, w: i32, h: i32, sw_px: f64) -> Vec<u8> {
-    let mut out = vec![0u8; (w.max(0) * h.max(0)) as usize];
     if w <= 0 || h <= 0 {
-        return out;
+        return Vec::new();
     }
     let side = w.min(h) as f64;
     let ox = (w as f64 - side) * 0.5;
     let oy = (h as f64 - side) * 0.5;
-    let scale = side / 24.0;
-    let half = sw_px * 0.5;
-    let half2 = half * half;
-    let segs: Vec<(f64, f64, f64, f64)> = flatten(icon.path())
-        .into_iter()
-        .map(|(x1, y1, x2, y2)| (ox + x1 * scale, oy + y1 * scale, ox + x2 * scale, oy + y2 * scale))
-        .collect();
-    if segs.is_empty() {
+    let segs = device_segments(icon, ox, oy, side, sw_px);
+    raster(&segs, w, h, sw_px)
+}
+
+/// Rasterizes device-space segments into an alpha mask of `w` x `h` pixels.
+fn raster(segs: &[Seg], w: i32, h: i32, sw_px: f64) -> Vec<u8> {
+    let mut out = vec![0u8; (w.max(0) * h.max(0)) as usize];
+    if segs.is_empty() || w <= 0 || h <= 0 {
         return out;
     }
+    let half2 = (sw_px * 0.5).powi(2);
     let total = (SUBSAMPLES * SUBSAMPLES) as f64;
     let step = 1.0 / SUBSAMPLES as f64;
     for y in 0..h {
@@ -496,7 +570,9 @@ pub fn coverage(icon: Icon, w: i32, h: i32, sw_px: f64) -> Vec<u8> {
                         };
                         let qx = px - (x1 + t * dx);
                         let qy = py - (y1 + t * dy);
-                        qx * qx + qy * qy <= half2
+                        // The epsilon makes samples exactly on the edge tie the same
+                        // way on both sides of a mirror pair.
+                        qx * qx + qy * qy <= half2 + 1e-9
                     });
                     if hit {
                         inside += 1;
@@ -564,13 +640,6 @@ mod tests {
     }
 
     #[test]
-    fn stroke_is_two_units_scaled_and_never_below_one_pixel() {
-        assert!((stroke_px(24.0) - 2.0).abs() < 1e-9);
-        assert!((stroke_px(16.0) - 4.0 / 3.0).abs() < 1e-9);
-        assert_eq!(stroke_px(4.0), 1.0);
-    }
-
-    #[test]
     fn every_icon_has_a_full_mask_at_each_ui_size() {
         for &icon in Icon::ALL {
             for side in [12, 16, 20, 24] {
@@ -582,13 +651,91 @@ mod tests {
     }
 
     #[test]
-    fn ink_matches_stroke_area_for_a_straight_line() {
-        // Minus is one horizontal run of 14 units. Ink must equal stroke x length.
-        let side = 16;
-        let mask = coverage(Icon::Minus, side, side, stroke_px(side as f64));
-        let ink: f64 = mask.iter().map(|&a| a as f64 / 255.0).sum();
-        let expected = stroke_px(side as f64) * 14.0 * side as f64 / 24.0;
-        assert!((ink - expected).abs() / expected < 0.08, "ink {ink} vs {expected}");
+    fn stroke_is_a_whole_number_of_pixels() {
+        assert_eq!(stroke_px(16.0), 1.0);
+        assert_eq!(stroke_px(20.0), 2.0);
+        assert_eq!(stroke_px(24.0), 2.0);
+        assert_eq!(stroke_px(32.0), 3.0);
+        assert_eq!(stroke_px(48.0), 4.0);
+        assert_eq!(stroke_px(4.0), 1.0);
+    }
+
+    #[test]
+    fn axis_aligned_lines_snap_to_whole_pixels() {
+        let odd = snap_axis_aligned(&[(2.0, 8.3, 14.0, 8.3)], 1.0);
+        assert_eq!((odd[0].1, odd[0].3), (8.5, 8.5));
+        let even = snap_axis_aligned(&[(2.0, 8.3, 14.0, 8.3)], 2.0);
+        assert_eq!((even[0].1, even[0].3), (8.0, 8.0));
+        let vert = snap_axis_aligned(&[(3.4, 2.0, 3.4, 14.0)], 2.0);
+        assert_eq!((vert[0].0, vert[0].2), (3.0, 3.0));
+    }
+
+    #[test]
+    fn straight_strokes_cover_whole_pixels_only() {
+        let h = raster(&snap_axis_aligned(&[(2.0, 8.3, 14.0, 8.3)], 1.0), 16, 16, 1.0);
+        let v = raster(&snap_axis_aligned(&[(5.4, 2.0, 5.4, 14.0)], 2.0), 16, 16, 2.0);
+        for x in 3..13 {
+            assert_eq!(h[8 * 16 + x], 255, "row 8 col {x}");
+            assert_eq!(h[7 * 16 + x], 0);
+            assert_eq!(h[9 * 16 + x], 0);
+        }
+        for y in 3..13 {
+            assert_eq!(v[y * 16 + 4], 255, "col 4 row {y}");
+            assert_eq!(v[y * 16 + 5], 255, "col 5 row {y}");
+            assert_eq!(v[y * 16 + 3], 0);
+            assert_eq!(v[y * 16 + 6], 0);
+        }
+    }
+
+    #[test]
+    fn symmetric_icons_stay_symmetric_at_every_ui_size() {
+        // (icon, mirror left-right, mirror top-bottom). Info is an "i": only left-right.
+        let cases = [
+            (Icon::Plus, true, true),
+            (Icon::Minus, true, true),
+            (Icon::Close, true, true),
+            (Icon::Info, true, false),
+            (Icon::Dots, true, true),
+        ];
+        for (icon, lr, tb) in cases {
+            for side in [16i32, 20, 24, 32, 48] {
+                let width = stroke_px(side as f64);
+                let mask = coverage(icon, side, side, width);
+                let c2 = side + if is_odd_width(width) { 1 } else { 0 };
+                for y in 0..side {
+                    for x in 0..side {
+                        let a = mask[(y * side + x) as usize];
+                        let mx = c2 - 1 - x;
+                        let my = c2 - 1 - y;
+                        if lr && (0..side).contains(&mx) {
+                            assert_eq!(a, mask[(y * side + mx) as usize], "{} h-mirror at {side} x={x} y={y} mx={mx}", icon.name());
+                        }
+                        if tb && (0..side).contains(&my) {
+                            assert_eq!(a, mask[(my * side + x) as usize], "{} v-mirror at {side}", icon.name());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_icon_is_clipped_at_the_edge() {
+        for &icon in Icon::ALL {
+            if matches!(icon, Icon::Godri) {
+                continue;
+            }
+            for side in [16i32, 20, 24, 32, 48] {
+                let mask = coverage(icon, side, side, stroke_px(side as f64));
+                for y in 0..side {
+                    for x in 0..side {
+                        if x == 0 || y == 0 || x == side - 1 || y == side - 1 {
+                            assert!(mask[(y * side + x) as usize] < 255, "{} clipped at {side}", icon.name());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
