@@ -3,6 +3,13 @@
 use super::*;
 
 impl ChromeState {
+    /// A new tab starts with an empty, focused address bar.
+    pub(super) fn open_new_tab_bar(&mut self) {
+        self.stash_draft();
+        self.omnibox.focus_with("");
+        self.suggestions.clear();
+    }
+
     pub fn on_shortcut(&mut self, press: &KeyPress) -> NativeAction {
         if let Some(d) = press.key.chars().next().filter(|_| press.ctrl && !press.alt && press.key.len() == 1) {
             if let Some(num) = d.to_digit(10) {
@@ -22,9 +29,7 @@ impl ChromeState {
         }
         match (press.ctrl, press.alt, press.shift, press.key) {
             (true, false, false, "t") => {
-                self.stash_draft();
-                self.omnibox.focus_with("");
-                self.suggestions.clear();
+                self.open_new_tab_bar();
                 NativeAction::NewTab(None)
             }
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
