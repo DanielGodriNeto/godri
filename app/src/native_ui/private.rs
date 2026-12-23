@@ -56,6 +56,19 @@ pub fn hit_test(l: &L, x: f64, y: f64) -> HitTarget {
     hit(items(l), x, y)
 }
 
+/// The badge is a label, not a control: clicks and keys go to the rest of the window.
+pub fn on_click(_state: &mut ChromeState, _target: &HitTarget) -> Option<NativeAction> {
+    None
+}
+
+pub fn on_key(_state: &mut ChromeState, _press: &KeyPress) -> Option<NativeAction> {
+    None
+}
+
+pub fn on_text(_state: &mut ChromeState, _text: &str) -> Option<NativeAction> {
+    None
+}
+
 pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, _state: &ChromeState, theme: &Theme) {
     let Some(item) = l.items.first() else { return };
     let badge = item.rect;
