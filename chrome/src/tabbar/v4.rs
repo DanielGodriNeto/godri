@@ -13,6 +13,8 @@ use crate::theme::Theme;
 pub const EDGE: u32 = 0;
 /// `Part(Slot::Tabs, SPACE + i)`: the workspace `snap.workspaces[i]`.
 pub const SPACE: u32 = 100;
+/// Passo em px de uma linha da roda do mouse na coluna de abas.
+pub const ROW_STEP: f64 = TAB_H + GAP;
 
 const TAB_H: f64 = 32.0;
 const TAB_MIN: f64 = 36.0;
@@ -48,6 +50,9 @@ pub struct L {
     summary: Option<(String, String)>,
     /// The tab named on that button is private.
     summary_private: bool,
+    /// Deslocamento vertical efetivo (px) da lista de abas não fixadas.
+    scroll_offset: f64,
+    max_scroll: f64,
     items: Vec<Item>,
 }
 
@@ -83,8 +88,8 @@ fn add_tab(l: &mut L, state: &ChromeState, index: usize, rect: Rect) {
     l.entries.push(Entry { index, id: tab.id, rect, letter: letter(&tab.title) });
 }
 
-pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
-    let form = if rect.w <= 8.0 {
+fn form_of(rect: Rect) -> Form {
+    if rect.w <= 8.0 {
         Form::Edge
     } else if rect.h <= rect.w {
         Form::Row
@@ -92,7 +97,15 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
         Form::Icons
     } else {
         Form::Column
-    };
+    }
+}
+
+pub fn accepts_wheel(rect: Rect) -> bool {
+    matches!(form_of(rect), Form::Column | Form::Icons)
+}
+
+pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
+    let form = form_of(rect);
     let mut l = L {
         area: rect,
         form,
@@ -100,6 +113,8 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
         spaces: Vec::new(),
         summary: None,
         summary_private: false,
+        scroll_offset: 0.0,
+        max_scroll: 0.0,
         items: Vec::new(),
     };
     match form {
@@ -108,6 +123,18 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
         Form::Column | Form::Icons => column(&mut l, state),
     }
     l
+}
+
+/// Rola a coluna de abas em `delta` px; desativa `tab_reveal` e retorna se moveu.
+pub fn scroll_by(state: &mut ChromeState, rect: Rect, theme: &Theme, delta: f64) -> bool {
+    let l = layout(rect, state, theme);
+    if !matches!(l.form, Form::Column | Form::Icons) {
+        return false;
+    }
+    let next = (l.scroll_offset + delta).clamp(0.0, l.max_scroll);
+    state.tab_reveal = false;
+    state.tab_offset = next;
+    (next - l.scroll_offset).abs() > 0.001
 }
 
 /// Workspace chips up to `limit` (right edge of a row or column, bottom of the
@@ -275,15 +302,35 @@ fn column(l: &mut L, state: &ChromeState) {
     }
 
     let rest = &list[grid..];
-    let sizes = vec![TAB_H; rest.len()];
-    let room = (end - y).max(0.0);
-    let first = first_shown(&sizes, rest.iter().position(|&i| tabs[i].active), room);
-    for &index in &rest[first..] {
-        if y + TAB_H > end {
+    let top = y;
+    let viewport = (end - top).max(0.0);
+    let step = TAB_H + GAP;
+    let n = rest.len();
+    let content = if n == 0 { 0.0 } else { n as f64 * step - GAP };
+    let max = (content - viewport).max(0.0);
+    let mut offset = state.tab_offset.clamp(0.0, max);
+    if state.tab_reveal {
+        if let Some(k) = rest.iter().position(|&i| tabs[i].active) {
+            let a = k as f64 * step;
+            if a - offset < 0.0 {
+                offset = a;
+            } else if a + TAB_H - offset > viewport {
+                offset = a + TAB_H - viewport;
+            }
+            offset = offset.clamp(0.0, max);
+        }
+    }
+    l.scroll_offset = offset;
+    l.max_scroll = max;
+    for (k, &index) in rest.iter().enumerate() {
+        let ty = top + k as f64 * step - offset;
+        if ty < top - 0.01 {
+            continue;
+        }
+        if ty + TAB_H > end + 0.01 {
             break;
         }
-        add_tab(l, state, index, Rect::new(left, y, inner, TAB_H));
-        y += TAB_H + GAP;
+        add_tab(l, state, index, Rect::new(left, ty, inner, TAB_H));
     }
 }
 
