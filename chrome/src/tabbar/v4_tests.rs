@@ -294,14 +294,100 @@ fn close_last_with_list_scrolled() {
 }
 
 #[test]
-fn logical_sizes_150_percent() {
+fn partial_tab_clipped_top_and_bottom() {
     let theme = Theme::sumi_dark();
-    for rect in [Rect::new(0.0, 40.0, 232.0, 469.0), Rect::new(0.0, 40.0, 48.0, 469.0)] {
-        let mut s = state(40, 0, 1);
-        assert!(scroll_by(&mut s, rect, &theme, 200.0));
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 1);
+    assert!(scroll_by(&mut s, col, &theme, 20.0));
+    let l = layout(col, &s, &theme);
+    let top_entry = l
+        .entries
+        .iter()
+        .find(|e| e.rect.y < l.clip.y - 0.01 && e.rect.bottom() > l.clip.y + 1.0)
+        .expect("partial top tab");
+    let top_item = shown(&l, top_entry.id).expect("top tab item");
+    assert!(top_item.y >= l.clip.y - 0.01 && top_item.bottom() <= l.clip.bottom() + 0.01);
+    let x = top_item.x + 20.0;
+    assert_eq!(hit_test(&l, x, l.clip.y + 1.0), HitTarget::Tab(top_entry.id));
+    assert_ne!(hit_test(&l, x, top_entry.rect.y + 1.0), HitTarget::Tab(top_entry.id));
+
+    let mut found_bottom = false;
+    for step in 0..400 {
+        let mut sb = state(40, 0, 1);
+        sb.tab_reveal = false;
+        sb.tab_offset = step as f64 * 7.0;
+        let lb = layout(col, &sb, &theme);
+        if let Some(bot_entry) = lb
+            .entries
+            .iter()
+            .find(|e| e.rect.y < lb.clip.bottom() && e.rect.bottom() > lb.clip.bottom() + 1.0)
+        {
+            let bot_item = shown(&lb, bot_entry.id).expect("bottom tab item");
+            assert!(bot_item.y >= lb.clip.y - 0.01 && bot_item.bottom() <= lb.clip.bottom() + 0.01);
+            let bx = bot_item.x + 20.0;
+            assert_eq!(hit_test(&lb, bx, lb.clip.bottom() - 1.0), HitTarget::Tab(bot_entry.id));
+            assert_ne!(hit_test(&lb, bx, bot_entry.rect.bottom() - 1.0), HitTarget::Tab(bot_entry.id));
+            found_bottom = true;
+            break;
+        }
+    }
+    assert!(found_bottom, "partial bottom tab");
+}
+
+#[test]
+fn all_60_pinned_plus_5_reachable() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    for id in 1..=65 {
+        let s = state(65, 60, id);
+        let l = layout(col, &s, &theme);
+        assert!(shown(&l, id).is_some(), "tab {id} unreachable");
+    }
+}
+
+#[test]
+fn wheel_position_survives_title_change() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 1);
+    assert!(scroll_by(&mut s, col, &theme, 300.0));
+    let off = s.tab_offset;
+    s.snap.tabs[10].title = "Novo título".into();
+    let l = layout(col, &s, &theme);
+    assert_eq!(l.scroll_offset, off);
+}
+
+#[test]
+fn tiny_column_no_panic() {
+    let theme = Theme::sumi_dark();
+    let rects = [
+        Rect::new(0.0, 0.0, 61.0, 62.0),
+        Rect::new(0.0, 40.0, 100.0, 101.0),
+        Rect::new(0.0, 40.0, 232.0, 233.0),
+    ];
+    for rect in rects {
+        let s = state(65, 60, 30);
         let l = layout(rect, &s, &theme);
         for item in items(&l) {
             assert!(item.rect.w >= 0.0 && item.rect.h >= 0.0);
+        }
+    }
+}
+
+#[test]
+fn logical_sizes_150_percent() {
+    let theme = Theme::sumi_dark();
+    let rects: Vec<Rect> = [1.0_f64, 1.5_f64]
+        .into_iter()
+        .map(|scale| Rect::new(0.0, 40.0, 232.0, 1200.0 / scale - 40.0))
+        .collect();
+    assert_ne!(rects[0], rects[1]);
+    for rect in rects {
+        let mut s = state(40, 0, 1);
+        assert!(scroll_by(&mut s, rect, &theme, 200.0));
+        let l = layout(rect, &s, &theme);
+        for item in items(&l).iter().filter(|i| matches!(i.target, HitTarget::Tab(_))) {
+            assert!(item.rect.y >= l.clip.y - 0.01 && item.rect.bottom() <= l.clip.bottom() + 0.01);
         }
     }
 }
