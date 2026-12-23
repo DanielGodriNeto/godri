@@ -51,7 +51,10 @@ fn cases() -> Vec<Case> {
         Case { name: "left-100-washi", theme: washi, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "left-100-640x480", w: 640.0, h: 480.0, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "left-100-ativa-http", active_http: true, ..base("", TabsPosition::Left, 1.0) },
+        Case { name: "left-125-ativa-http", active_http: true, ..base("", TabsPosition::Left, 1.25) },
         Case { name: "left-150-ativa-http", active_http: true, ..base("", TabsPosition::Left, 1.5) },
+        Case { name: "left-175-ativa-http", active_http: true, ..base("", TabsPosition::Left, 1.75) },
+        Case { name: "left-200-ativa-http", active_http: true, ..base("", TabsPosition::Left, 2.0) },
         Case { name: "left-640-ativa-http", w: 640.0, active_http: true, ..base("", TabsPosition::Left, 1.0) },
     ]
 }
