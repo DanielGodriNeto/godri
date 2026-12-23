@@ -232,3 +232,76 @@ fn a_loading_background_private_tab_draws_lock() {
     draw(&rec, &l, &s, &theme);
     assert!(rec.icons.borrow().contains(&Icon::Lock));
 }
+
+#[test]
+fn scroll_limits() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 1);
+    assert!(!scroll_by(&mut s, col, &theme, -1000.0));
+    assert_eq!(s.tab_offset, 0.0);
+    assert!(scroll_by(&mut s, col, &theme, 1e6));
+    let l = layout(col, &s, &theme);
+    assert!(l.max_scroll > 0.0);
+    assert_eq!(s.tab_offset, l.max_scroll);
+    assert!(!scroll_by(&mut s, col, &theme, 1.0));
+}
+
+#[test]
+fn nothing_scrolls_when_it_fits() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(3, 0, 1);
+    assert!(!scroll_by(&mut s, col, &theme, 100.0));
+    assert_eq!(s.tab_offset, 0.0);
+}
+
+#[test]
+fn active_stays_visible() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 25);
+    s.tab_reveal = true;
+    let l = layout(col, &s, &theme);
+    assert!(shown(&l, 25).is_some());
+}
+
+#[test]
+fn scrolled_hits_only_visible() {
+    let theme = Theme::sumi_dark();
+    let area = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 1);
+    assert!(scroll_by(&mut s, area, &theme, 300.0));
+    let l = layout(area, &s, &theme);
+    for item in items(&l).iter().filter(|i| matches!(i.target, HitTarget::Tab(_))) {
+        assert!(item.rect.y >= area.y && item.rect.bottom() <= area.bottom());
+    }
+    assert!(shown(&l, 1).is_none());
+}
+
+#[test]
+fn close_last_with_list_scrolled() {
+    let theme = Theme::sumi_dark();
+    let col = Rect::new(0.0, 40.0, 232.0, 469.0);
+    let mut s = state(40, 0, 1);
+    assert!(scroll_by(&mut s, col, &theme, 1e6));
+    s.snap.tabs.truncate(3);
+    let l = layout(col, &s, &theme);
+    assert_eq!(l.scroll_offset, 0.0);
+    for id in 1..=3 {
+        assert!(shown(&l, id).is_some());
+    }
+}
+
+#[test]
+fn logical_sizes_150_percent() {
+    let theme = Theme::sumi_dark();
+    for rect in [Rect::new(0.0, 40.0, 232.0, 469.0), Rect::new(0.0, 40.0, 48.0, 469.0)] {
+        let mut s = state(40, 0, 1);
+        assert!(scroll_by(&mut s, rect, &theme, 200.0));
+        let l = layout(rect, &s, &theme);
+        for item in items(&l) {
+            assert!(item.rect.w >= 0.0 && item.rect.h >= 0.0);
+        }
+    }
+}
