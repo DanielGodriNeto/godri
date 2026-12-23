@@ -18,13 +18,13 @@ Comparison with Vivaldi (draft, performance not yet measured): [docs/COMPARISON.
 
 - **Dual engine**: per-site routing between Chromium (WebView2) and Servo, with automatic fallback to Chromium when Servo fails or renders an empty page, carrying cookies across the switch.
 - **Profiles**: separate profiles via `--profile <slug>` or the avatar/settings selector (in both native UI and `--webview-ui`), with create, rename (preserving slug), atomic remove (with confirmation, never default), and optional copy of bookmarks/history/settings from default (never passwords, cookies, or keys).
-- **Import from other browsers**: with explicit consent, import preferences, extensions, passwords (CSV, stored in Windows Credential Manager) and cookies from Vivaldi, Chrome, Edge and Brave profiles.
+- **Import from other browsers** (web UI only, `--webview-ui`): with explicit consent, import preferences, extensions, passwords (CSV, stored in Windows Credential Manager) and cookies from Vivaldi, Chrome, Edge and Brave profiles.
 - **Private tabs**: private tabs with shortcut (`Ctrl+Shift+N`), visible indicator, private theme and start-page notice; private tabs are skipped by hibernation.
 - **Tab discard and hibernation**: background tabs drop their engine and restore URL, title and scroll position when selected again. Hibernation respects the per-site "never hibernate" list and skips tabs with media, calls, downloads, forms or private tabs. Measured with 100 tabs: 3498.7 MB → 503.2 MB (-85.6%), see [docs/WEBVIEW2-DISCARD.md](docs/WEBVIEW2-DISCARD.md).
 - **Low idle cost**: event-driven background work instead of constant polling. Measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **Tab management**: top tab strip in the native UI (vertical tabs exist only in the web UI with `--webview-ui`; UI v4 does not read the tab position in this release), workspaces with domain rules, colored groups, pinned tabs, session restore, reopen closed tab, automatic group suggestions (naive Bayes, can be disabled).
-- **Picture-in-Picture**: PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
-- **PWAs**: install a site as an app (shortcut plus entry in the local web-app registry). No app list/removal UI or Start Menu integration yet.
+- **Picture-in-Picture** (web UI only, `--webview-ui`): PiP for Chromium-backed pages (status is reported by the page; Servo is not supported).
+- **PWAs** (web UI only, `--webview-ui`): install a site as an app (shortcut plus entry in the local web-app registry). No app list/removal UI or Start Menu integration yet.
 - **Built-in tools**: local atomic notes, reader mode, reading list, history, bookmarks, downloads with adaptive parallel segmented download and persistent resume.
 - **Omnibox editing**: real caret, selection, horizontal scroll, clipboard shortcuts, arrow/Home/End navigation and IME preedit in the native address bar.
 - **Command palette**: `F2` to run actions (bound in the native UI code; `Ctrl+K` is not yet confirmed by a manual test in this release), switch tabs and open settings.
