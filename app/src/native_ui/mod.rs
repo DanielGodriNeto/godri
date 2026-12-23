@@ -99,3 +99,5 @@ impl Drop for NativeChrome {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v4_capture_tests;
