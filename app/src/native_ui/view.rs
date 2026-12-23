@@ -50,6 +50,12 @@ impl NativeChrome {
         self.damage.mark_full();
     }
 
+    /// Shows the match count from the page in the find bar.
+    pub fn set_find_count(&mut self, n: u32) {
+        super::findbar::set_count(&mut self.state, n);
+        self.invalidate_full();
+    }
+
     pub fn invalidate_rect(&mut self, r: Rect) {
         self.damage.add(r);
     }
