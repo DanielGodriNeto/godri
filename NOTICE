@@ -1,0 +1,10 @@
+Godri
+Copyright 2026 The Godri authors
+
+This product includes software developed as part of Godri
+(https://github.com/DanielGodriNeto/godri).
+
+Third-party components keep their own licenses. See THIRD-PARTY-NOTICES.txt
+and CREDITS.md. Servo and other MPL-2.0 components are licensed under the
+Mozilla Public License 2.0; their notices are in THIRD-PARTY-NOTICES.txt and
+are not covered by the Apache License 2.0 of this project.
