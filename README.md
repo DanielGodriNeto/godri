@@ -18,11 +18,6 @@ By default (`Auto`), a site goes to the engine remembered for it. Without a memo
   <br/><sub>Illustration, not a screenshot of the app.</sub>
 </p>
 
-<p align="center">
-  <img src="docs/shots/overlay-menu-over-page.png" alt="Godri native interface with the overlay menu open over a web page" width="840" />
-  <br/><sub>Real screenshot: the overlay menu open over a web page.</sub>
-</p>
-
 ## Why it exists
 
 Most browsers ship one engine and one interface. Godri tests a different split:
@@ -36,7 +31,22 @@ Most browsers ship one engine and one interface. Godri tests a different split:
   <br/><sub>Rendered in headless Chrome from the web start page's Koi background (<code>app/ui/js/koi.js</code>). The native start page runs the same simulation (<code>app/src/native_ui/koi.rs</code>). This GIF is not a capture of the app.</sub>
 </p>
 
-<!-- PENDING VISUAL: classic.png, v4-sumi.png, v4-washi.png in a "Screens" block here. Alts: "Classic interface, tab strip on top"; "UI v4 in the sumi theme"; "UI v4 in the washi theme". -->
+## Screens
+
+<p align="center">
+  <img src="docs/media/classic.png" alt="Classic interface, tab strip on top" width="840" />
+  <br/><sub>Real screenshot: the native Classic interface, with the tab strip on top.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/media/v4-sumi.png" alt="UI v4 in the sumi theme" width="840" />
+  <br/><sub>Real screenshot: UI v4, sumi theme. UI v4 is optional and off by default. Turn it on with <code>GODRI_UI_V4=1</code>.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/media/v4-washi.png" alt="UI v4 in the washi theme" width="840" />
+  <br/><sub>Real screenshot: UI v4, washi theme.</sub>
+</p>
 
 ## Highlights
 
@@ -45,7 +55,7 @@ Most browsers ship one engine and one interface. Godri tests a different split:
 - Private tabs (`Ctrl+Shift+N`), with a visible indicator and no hibernation.
 - Profiles with `--profile <slug>`. Each profile keeps its own data.
 - Ad and tracker blocking with filter lists downloaded at runtime. No list lives in the repository.
-- An AI assistant that takes your own API keys (kept in Windows Credential Manager). Sensitive or destructive actions always ask first.
+- An AI assistant that takes your own API keys (kept in Windows Credential Manager). Sensitive or destructive actions always ask first. In this beta it works in the web UI (`--webview-ui`) only. See [Status and limits](#status-and-limits).
 - Reader mode, notes, reading list, history, bookmarks and segmented downloads with resume.
 
 <details>
@@ -136,11 +146,11 @@ target\release\godri.exe --webview-ui
 | `Ctrl+Shift+S` / `Ctrl+Shift+A` | Screenshot capture |
 | `F10` | Main menu |
 
-Limits: with focus on a Servo page, browser shortcuts do not work. Click the interface first. In the native UI with focus on a Chromium page, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` and `Ctrl+Shift+N` may not work yet. This is in verification.
+Limits: with focus on a Servo page, browser shortcuts do not work. Click the interface first. In the native UI with focus on a Chromium page, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` and `Ctrl+Shift+N` may not work yet. This is in verification. The zoom shortcuts (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) in the native UI were not yet confirmed by a manual test for this version. Zoom works through the on-screen buttons.
 
 ## Privacy
 
-- AI provider keys go to Windows Credential Manager. They are zeroed in memory after use.
+- AI provider keys go to Windows Credential Manager. The app overwrites the key buffers it controls after use. It does not guarantee that no copies remain in memory.
 - Ad and tracker lists download over HTTPS at runtime and refresh weekly.
 - Clearing data on close is documented per storage type in [docs/GUIA.md](docs/GUIA.md).
 - The AI assistant confirms every sensitive or destructive action, and checks outgoing content against the current task.
@@ -163,6 +173,9 @@ There is no installer. The default profile stays in `%APPDATA%\Godri`.
 - **Windows only.**
 - **Profiles share AI keys and the agent channel.** Data, WebView2 and Servo storage, and extension origins are per profile.
 - **PiP, PWA and import** work only in the web UI (`--webview-ui`).
+- **AI assistant.** The native AI panel is still an empty placeholder. Native settings pick the provider, but the key is entered only with `--webview-ui`.
+- **Zoom shortcuts** in the native UI are not yet confirmed by a manual test. Zoom works through the on-screen buttons.
+- **UI v4** is optional and experimental (`GODRI_UI_V4=1`). It does not read the tab position in this release.
 - **PWAs** have no management list, removal flow or Start Menu entry.
 - **No http warning** in the Classic UI yet.
 - **Servo** shares one process for all its tabs. It has no per-site process isolation.
