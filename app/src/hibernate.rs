@@ -133,7 +133,7 @@ pub fn plan(tabs: &[Candidate], now: Instant, minutes: u64, used_mb: u64, ceilin
         return Plan { suspend, unload: Vec::new() };
     }
     let mut unload = due(tabs, now, minutes);
-    unload.extend(over_budget_all(tabs, now, used_mb, ceiling_mb, &unload));
+    unload.extend(over_budget_all(tabs, now, used_mb, ceiling_mb, &unload).into_iter().take(1));
     if let Some(id) = soft_over_budget(tabs, now, used_mb, ceiling_mb)
         .filter(|id| !unload.contains(id))
     {
@@ -171,6 +171,11 @@ pub fn over_budget_all(tabs: &[Candidate], now: Instant, used_mb: u64, ceiling_m
         return Vec::new();
     }
     victims(tabs, skip).into_iter().map(|t| t.id).collect()
+}
+
+/// True when a ceiling unload may run: once per new memory sample.
+pub fn ceiling_step_ready(last_unload_seq: Option<u64>, sample_seq: u64) -> bool {
+    last_unload_seq.is_none_or(|last| sample_seq > last)
 }
 
 /// The first tab to unload to get under the memory ceiling: the one least likely to be reused,
@@ -410,7 +415,27 @@ mod tests {
         let now = Instant::now();
         let tabs = [tab(1, 5, now), tab(2, 9, now), tab(3, 7, now)];
         assert_eq!(over_budget(&tabs, now, 3000, 2048), Some(2));
-        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![2, 3, 1]);
+        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![2]);
+    }
+
+    #[test]
+    fn pressure_unloads_at_most_one_tab_and_only_above_ceiling() {
+        let now = Instant::now();
+        let tabs = [tab(1, 1, now), tab(2, 2, now)];
+        assert_eq!(plan_for(&tabs, now, 3000, 2048, false).unload, vec![2]);
+        assert!(plan_for(&tabs, now, 1000, 2048, false).unload.is_empty());
+        let mut active = tab(3, 1, now);
+        active.active = true;
+        assert!(plan_for(&[active], now, 3000, 2048, false).unload.is_empty());
+    }
+
+    #[test]
+    fn ceiling_step_ready_waits_for_a_new_sample() {
+        assert!(ceiling_step_ready(None, 0));
+        assert!(ceiling_step_ready(None, 5));
+        assert!(!ceiling_step_ready(Some(5), 5));
+        assert!(!ceiling_step_ready(Some(5), 4));
+        assert!(ceiling_step_ready(Some(5), 6));
     }
 
     #[test]
