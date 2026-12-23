@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use crate::contract::{self, Item, ItemFlags, Role, Security};
-use crate::icons::Icon;
+use crate::icons::{self, Icon};
 use crate::state::{ChromeState, HitTarget};
 use crate::surface::{Align, Color, Font, Rect, Surface};
 use crate::theme::Theme;
@@ -218,8 +218,7 @@ pub fn item_name<'a>(l: &'a L, state: &'a ChromeState, target: HitTarget) -> Cow
 }
 
 fn icon_in<S: Surface + ?Sized>(c: &S, icon: Icon, r: Rect, size: f64, color: Color) {
-    let inner = Rect::new(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
-    c.draw_icon(icon, inner, color);
+    icons::draw_centered(c, icon, r, size, color);
 }
 
 pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
