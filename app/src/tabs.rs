@@ -1870,6 +1870,11 @@ impl Tabs {
 
     // ---- snapshots ----
 
+    /// Certificate error stored for the active tab, if its engine reports one.
+    pub fn active_cert_error(&self) -> Option<String> {
+        self.tabs.get(self.active).and_then(|t| t.engine.as_ref()).and_then(|e| e.cert_error())
+    }
+
     pub fn view(&self) -> Vec<TabView> {
         let tiled = self.tiled_ids();
         self.tabs
