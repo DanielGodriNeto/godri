@@ -39,7 +39,12 @@ thread_local! {
     static LABEL_CACHE: RefCell<Option<LabelCache>> = const { RefCell::new(None) };
 }
 
-fn remember_label_widths<S: Surface + ?Sized>(c: &S) {
+/// Measures the security labels with the real font of `c`. Call it with the same
+/// surface, before `layout`, so the frame's rectangles use the current widths.
+/// The cache is one thread-local entry keyed by the probe width: a surface with another
+/// scale changes the probe and the next call measures again. `layout` has no surface,
+/// so two windows on one thread are only correct when each one calls this before its layout.
+pub fn measure_labels<S: Surface + ?Sized>(c: &S) {
     let probe = c.text_width(Font::Small, PROBE).to_bits();
     LABEL_CACHE.with(|cache| {
         if cache.borrow().is_some_and(|e| e.probe == probe) {
@@ -64,6 +69,8 @@ enum Site {
 
 #[derive(Clone, Debug)]
 pub struct L {
+    /// Width of the security label, as measured when the layout was built.
+    label_w: f64,
     strip: Rect,
     omni: Rect,
     padlock: Rect,
@@ -199,6 +206,11 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     let path = if narrow || path == "/" { "" } else { path };
 
     L {
+        label_w: match site {
+            Site::Insecure => insecure_w,
+            Site::CertError => cert_w,
+            _ => 0.0,
+        },
         strip: rect,
         omni,
         padlock,
@@ -254,7 +266,7 @@ fn icon_in<S: Surface + ?Sized>(c: &S, icon: Icon, r: Rect, size: f64, color: Co
 }
 
 pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
-    remember_label_widths(c);
+    measure_labels(c);
     c.fill_rect(l.strip, theme.chrome);
     c.fill_rect(Rect::new(l.strip.x, l.strip.bottom() - 1.0, l.strip.w, 1.0), theme.line);
 
@@ -319,8 +331,7 @@ fn draw_site<S: Surface + ?Sized>(c: &S, l: &L, theme: &Theme) {
     icon_in(c, Icon::Warn, Rect::new(r.x + 4.0, r.y, 12.0, r.h), 12.0, color);
     let line = Rect::new(l.omni.x + 4.0, l.omni.bottom() - 2.0, (l.omni.w - 8.0).max(0.0), 2.0);
     c.fill_rect(line, color);
-    let label_w = c.text_width(Font::Small, label);
-    if r.w - 22.0 < label_w {
+    if r.w - 22.0 < l.label_w {
         return;
     }
     let text = Rect::new(r.x + 20.0, r.y, (r.w - 22.0).max(0.0), r.h);
