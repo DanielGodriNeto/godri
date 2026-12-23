@@ -25,9 +25,9 @@ const PLACEHOLDER: &str = "Buscar, digitar endereço ou ? para perguntar";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Site {
     Start,
-    /// Loading or not yet confirmed by the engine: an empty circle, never a lock.
+    /// Loading page: an empty circle, never a lock.
     Pending,
-    Secure,
+    Neutral,
     Insecure,
     CertError,
 }
@@ -55,10 +55,9 @@ fn site_of(state: &ChromeState, url: &str) -> Site {
         return Site::Pending;
     }
     match state.snap.ui.security {
-        Security::Secure => Site::Secure,
         Security::Insecure => Site::Insecure,
         Security::CertError => Site::CertError,
-        Security::Unknown => Site::Pending,
+        Security::Unknown | Security::Secure => Site::Neutral,
     }
 }
 
@@ -203,10 +202,9 @@ pub fn item_name<'a>(l: &'a L, state: &'a ChromeState, target: HitTarget) -> Cow
         HitTarget::Reload => "Recarregar",
         HitTarget::Omnibox => "Endereço",
         HitTarget::SiteActions => match l.site {
-            Site::Secure => "Conexão segura",
             Site::Insecure => INSECURE,
             Site::CertError => CERT_ERROR,
-            Site::Pending | Site::Start => "Informações do site",
+            Site::Neutral | Site::Pending | Site::Start => "Informações do site",
         },
         HitTarget::ZoomReset => return Cow::Owned(format!("Zoom {}, redefinir", l.zoom)),
         HitTarget::SwapEngine => return Cow::Owned(format!("Motor {}, trocar", state.snap.engine_label)),
@@ -276,7 +274,7 @@ fn draw_site<S: Surface + ?Sized>(c: &S, l: &L, theme: &Theme) {
     let r = l.padlock;
     let (label, color) = match l.site {
         Site::Start => return icon_in(c, Icon::Search, r, 14.0, theme.text3),
-        Site::Secure => return icon_in(c, Icon::Lock, r, 14.0, theme.text2),
+        Site::Neutral => return,
         Site::Pending => {
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             return c.circle(cx, cy, 5.0, None, Some((theme.text3, 1.5)));
