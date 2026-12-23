@@ -26,7 +26,8 @@ pub fn script(text: &str, backwards: bool, clear: bool) -> String {
     format!(
         "(function(q,back,clear){{try{{var s=window.getSelection();\
          if(clear||!q){{s.removeAllRanges();return {{n:0,ok:false}};}}\
-         var body=((document.body&&document.body.innerText)||'').toLowerCase(),lq=q.toLowerCase(),n=0,i=0;\
+         var all=document.createRange();all.selectNodeContents(document.body);\
+         var body=all.toString().toLowerCase(),lq=q.toLowerCase(),n=0,i=0;\
          while((i=body.indexOf(lq,i))>=0){{n++;i+=lq.length;}}\
          var ok=window.find(q,false,back,true,false,false,false);\
          if(!ok)return {{n:n,ok:false}};\
@@ -34,6 +35,7 @@ pub fn script(text: &str, backwards: bool, clear: bool) -> String {
          pre.setStart(document.body,0);pre.setEnd(r.startContainer,r.startOffset);\
          var before=pre.toString().toLowerCase(),at=1,j=0;\
          while((j=before.indexOf(lq,j))>=0){{at++;j+=lq.length;}}\
+         at=Math.min(at,n);\
          return {{n:n,ok:true,at:at}};}}catch(e){{return null;}}}})({quoted},{backwards},{clear})"
     )
 }
@@ -135,5 +137,13 @@ mod tests {
         let s = script("needle", false, false);
         assert!(s.contains(r#"("needle",false,false)"#), "{s}");
         assert!(s.contains("catch(e){return null;}"), "{s}");
+    }
+
+    #[test]
+    fn chromium_script_counts_and_positions_on_the_same_range_basis() {
+        let s = script("needle", false, false);
+        assert!(s.contains("selectNodeContents"), "{s}");
+        assert!(!s.contains("innerText"), "{s}");
+        assert!(s.contains("Math.min(at,n)"), "{s}");
     }
 }
