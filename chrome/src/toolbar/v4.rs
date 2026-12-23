@@ -244,11 +244,11 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
             theme.text2
         };
         match item.target {
-            HitTarget::Back => icon_in(c, Icon::Back, r, 16.0, ink),
-            HitTarget::Forward => icon_in(c, Icon::Forward, r, 16.0, ink),
+            HitTarget::Back => icon_in(c, Icon::Back, r, 20.0, ink),
+            HitTarget::Forward => icon_in(c, Icon::Forward, r, 20.0, ink),
             HitTarget::Reload => {
                 let icon = if state.snap.loading { Icon::Close } else { Icon::Reload };
-                icon_in(c, icon, r, 16.0, ink);
+                icon_in(c, icon, r, 20.0, ink);
             }
             HitTarget::ZoomReset => {
                 c.round_rect(r, 10.0, theme.bg0, Some(theme.line));
@@ -260,7 +260,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Them
                 c.text(Font::Small, &l.engine, r, theme.text, Align::Center);
             }
             HitTarget::BlockerShield => {
-                icon_in(c, Icon::Shield, r, 16.0, ink);
+                icon_in(c, Icon::Shield, r, 20.0, ink);
                 let count = Rect::new(r.x + 8.0, r.bottom() - 12.0, r.w - 8.0, 12.0);
                 c.text(Font::Small, &l.blocked, count, theme.text2, Align::Right);
             }
