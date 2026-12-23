@@ -112,3 +112,31 @@ fn the_page_ends_on_the_status_bar_pixel_at_every_scale() {
         }
     }
 }
+
+#[test]
+fn tabs_position_from_setting_converts_exact_values() {
+    assert_eq!(TabsPosition::from_setting(Some("top")), TabsPosition::Top);
+    assert_eq!(TabsPosition::from_setting(Some("bottom")), TabsPosition::Bottom);
+    assert_eq!(TabsPosition::from_setting(Some("left")), TabsPosition::Left);
+    assert_eq!(TabsPosition::from_setting(Some("right")), TabsPosition::Right);
+    assert_eq!(TabsPosition::from_setting(None), TabsPosition::Top);
+    assert_eq!(TabsPosition::from_setting(Some("")), TabsPosition::Top);
+    assert_eq!(TabsPosition::from_setting(Some("unknown")), TabsPosition::Top);
+    assert_eq!(TabsPosition::from_setting(Some("off")), TabsPosition::Top);
+    assert_eq!(TabsPosition::from_setting(Some("Left")), TabsPosition::Top);
+}
+
+#[test]
+fn tabs_position_from_settings_reads_json_key() {
+    let settings = |v: serde_json::Value| crate::settings::Settings::from_value(v).unwrap();
+    assert_eq!(TabsPosition::from_settings(&settings(serde_json::json!({"tabPosition": "left"}))), TabsPosition::Left);
+    assert_eq!(TabsPosition::from_settings(&settings(serde_json::json!({"tabPosition": "off"}))), TabsPosition::Top);
+    assert_eq!(TabsPosition::from_settings(&settings(serde_json::json!({}))), TabsPosition::Top);
+}
+
+#[test]
+fn classic_ignores_tabs_position() {
+    let top = compute(LayoutKey { tabs: TabsPosition::Top, ..key(1280.0, 800.0) });
+    let left = compute(LayoutKey { tabs: TabsPosition::Left, ..key(1280.0, 800.0) });
+    assert_eq!(top, left);
+}
