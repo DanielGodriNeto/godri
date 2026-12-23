@@ -785,12 +785,11 @@ impl ChromiumEngine {
             }
         });
         let native = crate::use_native_ui();
-        let filter = crate::shortcut_keys::filter_for(native);
         crate::webview2_ext::on_key_down(&view, move |vk, ctrl, shift, alt, was_down| {
             if !key_active.get() {
                 return false;
             }
-            let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(filter) else {
+            let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(crate::shortcut_keys::swallow) else {
                 return false;
             };
             if native && crate::shortcut_keys::repeat_ignored(&press, was_down) {
