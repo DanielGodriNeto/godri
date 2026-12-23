@@ -216,6 +216,10 @@ impl Browser {
                 self.window.request_redraw();
                 return false;
             }
+            A::Find { text, backwards, clear } => {
+                let _ = self.model.tabs.find(&text, backwards, clear);
+                return false;
+            }
             A::ToggleSetting(idx) => {
                 self.apply_native_setting(idx);
                 return false;

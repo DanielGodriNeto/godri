@@ -113,6 +113,8 @@ pub enum NativeAction {
     DragWindow,
     ToggleMaximize,
     FocusOmnibox,
+    /// One find-in-page step on the active tab; `clear` drops the highlight.
+    Find { text: String, backwards: bool, clear: bool },
     NewPrivateTab,
     Bookmark,
     SelectIndex(usize),
