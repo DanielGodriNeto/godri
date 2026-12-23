@@ -1957,7 +1957,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Key(press) => b.page_key(&press),
             UserEvent::TileFocus(id) => {
                 // A click in the page takes the focus: the palette closes. Chromium only; Servo sends no focus event.
-                if b.native.as_mut().is_some_and(|n| n.dismiss_palette()) {
+                if b.native.as_mut().is_some_and(|n| n.dismiss_palette(std::time::Instant::now())) {
                     b.window.request_redraw();
                 }
                 if b.model.tabs.focus_tile(id, &b.model.settings) {
