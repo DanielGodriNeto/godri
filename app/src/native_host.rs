@@ -226,11 +226,20 @@ impl Browser {
                 return false;
             }
             A::Find { text, backwards, clear } => {
-                if !self.model.tabs.find(&text, backwards, clear) {
-                    if let Some(native) = &mut self.native {
-                        native.set_find_unsupported();
+                match self.model.tabs.find_step(&text, backwards, clear) {
+                    crate::tabs::FindStart::NoPage => {
+                        if let Some(native) = &mut self.native {
+                            native.set_find_notice(native_ui::findbar::Notice::NoPage);
+                        }
+                        self.window.request_redraw();
                     }
-                    self.window.request_redraw();
+                    crate::tabs::FindStart::Unsupported => {
+                        if let Some(native) = &mut self.native {
+                            native.set_find_notice(native_ui::findbar::Notice::Unsupported);
+                        }
+                        self.window.request_redraw();
+                    }
+                    crate::tabs::FindStart::Started => {}
                 }
                 return false;
             }
