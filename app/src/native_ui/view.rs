@@ -51,8 +51,14 @@ impl NativeChrome {
     }
 
     /// Shows the match count from the page in the find bar.
-    pub fn set_find_count(&mut self, n: u32) {
-        super::findbar::set_count(&mut self.state, n);
+    pub fn set_find_count(&mut self, total: u32, at: Option<u32>) {
+        super::findbar::set_count(&mut self.state, super::findbar::Count { at, total });
+        self.invalidate_full();
+    }
+
+    /// Shows that the active engine cannot search the page.
+    pub fn set_find_unsupported(&mut self) {
+        super::findbar::set_unsupported(&mut self.state);
         self.invalidate_full();
     }
 
