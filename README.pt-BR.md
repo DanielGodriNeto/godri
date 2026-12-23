@@ -2,15 +2,19 @@
 
 **Cada site recebe o motor que ele merece.**
 
-O Godri é um navegador para Windows escrito em Rust. Uma janela, dois motores: o Chromium (pelo WebView2) para páginas que precisam de compatibilidade total, e o Servo, embutido no mesmo processo, para páginas que ele renderiza bem. O roteador escolhe um motor por site e pode trocar quando uma página falha.
+O Godri é um navegador para Windows escrito em Rust. Uma janela, dois motores: o Chromium (pelo WebView2) para páginas que precisam de compatibilidade total, e o Servo, embutido no mesmo processo, para páginas que ele renderiza bem.
 
-[Baixar a beta nas Releases](../../releases) · [English](README.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+Por padrão (`Automático`), um site vai para o motor guardado para ele. Sem memória, vai para o Chromium se estiver na lista embutida, e para o Servo nos demais. Se o Servo falhar numa página, a aba passa para o Chromium e a escolha fica guardada para o site. Você também pode trocar a aba à mão.
+
+[Baixar a v0.3.0-beta.1](../../releases/tag/v0.3.0-beta.1) · [English](README.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > **Beta.** Só Windows, executável sem assinatura, nível de teste. Leia [Estado e limites](#estado-e-limites) antes de depender dele.
 
 <p align="center">
   <img src="docs/shots/overlay-menu-over-page.png" alt="Interface nativa do Godri com o menu sobreposto a uma página web" width="840" />
 </p>
+
+<!-- PENDING VISUAL (docs/midia-lancamento): hero-dark.png e hero-light.png em <picture> no lugar da imagem acima. Alt: "Janela do Godri nos temas escuro e claro, uma aba com a página inicial koi". -->
 
 ## Por que existe
 
@@ -19,6 +23,9 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
 - **Dois motores por aba.** O Chromium cuida dos sites que precisam dele. O Servo, escrito em Rust, cuida dos sites que consegue renderizar. Um site pode trocar de motor sem perder os cookies.
 - **Interface nativa.** A interface padrão é desenhada em Rust com Win32 GDI e ClearType. Ela não roda uma página web para desenhar a própria barra. A UI web continua disponível com `--webview-ui`.
 - **Um koi.** A interface nativa tem uma simulação de carpa koi. Ela aparece no fundo da página inicial e faz parte da identidade visual do app. É um detalhe pequeno, mas é o motivo de a interface não parecer a de qualquer outro navegador.
+
+<!-- PENDING VISUAL: koi.gif junto ao item "Um koi". Alt: "Carpa koi animada nadando na página inicial nativa". -->
+<!-- PENDING VISUAL: classic.png, v4-sumi.png, v4-washi.png num bloco "Telas". Alts: "Interface Classic, barra de abas no topo"; "UI v4 no tema sumi"; "UI v4 no tema washi". -->
 
 ## Destaques
 
@@ -62,6 +69,8 @@ Memória, medida em 9/12/2026 no Windows 11, build release do `main` em `438c849
 Método, CPU ociosa e início estão em [docs/PERFORMANCE.md](docs/PERFORMANCE.md). O Godri não afirma ganho de 100×. Os pisos de desempenho estão listados lá.
 
 ## Arquitetura
+
+<!-- PENDING VISUAL: engines.svg, o mesmo fluxo do diagrama abaixo. Alt: "O Godri envia cada site para o Chromium ou para o Servo". -->
 
 ```mermaid
 flowchart LR
