@@ -11,6 +11,7 @@ impl Browser {
     pub(crate) fn sync_native(&mut self) {
         self.ensure_feeds_loaded();
         if let Some(native) = &mut self.native {
+            native.sync_find_scope(self.model.tabs.active_id(), self.model.tabs.active_url().unwrap_or(""));
             let views = self.model.tabs.view();
             let mut snap = native_ui::snapshot_from_tabs(
                 &views,
@@ -175,7 +176,36 @@ impl Browser {
         self.push_state();
     }
 
+    /// Sends the page's find answer to the native find bar. A page that cannot
+    /// answer sends nothing, so the bar shows no count for it.
+    pub(crate) fn native_find_result(&mut self, json: &str) {
+        let Ok(result) = serde_json::from_str::<crate::find::FindResult>(json) else { return };
+        if let Some(native) = &mut self.native {
+            native.set_find_count(result.n);
+        }
+    }
+
+    /// Runs a native action. When the palette closes and the action did not move the focus,
+    /// the keyboard goes back to the page.
     pub(crate) fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
+        let was_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
+        let moves = moves_focus(&act);
+        let new_tab = opens_tab(&act);
+        let quit = self.dispatch_native_action(act);
+        let now_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
+        if new_tab {
+            if let Some(n) = &self.native {
+                n.take_keyboard();
+            }
+            self.window.set_ime_allowed(true);
+        }
+        if returns_focus(was_open, now_open, moves) {
+            self.model.tabs.focus_page();
+        }
+        quit
+    }
+
+    fn dispatch_native_action(&mut self, act: native_ui::NativeAction) -> bool {
         use native_ui::NativeAction as A;
         let cmd = match act {
             // The menu resolves `TogglePanel` itself.
@@ -214,6 +244,29 @@ impl Browser {
                     n.invalidate_omnibox();
                 }
                 self.window.request_redraw();
+                return false;
+            }
+            A::Find { text, backwards, clear } => {
+                match self.model.tabs.find_step(&text, backwards, clear) {
+                    crate::tabs::FindStart::NoPage => {
+                        if let Some(native) = &mut self.native {
+                            native.set_find_notice(native_ui::findbar::Notice::NoPage);
+                        }
+                        self.window.request_redraw();
+                    }
+                    crate::tabs::FindStart::Unsupported => {
+                        if let Some(native) = &mut self.native {
+                            native.set_find_notice(native_ui::findbar::Notice::Unsupported);
+                        }
+                        self.window.request_redraw();
+                    }
+                    crate::tabs::FindStart::Started => {}
+                }
+                return false;
+            }
+            A::FindEnd => {
+                let _ = self.model.tabs.find("", false, true);
+                self.model.tabs.focus_page();
                 return false;
             }
             A::ToggleSetting(idx) => {
@@ -377,6 +430,24 @@ impl Browser {
     }
 }
 
+/// True for actions that put the focus somewhere on purpose: the address bar, the find bar,
+/// and a new tab, which opens with the address bar focused.
+fn moves_focus(act: &native_ui::NativeAction) -> bool {
+    use native_ui::NativeAction as A;
+    matches!(act, A::FocusOmnibox | A::Find { .. } | A::FindEnd | A::NewTab(_) | A::NewPrivateTab)
+}
+
+/// True for the actions that open a tab.
+fn opens_tab(act: &native_ui::NativeAction) -> bool {
+    use native_ui::NativeAction as A;
+    matches!(act, A::NewTab(_) | A::NewPrivateTab)
+}
+
+/// True when the palette was open and is now closed by an action that leaves the focus alone.
+fn returns_focus(was_open: bool, now_open: bool, moves: bool) -> bool {
+    was_open && !now_open && !moves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +457,36 @@ mod tests {
         assert!(favorite_command("godri://start", "Início").is_none());
         let cmd = favorite_command("https://a.example/", "A").expect("web page");
         assert!(matches!(cmd, UiCommand::BookmarkAdd { ref url, .. } if url == "https://a.example/"));
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use native_ui::NativeAction as A;
+
+    #[test]
+    fn escape_or_enter_closing_the_palette_returns_the_focus() {
+        assert!(returns_focus(true, false, moves_focus(&A::Redraw)));
+    }
+
+    #[test]
+    fn a_command_that_moves_the_focus_keeps_it() {
+        assert!(!returns_focus(true, false, moves_focus(&A::FocusOmnibox)));
+    }
+
+    #[test]
+    fn a_new_tab_takes_the_focus_to_the_bar_not_the_page() {
+        for act in [A::NewTab(None), A::NewPrivateTab] {
+            assert!(opens_tab(&act));
+            assert!(!returns_focus(true, false, moves_focus(&act)));
+        }
+        assert!(!opens_tab(&A::Redraw));
+    }
+
+    #[test]
+    fn an_open_or_newly_opened_palette_keeps_the_page_focus_untouched() {
+        assert!(!returns_focus(true, true, moves_focus(&A::Redraw)));
+        assert!(!returns_focus(false, true, moves_focus(&A::Redraw)));
     }
 }

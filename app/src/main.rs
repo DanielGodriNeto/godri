@@ -1166,6 +1166,12 @@ impl Browser {
             self.window.focus_window();
             let act = native.state.on_shortcut(press);
             let _ = self.handle_native_action(act);
+            if let Some(n) = self.native.as_ref().filter(|n| {
+                n.state.parts.palette.own.open || n.state.parts.findbar.own.open
+            }) {
+                n.focus_keyboard();
+                self.window.set_ime_allowed(true);
+            }
             return;
         }
         if let Some(ui) = &self.ui {
@@ -1535,6 +1541,10 @@ impl Browser {
 
     /// Runs the scheduled idle work once: feeds due, hibernation/blocker/permission checks.
     fn run_periodic(&mut self) {
+        let find_due = self.native.as_mut().and_then(|n| n.take_search_due(Instant::now()));
+        if let Some(act) = find_due {
+            let _ = self.handle_native_action(act);
+        }
         self.feeds_tick();
         let app_mb = memory::app_megabytes();
         let memory_changed = app_mb != self.last_app_mb;
@@ -1586,6 +1596,9 @@ impl Browser {
             merge(at);
         } else {
             self.memory_poll = None;
+        }
+        if let Some(at) = self.native.as_ref().and_then(|n| n.next_search_due()) {
+            merge(at);
         }
         if self.native.as_ref().is_some_and(|n| n.state.snap.active_url.starts_with("godri://")) {
             merge(self.clock_deadline);
@@ -1875,7 +1888,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Hover(url) => b.push_hover(&url),
-            UserEvent::FindResult(json) => b.find_result(&json),
+            UserEvent::FindResult(json) => {
+                b.find_result(&json);
+                b.native_find_result(&json);
+            }
             UserEvent::PictureInPicture(tab, attempt, json) => b.picture_in_picture_result(tab, attempt, &json),
             UserEvent::PictureInPicturePoll(tab, attempt) => b.picture_in_picture_poll(tab, attempt),
             UserEvent::PwaPage(json) => b.pwa_page(&json),
@@ -1916,6 +1932,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Shot(delivery, png) => b.shot_ready(delivery, png),
             UserEvent::Key(press) => b.page_key(&press),
             UserEvent::TileFocus(id) => {
+                // A click in the page takes the focus: the palette closes. Chromium only; Servo sends no focus event.
+                if b.native.as_mut().is_some_and(|n| n.dismiss_palette(std::time::Instant::now())) {
+                    b.window.request_redraw();
+                }
                 if b.model.tabs.focus_tile(id, &b.model.settings) {
                     b.push_state();
                 }

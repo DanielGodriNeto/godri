@@ -145,6 +145,8 @@ pub trait Engine {
     fn set_muted(&self, _muted: bool) {}
     /// Calls `handler` each time this view takes the keyboard focus (Chromium only).
     fn on_focus(&self, _handler: Box<dyn Fn()>) {}
+    /// Gives the keyboard focus back to the page (Chromium only).
+    fn focus_page(&self) {}
     /// Servo's id for this tab's view, so Servo callbacks can find the tab.
     fn servo_id(&self) -> Option<servo::WebViewId> {
         None

@@ -23,9 +23,11 @@ pub fn script(text: &str, backwards: bool, clear: bool) -> String {
     format!(
         "(function(q,back,clear){{try{{var s=window.getSelection();\
          if(clear||!q){{s.removeAllRanges();return {{n:0,ok:false}};}}\
-         var body=((document.body&&document.body.innerText)||'').toLowerCase(),lq=q.toLowerCase(),n=0,i=0;\
+         var body=(document.body?document.body.innerText:'').toLowerCase(),lq=q.toLowerCase(),n=0,i=0;\
          while((i=body.indexOf(lq,i))>=0){{n++;i+=lq.length;}}\
-         return {{n:n,ok:window.find(q,false,back,true,false,false,false)}};}}catch(e){{return {{n:0,ok:false}};}}}})({quoted},{backwards},{clear})"
+         var ok=window.find(q,false,back,true,false,false,false);\
+         if(!ok)return {{n:n,ok:false}};\
+         return {{n:n,ok:true}};}}catch(e){{return null;}}}})({quoted},{backwards},{clear})"
     )
 }
 
@@ -74,7 +76,7 @@ return answer(total);
 }catch(e){return JSON.stringify({n:0,ok:false});}})"#;
 
 /// Reads the page's answer. Page scripts can lie, so only the two known
-/// fields survive, and the UI gets a freshly serialised copy.
+/// fields (`n`, `ok`) survive, and the UI gets a freshly serialised copy.
 pub fn parse_result(json: &str) -> Option<String> {
     let result: FindResult = serde_json::from_str(json).ok()?;
     serde_json::to_string(&result).ok()
@@ -113,8 +115,26 @@ mod tests {
     #[test]
     fn keeps_only_known_fields_of_the_answer() {
         assert_eq!(parse_result(r#"{"n":3,"ok":true,"x":"<script>"}"#).as_deref(), Some(r#"{"n":3,"ok":true}"#));
+        assert_eq!(parse_result(r#"{"n":12,"ok":true,"at":3}"#).as_deref(), Some(r#"{"n":12,"ok":true}"#));
+        assert_eq!(parse_result(r#"{"n":12,"ok":true,"at":3,"x":"<script>"}"#).as_deref(), Some(r#"{"n":12,"ok":true}"#));
+        assert_eq!(parse_result(r#"{"n":0,"ok":false,"at":null}"#).as_deref(), Some(r#"{"n":0,"ok":false}"#));
         assert_eq!(parse_result("null"), None);
         assert_eq!(parse_result(r#"{"n":-1,"ok":true}"#), None);
         assert_eq!(parse_result(r#"{"n":"9","ok":true}"#), None);
+    }
+
+    #[test]
+    fn chromium_script_keeps_query_and_returns_null_on_error() {
+        let s = script("needle", false, false);
+        assert!(s.contains(r#"("needle",false,false)"#), "{s}");
+        assert!(s.contains("catch(e){return null;}"), "{s}");
+    }
+
+    #[test]
+    fn chromium_script_counts_the_visible_text_only() {
+        let s = script("needle", false, false);
+        assert!(s.contains("innerText"), "{s}");
+        assert!(!s.contains("createRange"), "{s}");
+        assert!(!s.contains("Math.min"), "{s}");
     }
 }

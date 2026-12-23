@@ -26,7 +26,7 @@ mod shell_v4;
 #[allow(dead_code)]
 mod palette;
 #[allow(dead_code)]
-mod findbar;
+pub(crate) mod findbar;
 #[allow(dead_code)]
 mod drawer;
 #[allow(dead_code)]

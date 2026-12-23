@@ -1,6 +1,7 @@
 //! Window side of the native chrome: damage, pointer, clock and painting.
 
 use super::*;
+use std::time::Instant;
 
 impl NativeChrome {
     pub fn new(window: &Window, settings: &crate::settings::Settings) -> Result<Self, String> {
@@ -40,6 +41,12 @@ impl NativeChrome {
         self.scale
     }
 
+    /// Moves the Win32 keyboard focus from the page child to this window.
+    pub fn focus_keyboard(&self) {
+        // SAFETY: our own window, on its thread.
+        let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd)) };
+    }
+
     pub fn content_bounds(&self) -> Bounds {
         let (w, h) = self.logical_size();
         self.state.content_bounds(w, h, &self.theme)
@@ -48,6 +55,44 @@ impl NativeChrome {
     pub fn invalidate_full(&mut self) {
         self.state.parts.mark_stale();
         self.damage.mark_full();
+    }
+
+    /// Shows the number of matches the page reported in the find bar.
+    pub fn set_find_count(&mut self, total: u32) {
+        super::findbar::set_count(&mut self.state, total);
+        self.invalidate_full();
+    }
+
+    /// Shows a notice in the find bar when the search could not start.
+    pub fn set_find_notice(&mut self, notice: super::findbar::Notice) {
+        super::findbar::set_notice(&mut self.state, notice);
+        self.invalidate_full();
+    }
+
+    /// Deadline of the pending debounced find search, if any.
+    pub fn next_search_due(&self) -> Option<Instant> {
+        super::findbar::next_due(&self.state.parts.findbar.own)
+    }
+
+    /// Fires the pending debounced find search if its deadline has passed.
+    pub fn take_search_due(&mut self, now: Instant) -> Option<NativeAction> {
+        super::findbar::take_due(&mut self.state.parts.findbar.own, now)
+    }
+
+    /// Drops the find bar's pending search and count when the tab or its address changed.
+    pub fn sync_find_scope(&mut self, tab: Option<u32>, url: &str) {
+        if super::findbar::scope_changed(&mut self.state.parts.findbar.own, tab, url) {
+            self.invalidate_full();
+        }
+    }
+
+    /// Closes the command palette when the page takes the focus. True if it was open.
+    pub fn dismiss_palette(&mut self, now: Instant) -> bool {
+        let closed = super::palette::dismiss(&mut self.state, now);
+        if closed {
+            self.invalidate_full();
+        }
+        closed
     }
 
     pub fn invalidate_rect(&mut self, r: Rect) {

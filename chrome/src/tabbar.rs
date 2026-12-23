@@ -28,6 +28,30 @@ const GAP: f64 = 4.0;
 const CLOSE_W: f64 = 18.0;
 const WIN_TOTAL: f64 = WIN_W * 3.0;
 
+/// Title bar badge that says the tab is private: height, full width and padlock-only width.
+pub const PRIVATE_BADGE_H: f64 = 20.0;
+pub const PRIVATE_BADGE_W: f64 = 96.0;
+pub const PRIVATE_BADGE_LOCK_W: f64 = 28.0;
+/// Title bars narrower than this keep only the padlock in the badge.
+const PRIVATE_BADGE_FULL_MIN_W: f64 = 900.0;
+
+/// Width of the private badge in a title bar this wide.
+pub fn private_badge_width(bar_w: f64) -> f64 {
+    if bar_w >= PRIVATE_BADGE_FULL_MIN_W { PRIVATE_BADGE_W } else { PRIVATE_BADGE_LOCK_W }
+}
+
+/// Room the private badge takes before the window buttons, gap included. Zero outside a private tab.
+pub fn private_badge_span(bar_w: f64, private: bool) -> f64 {
+    if private { private_badge_width(bar_w) + GAP } else { 0.0 }
+}
+
+/// Where the private badge sits: right before the window buttons, vertically centred.
+pub fn private_badge_rect(bar: Rect) -> Rect {
+    let w = private_badge_width(bar.w);
+    let right = bar.right() - WIN_TOTAL - GAP;
+    Rect::new(right - w, bar.y + (bar.h - PRIVATE_BADGE_H) * 0.5, w, PRIVATE_BADGE_H)
+}
+
 #[derive(Clone, Debug)]
 pub struct Slot {
     pub idx: usize,
@@ -86,8 +110,10 @@ pub fn layout(rect: Rect, state: &ChromeState, theme: &Theme) -> Layout {
     let win_min = Rect::new(win_x, rect.y, WIN_W, rect.h);
     let win_max = Rect::new(win_x + WIN_W, rect.y, WIN_W, rect.h);
     let win_close = Rect::new(win_x + WIN_W * 2.0, rect.y, WIN_W, rect.h);
+    // The private badge sits between the tab list and the window buttons; the tab list moves left of it.
+    let badge_span = private_badge_span(rect.w, state.snap.active_private);
     let tab_list = Rect::new(
-        win_min.x - TAB_LIST_PAD - TAB_LIST_W,
+        win_min.x - TAB_LIST_PAD - TAB_LIST_W - badge_span,
         rect.y + (rect.h - TAB_LIST_W) * 0.5,
         TAB_LIST_W,
         TAB_LIST_W,
@@ -558,6 +584,31 @@ mod tests {
 
     fn bar() -> (Rect, Theme) {
         (Rect::new(0.0, 0.0, 1200.0, 42.0), Theme::vivaldi_dark())
+    }
+
+    #[test]
+    fn private_badge_never_overlaps_tab_list_or_window_buttons() {
+        for width in [1200.0, 900.0, 640.0, 480.0] {
+            let r = Rect::new(0.0, 0.0, width, 42.0);
+            let theme = Theme::vivaldi_dark();
+            let mut a = tab(1, "A");
+            a.active = true;
+            a.private = true;
+            let mut state = state_with(vec![a]);
+            state.snap.active_private = true;
+            let l = layout(r, &state, &theme);
+            let badge = private_badge_rect(r);
+            assert!(badge.x >= l.tab_list.right(), "badge over tab list at width {width}");
+            assert!(badge.right() <= l.win_min.x, "badge over window buttons at width {width}");
+            assert!(badge.y >= r.y && badge.bottom() <= r.bottom(), "badge out of bar at width {width}");
+        }
+    }
+
+    #[test]
+    fn narrow_title_bar_keeps_only_the_padlock_width() {
+        assert_eq!(private_badge_width(1200.0), PRIVATE_BADGE_W);
+        assert_eq!(private_badge_width(640.0), PRIVATE_BADGE_LOCK_W);
+        assert_eq!(private_badge_span(1200.0, false), 0.0);
     }
 
     #[test]

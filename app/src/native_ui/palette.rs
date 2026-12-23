@@ -1,16 +1,63 @@
-//! U-C1 command palette. Stub: the signatures are frozen, the bodies belong to this slice.
+//! U-C1 command palette. F2 opens it over the page; typing filters a fixed list of commands
+//! that already exist. Enter runs the picked one, Esc or F2 closes it and returns the keyboard.
 
 use std::borrow::Cow;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use godri_chrome::contract::{hit, Item};
-use godri_chrome::Surface;
+use godri_chrome::contract::{hit, Item, ItemFlags, Role};
+use godri_chrome::{Align, Font, Surface};
 
 use super::*;
 
+/// Width of the palette box, in window pixels.
+const BOX_W: f64 = 440.0;
+/// Height of the query row and of each command row.
+const ROW_H: f64 = 30.0;
+/// Most rows shown at once; the rest stay reachable by typing.
+const MAX_ROWS: usize = 8;
+/// Distance from the top of the window to the palette.
+const TOP: f64 = 64.0;
+/// Hit target for the palette box itself, so clicks inside do not close it.
+const FRAME: u32 = u32::MAX;
+
+/// A command the palette can run. Each one maps to an action that already exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    NewTab,
+    NewPrivateTab,
+    Reload,
+    Back,
+    Forward,
+    Bookmark,
+    FocusOmnibox,
+    ZoomReset,
+}
+
+/// Label, shortcut shown on the right, command. Labels are Portuguese, as in the menus.
+pub const COMMANDS: &[(&str, &str, Cmd)] = &[
+    ("Nova aba", "Ctrl+T", Cmd::NewTab),
+    ("Nova aba privada", "Ctrl+Shift+N", Cmd::NewPrivateTab),
+    ("Recarregar", "Ctrl+R", Cmd::Reload),
+    ("Voltar", "Alt+←", Cmd::Back),
+    ("Avançar", "Alt+→", Cmd::Forward),
+    ("Favoritar esta página", "Ctrl+D", Cmd::Bookmark),
+    ("Ir para o endereço", "Ctrl+L", Cmd::FocusOmnibox),
+    ("Zoom 100%", "Ctrl+0", Cmd::ZoomReset),
+];
+
+/// Page focus events this soon after opening are late WebView2 events, not user clicks.
+const PAGE_FOCUS_GRACE: Duration = Duration::from_millis(300);
+
 /// State only this slice reads; `ChromeState` holds it.
 #[derive(Default)]
-pub struct Own;
+pub struct Own {
+    pub open: bool,
+    pub query: String,
+    /// Index into the filtered list, not into `COMMANDS`.
+    pub selected: usize,
+    /// When F2 opened the palette.
+    pub opened_at: Option<Instant>,
+}
 
 /// Running animations; empty while idle.
 #[derive(Default)]
@@ -20,42 +67,381 @@ pub struct Anim;
 #[derive(Default)]
 pub struct L {
     items: Vec<Item>,
+    /// Command rows shown, as indexes into `COMMANDS`, in display order.
+    shown: Vec<usize>,
+    /// The palette box; empty when closed.
+    frame: Option<Rect>,
 }
 
-pub fn layout(_rect: Rect, _state: &ChromeState, _theme: &Theme) -> L {
-    L::default()
+/// Lowercase and without the accents of Portuguese, so "pagina" finds "Página".
+fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'ã' | 'â' => 'a',
+            'é' | 'ê' => 'e',
+            'í' => 'i',
+            'ó' | 'ô' | 'õ' => 'o',
+            'ú' | 'ü' => 'u',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+/// Indexes into `COMMANDS` whose label contains every word of `query`.
+pub fn filter(query: &str) -> Vec<usize> {
+    let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
+    COMMANDS
+        .iter()
+        .enumerate()
+        .filter(|(_, (label, _, _))| {
+            let label = fold(label);
+            words.iter().all(|w| label.contains(w.as_str()))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The action a command runs.
+pub fn action(cmd: Cmd) -> NativeAction {
+    match cmd {
+        Cmd::NewTab => NativeAction::NewTab(None),
+        Cmd::NewPrivateTab => NativeAction::NewPrivateTab,
+        Cmd::Reload => NativeAction::Reload,
+        Cmd::Back => NativeAction::Back,
+        Cmd::Forward => NativeAction::Forward,
+        Cmd::Bookmark => NativeAction::Bookmark,
+        Cmd::FocusOmnibox => NativeAction::FocusOmnibox,
+        Cmd::ZoomReset => NativeAction::Zoom(1.0),
+    }
+}
+
+/// Moves the selection by `step`, stopping at both ends of `count` rows.
+pub fn step_selection(selected: usize, count: usize, forward: bool) -> usize {
+    match (count, forward) {
+        (0, _) => 0,
+        (n, true) => (selected + 1).min(n - 1),
+        (_, false) => selected.saturating_sub(1),
+    }
+}
+
+fn close(own: &mut Own) {
+    own.open = false;
+    own.opened_at = None;
+    own.query.clear();
+    own.selected = 0;
+}
+
+/// Closes the palette when the page takes the focus, for example after a click in the page.
+/// Focus events within `PAGE_FOCUS_GRACE` of opening are late and ignored. True if it closed.
+pub fn dismiss(state: &mut ChromeState, now: Instant) -> bool {
+    let own = &mut state.parts.palette.own;
+    if !own.open || own.opened_at.is_some_and(|at| now.saturating_duration_since(at) < PAGE_FOCUS_GRACE) {
+        return false;
+    }
+    close(own);
+    true
+}
+
+pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
+    let own = &state.parts.palette.own;
+    if !own.open {
+        return L::default();
+    }
+    let shown: Vec<usize> = filter(&own.query).into_iter().take(MAX_ROWS).collect();
+    let x = rect.x + (rect.w - BOX_W).max(0.0) * 0.5;
+    let y = rect.y + TOP;
+    let height = ROW_H * (1.0 + shown.len() as f64) + 8.0;
+    let frame = Rect::new(x, y, BOX_W, height);
+    let mut items = Vec::with_capacity(shown.len() + 1);
+    items.push(Item {
+        target: HitTarget::Part(Slot::Palette, FRAME),
+        rect: frame,
+        role: Role::TextInput,
+        flags: ItemFlags { enabled: true, selected: false, checked: false, focusable: false },
+    });
+    items.extend(shown.iter().enumerate().map(|(row, &cmd)| Item {
+        target: HitTarget::Part(Slot::Palette, cmd as u32),
+        rect: Rect::new(x + 4.0, y + 4.0 + ROW_H * (row as f64 + 1.0), BOX_W - 8.0, ROW_H),
+        role: Role::ListItem,
+        flags: ItemFlags { enabled: true, selected: row == own.selected, checked: false, focusable: false },
+    }));
+    L { items, shown, frame: Some(frame) }
 }
 
 pub fn items(l: &L) -> &[Item] {
     &l.items
 }
 
-pub fn item_name<'a>(_l: &'a L, _state: &'a ChromeState, _target: HitTarget) -> Cow<'a, str> {
-    Cow::Borrowed("")
+pub fn item_name<'a>(_l: &'a L, _state: &'a ChromeState, target: HitTarget) -> Cow<'a, str> {
+    match target {
+        HitTarget::Part(Slot::Palette, FRAME) => Cow::Borrowed("Buscar comando"),
+        HitTarget::Part(Slot::Palette, cmd) => Cow::Borrowed(COMMANDS.get(cmd as usize).map_or("", |c| c.0)),
+        _ => Cow::Borrowed(""),
+    }
 }
 
 pub fn hit_test(l: &L, x: f64, y: f64) -> HitTarget {
     hit(items(l), x, y)
 }
 
-pub fn draw<S: Surface + ?Sized>(_c: &S, _l: &L, _state: &ChromeState, _theme: &Theme) {}
-
-/// `None` leaves the click to whatever lies below.
-pub fn on_click(_state: &mut ChromeState, _target: &HitTarget) -> Option<NativeAction> {
-    None
+pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
+    let Some(frame) = l.frame else { return };
+    let own = &state.parts.palette.own;
+    c.round_rect(frame, 8.0, theme.bg2, Some(theme.line));
+    let query_row = Rect::new(frame.x + 12.0, frame.y + 4.0, frame.w - 24.0, ROW_H);
+    let shown_query = if own.query.is_empty() { "Digite um comando" } else { own.query.as_str() };
+    let query_color = if own.query.is_empty() { theme.text3 } else { theme.text };
+    c.text(Font::Ui, shown_query, query_row, query_color, Align::Left);
+    for (row, item) in l.items.iter().filter(|i| i.target != HitTarget::Part(Slot::Palette, FRAME)).enumerate() {
+        if row == own.selected || state.hovered == item.target {
+            c.round_rect(item.rect, 6.0, theme.bg3, None);
+        }
+        let label_rect = Rect::new(item.rect.x + 10.0, item.rect.y, item.rect.w - 20.0, item.rect.h);
+        c.text(Font::Ui, item_label(l, item), label_rect, theme.text, Align::Left);
+        if let Some(cmd) = l.shown.get(row).and_then(|&i| COMMANDS.get(i)) {
+            c.text(Font::Small, cmd.1, label_rect, theme.text3, Align::Right);
+        }
+    }
 }
 
-/// `None` leaves the key to the rest of the window.
-pub fn on_key(_state: &mut ChromeState, _press: &KeyPress) -> Option<NativeAction> {
-    None
+fn item_label(l: &L, item: &Item) -> &'static str {
+    match item.target {
+        HitTarget::Part(Slot::Palette, cmd) if l.shown.contains(&(cmd as usize)) => {
+            COMMANDS.get(cmd as usize).map_or("", |c| c.0)
+        }
+        _ => "",
+    }
 }
 
-/// Typed or composed text; `None` leaves it to the rest of the window.
-pub fn on_text(_state: &mut ChromeState, _text: &str) -> Option<NativeAction> {
-    None
+/// Runs the command at `index` into `COMMANDS` and closes the palette.
+fn run(state: &mut ChromeState, index: usize) -> Option<NativeAction> {
+    let (_, _, cmd) = *COMMANDS.get(index)?;
+    close(&mut state.parts.palette.own);
+    if matches!(cmd, Cmd::NewTab | Cmd::NewPrivateTab) {
+        state.open_new_tab_bar();
+    }
+    Some(action(cmd))
+}
+
+/// Clicks inside the box stay open; command rows run; clicks outside close the palette.
+pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAction> {
+    if !state.parts.palette.own.open {
+        return None;
+    }
+    match target {
+        HitTarget::Part(Slot::Palette, FRAME) => Some(NativeAction::Redraw),
+        HitTarget::Part(Slot::Palette, cmd) => run(state, *cmd as usize),
+        _ => {
+            close(&mut state.parts.palette.own);
+            Some(NativeAction::Redraw)
+        }
+    }
+}
+
+/// F2 toggles the palette. While it is open, Esc, Enter, the arrows and Backspace work on it.
+pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction> {
+    let own = &mut state.parts.palette.own;
+    let plain = !press.ctrl && !press.alt && !press.shift;
+    if press.key == "F2" && plain {
+        if own.open {
+            close(own);
+        } else {
+            own.open = true;
+            own.opened_at = Some(Instant::now());
+        }
+        return Some(NativeAction::Redraw);
+    }
+    if !own.open {
+        return None;
+    }
+    match press.key {
+        "Escape" => {
+            close(own);
+            Some(NativeAction::Redraw)
+        }
+        "ArrowDown" => {
+            own.selected = step_selection(own.selected, filter(&own.query).len().min(MAX_ROWS), true);
+            Some(NativeAction::Redraw)
+        }
+        "ArrowUp" => {
+            own.selected = step_selection(own.selected, filter(&own.query).len().min(MAX_ROWS), false);
+            Some(NativeAction::Redraw)
+        }
+        "Backspace" => {
+            own.query.pop();
+            own.selected = 0;
+            Some(NativeAction::Redraw)
+        }
+        "Enter" => {
+            let index = filter(&own.query).get(own.selected).copied();
+            match index {
+                Some(i) => run(state, i),
+                None => {
+                    close(&mut state.parts.palette.own);
+                    Some(NativeAction::Redraw)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Typed text goes into the query while the palette is open.
+pub fn on_text(state: &mut ChromeState, text: &str) -> Option<NativeAction> {
+    let own = &mut state.parts.palette.own;
+    if !own.open {
+        return None;
+    }
+    own.query.extend(text.chars().filter(|c| !c.is_control()));
+    own.selected = 0;
+    Some(NativeAction::Redraw)
 }
 
 /// Area to repaint while an animation runs; `None` when still.
 pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(query: &str) -> Vec<&'static str> {
+        filter(query).into_iter().map(|i| COMMANDS[i].0).collect()
+    }
+
+    #[test]
+    fn empty_query_lists_every_command_in_order() {
+        assert_eq!(filter("").len(), COMMANDS.len());
+        assert_eq!(filter("   ").len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn filter_ignores_case_and_accents() {
+        assert_eq!(labels("PAGINA"), vec!["Favoritar esta página"]);
+        assert_eq!(labels("favoritar"), vec!["Favoritar esta página"]);
+    }
+
+    #[test]
+    fn every_word_must_match() {
+        assert_eq!(labels("nova privada"), vec!["Nova aba privada"]);
+        assert!(labels("nova zoom").is_empty());
+    }
+
+    #[test]
+    fn unknown_text_shows_nothing() {
+        assert!(filter("xyzzy").is_empty());
+    }
+
+    #[test]
+    fn selection_stops_at_both_ends() {
+        assert_eq!(step_selection(0, 3, false), 0);
+        assert_eq!(step_selection(2, 3, true), 2);
+        assert_eq!(step_selection(0, 3, true), 1);
+        assert_eq!(step_selection(0, 0, true), 0);
+    }
+
+    #[test]
+    fn every_command_has_an_action() {
+        for (_, _, cmd) in COMMANDS {
+            let _ = action(*cmd);
+        }
+    }
+
+    fn key(k: &'static str) -> KeyPress {
+        KeyPress { key: k, ctrl: false, shift: false, alt: false }
+    }
+
+    #[test]
+    fn f2_opens_then_closes_palette() {
+        let mut state = ChromeState::default();
+        assert!(!state.parts.palette.own.open);
+        assert_eq!(on_key(&mut state, &key("F2")), Some(NativeAction::Redraw));
+        assert!(state.parts.palette.own.open);
+        assert_eq!(on_key(&mut state, &key("F2")), Some(NativeAction::Redraw));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn escape_closes_palette() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_key(&mut state, &key("Escape")), Some(NativeAction::Redraw));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn arrow_down_then_enter_runs_second_filtered_command() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        state.parts.palette.own.query = "nova".to_owned();
+        let expected = action(COMMANDS[filter("nova")[1]].2);
+        assert_eq!(on_key(&mut state, &key("ArrowDown")), Some(NativeAction::Redraw));
+        assert_eq!(on_key(&mut state, &key("Enter")), Some(expected));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn click_outside_closes_palette() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_click(&mut state, &HitTarget::None), Some(NativeAction::Redraw));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn click_frame_keeps_palette_open() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_click(&mut state, &HitTarget::Part(Slot::Palette, FRAME)), Some(NativeAction::Redraw));
+        assert!(state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn click_command_row_runs_its_action() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        let expected = action(COMMANDS[0].2);
+        assert_eq!(on_click(&mut state, &HitTarget::Part(Slot::Palette, 0)), Some(expected));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn page_focus_closes_an_open_palette() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert!(dismiss(&mut state, Instant::now()));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn page_focus_on_a_closed_palette_reports_nothing() {
+        let mut state = ChromeState::default();
+        assert!(!dismiss(&mut state, Instant::now()));
+    }
+
+    #[test]
+    fn late_page_focus_right_after_opening_is_ignored() {
+        let base = Instant::now();
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        state.parts.palette.own.opened_at = Some(base);
+        assert!(!dismiss(&mut state, base + Duration::from_millis(299)));
+        assert!(state.parts.palette.own.open);
+        assert!(dismiss(&mut state, base + Duration::from_millis(300)));
+        assert!(!state.parts.palette.own.open);
+    }
+
+    #[test]
+    fn new_tab_commands_open_a_tab_and_focus_the_bar() {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        assert_eq!(on_key(&mut state, &key("Enter")), Some(NativeAction::NewTab(None)));
+        assert!(state.omnibox.focused);
+        state.parts.palette.own.open = true;
+        state.parts.palette.own.selected = 1;
+        assert_eq!(on_key(&mut state, &key("Enter")), Some(NativeAction::NewPrivateTab));
+    }
 }

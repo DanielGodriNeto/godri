@@ -1,16 +1,48 @@
-//! U-C2 find in page bar. Stub: the signatures are frozen, the bodies belong to this slice.
+//! U-C2 find in page bar. Ctrl+F opens it under the tab bar. Typing searches the page; F3 and
+//! Enter go to the next match, Shift+F3 and Shift+Enter to the previous one. Esc closes it and
+//! clears the highlight. The page's answer comes back as a count (`set_count`).
 
 use std::borrow::Cow;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use godri_chrome::contract::{hit, Item};
-use godri_chrome::Surface;
+use godri_chrome::contract::{hit, Item, ItemFlags, Role};
+use godri_chrome::{Align, Font, Surface};
 
 use super::*;
 
+/// Delay before typed find text triggers a search.
+pub const SEARCH_DELAY: Duration = Duration::from_millis(150);
+
+/// Width of the search field.
+const FIELD_W: f64 = 260.0;
+/// Width of each step button and of the close button.
+const BTN_W: f64 = 72.0;
+const PAD: f64 = 8.0;
+const GAP: f64 = 6.0;
+
 /// State only this slice reads; `ChromeState` holds it.
 #[derive(Default)]
-pub struct Own;
+pub struct Own {
+    pub open: bool,
+    pub query: String,
+    /// Matches the page reported for `query`; `None` until it answers.
+    pub count: Option<u32>,
+    /// Reason the search could not start on the active tab.
+    pub notice: Notice,
+    /// When the pending debounced search should run.
+    pub due: Option<Instant>,
+    /// Tab and address the count and notice belong to.
+    pub scope: (Option<u32>, String),
+}
+
+/// Why a find-in-page step did not run.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    #[default]
+    None,
+    NoPage,
+    Unsupported,
+}
 
 /// Running animations; empty while idle.
 #[derive(Default)]
@@ -20,42 +52,395 @@ pub struct Anim;
 #[derive(Default)]
 pub struct L {
     items: Vec<Item>,
+    /// The whole bar; `None` when closed.
+    frame: Option<Rect>,
+    /// Where the match count is drawn.
+    count_at: Option<Rect>,
 }
 
-pub fn layout(_rect: Rect, _state: &ChromeState, _theme: &Theme) -> L {
-    L::default()
+/// Targets of the bar, as `HitTarget::Part(Slot::FindBar, n)`.
+const FIELD: u32 = 0;
+const PREV: u32 = 1;
+const NEXT: u32 = 2;
+const CLOSE: u32 = 3;
+
+/// What the count line says. Nothing before a search. "Busca indisponível neste motor" when
+/// the engine cannot search. "Nenhuma página para pesquisar" when there is no active page.
+/// Otherwise the total only: "N resultados", "1 resultado". "Sem resultados" only when the
+/// page reported zero.
+pub fn count_label(query: &str, notice: Notice, count: Option<u32>) -> Option<String> {
+    if query.is_empty() {
+        return None;
+    }
+    match notice {
+        Notice::Unsupported => return Some("Busca indisponível neste motor".to_owned()),
+        Notice::NoPage => return Some("Nenhuma página para pesquisar".to_owned()),
+        Notice::None => {}
+    }
+    match count? {
+        0 => Some("Sem resultados".to_owned()),
+        1 => Some("1 resultado".to_owned()),
+        total => Some(format!("{total} resultados")),
+    }
+}
+
+/// Search step for the current query. Empty query clears the highlight instead.
+fn search(own: &Own, backwards: bool) -> NativeAction {
+    NativeAction::Find { text: own.query.clone(), backwards, clear: own.query.is_empty() }
+}
+
+fn open(own: &mut Own) {
+    own.open = true;
+}
+
+fn close(own: &mut Own) -> NativeAction {
+    own.open = false;
+    own.count = None;
+    own.notice = Notice::None;
+    own.due = None;
+    NativeAction::FindEnd
+}
+
+/// Keys while the bar is open (and Ctrl+F, which opens it). `None` leaves the key to the page.
+pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
+    key_at(own, press, Instant::now())
+}
+
+pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAction> {
+    if press.key == "f" && press.ctrl && !press.shift && !press.alt {
+        open(own);
+        return Some(NativeAction::Redraw);
+    }
+    if !own.open {
+        return None;
+    }
+    let plain = !press.ctrl && !press.alt;
+    match press.key {
+        "Escape" => Some(close(own)),
+        "F3" if plain => {
+            own.due = None;
+            Some(search(own, press.shift))
+        }
+        "Enter" if plain => {
+            own.due = None;
+            Some(search(own, press.shift))
+        }
+        "Backspace" if plain => {
+            own.query.pop();
+            own.count = None;
+            own.notice = Notice::None;
+            own.due = Some(now + SEARCH_DELAY);
+            Some(NativeAction::Redraw)
+        }
+        _ => None,
+    }
+}
+
+/// Typed text becomes the query and schedules a debounced search.
+pub fn text(own: &mut Own, typed: &str) -> Option<NativeAction> {
+    text_at(own, typed, Instant::now())
+}
+
+pub fn text_at(own: &mut Own, typed: &str, now: Instant) -> Option<NativeAction> {
+    if !own.open {
+        return None;
+    }
+    own.query.extend(typed.chars().filter(|c| !c.is_control()));
+    own.count = None;
+    own.notice = Notice::None;
+    own.due = Some(now + SEARCH_DELAY);
+    Some(NativeAction::Redraw)
+}
+
+/// Deadline of the pending debounced search, if any.
+pub fn next_due(own: &Own) -> Option<Instant> {
+    own.due
+}
+
+/// Fires the pending debounced search once `now` reaches its deadline.
+pub fn take_due(own: &mut Own, now: Instant) -> Option<NativeAction> {
+    let due = own.due?;
+    if now < due {
+        return None;
+    }
+    own.due = None;
+    Some(search(own, false))
+}
+
+/// Action for a click on one of the bar's targets.
+pub fn click(own: &mut Own, part: u32) -> Option<NativeAction> {
+    if !own.open {
+        return None;
+    }
+    match part {
+        PREV => Some(search(own, true)),
+        NEXT => Some(search(own, false)),
+        CLOSE => Some(close(own)),
+        _ => Some(NativeAction::Redraw),
+    }
+}
+
+pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
+    let own = &state.parts.findbar.own;
+    if !own.open {
+        return L::default();
+    }
+    let h = rect.h.min(40.0).max(0.0);
+    let y = rect.y + (rect.h - h) * 0.5;
+    let mut x = rect.x + PAD;
+    let field = Rect::new(x, y + 4.0, FIELD_W, h - 8.0);
+    x = field.right() + GAP;
+    let prev = Rect::new(x, y + 4.0, BTN_W, h - 8.0);
+    x = prev.right() + GAP;
+    let next = Rect::new(x, y + 4.0, BTN_W, h - 8.0);
+    x = next.right() + GAP;
+    let count_at = Rect::new(x, y, 140.0, h);
+    let close_btn = Rect::new(rect.right() - PAD - BTN_W, y + 4.0, BTN_W, h - 8.0);
+    let flags = ItemFlags { enabled: true, selected: false, checked: false, focusable: true };
+    let items = vec![
+        Item { target: HitTarget::Part(Slot::FindBar, FIELD), rect: field, role: Role::TextInput, flags },
+        Item { target: HitTarget::Part(Slot::FindBar, PREV), rect: prev, role: Role::Button, flags: ItemFlags { focusable: false, ..flags } },
+        Item { target: HitTarget::Part(Slot::FindBar, NEXT), rect: next, role: Role::Button, flags: ItemFlags { focusable: false, ..flags } },
+        Item { target: HitTarget::Part(Slot::FindBar, CLOSE), rect: close_btn, role: Role::Button, flags: ItemFlags { focusable: false, ..flags } },
+    ];
+    L { items, frame: Some(Rect::new(rect.x, y, rect.w, h)), count_at: Some(count_at) }
 }
 
 pub fn items(l: &L) -> &[Item] {
     &l.items
 }
 
-pub fn item_name<'a>(_l: &'a L, _state: &'a ChromeState, _target: HitTarget) -> Cow<'a, str> {
-    Cow::Borrowed("")
+pub fn item_name<'a>(_l: &'a L, _state: &'a ChromeState, target: HitTarget) -> Cow<'a, str> {
+    Cow::Borrowed(match target {
+        HitTarget::Part(Slot::FindBar, FIELD) => "Texto a buscar na página",
+        HitTarget::Part(Slot::FindBar, PREV) => "Resultado anterior",
+        HitTarget::Part(Slot::FindBar, NEXT) => "Próximo resultado",
+        HitTarget::Part(Slot::FindBar, CLOSE) => "Fechar busca",
+        _ => "",
+    })
 }
 
 pub fn hit_test(l: &L, x: f64, y: f64) -> HitTarget {
     hit(items(l), x, y)
 }
 
-pub fn draw<S: Surface + ?Sized>(_c: &S, _l: &L, _state: &ChromeState, _theme: &Theme) {}
-
-/// `None` leaves the click to whatever lies below.
-pub fn on_click(_state: &mut ChromeState, _target: &HitTarget) -> Option<NativeAction> {
-    None
+pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
+    let Some(frame) = l.frame else { return };
+    let own = &state.parts.findbar.own;
+    c.fill_rect(frame, theme.chrome);
+    c.fill_rect(Rect::new(frame.x, frame.y + frame.h - 1.0, frame.w, 1.0), theme.line);
+    for item in &l.items {
+        let label = match item.target {
+            HitTarget::Part(Slot::FindBar, FIELD) => {
+                c.round_rect(item.rect, 6.0, theme.bg2, Some(theme.line));
+                let shown = if own.query.is_empty() { "Buscar na página" } else { own.query.as_str() };
+                let color = if own.query.is_empty() { theme.text3 } else { theme.text };
+                c.text(Font::Ui, shown, Rect::new(item.rect.x + 8.0, item.rect.y, item.rect.w - 16.0, item.rect.h), color, Align::Left);
+                continue;
+            }
+            HitTarget::Part(Slot::FindBar, PREV) => "Anterior",
+            HitTarget::Part(Slot::FindBar, NEXT) => "Próximo",
+            _ => "Fechar",
+        };
+        c.round_rect(item.rect, 6.0, theme.bg2, Some(theme.line));
+        c.text(Font::Small, label, item.rect, theme.text2, Align::Center);
+    }
+    if let (Some(at), Some(label)) = (l.count_at, count_label(&own.query, own.notice, own.count)) {
+        c.text(Font::Small, &label, at, theme.text2, Align::Left);
+    }
 }
 
-/// `None` leaves the key to the rest of the window.
-pub fn on_key(_state: &mut ChromeState, _press: &KeyPress) -> Option<NativeAction> {
-    None
+pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAction> {
+    match target {
+        HitTarget::Part(Slot::FindBar, part) => click(&mut state.parts.findbar.own, *part),
+        _ => None,
+    }
 }
 
-/// Typed or composed text; `None` leaves it to the rest of the window.
-pub fn on_text(_state: &mut ChromeState, _text: &str) -> Option<NativeAction> {
-    None
+/// Ctrl+F opens the bar; F3, Enter and Esc work while it is open.
+pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction> {
+    key(&mut state.parts.findbar.own, press)
 }
 
-/// Area to repaint while an animation runs; `None` when still.
+pub fn on_text(state: &mut ChromeState, typed: &str) -> Option<NativeAction> {
+    text(&mut state.parts.findbar.own, typed)
+}
+
+/// Stores the total the page reported for the current search.
+pub fn set_count(state: &mut ChromeState, total: u32) {
+    let own = &mut state.parts.findbar.own;
+    own.count = Some(total);
+    own.notice = Notice::None;
+}
+
+/// Records why the active tab could not be searched.
+pub fn set_notice(state: &mut ChromeState, notice: Notice) {
+    let own = &mut state.parts.findbar.own;
+    own.count = None;
+    own.notice = notice;
+}
+
+/// Records the tab and address now shown. A new tab or a new address drops the pending
+/// search, the count and the notice, because they belong to the old page. True if it dropped them.
+pub fn scope_changed(own: &mut Own, tab: Option<u32>, url: &str) -> bool {
+    if own.scope.0 == tab && own.scope.1 == url {
+        return false;
+    }
+    own.scope = (tab, url.to_owned());
+    own.count = None;
+    own.notice = Notice::None;
+    own.due = None;
+    true
+}
+
 pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: &'static str, ctrl: bool, shift: bool) -> KeyPress {
+        KeyPress { key, ctrl, shift, alt: false }
+    }
+
+    #[test]
+    fn ctrl_f_opens_and_keeps_the_query() {
+        let mut own = Own { query: "abc".into(), ..Own::default() };
+        assert_eq!(key(&mut own, &press("f", true, false)), Some(NativeAction::Redraw));
+        assert!(own.open);
+        assert_eq!(own.query, "abc");
+    }
+
+    #[test]
+    fn keys_do_nothing_while_closed() {
+        let mut own = Own::default();
+        assert_eq!(key(&mut own, &press("F3", false, false)), None);
+        assert_eq!(key(&mut own, &press("Enter", false, false)), None);
+        assert_eq!(text(&mut own, "a"), None);
+    }
+
+    #[test]
+    fn f3_and_enter_go_forward_shift_goes_back() {
+        let mut own = Own { open: true, query: "x".into(), ..Own::default() };
+        let next = NativeAction::Find { text: "x".into(), backwards: false, clear: false };
+        let prev = NativeAction::Find { text: "x".into(), backwards: true, clear: false };
+        assert_eq!(key(&mut own, &press("F3", false, false)), Some(next.clone()));
+        assert_eq!(key(&mut own, &press("Enter", false, false)), Some(next));
+        assert_eq!(key(&mut own, &press("F3", false, true)), Some(prev.clone()));
+        assert_eq!(key(&mut own, &press("Enter", false, true)), Some(prev));
+    }
+
+    #[test]
+    fn escape_closes_and_clears_the_highlight() {
+        let mut own = Own { open: true, query: "x".into(), count: Some(3), ..Own::default() };
+        let action = key(&mut own, &press("Escape", false, false));
+        assert_eq!(action, Some(NativeAction::FindEnd));
+        assert!(!own.open);
+        assert_eq!(own.count, None);
+    }
+
+    #[test]
+    fn typing_searches_and_forgets_the_old_count() {
+        let base = Instant::now();
+        let mut own = Own { open: true, query: String::new(), count: Some(4), notice: Notice::Unsupported, ..Own::default() };
+        let action = text_at(&mut own, "ab", base);
+        assert_eq!(own.query, "ab");
+        assert_eq!(own.count, None);
+        assert_eq!(own.notice, Notice::None);
+        assert_eq!(action, Some(NativeAction::Redraw));
+        assert_eq!(take_due(&mut own, base + SEARCH_DELAY), Some(NativeAction::Find { text: "ab".into(), backwards: false, clear: false }));
+    }
+
+    #[test]
+    fn empty_query_clears_instead_of_searching() {
+        let base = Instant::now();
+        let mut own = Own { open: true, query: "a".into(), ..Own::default() };
+        let action = key_at(&mut own, &press("Backspace", false, false), base);
+        assert_eq!(action, Some(NativeAction::Redraw));
+        assert_eq!(take_due(&mut own, base + SEARCH_DELAY), Some(NativeAction::Find { text: String::new(), backwards: false, clear: true }));
+    }
+
+    #[test]
+    fn typing_waits_for_the_delay() {
+        let base = Instant::now();
+        let mut own = Own { open: true, ..Own::default() };
+        assert_eq!(text_at(&mut own, "a", base), Some(NativeAction::Redraw));
+        assert_eq!(take_due(&mut own, base), None);
+        assert_eq!(
+            take_due(&mut own, base + SEARCH_DELAY),
+            Some(NativeAction::Find { text: "a".into(), backwards: false, clear: false })
+        );
+        assert_eq!(take_due(&mut own, base + SEARCH_DELAY), None);
+    }
+
+    #[test]
+    fn enter_searches_at_once_and_drops_the_pending_search() {
+        let base = Instant::now();
+        let mut own = Own { open: true, ..Own::default() };
+        assert_eq!(text_at(&mut own, "a", base), Some(NativeAction::Redraw));
+        assert_eq!(
+            key(&mut own, &press("Enter", false, false)),
+            Some(NativeAction::Find { text: "a".into(), backwards: false, clear: false })
+        );
+        assert_eq!(own.due, None);
+    }
+
+    #[test]
+    fn escape_drops_the_pending_search() {
+        let base = Instant::now();
+        let mut own = Own { open: true, ..Own::default() };
+        assert_eq!(text_at(&mut own, "a", base), Some(NativeAction::Redraw));
+        assert_eq!(key(&mut own, &press("Escape", false, false)), Some(NativeAction::FindEnd));
+        assert_eq!(own.due, None);
+    }
+
+    #[test]
+    fn count_label_states() {
+        assert_eq!(count_label("", Notice::None, Some(3)), None);
+        assert_eq!(count_label("a", Notice::None, None), None);
+        assert_eq!(count_label("a", Notice::None, Some(0)).as_deref(), Some("Sem resultados"));
+        assert_eq!(count_label("a", Notice::None, Some(1)).as_deref(), Some("1 resultado"));
+        assert_eq!(count_label("a", Notice::None, Some(5)).as_deref(), Some("5 resultados"));
+        assert_eq!(count_label("a", Notice::NoPage, Some(5)).as_deref(), Some("Nenhuma página para pesquisar"));
+        assert_eq!(count_label("a", Notice::Unsupported, None).as_deref(), Some("Busca indisponível neste motor"));
+    }
+
+    #[test]
+    fn unsupported_engine_says_so_and_never_shows_zero() {
+        let c = Some(0);
+        assert_eq!(count_label("a", Notice::Unsupported, c).as_deref(), Some("Busca indisponível neste motor"));
+        assert_eq!(count_label("a", Notice::Unsupported, None).as_deref(), Some("Busca indisponível neste motor"));
+        assert_eq!(count_label("a", Notice::NoPage, None).as_deref(), Some("Nenhuma página para pesquisar"));
+        assert_eq!(count_label("", Notice::Unsupported, None), None);
+        assert_eq!(count_label("", Notice::NoPage, None), None);
+    }
+
+    #[test]
+    fn set_notice_replaces_count_and_set_count_clears_it() {
+        let mut state = ChromeState::default();
+        state.parts.findbar.own.open = true;
+        state.parts.findbar.own.query = "a".into();
+        set_notice(&mut state, Notice::Unsupported);
+        assert_eq!(state.parts.findbar.own.notice, Notice::Unsupported);
+        assert_eq!(state.parts.findbar.own.count, None);
+        set_notice(&mut state, Notice::NoPage);
+        assert_eq!(state.parts.findbar.own.notice, Notice::NoPage);
+        set_count(&mut state, 2);
+        assert_eq!(state.parts.findbar.own.notice, Notice::None);
+        assert_eq!(state.parts.findbar.own.count, Some(2));
+    }
+
+    #[test]
+    fn scope_change_drops_pending_search_count_and_notice() {
+        let base = Instant::now();
+        let mut own = Own { open: true, query: "a".into(), count: Some(2), notice: Notice::NoPage, due: Some(base), ..Own::default() };
+        assert!(scope_changed(&mut own, Some(1), "https://a.test/"));
+        assert_eq!((own.count, own.notice, own.due), (None, Notice::None, None));
+        own.due = Some(base);
+        assert!(!scope_changed(&mut own, Some(1), "https://a.test/"));
+        assert_eq!(own.due, Some(base));
+        assert!(scope_changed(&mut own, Some(1), "https://b.test/"));
+    }
 }
