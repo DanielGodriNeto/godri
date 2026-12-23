@@ -26,13 +26,26 @@ fn item(l: &L, target: HitTarget) -> Option<&Item> {
     items(l).iter().find(|i| i.target == target)
 }
 
-#[derive(Default)]
 struct Rec {
+    char_w: f64,
     texts: RefCell<Vec<String>>,
     icons: RefCell<Vec<Icon>>,
     fills: RefCell<Vec<(Rect, Color)>>,
     boxes: RefCell<Vec<(String, Rect)>>,
     circles: RefCell<Vec<(f64, f64, f64)>>,
+}
+
+impl Rec {
+    fn new(char_w: f64) -> Self {
+        Self {
+            char_w,
+            texts: RefCell::new(Vec::new()),
+            icons: RefCell::new(Vec::new()),
+            fills: RefCell::new(Vec::new()),
+            boxes: RefCell::new(Vec::new()),
+            circles: RefCell::new(Vec::new()),
+        }
+    }
 }
 
 impl Surface for Rec {
@@ -43,6 +56,9 @@ impl Surface for Rec {
     fn text(&self, _: Font, text: &str, r: Rect, _: Color, _: Align) {
         self.boxes.borrow_mut().push((text.to_string(), r));
         self.texts.borrow_mut().push(text.to_string());
+    }
+    fn text_width(&self, _: Font, text: &str) -> f64 {
+        text.chars().count() as f64 * self.char_w
     }
     fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
     fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
@@ -56,12 +72,19 @@ impl Surface for Rec {
     }
 }
 
-fn paint(s: &ChromeState, window: f64) -> Rec {
-    let rec = Rec::default();
+fn paint_with(s: &ChromeState, window: f64, char_w: f64) -> Rec {
+    let warm = Rec::new(char_w);
     let theme = Theme::sumi_dark();
+    let l0 = layout(bar(window), s, &theme);
+    draw(&warm, &l0, s, &theme);
+    let rec = Rec::new(char_w);
     let l = layout(bar(window), s, &theme);
     draw(&rec, &l, s, &theme);
     rec
+}
+
+fn paint(s: &ChromeState, window: f64) -> Rec {
+    paint_with(s, window, 7.4)
 }
 
 #[test]
@@ -243,23 +266,37 @@ fn the_bold_domain_is_always_the_real_host() {
 #[test]
 fn security_label_is_whole_or_gives_way_to_the_icon() {
     let theme = Theme::sumi_dark();
-    for (security, label, min_w) in [
-        (Security::Insecure, "Não seguro", INSECURE_LABEL_W),
-        (Security::CertError, "Certificado inválido", CERT_ERROR_LABEL_W),
+    for (security, label, color) in [
+        (Security::Insecure, "Não seguro", theme.warn),
+        (Security::CertError, "Certificado inválido", theme.danger),
     ] {
         let s = state("http://example.com", security);
-        for window in (390..=1280).step_by(10).map(f64::from) {
-            let l = layout(bar(window), &s, &theme);
-            let rec = paint(&s, window);
-            let boxes = rec.boxes.borrow();
-            // Never cut: a drawn label gets its full measured width.
-            if let Some((_, r)) = boxes.iter().find(|(t, _)| t == label) {
-                assert!(r.w >= min_w - 0.01, "{label} at {window}: {r:?}");
-                assert!(l.padlock.w >= min_w + 22.0 - 0.01, "{label} at {window}");
+
+        let _ = paint_with(&s, 1000.0, 7.4);
+        let narrow = layout(bar(1000.0), &s, &theme);
+        let _ = paint_with(&s, 1000.0, 10.0);
+        let wide = layout(bar(1000.0), &s, &theme);
+        assert!(wide.padlock.w > narrow.padlock.w, "{label}: {} <= {}", wide.padlock.w, narrow.padlock.w);
+
+        let mut saw_hidden = false;
+        for char_w in [7.4, 10.0] {
+            let measured = label.chars().count() as f64 * char_w;
+            for window in (390..=1280).step_by(10).map(f64::from) {
+                let rec = paint_with(&s, window, char_w);
+                let l = layout(bar(window), &s, &theme);
+                let boxes = rec.boxes.borrow();
+                if let Some((_, r)) = boxes.iter().find(|(t, _)| t == label) {
+                    assert!(r.w >= measured - 0.01, "{label} at {window} char_w={char_w}: {r:?}");
+                    assert!(l.padlock.w >= measured + 22.0 - 0.01, "{label} at {window} char_w={char_w}");
+                } else {
+                    saw_hidden = true;
+                    assert!(!rec.texts.borrow().iter().any(|t| t == label), "{label} at {window} char_w={char_w}");
+                }
+                assert!(rec.icons.borrow().contains(&Icon::Warn), "{label} at {window} char_w={char_w}");
+                assert!(rec.fills.borrow().iter().any(|(r, c)| r.h == 2.0 && *c == color), "{label} at {window} char_w={char_w}");
+                assert!(rec.texts.borrow().iter().any(|t| t == "example.com"), "{label} at {window} char_w={char_w}");
             }
-            // Otherwise the icon and the line still warn, and the host stays.
-            assert!(rec.icons.borrow().contains(&Icon::Warn), "{label} at {window}");
-            assert!(rec.texts.borrow().iter().any(|t| t == "example.com"), "{label} at {window}");
         }
+        assert!(saw_hidden, "{label}: expected at least one window where the label hides");
     }
 }
