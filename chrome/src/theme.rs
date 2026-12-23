@@ -348,6 +348,22 @@ mod tests {
     }
 
     #[test]
+    fn resting_icon_colours_meet_4_5_on_toolbar_surfaces() {
+        // Toolbar icons at rest use `text` (active) and `text2`. They sit on the
+        // frame, the bar and the menu hover, so each pair needs 4.5:1 in both
+        // themes, including high contrast.
+        for base in [Theme::sumi_dark(), Theme::washi_light()] {
+            for t in [base, base.high_contrast()] {
+                for bg in [t.chrome, t.chrome2, t.bg3, t.menu_hover] {
+                    for fg in [t.text, t.text2] {
+                        assert_readable(&format!("hc={} icon rest", t.contrast), fg, bg);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn close_glyph_is_readable_on_danger_in_every_theme() {
         for base in [Theme::vivaldi_dark(), Theme::warm_dark(), Theme::koi_dark(), Theme::sumi_dark(), Theme::washi_light()] {
             for t in [base, base.high_contrast()] {
