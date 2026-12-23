@@ -18,11 +18,6 @@ Por padrão (`Automático`), um site vai para o motor guardado para ele. Sem mem
   <br/><sub>Ilustração, não é captura do app.</sub>
 </p>
 
-<p align="center">
-  <img src="docs/shots/overlay-menu-over-page.png" alt="Interface nativa do Godri com o menu sobreposto a uma página web" width="840" />
-  <br/><sub>Captura real: o menu sobreposto a uma página web.</sub>
-</p>
-
 ## Por que existe
 
 A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divisão:
@@ -36,7 +31,22 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
   <br/><sub>Renderizado no Chrome headless a partir do fundo Koi da página inicial web (<code>app/ui/js/koi.js</code>). A página inicial nativa roda a mesma simulação (<code>app/src/native_ui/koi.rs</code>). Este GIF não é captura do app.</sub>
 </p>
 
-<!-- PENDING VISUAL: classic.png, v4-sumi.png, v4-washi.png num bloco "Telas". Alts: "Interface Classic, barra de abas no topo"; "UI v4 no tema sumi"; "UI v4 no tema washi". -->
+## Telas
+
+<p align="center">
+  <img src="docs/media/classic.png" alt="Interface Classic, barra de abas no topo" width="840" />
+  <br/><sub>Captura real: a interface nativa Classic, com a barra de abas no topo.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/media/v4-sumi.png" alt="UI v4 no tema sumi" width="840" />
+  <br/><sub>Captura real: UI v4, tema sumi. A UI v4 é opcional e vem desligada. Ative com <code>GODRI_UI_V4=1</code>.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/media/v4-washi.png" alt="UI v4 no tema washi" width="840" />
+  <br/><sub>Captura real: UI v4, tema washi.</sub>
+</p>
 
 ## Destaques
 
@@ -45,7 +55,7 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
 - Abas privadas (`Ctrl+Shift+N`), com indicador visível e sem hibernação.
 - Perfis com `--profile <slug>`. Cada perfil guarda os próprios dados.
 - Bloqueio de anúncios e rastreadores com listas baixadas em tempo de execução. Nenhuma lista fica no repositório.
-- Assistente de IA que usa as suas chaves de API (guardadas no Gerenciador de Credenciais do Windows). Ações sensíveis ou destrutivas sempre pedem confirmação.
+- Assistente de IA que usa as suas chaves de API (guardadas no Gerenciador de Credenciais do Windows). Ações sensíveis ou destrutivas sempre pedem confirmação. Nesta beta ele funciona só na UI web (`--webview-ui`). Veja [Estado e limites](#estado-e-limites).
 - Modo leitor, notas, lista de leitura, histórico, favoritos e downloads segmentados com retomada.
 
 <details>
@@ -138,11 +148,11 @@ target\release\godri.exe --webview-ui
 | `Ctrl+Shift+S` / `Ctrl+Shift+A` | Captura de tela |
 | `F10` | Menu principal |
 
-Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. Clique antes na interface. Na interface nativa, com o foco numa página Chromium, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` e `Ctrl+Shift+N` podem não funcionar. Isso está em verificação.
+Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. Clique antes na interface. Na interface nativa, com o foco numa página Chromium, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` e `Ctrl+Shift+N` podem não funcionar. Isso está em verificação. Os atalhos de zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) na interface nativa ainda não foram confirmados por teste manual nesta versão. O zoom funciona pelos botões da interface.
 
 ## Privacidade
 
-- As chaves de API de IA ficam no Gerenciador de Credenciais do Windows. São zeradas na memória depois do uso.
+- As chaves de API de IA ficam no Gerenciador de Credenciais do Windows. O app sobrescreve os buffers de chave que controla depois do uso. Não garante que não restem cópias na memória.
 - As listas de bloqueio de anúncios são baixadas por HTTPS em tempo de execução e atualizadas toda semana.
 - O que é apagado ao fechar está documentado por tipo de armazenamento em [docs/GUIA.md](docs/GUIA.md).
 - O assistente de IA pede confirmação para toda ação sensível ou destrutiva e verifica o conteúdo que sai em relação à tarefa atual.
@@ -165,6 +175,9 @@ Não há instalador. O perfil padrão fica em `%APPDATA%\Godri`.
 - **Só Windows.**
 - **Perfis compartilham as chaves de IA e o canal do agente.** Dados, armazenamento do WebView2 e do Servo, e origens de extensões são por perfil.
 - **PiP, PWA e importação** funcionam só na UI web (`--webview-ui`).
+- **Assistente de IA.** O painel de IA nativo ainda é um espaço vazio. Os ajustes nativos escolhem o provedor, mas a chave só é digitada com `--webview-ui`.
+- **Atalhos de zoom** na interface nativa ainda não foram confirmados por teste manual. O zoom funciona pelos botões da interface.
+- **UI v4** é opcional e experimental (`GODRI_UI_V4=1`). Nesta versão ela não lê a posição das abas.
 - **PWAs** não têm lista de gerenciamento, fluxo de remoção nem entrada no Menu Iniciar.
 - **Sem aviso de http** na UI Classic ainda.
 - **Servo** usa um processo para todas as abas. Não há isolamento de processo por site.
