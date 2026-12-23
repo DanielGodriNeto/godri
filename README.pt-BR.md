@@ -1,0 +1,175 @@
+# Godri
+
+**Cada site recebe o motor que ele merece.**
+
+O Godri é um navegador para Windows escrito em Rust. Uma janela, dois motores: o Chromium (pelo WebView2) para páginas que precisam de compatibilidade total, e o Servo, embutido no mesmo processo, para páginas que ele renderiza bem. O roteador escolhe um motor por site e pode trocar quando uma página falha.
+
+[Baixar a beta nas Releases](../../releases) · [English](README.md)
+
+> **Beta.** Só Windows, executável sem assinatura, nível de teste. Leia [Estado e limites](#estado-e-limites) antes de depender dele.
+
+<p align="center">
+  <img src="docs/shots/overlay-menu-over-page.png" alt="Interface nativa do Godri com o menu sobreposto a uma página web" width="840" />
+</p>
+
+## Por que existe
+
+A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divisão:
+
+- **Dois motores por aba.** O Chromium cuida dos sites que precisam dele. O Servo, escrito em Rust, cuida dos sites que consegue renderizar. Um site pode trocar de motor sem perder os cookies.
+- **Interface nativa.** A interface padrão é desenhada em Rust com Win32 GDI e ClearType. Ela não roda uma página web para desenhar a própria barra. A UI web continua disponível com `--webview-ui`.
+- **Um koi.** A interface nativa tem uma simulação de carpa koi. Ela aparece no fundo da página inicial e faz parte da identidade visual do app. É um detalhe pequeno, mas é o motivo de a interface não parecer a de qualquer outro navegador.
+
+## Destaques
+
+- Roteamento por site entre Chromium e Servo, com volta ao Chromium quando o Servo falha ou mostra página vazia.
+- Abas em segundo plano liberam o motor e guardam URL, título e rolagem. Ao selecionar de novo, a página volta.
+- Abas privadas (`Ctrl+Shift+N`), com indicador visível e sem hibernação.
+- Perfis com `--profile <slug>`. Cada perfil guarda os próprios dados.
+- Bloqueio de anúncios e rastreadores com listas baixadas em tempo de execução. Nenhuma lista fica no repositório.
+- Assistente de IA que usa as suas chaves de API (guardadas no Gerenciador de Credenciais do Windows). Ações sensíveis ou destrutivas sempre pedem confirmação.
+- Modo leitor, notas, lista de leitura, histórico, favoritos e downloads segmentados com retomada.
+
+<details>
+<summary><strong>O que funciona hoje, e onde</strong></summary>
+
+| Área | Interface nativa (padrão) | UI web (`--webview-ui`) |
+|---|---|---|
+| Barra de abas no topo | sim | sim |
+| Abas verticais | não | sim |
+| Picture-in-Picture | não | sim, só páginas Chromium |
+| Instalar um site como PWA | não | sim, sem lista de remoção ainda |
+| Importar de outros navegadores | não | sim, com consentimento |
+| Extensões | só Chromium | só Chromium |
+
+A UI v4 é opcional (`GODRI_UI_V4=1`). Nesta versão ela não lê a posição das abas.
+
+</details>
+
+## Comparação com o Vivaldi
+
+[docs/COMPARISON.md](docs/COMPARISON.md) lista onde o Vivaldi está à frente hoje, onde o Godri é diferente e o que ainda não foi medido. Resumo: o Vivaldi tem muito mais recursos. O Godri é um teste de motores e de memória.
+
+Memória, medida em 9/12/2026 no Windows 11, build release do `main` em `438c849`. Cinco abas, uma execução por navegador, máquina compartilhada e com ruído:
+
+| Navegador | 5 abas (MB, working set privado) |
+|---|---|
+| Chrome | 400 |
+| Godri, Chromium forçado | 424 |
+| Godri, Servo automático | 553 |
+| Vivaldi | 604 |
+
+Método, CPU ociosa e início estão em [docs/PERFORMANCE.md](docs/PERFORMANCE.md). O Godri não afirma ganho de 100×. Os pisos de desempenho estão listados lá.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    UI["Interface nativa em Rust<br/>Win32 GDI, abas, barra de endereço"] --> R["Roteador<br/>por site"]
+    R -->|"precisa de compatibilidade total"| C["Chromium<br/>pelo WebView2"]
+    R -->|"renderiza bem"| S["Servo<br/>embutido"]
+    C -. "cookies seguem" .-> S
+    UI --> P["Perfis<br/>dados por perfil"]
+    UI --> A["Camada de IA<br/>chaves no Gerenciador de Credenciais"]
+```
+
+Detalhes de projeto em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) e [docs/IPC.md](docs/IPC.md).
+
+## Início rápido
+
+Requisitos: Windows 10 ou 11, uma versão estável recente do Rust e o WebView2 Runtime do Microsoft Edge (já vem no Windows 11).
+
+```powershell
+cargo build --release -p godri
+target\release\godri.exe servo.org youtube.com
+```
+
+Cada argumento abre uma aba. Ou use o zip da release: confira o `SHA256SUMS`, extraia tudo e execute `godri.exe`. O executável não é assinado, então o SmartScreen pode avisar. Detalhes em [Instalar pelo zip da release](#instalar-pelo-zip-da-release).
+
+Para abrir a UI web de reserva:
+
+```powershell
+target\release\godri.exe --webview-ui
+```
+
+## Atalhos
+
+| Teclas | Ação |
+|---|---|
+| `Ctrl+T` | Nova aba |
+| `Ctrl+Shift+N` | Nova aba privada |
+| `Ctrl+W` | Fechar aba |
+| `Ctrl+Shift+T` | Reabrir aba fechada |
+| `Ctrl+Tab` | Próxima aba |
+| `Ctrl+1` a `Ctrl+9` | Selecionar aba |
+| `Ctrl+L` ou `F6` | Focar a barra de endereço |
+| `F2` | Paleta de comandos |
+| `Alt+Esquerda` / `Alt+Direita` | Voltar / avançar |
+| `Ctrl+R` ou `F5` | Recarregar |
+| `Ctrl+F`, `F3` | Localizar, localizar próximo |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Ampliar / reduzir / restaurar zoom |
+| `Ctrl+D` | Favoritar |
+| `F9` | Modo leitor |
+| `Ctrl+Shift+S` / `Ctrl+Shift+A` | Captura de tela |
+| `F10` | Menu principal |
+
+Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. Clique antes na interface. Na interface nativa, com o foco numa página Chromium, `Ctrl+K`, `Ctrl+F`, `Ctrl+D` e `Ctrl+Shift+N` podem não funcionar. Isso está em verificação.
+
+## Privacidade
+
+- As chaves de API de IA ficam no Gerenciador de Credenciais do Windows. São zeradas na memória depois do uso.
+- As listas de bloqueio de anúncios são baixadas por HTTPS em tempo de execução e atualizadas toda semana.
+- O que é apagado ao fechar está documentado por tipo de armazenamento em [docs/GUIA.md](docs/GUIA.md).
+- O assistente de IA pede confirmação para toda ação sensível ou destrutiva e verifica o conteúdo que sai em relação à tarefa atual.
+
+## Instalar pelo zip da release
+
+Requisitos: Windows 10 ou 11 de 64 bits e o WebView2 Runtime. O runtime não vem no zip.
+
+1. Na [página de releases](../../releases), baixe `godri-v<versão>-win64.zip` e `SHA256SUMS`.
+2. Confira o hash: `(Get-FileHash <zip> -Algorithm SHA256).Hash.ToLower()`, e compare com a linha correspondente em `SHA256SUMS`.
+3. Extraia o zip inteiro, mantendo as DLLs ao lado de `godri.exe`, e execute `godri.exe`.
+
+Não há instalador. O perfil padrão fica em `%APPDATA%\Godri`.
+
+**SmartScreen:** o executável não é assinado com certificado de código. Se o Windows mostrar "O Windows protegeu o computador", confira o SHA256 antes. Se bater, clique em **Mais informações** e depois em **Executar assim mesmo**. O hash igual mostra que o arquivo é o publicado aqui. Ele não garante o código.
+
+## Estado e limites
+
+- **Beta.** Serve para navegação do dia a dia em testes. Espere arestas.
+- **Só Windows.**
+- **Sem licença ainda.** O repositório não tem arquivo `LICENSE` na raiz, então o código não é open source sob uma licença. [CREDITS.md](CREDITS.md) lista as licenças de terceiros.
+- **Perfis compartilham as chaves de IA e o canal do agente.** Dados, armazenamento do WebView2 e do Servo, e origens de extensões são por perfil.
+- **PiP, PWA e importação** funcionam só na UI web (`--webview-ui`).
+- **PWAs** não têm lista de gerenciamento, fluxo de remoção nem entrada no Menu Iniciar.
+- **Sem aviso de http** na UI Classic ainda.
+- **Servo** usa um processo para todas as abas. Não há isolamento de processo por site.
+- **Números de desempenho** vêm de uma máquina com ruído. Veja [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+## Roadmap
+
+O plano completo está em [docs/ROADMAP.md](docs/ROADMAP.md). Ele tem sete partes. As principais:
+
+1. Fundação da janela.
+2. Barra de endereço.
+3. Senhas e extensões, com o Chromium como primeiro alvo.
+4. Acabamento visual.
+5. Lateral, página inicial e status.
+6. Extras.
+7. Configuração e melhoria da IA.
+
+## Contribuir
+
+Abra uma issue antes de uma mudança grande. Para código, use uma mudança lógica por commit e rode os testes antes de enviar:
+
+```powershell
+cargo test --release -p godri --locked
+```
+
+Alguns testes sobem servidores locais e podem falhar com muita carga paralela. Rode esses testes sozinhos, pelo nome.
+
+Ao testar localmente, isole `APPDATA`, `LOCALAPPDATA` e `WEBVIEW2_USER_DATA_FOLDER`. Assim o seu perfil normal fica intacto.
+
+## Créditos
+
+O Godri usa trabalho de projetos open source: Servo, bindings do WebView2, wry, winit, windows-rs, adblock-rust e outros. [CREDITS.md](CREDITS.md) lista cada projeto, a licença dele e se o código foi copiado ou só usado como referência.
