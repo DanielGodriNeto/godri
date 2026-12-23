@@ -440,10 +440,18 @@ pub fn flatten(path: &str) -> Vec<(f64, f64, f64, f64)> {
 type Seg = (f64, f64, f64, f64);
 
 /// Stroke width in whole physical pixels for an icon drawn in a `side` px square.
-/// The set uses 2-unit strokes on a 24-unit grid, rounded to a whole pixel and
-/// never below 1 px: 16 px -> 1, 20/24 -> 2, 32 -> 3, 48 -> 4.
+/// Stroke steps per UI size: 16 px -> 1, 20/24 -> 2, 30/32 -> 3, 40 and up -> 4.
+/// Whole pixels only. At 40 px a 4 px stroke leaves fewer partial pixels than 3 px.
 pub fn stroke_px(side: f64) -> f64 {
-    (2.0 * side.max(1.0) / 24.0).round().max(1.0)
+    if side <= 16.0 {
+        1.0
+    } else if side <= 24.0 {
+        2.0
+    } else if side <= 36.0 {
+        3.0
+    } else {
+        4.0
+    }
 }
 
 fn is_odd_width(width: f64) -> bool {
@@ -716,6 +724,8 @@ mod tests {
         assert_eq!(stroke_px(20.0), 2.0);
         assert_eq!(stroke_px(24.0), 2.0);
         assert_eq!(stroke_px(32.0), 3.0);
+        assert_eq!(stroke_px(30.0), 3.0);
+        assert_eq!(stroke_px(40.0), 4.0);
         assert_eq!(stroke_px(48.0), 4.0);
         assert_eq!(stroke_px(4.0), 1.0);
     }
