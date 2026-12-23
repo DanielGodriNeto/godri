@@ -257,6 +257,17 @@ pub fn draw<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) 
     c.draw_icon(icon, bounds, color);
 }
 
+/// Side, in logical px, of the navigation and shield icons of the Classic bar.
+/// At 100% the stroke is 2 px; at 150% and 200% it is 3 and 4 px (`stroke_px`).
+pub const BAR_ICON_PX: f64 = 20.0;
+
+/// Draws `icon` as a `size` px square centred in `r`. One rule for every bar
+/// slot: the slot keeps its size and click area; only the drawing shrinks.
+pub fn draw_centered<S: Surface + ?Sized>(c: &S, icon: Icon, r: Rect, size: f64, color: Color) {
+    let inner = Rect::new(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0, size, size);
+    draw(c, icon, inner, color);
+}
+
 /// Default vector fallback: maps the canonical path into `bounds`, snaps axis
 /// aligned lines to whole device pixels and strokes it with a whole-pixel width.
 pub fn draw_path<S: Surface + ?Sized>(c: &S, icon: Icon, bounds: Rect, color: Color) {
@@ -728,6 +739,36 @@ mod tests {
         assert_eq!(stroke_px(40.0), 4.0);
         assert_eq!(stroke_px(48.0), 4.0);
         assert_eq!(stroke_px(4.0), 1.0);
+    }
+
+    #[test]
+    fn bar_icon_is_20_logical_px_with_stroke_2_3_4_at_100_150_200() {
+        for (scale, device, stroke) in [(1.0, 20.0, 2.0), (1.5, 30.0, 3.0), (2.0, 40.0, 4.0)] {
+            let side = BAR_ICON_PX * scale;
+            assert_eq!(side, device);
+            assert_eq!(stroke_px(side), stroke, "stroke at {scale}x");
+        }
+    }
+
+    #[test]
+    fn draw_centered_places_a_bar_icon_in_the_middle_of_its_slot() {
+        struct Spy(std::cell::RefCell<Vec<Rect>>);
+        impl Surface for Spy {
+            fn fill_rect(&self, _: Rect, _: Color) {}
+            fn round_rect(&self, _: Rect, _: f64, _: Color, _: Option<Color>) {}
+            fn text(&self, _: crate::surface::Font, _: &str, _: Rect, _: Color, _: crate::surface::Align) {}
+            fn line(&self, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+            fn polyline(&self, _: &[(f64, f64)], _: Color, _: f64) {}
+            fn polygon(&self, _: &[(f64, f64)], _: Option<Color>, _: Option<(Color, f64)>) {}
+            fn circle(&self, _: f64, _: f64, _: f64, _: Option<Color>, _: Option<(Color, f64)>) {}
+            fn arc(&self, _: Rect, _: f64, _: f64, _: f64, _: f64, _: Color, _: f64) {}
+            fn draw_icon(&self, _: Icon, b: Rect, _: Color) {
+                self.0.borrow_mut().push(b);
+            }
+        }
+        let spy = Spy(std::cell::RefCell::new(Vec::new()));
+        draw_centered(&spy, Icon::Back, Rect::new(10.0, 20.0, 32.0, 32.0), BAR_ICON_PX, 0);
+        assert_eq!(spy.0.borrow()[0], Rect::new(16.0, 26.0, 20.0, 20.0));
     }
 
     #[test]
