@@ -199,7 +199,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         if state.hovered == target {
             c.round_rect(r, 6.0, theme.bg3, None);
         }
-        icons::draw_centered(c, icon, r, icons::BAR_ICON_PX, color);
+        icons::draw_centered(c, icon, r, icons::bar_icon_px(icon), color);
     }
 
     // Center omnibox pill.
@@ -276,7 +276,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         c.round_rect(l.shield, 6.0, theme.bg3, None);
     }
     let shield_color = if blocker_active { theme.ok } else { theme.text2 };
-    icons::draw_centered(c, Icon::Shield, l.shield, icons::BAR_ICON_PX, shield_color);
+    icons::draw_centered(c, Icon::Shield, l.shield, icons::bar_icon_px(Icon::Shield), shield_color);
     if state.snap.blocked > 0 && state.blocker_mode != "off" {
         let count = if state.snap.blocked > 99 {
             "99+".to_string()
@@ -290,7 +290,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
     if state.hovered == HitTarget::SiteActions {
         c.round_rect(l.site, 6.0, theme.bg3, None);
     }
-    icons::draw_centered(c, Icon::Settings, l.site, icons::BAR_ICON_PX, theme.text2);
+    icons::draw_centered(c, Icon::Settings, l.site, icons::bar_icon_px(Icon::Settings), theme.text2);
 
     let engine_fill = if state.hovered == HitTarget::SwapEngine { theme.bg4 } else { theme.bg3 };
     c.round_rect(l.engine, 4.0, engine_fill, None);
