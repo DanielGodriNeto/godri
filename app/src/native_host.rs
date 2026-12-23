@@ -175,6 +175,15 @@ impl Browser {
         self.push_state();
     }
 
+    /// Sends the page's find answer to the native find bar. Servo and pages
+    /// without a count send nothing, so the bar keeps no count for them.
+    pub(crate) fn native_find_result(&mut self, json: &str) {
+        let Ok(result) = serde_json::from_str::<crate::find::FindResult>(json) else { return };
+        if let Some(native) = &mut self.native {
+            native.set_find_count(result.n);
+        }
+    }
+
     pub(crate) fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
         use native_ui::NativeAction as A;
         let cmd = match act {
