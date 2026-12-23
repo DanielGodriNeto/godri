@@ -22,6 +22,7 @@ mod blocker;
 mod blocker_cache;
 mod blocker_lists;
 mod capture;
+mod cert_alert;
 mod chromium_engine;
 mod clear_on_close;
 mod closing;
