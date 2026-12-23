@@ -51,6 +51,26 @@ T_TEST(async () => {
   await wait(100);
   assert(sec().classList.contains('warn'), 'localhost.example.com is flagged: ' + sec().className);
   assert(sec().textContent.includes('Não seguro'), 'localhost.example.com shows the warning text');
+
+  const cases = [
+    ['http://127.0.0.2:8080/', 'warn', false],
+    ['http://127.0.0.1.evil.com/', 'warn', true],
+    ['http://evil.example\\@localhost/', 'warn', true],
+    ['http://evil.example\t\n@localhost/', 'warn', false],
+    ['\x01http://example.com/', 'warn', true],
+    ['ftp://example.com/', 'warn', false],
+    ['data:text/plain,hi', 'warn', false],
+    ['blob:https://example.com/abc', 'warn', false],
+    ['about:blank', 'warn', false],
+    ['file:///C:/x.html', 'warn', false],
+  ];
+  for (const [url, , expectWarn] of cases) {
+    w.godri.onState(Object.assign({}, base, { tabs: [tab(url)] }));
+    T.addressbar.render();
+    await wait(100);
+    const flagged = sec().classList.contains('warn') && sec().textContent.includes('Não seguro');
+    assert(flagged === expectWarn, 'warning for ' + JSON.stringify(url) + ' should be ' + expectWarn + ': ' + sec().className + ' / ' + sec().textContent);
+  }
 });
 </script>
 </body></html>
