@@ -426,9 +426,14 @@ impl NativeChrome {
     /// to leave the page. `was`: the bar had the text focus before.
     pub fn focus_bar(&self, acts: &[NativeAction], was: bool) {
         if keyboard_goes_to_bar(acts, was, self.state.omnibox.focused) {
-            // SAFETY: our own window, on its thread.
-            let _ = unsafe { SetFocus(Some(self.hwnd)) };
+            self.take_keyboard();
         }
+    }
+
+    /// Gives the keyboard to our window, so typing reaches the address bar.
+    pub fn take_keyboard(&self) {
+        // SAFETY: our own window, on its thread.
+        let _ = unsafe { SetFocus(Some(self.hwnd)) };
     }
 
     /// True when the press is used up closing the menu its button opened.
