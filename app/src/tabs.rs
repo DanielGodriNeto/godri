@@ -1669,7 +1669,9 @@ impl Tabs {
         if let Some(host) = self.factory.servo.get() {
             host.trim_memory(clear_http_cache);
         }
-        let _ = crate::memory::trim_tree_working_set();
+        if !crate::servo_engine::diag_flag("GODRI_DIAG_NO_TRIM") {
+            let _ = crate::memory::trim_tree_working_set();
+        }
     }
 
     /// (tabs with a live engine, hibernated tabs).
