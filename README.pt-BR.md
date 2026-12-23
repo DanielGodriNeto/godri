@@ -31,6 +31,8 @@ A maioria dos navegadores usa um motor e uma interface. O Godri testa outra divi
   <br/><sub>Renderizado no Chrome headless a partir do fundo Koi da página inicial web (<code>app/ui/js/koi.js</code>). A página inicial nativa roda a mesma simulação (<code>app/src/native_ui/koi.rs</code>). Este GIF não é captura do app.</sub>
 </p>
 
+[Estudos de logo (em andamento)](https://github.com/DanielGodriNeto/godri-logos)
+
 ## Telas
 
 <p align="center">
