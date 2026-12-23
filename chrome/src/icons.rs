@@ -580,16 +580,76 @@ fn raster(segs: &[Seg], w: i32, h: i32, sw_px: f64) -> Vec<u8> {
                 }
             }
             if inside > 0 {
-                out[(y * w + x) as usize] = ((inside as f64 / total) * 255.0).round() as u8;
+                out[(y * w + x) as usize] = boost_alpha(((inside as f64 / total) * 255.0).round() as u8);
             }
         }
     }
     out
 }
 
+/// Gain for partial-coverage pixels. Curves and diagonals spread their ink over
+/// many light pixels, so they read lighter than straights. Pixels at 0 and 255
+/// stay as they are, so straight strokes keep their whole-pixel edges.
+const PARTIAL_GAIN: f64 = 1.5;
+
+/// Boosts partial alpha by `PARTIAL_GAIN`, capped at 255. Full and empty pixels
+/// are returned unchanged.
+pub fn boost_alpha(a: u8) -> u8 {
+    if a == 0 || a == 255 {
+        return a;
+    }
+    ((a as f64) * PARTIAL_GAIN).round().min(255.0) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boost_keeps_empty_and_full_pixels() {
+        assert_eq!(boost_alpha(0), 0);
+        assert_eq!(boost_alpha(255), 255);
+    }
+
+    #[test]
+    fn boost_raises_partial_pixels_and_caps_at_full() {
+        assert_eq!(boost_alpha(100), 150);
+        assert_eq!(boost_alpha(200), 255);
+        assert!(boost_alpha(1) > 1);
+    }
+
+    #[test]
+    fn straight_bands_stay_full_inside_and_empty_outside() {
+        // Horizontal and vertical 1 px strokes at 16 px must have full alpha on
+        // the stroke and zero alpha on both sides, so the boost cannot blur them.
+        let w = 16;
+        let mask = raster(&[(2.5, 8.5, 13.5, 8.5), (8.5, 2.5, 8.5, 13.5)], w, w, 1.0);
+        let at = |x: i32, y: i32| mask[(y * w + x) as usize];
+        // Interior only: the round caps at the ends leave partial pixels.
+        for x in 4..=12 {
+            assert_eq!(at(x, 8), 255, "row 8 col {x} must be full");
+        }
+        for y in 4..=12 {
+            assert_eq!(at(8, y), 255, "col 8 row {y} must be full");
+        }
+        assert_eq!(at(3, 7), 0, "above the horizontal stroke must be empty");
+        assert_eq!(at(3, 9), 0, "below the horizontal stroke must be empty");
+        assert_eq!(at(7, 3), 0, "left of the vertical stroke must be empty");
+        assert_eq!(at(9, 3), 0, "right of the vertical stroke must be empty");
+    }
+
+    #[test]
+    fn every_icon_reaches_near_full_alpha_at_each_ui_size() {
+        // Curves and diagonals must not stay grey: each icon needs at least one
+        // pixel at 240/255 or more at every size used by the UI.
+        for &icon in Icon::ALL {
+            for side in [16, 20, 24, 32] {
+                let mask = coverage(icon, side, side, stroke_px(side as f64));
+                let max = mask.iter().copied().max().unwrap_or(0);
+                assert!(max >= 240, "{} at {side} px peaks at {max}", icon.name());
+            }
+        }
+    }
 
     #[test]
     fn every_icon_has_a_canonical_path() {
