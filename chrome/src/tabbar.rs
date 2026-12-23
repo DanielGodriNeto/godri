@@ -308,13 +308,10 @@ pub fn draw_godri_emblem<S: Surface + ?Sized>(c: &S, box_rect: Rect, side: f64, 
     c.circle(cx, cy, (side * 0.2).max(2.0), Some(theme.bg0), Some((theme.text, 1.0)));
 }
 
-fn tab_glyph(tab: &ChromeTab) -> String {
-    tab.title
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .or_else(|| tab.url.chars().find(|c| c.is_alphanumeric()))
-        .map(|c| c.to_uppercase().collect::<String>())
-        .unwrap_or_else(|| "•".into())
+/// Fallback favicon when a tab has no site icon: the globe drawn at 14 px, centred in `slot`.
+fn draw_fallback_favicon<S: Surface + ?Sized>(c: &S, slot: Rect, color: Color) {
+    let fav = Rect::new(slot.x + (slot.w - 14.0) * 0.5, slot.y + (slot.h - 14.0) * 0.5, 14.0, 14.0);
+    icons::draw(c, Icon::Globe, fav, color);
 }
 
 fn fill_rounded_top<S: Surface + ?Sized>(c: &S, r: Rect, color: Color) {
@@ -360,7 +357,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         let bg = if tab.active { theme.bg3 } else if hovered { theme.bg4 } else { theme.bg1 };
         c.round_rect(slot.rect, 6.0, bg, None);
         let color = if tab.active { theme.text } else { theme.text2 };
-        c.text(Font::Bold, &tab_glyph(tab), slot.rect, color, Align::Center);
+        draw_fallback_favicon(c, slot.rect, color);
         if tab.private {
             icons::draw(c, Icon::Lock, private_corner(slot.rect), theme.text2);
         }
@@ -386,7 +383,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         let fg = if tab.active { theme.text } else { theme.text2 };
 
         if slot.compact {
-            c.text(Font::Bold, &tab_glyph(tab), slot.rect, fg, Align::Center);
+            draw_fallback_favicon(c, slot.rect, fg);
             if tab.private {
                 icons::draw(c, Icon::Lock, private_corner(slot.rect), theme.text2);
             }
@@ -410,9 +407,9 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
             c.round_rect(dot, 3.0, theme.accent, None);
             left += 14.0;
         } else if tab.audible {
-            let snd = Rect::new(left, slot.rect.y, 12.0, slot.rect.h);
+            let snd = Rect::new(left, slot.rect.y + (slot.rect.h - 12.0) * 0.5, 12.0, 12.0);
             let color = if tab.muted { theme.text3 } else { theme.accent };
-            c.text(Font::Small, "♪", snd, color, Align::Left);
+            icons::draw(c, Icon::Sound, snd, color);
             left += 14.0;
         } else if tab.url.starts_with("godri://start") {
             let fav = Rect::new(left, slot.rect.y + (slot.rect.h - 14.0) * 0.5, 14.0, 14.0);
@@ -446,7 +443,7 @@ pub fn draw<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeState, theme: 
         if matches!(&state.hovered, HitTarget::GroupNote(_)) {
             c.round_rect(*r, 6.0, theme.bg3, None);
         }
-        c.text(Font::Small, "▤", *r, theme.text2, Align::Center);
+        icons::draw(c, Icon::GroupNote, *r, theme.text2);
         let dot = Rect::new(r.right() - 10.0, r.y + 4.0, 5.0, 5.0);
         c.round_rect(dot, 2.5, theme.accent, None);
     }
