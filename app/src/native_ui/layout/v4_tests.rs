@@ -237,6 +237,28 @@ fn check(k: LayoutKey, l: Layout) {
 }
 
 #[test]
+fn drawer_and_mesa_keep_clear_of_the_tabs_in_every_position() {
+    let cases = [(1280.0, 800.0, 1.0), (640.0, 480.0, 1.0), (500.0, 400.0, 1.0), (1280.0, 800.0, 1.5)];
+    for (w, h, scale) in cases {
+        for tabs in [TabsPosition::Top, TabsPosition::Bottom, TabsPosition::Left, TabsPosition::Right] {
+            for mesa_open in [false, true] {
+                let k = LayoutKey { tabs, scale, drawer_w: 328.0, mesa_open, ..key(w, h) };
+                let l = compute(k);
+                assert!(!overlaps(l.drawer, l.tabs), "{k:?}: drawer {:?} over tabs {:?}", l.drawer, l.tabs);
+                assert!(!overlaps(l.mesa, l.tabs), "{k:?}: mesa {:?} over tabs {:?}", l.mesa, l.tabs);
+                for r in [l.drawer, l.mesa] {
+                    assert!(r.w >= 0.0 && r.h >= 0.0, "{k:?}: negative size {r:?}");
+                    assert!(
+                        r.x >= 0.0 && r.y >= 0.0 && r.right() <= w + 1e-6 && r.bottom() <= h + 1e-6,
+                        "{k:?}: {r:?} outside window"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn tab_position_tiling_at_standard_small_and_scaled_windows() {
     let cases = [
         (1280.0, 800.0, 1.0),
