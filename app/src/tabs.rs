@@ -298,6 +298,25 @@ pub struct Tabs {
     last_trim: Option<Instant>,
     /// Pending thumbnail capture timer for the active Chromium tab.
     thumb_due: ThumbQueue,
+    /// The manual swap held back because the page had unsent text; a repeat confirms it.
+    swap_confirm: Option<SwapConfirm>,
+}
+
+/// A manual engine swap held back because the page had unsent text.
+#[derive(Debug, PartialEq, Eq)]
+struct SwapConfirm {
+    index: usize,
+    url: String,
+    /// The engine's edit count when the swap was held back; new typing changes it.
+    edits: u64,
+}
+
+/// Shown on the first swap request while the page holds unsent text.
+const UNSENT_TEXT_WARNING: &str = "Há texto não enviado nesta aba. Troque de novo para continuar e descartar o texto.";
+
+/// True when `now` repeats the held-back swap: same tab, same address, no text typed since.
+fn swap_confirmed(earlier: Option<&SwapConfirm>, now: &SwapConfirm) -> bool {
+    earlier == Some(now)
 }
 
 /// One open web panel: its list id and its Chromium view.
@@ -313,6 +332,7 @@ impl Tabs {
             rules: rules::load(),
             tabs: Vec::new(),
             active: 0,
+            swap_confirm: None,
             next_id: 1,
             layout: None,
             closed: ClosedStack::default(),
@@ -702,6 +722,7 @@ impl Tabs {
         let now = Instant::now();
         self.touch_shown_at(now);
         self.active = index;
+        self.swap_confirm = None;
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.last_active = now;
             tab.suspended = false;
@@ -1192,15 +1213,28 @@ impl Tabs {
         self.overlay || (!self.popups.is_empty() && self.active_engine() == Some(EngineKind::Servo))
     }
 
-    /// Manual swap of the active tab; the choice is remembered for the site.
-    pub fn swap_engine(&mut self) {
-        let current = self.tabs.get(self.active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
-        // A swap rebuilds the page, so unsent form text would be lost: keep the page.
-        if current.is_some_and(|e| e.form_dirty()) {
-            return;
+    /// Manual swap of the active tab; the choice is remembered for the site. When the page holds
+    /// unsent text, the first request is held back with a warning; a repeat on the same tab and
+    /// address, with no new text, swaps and discards the text. Returns the warning, if any.
+    pub fn swap_engine(&mut self) -> Option<String> {
+        let active = self.active;
+        let (kind, dirty, now) = {
+            let current = self.tabs.get(active).filter(|t| t.agent.is_none() && t.persists()).and_then(|t| t.engine.as_ref());
+            let engine = current?;
+            let now = SwapConfirm { index: active, url: self.tabs[active].url.clone(), edits: engine.form_edits() };
+            (engine.kind().other(), engine.form_dirty(), now)
+        };
+        // A swap rebuilds the page, so unsent form text would be lost.
+        if dirty {
+            let earlier = self.swap_confirm.take();
+            if !swap_confirmed(earlier.as_ref(), &now) {
+                self.swap_confirm = Some(now);
+                return Some(UNSENT_TEXT_WARNING.to_string());
+            }
         }
-        let Some(kind) = current.map(|e| e.kind().other()) else { return };
-        self.rebuild_on(self.active, kind);
+        self.swap_confirm = None;
+        self.rebuild_on(active, kind);
+        None
     }
 
     /// Servo could not show a page: move that tab to Chromium for good.
@@ -1230,6 +1264,7 @@ impl Tabs {
     }
 
     pub fn navigate(&mut self, text: &str, settings: &Settings) {
+        self.swap_confirm = None;
         let url = to_url(text, settings.search_engine());
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let from = std::mem::replace(&mut tab.url, url.clone());
@@ -1652,13 +1687,6 @@ impl Tabs {
     /// Earliest instant the idle policy has new work for the current tabs.
     pub fn idle_deadline(&self, now: Instant, minutes: u64, downloading: bool) -> Option<Instant> {
         hibernate::next_deadline(&self.scheduling_candidates(), now, minutes, downloading)
-    }
-
-    /// Whether any tab could be paused/unloaded if idle enough.
-    pub fn has_unloadable(&self) -> bool {
-        self.scheduling_candidates()
-            .iter()
-            .any(|c| hibernate::can_hibernate(c, &c.signals(false)))
     }
 
     /// Pauses hidden tabs and unloads the ones `hibernate::plan` picks: idle longer than
@@ -2246,6 +2274,20 @@ fn refresh_tab(tab: &mut Tab, out: &mut Refresh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn held(index: usize, url: &str, edits: u64) -> SwapConfirm {
+        SwapConfirm { index, url: url.to_string(), edits }
+    }
+
+    #[test]
+    fn a_repeat_swap_confirms_only_on_same_tab_address_and_text() {
+        let first = held(2, "https://example.com/", 5);
+        assert!(!swap_confirmed(None, &first), "no earlier request: warn first");
+        assert!(swap_confirmed(Some(&first), &held(2, "https://example.com/", 5)));
+        assert!(!swap_confirmed(Some(&first), &held(3, "https://example.com/", 5)), "other tab");
+        assert!(!swap_confirmed(Some(&first), &held(2, "https://example.com/x", 5)), "navigated");
+        assert!(!swap_confirmed(Some(&first), &held(2, "https://example.com/", 6)), "typed again");
+    }
 
     fn bounds(x: f64, width: f64) -> Bounds {
         Bounds { x, y: 0.0, width, height: 100.0 }
