@@ -25,6 +25,22 @@ pub enum TabsPosition {
     Off,
 }
 
+impl TabsPosition {
+    pub fn from_setting(text: Option<&str>) -> Self {
+        match text {
+            Some("bottom") => Self::Bottom,
+            Some("left") => Self::Left,
+            Some("right") => Self::Right,
+            // "off" is intentionally mapped to Top until the web UI exposes it.
+            _ => Self::Top,
+        }
+    }
+
+    pub fn from_settings(settings: &crate::settings::Settings) -> Self {
+        Self::from_setting(settings.value().get("tabPosition").and_then(|s| s.as_str()))
+    }
+}
+
 /// Which window the geometry describes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shell {
