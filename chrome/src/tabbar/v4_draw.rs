@@ -107,7 +107,8 @@ fn draw_tab<S: Surface + ?Sized>(c: &S, l: &L, e: &Entry, tab: &ChromeTab, state
         c.circle(fav.x + 8.0, fav.y + 8.0, 6.0, None, Some((theme.text3, 1.5)));
     } else {
         c.round_rect(fav, 3.0, theme.bg4, None);
-        c.text(Font::Small, &e.letter, fav, theme.text, Align::Center);
+        let glyph = Rect::new(fav.x + 2.0, fav.y + 2.0, 12.0, 12.0);
+        c.draw_icon(Icon::Globe, glyph, theme.text);
     }
     let dot = state.snap.ui.agent_tab == Some(e.id);
     if icon_only {
