@@ -455,8 +455,6 @@ struct Browser {
     clock_deadline: Instant,
     /// Next frame of the native start-page koi animation (~15 fps while visible).
     koi_deadline: Instant,
-    /// Next periodic memory-pressure check while hidden tabs could be reclaimed.
-    memory_poll: Option<Instant>,
     /// Scripted measurement actions and the next one to run (CLI driver).
     measure_actions: Vec<metrics::MeasureAction>,
     measure_next: usize,
@@ -514,9 +512,6 @@ impl clear_on_close::ExitSteps for ExitClear<'_> {
         closing::erase_after_drain(|| writer::barrier(closing::CLOSE_LIMIT), || clear_on_close::erase_files(&self.plan))
     }
 }
-
-/// Minimum interval between memory-pressure checks while hidden tabs exist.
-const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Original Godri koi vector master on a 64x64 grid: `(x, y, w, h, 0xRRGGBB)`.
 /// Rendered at the exact physical size needed by the monitor DPI so the
@@ -617,7 +612,7 @@ impl Browser {
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
         let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
-            koi_deadline: Instant::now(), memory_poll: None, measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
+            koi_deadline: Instant::now(), measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         if let Some(hwnd) = zorder::window_hwnd(&browser.window) {
             closing::watch_end_session(hwnd, browser.model.history_flusher());
         }
@@ -1552,12 +1547,6 @@ impl Browser {
             self.last_app_mb = app_mb;
             self.push_state();
         }
-        let downloading = self.model.downloads.borrow().any_running();
-        self.memory_poll = self.needs_memory_poll(downloading).then(|| Instant::now() + MEMORY_POLL_INTERVAL);
-    }
-
-    fn needs_memory_poll(&self, downloading: bool) -> bool {
-        !downloading && self.model.settings.memory_ceiling_mb() > 0 && self.model.tabs.has_unloadable()
     }
 
     /// Schedules the next real deadline; `None` means sleep until the next input event.
@@ -1590,12 +1579,6 @@ impl Browser {
         } else {
             // Feeds load on first use (off the startup path); check them once soon after.
             merge(now + Duration::from_secs(30));
-        }
-        if self.needs_memory_poll(downloading) {
-            let at = *self.memory_poll.get_or_insert(now + MEMORY_POLL_INTERVAL);
-            merge(at);
-        } else {
-            self.memory_poll = None;
         }
         if let Some(at) = self.native.as_ref().and_then(|n| n.next_search_due()) {
             merge(at);
