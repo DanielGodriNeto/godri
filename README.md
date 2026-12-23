@@ -4,7 +4,7 @@
 
 Godri is a Windows browser written in Rust. One window, two engines: Chromium (through WebView2) for pages that need full compatibility, and Servo, embedded in the same process, for pages it renders well. The router picks one per site and can switch when a page fails.
 
-[Download the beta from Releases](../../releases) · [Português](README.pt-BR.md)
+[Download the beta from Releases](../../releases) · [Português](README.pt-BR.md) · [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > **Beta.** Windows only, unsigned executable, playtest-grade. Read [Status and limits](#status-and-limits) before you rely on it.
 
@@ -138,7 +138,6 @@ There is no installer. The default profile stays in `%APPDATA%\Godri`.
 
 - **Beta.** Good enough for everyday browsing in testing. Expect rough edges.
 - **Windows only.**
-- **No license yet.** The repository has no top-level `LICENSE` file, so the code is not open source under a license. [CREDITS.md](CREDITS.md) lists third-party licenses.
 - **Profiles share AI keys and the agent channel.** Data, WebView2 and Servo storage, and extension origins are per profile.
 - **PiP, PWA and import** work only in the web UI (`--webview-ui`).
 - **PWAs** have no management list, removal flow or Start Menu entry.
@@ -183,7 +182,19 @@ Example of a single test run by name: `cargo test --release -p godri --locked se
 
 ## Credits
 
-Godri builds on open-source work: Servo, WebView2 bindings, wry, winit, windows-rs, adblock-rust and others. [CREDITS.md](CREDITS.md) lists each project, its license, and whether its code was copied or only used as a reference.
+Godri builds on open-source work: Servo, WebView2 bindings, wry, winit, windows-rs, adblock-rust and others. [CREDITS.md](CREDITS.md) lists each project, its license, and whether its code was copied or only used as a reference. Third-party components keep their own licenses (Servo, for example, is MPL-2.0).
+
+## License
+
+Godri is licensed under the [Apache License 2.0](LICENSE). You can use, modify and distribute it, including commercially. If you redistribute the code or a derivative work, keep the notices in [NOTICE](NOTICE), in the app, the documentation or the repository.
+
+Credit you can copy:
+
+```
+Based on Godri (https://github.com/DanielGodriNeto/godri), Apache-2.0
+```
+
+If you only take ideas, a credit is appreciated but not required by the license: a code license does not cover ideas.
 
 ## Português
 
