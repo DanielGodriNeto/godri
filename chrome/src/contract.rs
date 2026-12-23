@@ -134,6 +134,55 @@ pub fn page_security(url: &str) -> Security {
     }
 }
 
+/// Origin (scheme, host, port) of an http or https URL. `None` for anything else.
+pub fn origin_of(url: &str) -> Option<(String, String, u16)> {
+    let url = url.trim_matches(|c: char| c <= '\x20');
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (host, after) = inner.split_once(']')?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port {
+        None | Some("") => default_port,
+        Some(p) => p.parse::<u16>().ok()?,
+    };
+    Some((scheme, host.to_ascii_lowercase(), port))
+}
+
+/// True when a certificate error came from the same origin as the page.
+/// Sub-resource errors from other origins must not mark the page.
+pub fn cert_error_applies(page_url: &str, error_uri: &str) -> bool {
+    match (origin_of(page_url), origin_of(error_uri)) {
+        (Some(page), Some(error)) => page == error,
+        _ => false,
+    }
+}
+
+/// Security state for a page. `cert_error_uri` is the URI of the last certificate
+/// error the engine reported for this tab, if it is still current.
+pub fn security_with_cert(url: &str, cert_error_uri: Option<&str>) -> Security {
+    match cert_error_uri {
+        Some(uri) if cert_error_applies(url, uri) => Security::CertError,
+        _ => page_security(url),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
     Network,
@@ -323,6 +372,43 @@ mod tests {
     }
 
     #[test]
+    fn cert_error_matches_only_the_same_origin() {
+        let page = "https://example.com/a";
+        assert!(cert_error_applies(page, "https://example.com/a"));
+        assert!(cert_error_applies(page, "https://example.com/b?x=1"));
+        assert!(cert_error_applies(page, "https://EXAMPLE.com:443/img.png"));
+        assert!(cert_error_applies("https://example.com", "https://example.com:443/"));
+        assert!(!cert_error_applies(page, "https://cdn.example.com/x.js"));
+        assert!(!cert_error_applies(page, "https://example.com:8443/"));
+        assert!(!cert_error_applies(page, "http://example.com/"));
+        assert!(!cert_error_applies(page, "https://example.com.evil.net/"));
+        assert!(!cert_error_applies(page, "file:///C:/x.html"));
+        assert!(!cert_error_applies("about:blank", "https://example.com/"));
+    }
+
+    #[test]
+    fn cert_error_follows_the_page_and_its_origin() {
+        // Error on the current page: warning.
+        assert_eq!(
+            security_with_cert("https://bad.test/", Some("https://bad.test/")),
+            Security::CertError
+        );
+        // Reload of the same origin keeps the warning while the error is current.
+        assert_eq!(
+            security_with_cert("https://bad.test/reload", Some("https://bad.test/")),
+            Security::CertError
+        );
+        // Navigation to another origin (back or new page): no warning from the old error.
+        assert_eq!(
+            security_with_cert("https://other.test/", Some("https://bad.test/")),
+            Security::Unknown
+        );
+        // No alert: falls back to the plain http classification.
+        assert_eq!(security_with_cert("http://plain.test/", None), Security::Insecure);
+        assert_eq!(security_with_cert("https://ok.test/", None), Security::Unknown);
+    }
+
+#[test]
     fn page_security_classifies_urls() {
         assert_eq!(page_security("http://example.com"), Security::Insecure);
         assert_eq!(page_security("HTTP://EXAMPLE.COM"), Security::Insecure);
