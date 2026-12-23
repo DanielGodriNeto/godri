@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::Path;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject, SetBkMode, TRANSPARENT, BITMAPINFO, BITMAPINFOHEADER,
     DIB_RGB_COLORS, HGDIOBJ,
 };
 
@@ -44,7 +44,7 @@ fn cases() -> Vec<Case> {
         base("bottom-150", TabsPosition::Bottom, 1.5),
         base("right-100", TabsPosition::Right, 1.0),
         base("right-150", TabsPosition::Right, 1.5),
-        Case { name: "left-100-rolada-meio", scroll: 680.0, ..base("", TabsPosition::Left, 1.0) },
+        Case { name: "left-100-rolada-meio", scroll: 300.0, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "left-100-rolada-fim", scroll: 100_000.0, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "left-100-so-icones", w: 1000.0, ..base("", TabsPosition::Left, 1.0) },
         Case { name: "right-100-gaveta", drawer: true, ..base("", TabsPosition::Right, 1.0) },
@@ -56,31 +56,61 @@ fn cases() -> Vec<Case> {
 
 /// 40 tabs: short and long titles, 6 pinned, one private, one plain http.
 /// Tab 25 is active unless the case asks for the http one (tab 12).
+/// Goes through `sync_tabs`, the same snapshot path the app uses.
 fn build_state(case: &Case) -> ChromeState {
-    let mut state = ChromeState { shell: layout::Shell::V4, ..ChromeState::default() };
-    for i in 0..40 {
-        let title = if i % 3 == 0 {
-            format!("Aba {i}")
-        } else {
-            format!("Título longo de pesquisa número {i} com texto extra para cortar")
-        };
-        state.open_tab(&title);
-    }
     let active = if case.active_http { 12 } else { 25 };
-    for (i, tab) in state.snap.tabs.iter_mut().enumerate() {
-        tab.active = i == active;
-        tab.pinned = i < 6;
-        tab.private = i == 10;
-        if i == 12 {
-            tab.url = "http://exemplo.test/".into();
-        }
-    }
-    state.snap.active_id = Some(state.snap.tabs[active].id);
-    state.snap.active_url = state.snap.tabs[active].url.clone();
+    let tabs: Vec<TabView> = (0..40u32)
+        .map(|i| {
+            let title = if i % 3 == 0 {
+                format!("Aba {i}")
+            } else {
+                format!("Título longo de pesquisa número {i} com texto extra para cortar")
+            };
+            let url = if i == 12 { "http://exemplo.test/".to_string() } else { format!("https://example.com/{i}") };
+            let mut tab = tab_view(i + 1, title, url);
+            tab.active = i as usize == active;
+            tab.pinned = i < 6;
+            tab.private = i == 10;
+            tab
+        })
+        .collect();
+    let mut state = ChromeState { shell: layout::Shell::V4, ..ChromeState::default() };
+    state.sync_tabs(&tabs, false, None);
     if case.drawer {
         state.active_panel = Some(PanelKind::Bookmarks);
     }
     state
+}
+
+fn tab_view(id: u32, title: String, url: String) -> TabView {
+    TabView {
+        id,
+        url,
+        title,
+        engine: "servo",
+        active: false,
+        pinned: false,
+        hibernated: false,
+        loading: false,
+        group: None,
+        group_suggested: false,
+        group_why: Vec::new(),
+        workspace: "Geral".into(),
+        zoom: 1.0,
+        agent: false,
+        private: false,
+        reader: false,
+        tiled: false,
+        tab_mb: None,
+        hover_url: None,
+        can_back: true,
+        can_forward: false,
+        audible: false,
+        muted: false,
+        blocked: 0,
+        agent_waiting: None,
+        agent_waiting_by: None,
+    }
 }
 
 fn render(case: &Case) -> Vec<u8> {
@@ -101,6 +131,8 @@ fn render(case: &Case) -> Vec<u8> {
     let mut bytes = vec![0u8; (px_w * px_h * 4) as usize];
     unsafe {
         let mem = CreateCompatibleDC(None);
+        // A fresh DC is OPAQUE with white background: each text would get a white box.
+        let _ = SetBkMode(mem, TRANSPARENT);
         let bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
