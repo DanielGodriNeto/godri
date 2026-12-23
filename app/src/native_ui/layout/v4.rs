@@ -90,11 +90,17 @@ pub(super) fn compute(key: LayoutKey) -> Layout {
         Rect::new(x, body_top + DRAWER_MARGIN, key.drawer_w, body_h - 2.0 * DRAWER_MARGIN)
     } else {
         // Floating over the page, from under the strip to above the status bar.
-        let right = if xs { w - DRAWER_MARGIN } else { w - DRAWER_FLOAT_RIGHT };
-        let max_w = right - DRAWER_MARGIN;
+        // It keeps clear of the side tabs and of the rail, and of the bottom tab row.
+        let mut right = if xs { w - DRAWER_MARGIN } else { w - DRAWER_FLOAT_RIGHT };
+        if position == TabsPosition::Right {
+            right = right.min(rail.x - DRAWER_MARGIN);
+        }
+        let max_w = (right - (left + DRAWER_MARGIN)).max(0.0);
         let width = if xs { max_w } else { key.drawer_w.min(max_w) };
-        let top = title_h + DRAWER_MARGIN;
-        Rect::new(right - width, top, width, status_top - DRAWER_MARGIN - top)
+        // Under the tab row when the tabs are on top.
+        let top = body_top + DRAWER_MARGIN;
+        let bottom = (if position == TabsPosition::Bottom { body_bottom } else { status_top }) - DRAWER_MARGIN;
+        Rect::new(right - width, top, width, (bottom - top).max(0.0))
     };
 
     let mesa = if !key.mesa_open {
