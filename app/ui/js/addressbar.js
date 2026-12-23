@@ -277,16 +277,26 @@
     return [p.secure ? "" : p.scheme, h("b", null, p.host), p.rest];
   }
 
+  function isLocalHost(url) {
+    try {
+      const h = new URL(url).hostname;
+      return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+    } catch (_) {
+      return false;
+    }
+  }
+
   function secIcon(t) {
     const internal = !t || U.isInternal(t.url);
     const secure = t && /^https:/.test(t.url);
-    const key = internal ? "int" : secure ? "sec" : "warn";
+    const local = !internal && !secure && t && isLocalHost(t.url);
+    const key = internal ? "int" : secure ? "sec" : local ? "loc" : "warn";
     if (key === prev.sec) return;
     prev.sec = key;
-    el.sec.className = "sec" + (internal ? " int" : secure ? "" : " warn");
-    el.sec.replaceChildren(T.icon(internal ? "info" : secure ? "lock" : "warn", 14));
-    if (!internal && !secure) el.sec.appendChild(h("span", { class: "sec-text" }, "Não seguro"));
-    el.sec.title = internal ? "Página interna do Godri" : secure ? "Conexão segura (HTTPS)" : "Conexão não segura";
+    el.sec.className = "sec" + (internal || local ? " int" : secure ? "" : " warn");
+    el.sec.replaceChildren(T.icon(internal || local ? "info" : secure ? "lock" : "warn", 14));
+    if (!internal && !secure && !local) el.sec.appendChild(h("span", { class: "sec-text" }, "Não seguro"));
+    el.sec.title = internal ? "Página interna do Godri" : secure ? "Conexão segura (HTTPS)" : local ? "Endereço local" : "Conexão não segura";
   }
 
   function engineBadge(t) {
