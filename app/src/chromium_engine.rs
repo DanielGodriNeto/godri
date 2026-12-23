@@ -1086,6 +1086,10 @@ impl Engine for ChromiumEngine {
         crate::webview2_ext::on_got_focus(&self.view, handler);
     }
 
+    fn focus_page(&self) {
+        let _ = self.view.focus();
+    }
+
     fn set_password_autofill(&self, on: bool) {
         crate::webview2_ext::set_password_autofill(&self.view, on);
     }
