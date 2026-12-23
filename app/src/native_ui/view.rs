@@ -1,6 +1,7 @@
 //! Window side of the native chrome: damage, pointer, clock and painting.
 
 use super::*;
+use std::time::Instant;
 
 impl NativeChrome {
     pub fn new(window: &Window, settings: &crate::settings::Settings) -> Result<Self, String> {
@@ -56,9 +57,9 @@ impl NativeChrome {
         self.damage.mark_full();
     }
 
-    /// Shows the match count from the page in the find bar.
-    pub fn set_find_count(&mut self, total: u32, at: Option<u32>) {
-        super::findbar::set_count(&mut self.state, super::findbar::Count { at, total });
+    /// Shows the number of matches the page reported in the find bar.
+    pub fn set_find_count(&mut self, total: u32) {
+        super::findbar::set_count(&mut self.state, total);
         self.invalidate_full();
     }
 
@@ -76,6 +77,22 @@ impl NativeChrome {
     /// Fires the pending debounced find search if its deadline has passed.
     pub fn take_search_due(&mut self, now: Instant) -> Option<NativeAction> {
         super::findbar::take_due(&mut self.state.parts.findbar.own, now)
+    }
+
+    /// Drops the find bar's pending search and count when the tab or its address changed.
+    pub fn sync_find_scope(&mut self, tab: Option<u32>, url: &str) {
+        if super::findbar::scope_changed(&mut self.state.parts.findbar.own, tab, url) {
+            self.invalidate_full();
+        }
+    }
+
+    /// Closes the command palette when the page takes the focus. True if it was open.
+    pub fn dismiss_palette(&mut self) -> bool {
+        let closed = super::palette::dismiss(&mut self.state);
+        if closed {
+            self.invalidate_full();
+        }
+        closed
     }
 
     pub fn invalidate_rect(&mut self, r: Rect) {
