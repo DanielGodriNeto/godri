@@ -834,31 +834,6 @@ impl ServoHost {
         }
     }
 
-    /// Asks Servo for a memory report; the result arrives later through `UserEvent`.
-    /// `servo 0.8.0` takes `servo_base::generic_channel::GenericCallback` in
-    /// `Servo::create_memory_report` without re-exporting that type. The public
-    /// `profile_traits::generic_callback::GenericCallback` wraps it; in single-process mode
-    /// (Godri's default opts) its serde form is the same pointer hand-off Servo's own
-    /// GenericSender uses, so the round-trip converts it without a new dependency.
-    pub fn request_memory_report(&self, proxy: EventLoopProxy<UserEvent>) -> bool {
-        let Ok(wrapper) = servo::profile_traits::generic_callback::GenericCallback::new(move |result| {
-            if let Ok(report) = result {
-                let _ = proxy.send_event(UserEvent::ServoMemoryReport(Box::new(report)));
-            }
-        }) else {
-            return false;
-        };
-        let Ok(encoded) = serde_json::to_string(&wrapper) else { return false };
-        drop(wrapper);
-        match serde_json::from_str(&encoded) {
-            Ok(callback) => {
-                self.servo.create_memory_report(callback);
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
     /// Under real memory pressure, releases idle warm views and clears Servo's in-memory HTTP
     /// cache; a normal trim only shrinks delegate maps so the warm view survives to serve the
     /// next tab. `servo 0.8.0` exposes no public JS GC hook on `servo::Servo`.
@@ -1554,6 +1529,28 @@ mod tests {
         assert!(prefs.dom_parallel_css_parsing_enabled);
         assert!(prefs.layout_style_sharing_cache_enabled);
         assert!(prefs.js_offthread_compilation_enabled);
+    }
+
+    #[test]
+    fn no_memory_report_request_in_app_source() {
+        let forbidden = [
+            concat!("create_memory", "_report"),
+            concat!("request_memory", "_report"),
+        ];
+        let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    let src = std::fs::read_to_string(&path).expect("read rs file");
+                    for needle in forbidden {
+                        assert!(!src.contains(needle), "found {needle} in {}", path.display());
+                    }
+                }
+            }
+        }
     }
 }
 
