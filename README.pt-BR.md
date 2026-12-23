@@ -155,7 +155,7 @@ Limites: com o foco numa página Servo, os atalhos do navegador não funcionam. 
 - As chaves de API de IA ficam no Gerenciador de Credenciais do Windows. O app sobrescreve os buffers de chave que controla depois do uso. Não garante que não restem cópias na memória.
 - As listas de bloqueio de anúncios são baixadas por HTTPS em tempo de execução e atualizadas toda semana.
 - O que é apagado ao fechar está documentado por tipo de armazenamento em [docs/GUIA.md](docs/GUIA.md).
-- O assistente de IA pede sua confirmação antes de clicar em comprar, enviar, enviar formulário, excluir ou confirmar, e antes de sair dos sites da tarefa.
+- Quando o agente de IA está ligado, ele pede sua confirmação antes de clicar em um botão ou link cujo texto indique comprar, enviar, enviar formulário, excluir ou confirmar, e antes de sair do site da tarefa. A checagem é pelo texto, então um botão com rótulo vago pode passar sem pedir. Digitar em campos não pede confirmação. Fique atento.
 
 ## Instalar pelo zip da release
 
