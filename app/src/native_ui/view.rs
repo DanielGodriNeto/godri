@@ -87,8 +87,8 @@ impl NativeChrome {
     }
 
     /// Closes the command palette when the page takes the focus. True if it was open.
-    pub fn dismiss_palette(&mut self) -> bool {
-        let closed = super::palette::dismiss(&mut self.state);
+    pub fn dismiss_palette(&mut self, now: Instant) -> bool {
+        let closed = super::palette::dismiss(&mut self.state, now);
         if closed {
             self.invalidate_full();
         }
