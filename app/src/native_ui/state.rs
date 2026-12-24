@@ -304,11 +304,19 @@ impl ChromeState {
 
     pub fn apply_snapshot(&mut self, snap: ChromeSnapshot) {
         let switched = snap.active_id != self.snap.active_id;
+        let private_changed = snap.active_private != self.snap.active_private;
         let was_focused = self.omnibox.focused;
         if switched {
             self.stash_draft();
         }
         self.snap = snap;
+        if switched && private_changed {
+            // A find query typed in a private tab never reaches a normal one (and the reverse).
+            let own = &mut self.parts.findbar.own;
+            own.query.clear();
+            own.count = None;
+            own.all = false;
+        }
         self.parts.mark_stale();
         self.drafts.retain_live(&self.chrome.snap.tabs);
         let url = Self::display_url(&self.snap.active_url).to_string();
@@ -498,6 +506,16 @@ mod tests {
         let tabs = vec![test_tab(1, false, false), test_tab(2, true, true)];
         let snap = snapshot_from_tabs(&tabs, false, None);
         assert!(snap.active_private);
+    }
+
+    #[test]
+    fn a_find_query_never_crosses_from_a_private_tab_to_a_normal_one() {
+        let mut state = ChromeState::default();
+        state.apply_snapshot(snapshot_from_tabs(&[test_tab(1, true, false)], false, None));
+        state.apply_snapshot(snapshot_from_tabs(&[test_tab(2, true, true)], false, None));
+        state.parts.findbar.own.query = "segredo".into();
+        state.apply_snapshot(snapshot_from_tabs(&[test_tab(1, true, false)], false, None));
+        assert!(state.parts.findbar.own.query.is_empty(), "the private query stayed behind");
     }
 
     #[test]
