@@ -319,6 +319,24 @@ fn unix_now() -> i64 {
 }
 
 /// True when the active tab is the settings page, the only consumer of the AI key hints.
+/// A left press in the Servo window is a click in the page: the page takes the keyboard.
+fn is_left_press(state: winit::event::ElementState, button: winit::event::MouseButton) -> bool {
+    state == winit::event::ElementState::Pressed && button == winit::event::MouseButton::Left
+}
+
+#[cfg(test)]
+mod servo_click_tests {
+    use super::is_left_press;
+    use winit::event::{ElementState, MouseButton};
+
+    #[test]
+    fn only_a_left_press_gives_the_servo_page_the_keyboard() {
+        assert!(is_left_press(ElementState::Pressed, MouseButton::Left));
+        assert!(!is_left_press(ElementState::Released, MouseButton::Left), "the release is not a click");
+        assert!(!is_left_press(ElementState::Pressed, MouseButton::Right), "a right click does not move the focus");
+    }
+}
+
 fn wants_ai_key_hints(active_url: Option<&str>) -> bool {
     active_url.is_some_and(|url| url.starts_with("godri://settings"))
 }
@@ -2001,6 +2019,13 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(host) = b.model.tabs.servo_host() {
             host.spin();
             if id == host.window_id() {
+                if let Some(native) = b.native.as_mut() {
+                    if let WindowEvent::MouseInput { state, button, .. } = event {
+                        if is_left_press(state, button) {
+                            native.state.page_has_keyboard();
+                        }
+                    }
+                }
                 host.handle_event(&event);
                 return;
             }
