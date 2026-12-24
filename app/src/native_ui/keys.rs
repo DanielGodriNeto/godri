@@ -682,9 +682,8 @@ mod route_tests {
                         let plain = !press.ctrl && !press.alt;
                         let at = format!("{key} open={open} home={home:?} ctrl={} shift={} alt={}", press.ctrl, press.shift, press.alt);
                         if key == "F3" && plain {
-                            // With the bar closed the key is kept and does nothing. Open, it steps the matches.
-                            assert!(kept, "{at}: F3 is kept");
-                            assert_eq!(acts, open, "{at}: F3 steps only while the bar is open");
+                            // Closed, it opens the bar with the last query selected. Open, it steps the matches.
+                            assert!(kept && acts, "{at}: F3 is kept and acts");
                         } else if open && plain && matches!(key, "Enter" | "Escape") {
                             // Enter and Esc stay with the page: the bar takes them on the winit path, not from the page.
                             assert!(!kept && acts, "{at}: left to the page");
@@ -710,5 +709,16 @@ mod route_tests {
         assert!(matches!(state.on_shortcut(&shift_f3), NativeAction::Find { backwards: true, .. }), "Shift+F3 steps back");
         let enter = KeyPress { key: "Enter", ctrl: false, shift: false, alt: false };
         assert_eq!(state.on_shortcut(&enter), NativeAction::None, "Enter goes to the address bar");
+    }
+
+    #[test]
+    fn f3_with_the_bar_closed_opens_it_with_the_kept_query_selected() {
+        let mut state = find_state(false, KeyboardHome::Page);
+        state.parts.findbar.own.query = "abc".into();
+        let f3 = KeyPress { key: "F3", ctrl: false, shift: false, alt: false };
+        assert_eq!(state.on_shortcut(&f3), NativeAction::LayoutChanged, "F3 opens the bar");
+        assert!(state.parts.findbar.own.open, "the bar is open");
+        assert!(state.parts.findbar.own.all, "the kept query is selected");
+        assert_eq!(state.parts.findbar.own.query, "abc", "the query survives");
     }
 }
