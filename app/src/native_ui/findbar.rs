@@ -261,11 +261,48 @@ pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAct
 
 /// Ctrl+F opens the bar; F3, Enter and Esc work while it is open.
 pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction> {
+    let opens = press.key == "f" && press.ctrl && !press.shift && !press.alt;
+    if state.omnibox.focused && !opens {
+        return None;
+    }
+    if opens && state.omnibox.focused {
+        let active = ChromeState::display_url(&state.snap.active_url).to_owned();
+        state.omnibox.blur_with(&active);
+    }
     key(&mut state.parts.findbar.own, press)
 }
 
+/// Typed text goes to the address bar while it has the focus, even if the find bar is open.
 pub fn on_text(state: &mut ChromeState, typed: &str) -> Option<NativeAction> {
+    if state.omnibox.focused {
+        return None;
+    }
     text(&mut state.parts.findbar.own, typed)
+}
+
+/// True for the actions that leave the current tab (or open another one).
+pub fn closes_on_tab_switch(act: &NativeAction) -> bool {
+    matches!(
+        act,
+        NativeAction::SelectTab(_)
+            | NativeAction::CloseTab(_)
+            | NativeAction::NewTab(_)
+            | NativeAction::NewPrivateTab
+            | NativeAction::SelectIndex(_)
+            | NativeAction::CycleTab(_)
+    )
+}
+
+/// Forgets the query, the count and the pending search. True if the bar was open.
+pub fn reset(state: &mut ChromeState) -> bool {
+    let own = &mut state.parts.findbar.own;
+    let was_open = own.open;
+    own.open = false;
+    own.query.clear();
+    own.count = None;
+    own.notice = Notice::None;
+    own.due = None;
+    was_open
 }
 
 /// Stores the total the page reported for the current search.
@@ -302,6 +339,29 @@ pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_switch_closes_and_forgets_the_query() {
+        let mut state = ChromeState::default();
+        let _ = on_key(&mut state, &KeyPress { key: "f", ctrl: true, shift: false, alt: false });
+        let _ = on_text(&mut state, "ab");
+        assert!(closes_on_tab_switch(&NativeAction::SelectTab(2)));
+        assert!(closes_on_tab_switch(&NativeAction::NewTab(None)));
+        assert!(!closes_on_tab_switch(&NativeAction::Redraw));
+        assert!(reset(&mut state));
+        assert!(!state.parts.findbar.own.open);
+        assert_eq!(state.parts.findbar.own.query, "");
+    }
+
+    #[test]
+    fn address_bar_focus_keeps_typing_and_enter_out_of_the_find_bar() {
+        let mut state = ChromeState::default();
+        let _ = on_key(&mut state, &KeyPress { key: "f", ctrl: true, shift: false, alt: false });
+        state.omnibox.focus_with("");
+        assert_eq!(on_text(&mut state, "ab"), None);
+        assert_eq!(on_key(&mut state, &KeyPress { key: "Enter", ctrl: false, shift: false, alt: false }), None);
+        assert_eq!(state.parts.findbar.own.query, "");
+    }
 
     fn press(key: &'static str, ctrl: bool, shift: bool) -> KeyPress {
         KeyPress { key, ctrl, shift, alt: false }
