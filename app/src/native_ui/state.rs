@@ -283,6 +283,13 @@ impl ChromeState {
         self.keyboard = KeyboardHome::Page;
     }
 
+    /// A left press that hits no chrome element is a click in the page. Servo sends no focus event, so this takes its place.
+    pub fn pointer_pressed(&mut self, hit: HitTarget, button: MouseButton, pressed: bool) {
+        if pressed && button == MouseButton::Left && hit == HitTarget::None {
+            self.page_has_keyboard();
+        }
+    }
+
     pub fn display_url(url: &str) -> &str {
         godri_chrome::ChromeState::display_url(url)
     }
@@ -506,5 +513,19 @@ mod tests {
         assert!(items.iter().all(|i| i.rect.h > 0.0), "find bar controls have no height");
         assert!(open.banner.h >= super::findbar::BAND_H - 0.5, "open find bar reserves no band");
         assert!(open.content.y > closed.content.y + 0.5, "page is not moved below the bar");
+    }
+
+    #[test]
+    fn a_left_press_in_the_page_gives_the_page_the_keyboard() {
+        let mut state = ChromeState::default();
+        state.keyboard = KeyboardHome::Ui;
+        state.pointer_pressed(HitTarget::Omnibox, MouseButton::Left, true);
+        assert_eq!(state.keyboard, KeyboardHome::Ui, "a chrome click keeps the owner");
+        state.pointer_pressed(HitTarget::None, MouseButton::Right, true);
+        assert_eq!(state.keyboard, KeyboardHome::Ui, "only a left press counts");
+        state.pointer_pressed(HitTarget::None, MouseButton::Left, false);
+        assert_eq!(state.keyboard, KeyboardHome::Ui, "only the press counts, not the release");
+        state.pointer_pressed(HitTarget::None, MouseButton::Left, true);
+        assert_eq!(state.keyboard, KeyboardHome::Page);
     }
 }
