@@ -409,18 +409,9 @@ mod walk_tests {
             (ch("n"), KeyCode::KeyN, true, true, false, "n"),
             (ch("r"), KeyCode::KeyR, true, false, false, "r"),
             (ch("f"), KeyCode::KeyF, true, false, false, "f"),
-            (ch("p"), KeyCode::KeyP, true, false, false, "p"),
-            (ch("b"), KeyCode::KeyB, true, false, false, "b"),
-            (ch("h"), KeyCode::KeyH, true, false, false, "h"),
-            (ch("j"), KeyCode::KeyJ, true, false, false, "j"),
-            (ch("s"), KeyCode::KeyS, true, true, false, "s"),
-            (ch("a"), KeyCode::KeyA, true, true, false, "a"),
-            (ch("o"), KeyCode::KeyO, true, true, false, "o"),
             (ch("="), KeyCode::Equal, true, false, false, "="),
             (ch("-"), KeyCode::Minus, true, false, false, "-"),
             (ch("0"), KeyCode::Digit0, true, false, false, "0"),
-            (ch(","), KeyCode::Comma, true, false, false, ","),
-            (ch("."), KeyCode::Period, true, true, false, "."),
             (ch("1"), KeyCode::Digit1, true, false, false, "1"),
             (ch("9"), KeyCode::Digit9, true, false, false, "9"),
             (Key::Named(NamedKey::Tab), KeyCode::Tab, true, false, false, "Tab"),
@@ -430,13 +421,9 @@ mod walk_tests {
             (Key::Named(NamedKey::ArrowLeft), KeyCode::ArrowLeft, false, false, true, "ArrowLeft"),
             (Key::Named(NamedKey::ArrowRight), KeyCode::ArrowRight, false, false, true, "ArrowRight"),
             (Key::Named(NamedKey::F2), KeyCode::F2, false, false, false, "F2"),
-            (Key::Named(NamedKey::F3), KeyCode::F3, false, false, false, "F3"),
-            (Key::Named(NamedKey::F3), KeyCode::F3, false, true, false, "F3"),
             (Key::Named(NamedKey::F4), KeyCode::F4, false, false, false, "F4"),
             (Key::Named(NamedKey::F5), KeyCode::F5, false, false, false, "F5"),
             (Key::Named(NamedKey::F6), KeyCode::F6, false, false, false, "F6"),
-            (Key::Named(NamedKey::F9), KeyCode::F9, false, false, false, "F9"),
-            (Key::Named(NamedKey::F10), KeyCode::F10, false, false, false, "F10"),
         ]
     }
 
@@ -446,9 +433,42 @@ mod walk_tests {
             let physical = PhysicalKey::Code(code);
             let got = winit_to_press(&logical, physical, ctrl, shift, alt).map(|p| (p.key, p.ctrl, p.shift, p.alt));
             assert_eq!(got, Some((key, ctrl, shift, alt)), "{key} does not arrive from {code:?}");
-            let direct = ChromeState::default().on_shortcut(&KeyPress { key, ctrl, shift, alt });
-            let routed = ChromeState::default().on_winit_key(&logical, physical, None, mods(ctrl, shift, alt));
+            let direct = acting_state().on_shortcut(&KeyPress { key, ctrl, shift, alt });
+            assert_ne!(direct, NativeAction::None, "{key} is announced but the interface does nothing");
+            let routed = acting_state().on_winit_key(&logical, physical, None, mods(ctrl, shift, alt));
             assert_eq!(routed, direct, "{key} acts differently from the interface");
+        }
+    }
+
+    /// A state with a tab open, so the shortcuts that need one can act.
+    fn acting_state() -> ChromeState {
+        let mut state = ChromeState::default();
+        state.snap.active_id = Some(1);
+        state
+    }
+
+    #[test]
+    fn native_keeps_only_the_keys_it_acts_on() {
+        for press in [
+            KeyPress { key: "F2", ctrl: false, shift: false, alt: false },
+            KeyPress { key: "F4", ctrl: false, shift: false, alt: false },
+            KeyPress { key: "F5", ctrl: false, shift: false, alt: false },
+            KeyPress { key: "F6", ctrl: false, shift: false, alt: false },
+            KeyPress { key: "F9", ctrl: false, shift: false, alt: false },
+            KeyPress { key: "Enter", ctrl: false, shift: false, alt: true },
+            KeyPress { key: "p", ctrl: true, shift: false, alt: false },
+            KeyPress { key: "b", ctrl: true, shift: false, alt: false },
+            KeyPress { key: "h", ctrl: true, shift: false, alt: false },
+            KeyPress { key: "j", ctrl: true, shift: false, alt: false },
+            KeyPress { key: ",", ctrl: true, shift: false, alt: false },
+            KeyPress { key: "s", ctrl: true, shift: true, alt: false },
+            KeyPress { key: "a", ctrl: true, shift: true, alt: false },
+            KeyPress { key: "f", ctrl: true, shift: false, alt: false },
+            KeyPress { key: "t", ctrl: true, shift: false, alt: false },
+        ] {
+            let acts = acting_state().on_shortcut(&press) != NativeAction::None;
+            let kept = crate::shortcut_keys::native_acts_on(&press);
+            assert_eq!(kept, acts, "{} kept={kept} acts={acts}", press.key);
         }
     }
 
