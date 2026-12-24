@@ -34,8 +34,7 @@ impl ChromeState {
             }
             (true, false, false, "w") => self.snap.active_id.map_or(NativeAction::None, NativeAction::CloseTab),
             (true, false, false, "l") | (true, false, false, "k") | (false, false, false, "F6") => {
-                let url = Self::display_url(&self.snap.active_url).to_owned();
-                self.omnibox.focus_with(&url);
+                self.focus_address();
                 NativeAction::FocusOmnibox
             }
             (true, false, true, "n") => NativeAction::NewPrivateTab,
@@ -306,5 +305,25 @@ mod tests {
         let typed = findbar::on_text(&mut state, "x");
         assert!(typed.is_some());
         assert_eq!(state.parts.findbar.own.query, "x");
+    }
+
+    #[test]
+    fn ctrl_f_closes_an_open_palette_so_only_one_takes_the_keys() {
+        let mut state = ChromeState::default();
+        let _ = state.on_shortcut(&KeyPress { key: "F2", ctrl: false, shift: false, alt: false });
+        assert!(state.parts.palette.own.open);
+        let _ = state.on_shortcut(&KeyPress { key: "f", ctrl: true, shift: false, alt: false });
+        assert!(!state.parts.palette.own.open);
+        assert!(state.parts.findbar.own.open);
+    }
+
+    #[test]
+    fn f2_with_the_find_bar_open_closes_the_bar_and_opens_the_palette() {
+        let mut state = ChromeState::default();
+        let _ = state.on_shortcut(&KeyPress { key: "f", ctrl: true, shift: false, alt: false });
+        let act = state.on_shortcut(&KeyPress { key: "F2", ctrl: false, shift: false, alt: false });
+        assert_eq!(act, NativeAction::FindEnd);
+        assert!(!state.parts.findbar.own.open);
+        assert!(state.parts.palette.own.open);
     }
 }
