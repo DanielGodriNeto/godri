@@ -268,13 +268,13 @@ impl ChromeState {
         }
     }
 
-    /// Applies the keyboard rule after an action. Returns the home when the window must move
-    /// the keyboard: to the interface while a layer is open, and back to the page once the
-    /// interface stops holding it.
+    /// Applies the keyboard rule after an action. Returns the home only when its owner changes:
+    /// to the interface when a layer opens, back to the page when the last layer closes.
+    /// Repeated actions return None, so the window is not refocused on every key.
     pub(crate) fn keyboard_move(&mut self) -> Option<KeyboardHome> {
         let home = keyboard_home(self.layers());
         let before = std::mem::replace(&mut self.keyboard, home);
-        (home == KeyboardHome::Ui || before != home).then_some(home)
+        (before != home).then_some(home)
     }
 
     pub fn display_url(url: &str) -> &str {
