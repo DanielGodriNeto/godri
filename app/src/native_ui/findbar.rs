@@ -278,7 +278,8 @@ pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAct
 /// Ctrl+F opens the bar; F3, Enter and Esc work while it is open.
 pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction> {
     let opens = press.key == "f" && press.ctrl && !press.shift && !press.alt;
-    if state.omnibox.focused && !opens {
+    // F3 steps the matches even while the address bar has the focus. Enter and Esc stay with the bar.
+    if state.omnibox.focused && !opens && press.key != "F3" {
         return None;
     }
     if opens {
