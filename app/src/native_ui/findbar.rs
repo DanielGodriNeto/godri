@@ -311,9 +311,10 @@ pub fn scope_changed(own: &mut Own, tab: Option<u32>, url: &str) -> ScopeChange 
     }
     let previous = own.scope.0;
     let tab_changed = previous != tab;
-    let left = if tab_changed && own.open { previous } else { None };
+    let known = previous.is_some();
+    let left = if tab_changed && known && own.open { previous } else { None };
     own.scope = (tab, url.to_owned());
-    if tab_changed {
+    if tab_changed && known {
         forget(own);
     } else {
         own.count = None;
@@ -352,6 +353,16 @@ mod tests {
         assert_eq!(change.left, Some(1));
         assert!(!own.open);
         assert_eq!(own.query, "");
+    }
+
+    #[test]
+    fn first_tab_seen_keeps_a_bar_opened_before_the_scope_was_known() {
+        let mut own = Own::default();
+        open(&mut own);
+        let change = scope_changed(&mut own, Some(7), "https://a.example");
+        assert!(change.changed);
+        assert_eq!(change.left, None);
+        assert!(own.open);
     }
 
     #[test]
