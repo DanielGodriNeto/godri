@@ -21,7 +21,7 @@ pub struct FindResult {
 const FOLD_JS: &str = r#"var fold=function(t){return t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();};"#;
 
 const CHROME_FIND: &str = r#"(function(q,back,clear){try{var s=window.getSelection();
-if(clear||!q){s.removeAllRanges();return {n:0,ok:false};}
+if(clear||!q){s.removeAllRanges();window.__godriFold=null;return {n:0,ok:false};}
 FOLD
 var raw=document.body?document.body.innerText:'',c=window.__godriFold;if(!c||c.raw!==raw){c=window.__godriFold={raw:raw,f:fold(raw)};}
 var body=c.f,lq=fold(q),n=0,i=0;
