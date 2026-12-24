@@ -277,7 +277,11 @@ impl Browser {
             }
             A::FindEnd => {
                 let _ = self.model.tabs.find("", false, true);
-                self.model.tabs.focus_page();
+                // The palette may have taken the bar's place and keeps the keyboard.
+                let palette_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
+                if !palette_open {
+                    self.model.tabs.focus_page();
+                }
                 if let Some(n) = &mut self.native {
                     let bounds = n.content_bounds();
                     self.model.tabs.set_layout(bounds);
