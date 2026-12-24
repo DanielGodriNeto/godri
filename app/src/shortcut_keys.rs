@@ -2,6 +2,8 @@
 //! table lives in the UI webview, which never sees these keys, so the core
 //! turns the combinations Godri uses into key events the UI can replay.
 
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+
 /// A key press worth forwarding to the UI.
 #[derive(Debug, PartialEq, Eq)]
 pub struct KeyPress {
@@ -115,12 +117,163 @@ pub fn native_acts_on(press: &KeyPress) -> bool {
 
 /// Shortcuts that act once per press: a held key must not repeat them.
 pub fn fires_once(press: &KeyPress) -> bool {
+    if !press.ctrl && !press.alt && press.key == "F2" {
+        return true;
+    }
     press.ctrl && !press.alt && matches!((press.key, press.shift), ("t", false) | ("n", true) | ("d", false))
 }
 
 /// True when a repeat of a once-per-press shortcut must do nothing. Other repeats (arrows, zoom, tab cycling) stay.
 pub fn repeat_ignored(press: &KeyPress, was_down: bool) -> bool {
     was_down && fires_once(press)
+}
+
+/// Modifiers held in the Servo child window, read from that window's own modifier events.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// What the Servo child window does with one key event.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The app acts on the press.
+    App(KeyPress),
+    /// The app owns the key but this event does nothing (a held once-per-press shortcut, or the release of an owned key).
+    Swallow,
+    /// The page gets the event.
+    Page,
+}
+
+/// DOM name of a key the app may act on. Ctrl takes the physical key for digits and signs, as Chromium's virtual keys do.
+pub fn key_name(logical: &Key, physical: PhysicalKey, ctrl: bool) -> Option<&'static str> {
+    if ctrl {
+        if let PhysicalKey::Code(code) = physical {
+            let name = match code {
+                KeyCode::Digit0 | KeyCode::Numpad0 => "0",
+                KeyCode::Digit1 => "1",
+                KeyCode::Digit2 => "2",
+                KeyCode::Digit3 => "3",
+                KeyCode::Digit4 => "4",
+                KeyCode::Digit5 => "5",
+                KeyCode::Digit6 => "6",
+                KeyCode::Digit7 => "7",
+                KeyCode::Digit8 => "8",
+                KeyCode::Digit9 => "9",
+                KeyCode::Equal | KeyCode::NumpadAdd => "=",
+                KeyCode::Minus | KeyCode::NumpadSubtract => "-",
+                KeyCode::Comma => ",",
+                KeyCode::Period => ".",
+                _ => "",
+            };
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    match logical {
+        Key::Character(text) => {
+            let mut chars = text.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            let lower = ch.to_ascii_lowercase();
+            if lower.is_ascii_lowercase() {
+                return Some(LETTERS[usize::from(lower as u8 - b'a')]);
+            }
+            if lower.is_ascii_digit() {
+                return Some(DIGITS[usize::from(lower as u8 - b'0')]);
+            }
+            match lower {
+                '=' => Some("="),
+                '-' => Some("-"),
+                '+' => Some("+"),
+                ',' => Some(","),
+                '.' => Some("."),
+                _ => None,
+            }
+        }
+        Key::Named(named) => Some(match named {
+            NamedKey::Tab => "Tab",
+            NamedKey::PageUp => "PageUp",
+            NamedKey::PageDown => "PageDown",
+            NamedKey::ArrowLeft => "ArrowLeft",
+            NamedKey::ArrowRight => "ArrowRight",
+            NamedKey::ArrowUp => "ArrowUp",
+            NamedKey::ArrowDown => "ArrowDown",
+            NamedKey::Home => "Home",
+            NamedKey::End => "End",
+            NamedKey::Enter => "Enter",
+            NamedKey::Escape => "Escape",
+            NamedKey::F1 => "F1",
+            NamedKey::F2 => "F2",
+            NamedKey::F3 => "F3",
+            NamedKey::F4 => "F4",
+            NamedKey::F5 => "F5",
+            NamedKey::F6 => "F6",
+            NamedKey::F7 => "F7",
+            NamedKey::F8 => "F8",
+            NamedKey::F9 => "F9",
+            NamedKey::F10 => "F10",
+            NamedKey::F11 => "F11",
+            NamedKey::F12 => "F12",
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// Keys the Servo child window holds back for the app. Holds the physical keys the app took on press, so their release does not reach the page.
+#[derive(Debug)]
+pub struct ServoKeys {
+    /// True in the native interface (its table); false in the WebView2 interface (the `swallow` table).
+    native: bool,
+    owned: Vec<PhysicalKey>,
+}
+
+impl ServoKeys {
+    pub fn new(native: bool) -> Self {
+        Self { native, owned: Vec::new() }
+    }
+
+    /// Decides one key event. Modifier keys have no name, so they always reach the page.
+    pub fn route(&mut self, physical: PhysicalKey, key: Option<&'static str>, held: Held, pressed: bool, repeat: bool) -> Route {
+        if !pressed {
+            return match self.owned.iter().position(|p| *p == physical) {
+                Some(i) => {
+                    self.owned.swap_remove(i);
+                    Route::Swallow
+                }
+                None => Route::Page,
+            };
+        }
+        let Some(name) = key else { return Route::Page };
+        // AltGr is Ctrl+Alt on Windows and types characters: the page gets it.
+        if held.ctrl && held.alt {
+            return Route::Page;
+        }
+        let press = KeyPress { key: name, ctrl: held.ctrl, shift: held.shift, alt: held.alt };
+        let owned = if self.native { native_acts_on(&press) } else { swallow(&press) };
+        if !owned {
+            return Route::Page;
+        }
+        if !self.owned.contains(&physical) {
+            self.owned.push(physical);
+        }
+        if repeat_ignored(&press, repeat) {
+            Route::Swallow
+        } else {
+            Route::App(press)
+        }
+    }
+
+    /// Forgets every held key, when the child window loses the focus.
+    pub fn reset(&mut self) {
+        self.owned.clear();
+    }
 }
 
 /// Where the keyboard focus is when a shortcut is looked up.
@@ -491,5 +644,68 @@ mod tests {
         for keep in [&cequal, &ctab, &left] {
             assert!(!repeat_ignored(keep, true), "repeat of {} kept", keep.key);
         }
+    }
+    #[test]
+    fn key_name_reads_letters_by_logical_key_and_digits_by_position() {
+        use winit::keyboard::NamedKey;
+        let ch = |s: &str| Key::Character(s.into());
+        assert_eq!(key_name(&ch("T"), PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified), true), Some("t"));
+        assert_eq!(key_name(&ch("!"), PhysicalKey::Code(KeyCode::Digit1), true), Some("1"), "Ctrl+Shift+1 keeps its digit");
+        assert_eq!(key_name(&ch("="), PhysicalKey::Code(KeyCode::Equal), true), Some("="));
+        assert_eq!(key_name(&ch("@"), PhysicalKey::Code(KeyCode::KeyQ), false), None, "a typed sign is text");
+        assert_eq!(key_name(&Key::Named(NamedKey::F2), PhysicalKey::Code(KeyCode::F2), false), Some("F2"));
+        assert_eq!(key_name(&Key::Named(NamedKey::Tab), PhysicalKey::Code(KeyCode::Tab), true), Some("Tab"));
+        assert_eq!(key_name(&Key::Named(NamedKey::Control), PhysicalKey::Code(KeyCode::ControlLeft), true), None, "modifiers have no name");
+    }
+
+    #[test]
+    fn servo_route_gives_the_app_its_keys_and_the_page_the_rest() {
+        let t = PhysicalKey::Code(KeyCode::KeyT);
+        let f2 = PhysicalKey::Code(KeyCode::F2);
+        let a = PhysicalKey::Code(KeyCode::KeyA);
+        let ctrl = Held { ctrl: true, ..Held::default() };
+        let none = Held::default();
+        let ct = KeyPress { key: "t", ctrl: true, shift: false, alt: false };
+        let mut keys = ServoKeys::new(true);
+        assert_eq!(keys.route(t, Some("t"), ctrl, true, false), Route::App(ct), "Ctrl+T acts");
+        assert_eq!(keys.route(t, Some("t"), ctrl, true, true), Route::Swallow, "a held Ctrl+T does not repeat");
+        assert_eq!(keys.route(t, Some("t"), ctrl, false, false), Route::Swallow, "its release never reaches the page");
+        assert_eq!(keys.route(t, Some("t"), ctrl, false, false), Route::Page, "a second release is the page's");
+        assert_eq!(keys.route(a, Some("a"), none, true, false), Route::Page, "typed text goes to the page");
+        assert_eq!(keys.route(a, Some("a"), none, false, false), Route::Page);
+        assert_eq!(keys.route(f2, Some("F2"), none, true, false), Route::App(KeyPress { key: "F2", ctrl: false, shift: false, alt: false }));
+        assert_eq!(keys.route(f2, Some("F2"), none, true, true), Route::Swallow, "a held F2 does not repeat");
+        assert_eq!(keys.route(f2, Some("F2"), none, false, false), Route::Swallow);
+        let eq = PhysicalKey::Code(KeyCode::Equal);
+        assert!(matches!(keys.route(eq, Some("="), ctrl, true, true), Route::App(_)), "a held zoom key repeats");
+        assert!(matches!(keys.route(eq, Some("="), ctrl, false, false), Route::Swallow));
+        assert_eq!(keys.route(PhysicalKey::Code(KeyCode::KeyP), Some("p"), ctrl, true, false), Route::Page, "Ctrl+P prints");
+        assert_eq!(keys.route(PhysicalKey::Code(KeyCode::ControlLeft), None, ctrl, true, false), Route::Page, "a modifier reaches the page");
+        assert_eq!(keys.route(PhysicalKey::Code(KeyCode::ControlLeft), None, none, false, false), Route::Page, "its release reaches the page");
+        let altgr = Held { ctrl: true, alt: true, shift: false };
+        assert_eq!(keys.route(PhysicalKey::Code(KeyCode::Digit2), Some("2"), altgr, true, false), Route::Page, "AltGr types, it does not act");
+        let alt_left = Held { alt: true, ..Held::default() };
+        assert!(matches!(keys.route(PhysicalKey::Code(KeyCode::ArrowLeft), Some("ArrowLeft"), alt_left, true, false), Route::App(_)));
+        assert_eq!(keys.route(PhysicalKey::Code(KeyCode::F4), Some("F4"), alt_left, true, false), Route::Page, "Alt+F4 is not an app key here");
+    }
+
+    #[test]
+    fn servo_route_forgets_held_keys_when_the_window_loses_the_focus() {
+        let t = PhysicalKey::Code(KeyCode::KeyT);
+        let ctrl = Held { ctrl: true, ..Held::default() };
+        let mut keys = ServoKeys::new(true);
+        assert!(matches!(keys.route(t, Some("t"), ctrl, true, false), Route::App(_)));
+        keys.reset();
+        assert_eq!(keys.route(t, Some("t"), Held::default(), false, false), Route::Page, "after a focus change the release is the page's");
+    }
+
+    #[test]
+    fn servo_route_uses_the_webview_table_when_the_interface_is_webview() {
+        let p = PhysicalKey::Code(KeyCode::KeyP);
+        let t = PhysicalKey::Code(KeyCode::KeyT);
+        let ctrl = Held { ctrl: true, ..Held::default() };
+        let mut keys = ServoKeys::new(false);
+        assert_eq!(keys.route(p, Some("p"), ctrl, true, false), Route::Page, "Ctrl+P prints");
+        assert!(matches!(keys.route(t, Some("t"), ctrl, true, false), Route::App(_)), "Ctrl+T is the app's in both interfaces");
     }
 }
