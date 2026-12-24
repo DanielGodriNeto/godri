@@ -8,6 +8,15 @@ fn favorite_command(url: &str, title: &str) -> Option<UiCommand> {
 }
 
 impl Browser {
+    /// Moves the engines to the page rect the native layout gives now. The find bar
+    /// band changes that rect when it opens or closes. Cheap when nothing moved.
+    pub(crate) fn sync_page_bounds(&mut self) {
+        if let Some(native) = &self.native {
+            let bounds = native.content_bounds();
+            self.model.tabs.set_layout(bounds);
+        }
+    }
+
     pub(crate) fn sync_native(&mut self) {
         self.ensure_feeds_loaded();
         if let Some(native) = &mut self.native {
