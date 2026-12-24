@@ -55,7 +55,7 @@ mod agent_bar;
 pub use godri_chrome::{icons, tabbar, toolbar};
 pub use godri_chrome::{ChromeSnapshot, ChromeTab, HitTarget, PanelKind};
 use godri_chrome::state::Slot;
-pub use state::{local_clock_strings, snapshot_from_tabs, ChromeState, NativeAction};
+pub use state::{local_clock_strings, snapshot_from_tabs, ChromeState, KeyboardHome, NativeAction};
 
 use std::cell::RefCell;
 use std::ffi::c_void;
