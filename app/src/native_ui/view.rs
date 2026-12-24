@@ -64,6 +64,15 @@ impl NativeChrome {
     }
 
     /// Shows a notice in the find bar when the search could not start.
+    /// Closes the find bar and forgets its text. True if it was open.
+    pub fn close_find(&mut self) -> bool {
+        let was_open = super::findbar::reset(&mut self.state);
+        if was_open {
+            self.invalidate_full();
+        }
+        was_open
+    }
+
     pub fn set_find_notice(&mut self, notice: super::findbar::Notice) {
         super::findbar::set_notice(&mut self.state, notice);
         self.invalidate_full();
