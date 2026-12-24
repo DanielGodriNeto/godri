@@ -291,6 +291,11 @@ impl ChromeState {
         x >= page.x && x < page.x + page.width && y >= page.y && y < page.y + page.height
     }
 
+    /// True when a press lands on the page itself. A menu, the address suggestions or a control drawn over the page keep the owner.
+    pub fn pointer_on_page(&self, width: f64, height: f64, theme: &Theme, x: f64, y: f64) -> bool {
+        self.in_page(width, height, theme, x, y) && self.hit_test(width, height, theme, x, y) == HitTarget::None
+    }
+
     /// A left press inside the page gives the page the keyboard. Servo sends no focus event, so this takes its place.
     pub fn pointer_pressed(&mut self, in_page: bool, button: MouseButton, pressed: bool) {
         if pressed && button == MouseButton::Left && in_page {
@@ -553,6 +558,34 @@ mod tests {
         assert_eq!(state.keyboard, KeyboardHome::Ui, "only the press counts, not the release");
         state.pointer_pressed(true, MouseButton::Left, true);
         assert_eq!(state.keyboard, KeyboardHome::Page);
+    }
+
+    #[test]
+    fn a_press_on_a_menu_or_suggestion_over_the_page_keeps_the_owner() {
+        let theme = Theme::vivaldi_dark();
+        let (w, h) = (1200.0, 800.0);
+        let free = ChromeState::default();
+        let page = free.content_bounds(w, h, &theme);
+        let (cx, cy) = (page.x + page.width / 2.0, page.y + page.height / 2.0);
+        assert!(free.pointer_on_page(w, h, &theme, cx, cy), "a free point of the page gives it the keyboard");
+
+        let mut typing = ChromeState::default();
+        typing.omnibox.focused = true;
+        typing.omnibox.text = "rus".into();
+        typing.suggestions = vec!["rust".into(), "ruby".into()];
+        let (sx, sy) = (300.0, 42.0 + 40.0 + 4.0 + 4.0 + 15.0);
+        assert!(typing.in_page(w, h, &theme, sx, sy), "the suggestion sits over the page");
+        assert!(!typing.pointer_on_page(w, h, &theme, sx, sy), "a suggestion keeps the owner");
+
+        let mut menu = ChromeState { shell: layout::Shell::V4, ..ChromeState::default() };
+        menus::on_click(&mut menu, &HitTarget::LogoMenu, 0.0, 0.0, 800.0);
+        let steps = 4.0;
+        let over_menu = (0..(page.height / steps) as usize)
+            .flat_map(|j| (0..(page.width / steps) as usize).map(move |i| (page.x + i as f64 * steps, page.y + j as f64 * steps)))
+            .find(|&(x, y)| menu.hit_test(w, h, &theme, x, y) != HitTarget::None)
+            .expect("the open menu reaches over the page");
+        assert!(menu.in_page(w, h, &theme, over_menu.0, over_menu.1), "the menu point is inside the page rectangle");
+        assert!(!menu.pointer_on_page(w, h, &theme, over_menu.0, over_menu.1), "a menu keeps the owner");
     }
 
     #[test]
