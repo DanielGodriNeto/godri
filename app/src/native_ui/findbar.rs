@@ -280,31 +280,6 @@ pub fn on_text(state: &mut ChromeState, typed: &str) -> Option<NativeAction> {
     text(&mut state.parts.findbar.own, typed)
 }
 
-/// True for the actions that leave the current tab (or open another one).
-pub fn closes_on_tab_switch(act: &NativeAction) -> bool {
-    matches!(
-        act,
-        NativeAction::SelectTab(_)
-            | NativeAction::CloseTab(_)
-            | NativeAction::NewTab(_)
-            | NativeAction::NewPrivateTab
-            | NativeAction::SelectIndex(_)
-            | NativeAction::CycleTab(_)
-    )
-}
-
-/// Forgets the query, the count and the pending search. True if the bar was open.
-pub fn reset(state: &mut ChromeState) -> bool {
-    let own = &mut state.parts.findbar.own;
-    let was_open = own.open;
-    own.open = false;
-    own.query.clear();
-    own.count = None;
-    own.notice = Notice::None;
-    own.due = None;
-    was_open
-}
-
 /// Stores the total the page reported for the current search.
 pub fn set_count(state: &mut ChromeState, total: u32) {
     let own = &mut state.parts.findbar.own;
@@ -321,15 +296,40 @@ pub fn set_notice(state: &mut ChromeState, notice: Notice) {
 
 /// Records the tab and address now shown. A new tab or a new address drops the pending
 /// search, the count and the notice, because they belong to the old page. True if it dropped them.
-pub fn scope_changed(own: &mut Own, tab: Option<u32>, url: &str) -> bool {
+/// What changed in the tab and address the bar is about.
+pub struct ScopeChange {
+    pub changed: bool,
+    /// The tab that was left while the bar was open. Its highlight must be cleared.
+    pub left: Option<u32>,
+}
+
+/// A tab change closes the bar and forgets its text, also when it came from a private tab. A
+/// new address in the same tab only drops the pending search and the count.
+pub fn scope_changed(own: &mut Own, tab: Option<u32>, url: &str) -> ScopeChange {
     if own.scope.0 == tab && own.scope.1 == url {
-        return false;
+        return ScopeChange { changed: false, left: None };
     }
+    let previous = own.scope.0;
+    let tab_changed = previous != tab;
+    let left = if tab_changed && own.open { previous } else { None };
     own.scope = (tab, url.to_owned());
+    if tab_changed {
+        forget(own);
+    } else {
+        own.count = None;
+        own.notice = Notice::None;
+        own.due = None;
+    }
+    ScopeChange { changed: true, left }
+}
+
+/// Closes the bar and forgets its text, count and pending search.
+fn forget(own: &mut Own) {
+    own.open = false;
+    own.query.clear();
     own.count = None;
     own.notice = Notice::None;
     own.due = None;
-    true
 }
 
 pub fn tick(_anim: &mut Anim, _now: Instant) -> Option<Rect> {
@@ -341,16 +341,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tab_switch_closes_and_forgets_the_query() {
-        let mut state = ChromeState::default();
-        let _ = on_key(&mut state, &KeyPress { key: "f", ctrl: true, shift: false, alt: false });
-        let _ = on_text(&mut state, "ab");
-        assert!(closes_on_tab_switch(&NativeAction::SelectTab(2)));
-        assert!(closes_on_tab_switch(&NativeAction::NewTab(None)));
-        assert!(!closes_on_tab_switch(&NativeAction::Redraw));
-        assert!(reset(&mut state));
-        assert!(!state.parts.findbar.own.open);
-        assert_eq!(state.parts.findbar.own.query, "");
+    fn tab_switch_closes_the_bar_and_forgets_the_query() {
+        let mut own = Own::default();
+        let base = Instant::now();
+        assert!(scope_changed(&mut own, Some(1), "https://private.example").changed);
+        open(&mut own);
+        let _ = text_at(&mut own, "ab", base);
+        let change = scope_changed(&mut own, Some(2), "https://other.example");
+        assert!(change.changed);
+        assert_eq!(change.left, Some(1));
+        assert!(!own.open);
+        assert_eq!(own.query, "");
+    }
+
+    #[test]
+    fn same_tab_keeps_the_bar_and_the_query() {
+        let mut own = Own::default();
+        let base = Instant::now();
+        let _ = scope_changed(&mut own, Some(1), "https://a.example");
+        open(&mut own);
+        let _ = text_at(&mut own, "ab", base);
+        let change = scope_changed(&mut own, Some(1), "https://a.example");
+        assert!(!change.changed);
+        assert_eq!(change.left, None);
+        assert!(own.open);
+        assert_eq!(own.query, "ab");
+    }
+
+    #[test]
+    fn new_address_in_the_same_tab_keeps_the_bar_open() {
+        let mut own = Own::default();
+        let base = Instant::now();
+        let _ = scope_changed(&mut own, Some(1), "https://a.example");
+        open(&mut own);
+        let _ = text_at(&mut own, "ab", base);
+        let change = scope_changed(&mut own, Some(1), "https://b.example");
+        assert!(change.changed);
+        assert_eq!(change.left, None);
+        assert!(own.open);
     }
 
     #[test]
@@ -498,11 +526,11 @@ mod tests {
     fn scope_change_drops_pending_search_count_and_notice() {
         let base = Instant::now();
         let mut own = Own { open: true, query: "a".into(), count: Some(2), notice: Notice::NoPage, due: Some(base), ..Own::default() };
-        assert!(scope_changed(&mut own, Some(1), "https://a.test/"));
+        assert!(scope_changed(&mut own, Some(1), "https://a.test/").changed);
         assert_eq!((own.count, own.notice, own.due), (None, Notice::None, None));
         own.due = Some(base);
-        assert!(!scope_changed(&mut own, Some(1), "https://a.test/"));
+        assert!(!scope_changed(&mut own, Some(1), "https://a.test/").changed);
         assert_eq!(own.due, Some(base));
-        assert!(scope_changed(&mut own, Some(1), "https://b.test/"));
+        assert!(scope_changed(&mut own, Some(1), "https://b.test/").changed);
     }
 }
