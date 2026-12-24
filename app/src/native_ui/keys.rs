@@ -650,7 +650,9 @@ mod route_tests {
         state.parts.findbar.own.query = "acao".to_owned();
         assert_eq!(state.on_shortcut(&esc), NativeAction::FindEnd);
         assert_eq!(state.keyboard_move(), Some(KeyboardHome::Page), "Esc closes the find bar and the page takes the keys");
-        assert!(state.parts.findbar.own.query.is_empty(), "a closed bar starts empty next time");
+        assert_eq!(state.parts.findbar.own.query, "acao", "a closed bar keeps the query for the next Ctrl+F");
+        let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
+        assert!(state.parts.findbar.own.all, "Ctrl+F selects the kept query so typing replaces it");
     }
 
     #[test]
