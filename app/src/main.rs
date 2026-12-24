@@ -1913,6 +1913,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if b.native.as_mut().is_some_and(|n| n.dismiss_palette(std::time::Instant::now())) {
                     b.window.request_redraw();
                 }
+                if let Some(native) = &mut b.native {
+                    native.state.page_has_keyboard();
+                }
                 if b.model.tabs.focus_tile(id, &b.model.settings) {
                     b.push_state();
                 }
@@ -2034,6 +2037,12 @@ impl ApplicationHandler<UserEvent> for App {
                     if native.cursor_left() {
                         b.window.request_redraw();
                     }
+                }
+            }
+            WindowEvent::Focused(true) => {
+                // The window came back: its focus may have moved while the keyboard was elsewhere.
+                if let Some(native) = &mut b.native {
+                    native.state.page_has_keyboard();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
