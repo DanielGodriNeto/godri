@@ -560,3 +560,39 @@ fn enter_on_the_address_drops_the_old_draft() {
     s.focus_address();
     assert_eq!(s.omnibox.text, "https://a.example/");
 }
+
+/// The real key path of the interface window: winit keys, not the shortcut table.
+fn winit_press(s: &mut ChromeState, logical: Key, code: KeyCode, text: Option<&str>, ctrl: bool) -> NativeAction {
+    let mods = if ctrl { ModifiersState::CONTROL } else { ModifiersState::empty() };
+    s.on_winit_key(&logical, PhysicalKey::Code(code), text, mods)
+}
+
+#[test]
+fn f2_from_the_interface_opens_the_palette_and_takes_the_text() {
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    let _ = winit_press(&mut s, Key::Named(NamedKey::F2), KeyCode::F2, None, false);
+    assert!(s.parts.palette.own.open, "F2 through on_winit_key must open the palette");
+    let _ = winit_press(&mut s, Key::Character("a".into()), KeyCode::KeyA, Some("a"), false);
+    assert_eq!(s.parts.palette.own.query, "a", "typed text must reach the palette");
+    assert!(s.parts.findbar.own.query.is_empty());
+}
+
+#[test]
+fn ctrl_f_from_the_interface_opens_the_find_bar() {
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    let _ = winit_press(&mut s, Key::Character("f".into()), KeyCode::KeyF, None, true);
+    assert!(s.parts.findbar.own.open, "Ctrl+F through on_winit_key must open the find bar");
+}
+
+#[test]
+fn f2_then_ctrl_f_then_text_through_the_interface_keys() {
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    let _ = winit_press(&mut s, Key::Named(NamedKey::F2), KeyCode::F2, None, false);
+    let _ = winit_press(&mut s, Key::Character("f".into()), KeyCode::KeyF, None, true);
+    let _ = winit_press(&mut s, Key::Character("a".into()), KeyCode::KeyA, Some("a"), false);
+    assert!(s.parts.findbar.own.open && !s.parts.palette.own.open);
+    assert_eq!(s.parts.findbar.own.query, "a");
+}
