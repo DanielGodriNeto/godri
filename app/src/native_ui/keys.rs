@@ -39,6 +39,9 @@ impl ChromeState {
             }
             (true, false, true, "n") => NativeAction::NewPrivateTab,
             (true, false, false, "d") => NativeAction::Bookmark,
+            (true, false, _, "=") | (true, false, _, "+") => zoom_step(self.snap.zoom_pct, true),
+            (true, false, _, "-") => zoom_step(self.snap.zoom_pct, false),
+            (true, false, _, "0") => NativeAction::Zoom(1.0),
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
             (false, false, false, "F4") => {
                 self.active_panel = if self.active_panel.is_some() { None } else { Some(PanelKind::Bookmarks) };
@@ -64,7 +67,8 @@ impl ChromeState {
                 return act;
             }
         }
-        if let Some(t) = text.filter(|t| !ctrl && !alt && !t.chars().any(char::is_control)) {
+        // Text needs Ctrl and Alt both off, or both on (AltGr on Windows). Alt alone never types.
+        if let Some(t) = text.filter(|t| ctrl == alt && !t.chars().any(char::is_control)) {
             if let Some(act) = slices::on_text(self, t) {
                 return act;
             }
@@ -165,7 +169,7 @@ impl ChromeState {
                 NativeAction::Redraw
             }
             _ => {
-                if let Some(t) = text.filter(|t| !ctrl && !alt && t.chars().any(|c| !c.is_control())) {
+                if let Some(t) = text.filter(|t| ctrl == alt && t.chars().any(|c| !c.is_control())) {
                     self.omnibox.push_str(t);
                     NativeAction::Redraw
                 } else {
@@ -275,8 +279,17 @@ fn physical_vk(code: KeyCode) -> Option<u32> {
         KeyCode::Comma => 0xBC,
         KeyCode::Minus => 0xBD,
         KeyCode::Period => 0xBE,
+        KeyCode::Numpad0 => 0x60,
+        KeyCode::NumpadAdd => 0x6B,
+        KeyCode::NumpadSubtract => 0x6D,
         _ => return None,
     })
+}
+
+/// The zoom the status bar buttons ask for: 10 points a step, from 25% to 500%.
+pub(super) fn zoom_step(pct: u32, up: bool) -> NativeAction {
+    let next = if up { pct.saturating_add(10).min(500) } else { pct.saturating_sub(10).max(25) };
+    NativeAction::Zoom(next as f64 / 100.0)
 }
 
 /// Windows virtual-key code of a named key that has no fixed physical code here.
@@ -459,5 +472,99 @@ mod walk_tests {
             assert_eq!(act, NativeAction::None, "{logical:?} acted as a shortcut");
             assert!(!state.parts.palette.own.open && !state.parts.findbar.own.open);
         }
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use crate::shortcut_keys;
+
+    fn ch(text: &str) -> Key {
+        Key::Character(text.into())
+    }
+
+    fn ctrl() -> ModifiersState {
+        ModifiersState::CONTROL
+    }
+
+    fn altgr() -> ModifiersState {
+        ModifiersState::CONTROL | ModifiersState::ALT
+    }
+
+    fn press(key: &'static str, ctrl: bool, shift: bool, alt: bool) -> KeyPress {
+        KeyPress { key, ctrl, shift, alt }
+    }
+
+    #[test]
+    fn altgr_types_into_the_address_bar() {
+        let mut state = ChromeState::default();
+        let _ = state.on_shortcut(&press("l", true, false, false));
+        let _ = state.on_winit_key(&ch("@"), PhysicalKey::Code(KeyCode::Digit2), Some("@"), altgr());
+        assert!(state.omnibox.text.ends_with('@'), "text was {:?}", state.omnibox.text);
+    }
+
+    #[test]
+    fn altgr_types_into_the_find_bar() {
+        let mut state = ChromeState::default();
+        let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
+        let _ = state.on_winit_key(&ch("/"), PhysicalKey::Code(KeyCode::Digit7), Some("/"), altgr());
+        assert!(state.parts.findbar.own.query.ends_with('/'), "query was {:?}", state.parts.findbar.own.query);
+    }
+
+    #[test]
+    fn alt_alone_types_nothing() {
+        let mut state = ChromeState::default();
+        let _ = state.on_shortcut(&press("l", true, false, false));
+        let before = state.omnibox.text.clone();
+        let _ = state.on_winit_key(&ch("a"), PhysicalKey::Code(KeyCode::KeyA), Some("a"), ModifiersState::ALT);
+        assert_eq!(state.omnibox.text, before);
+    }
+
+    #[test]
+    fn zoom_keys_use_the_button_steps() {
+        let mut state = ChromeState::default();
+        state.snap.zoom_pct = 100;
+        let zoom = |s: &mut ChromeState, key: Key, code: KeyCode, m: ModifiersState| s.on_winit_key(&key, PhysicalKey::Code(code), None, m);
+        assert_eq!(zoom(&mut state, ch("="), KeyCode::Equal, ctrl()), NativeAction::Zoom(1.1));
+        assert_eq!(zoom(&mut state, ch("-"), KeyCode::Minus, ctrl()), NativeAction::Zoom(0.9));
+        assert_eq!(zoom(&mut state, ch("0"), KeyCode::Digit0, ctrl()), NativeAction::Zoom(1.0));
+        assert_eq!(zoom(&mut state, ch("+"), KeyCode::NumpadAdd, ctrl()), NativeAction::Zoom(1.1));
+        assert_eq!(zoom(&mut state, ch("-"), KeyCode::NumpadSubtract, ctrl()), NativeAction::Zoom(0.9));
+        assert_eq!(zoom(&mut state, ch("0"), KeyCode::Numpad0, ctrl()), NativeAction::Zoom(1.0));
+        state.snap.zoom_pct = 500;
+        assert_eq!(zoom(&mut state, ch("="), KeyCode::Equal, ctrl()), NativeAction::Zoom(5.0));
+        state.snap.zoom_pct = 25;
+        assert_eq!(zoom(&mut state, ch("-"), KeyCode::Minus, ctrl()), NativeAction::Zoom(0.25));
+    }
+
+    #[test]
+    fn page_route_zooms_the_same_way() {
+        let mut state = ChromeState::default();
+        state.snap.zoom_pct = 100;
+        let k = shortcut_keys::translate(0xBB, true, false, false).expect("Ctrl+= is announced");
+        assert_eq!(state.on_shortcut(&k), NativeAction::Zoom(1.1));
+        let k = shortcut_keys::translate(0x6D, true, false, false).expect("Ctrl+Numpad- is announced");
+        assert_eq!(state.on_shortcut(&k), NativeAction::Zoom(0.9));
+    }
+
+    #[test]
+    fn a_click_in_the_page_hands_the_owner_back_so_ctrl_f_takes_the_keyboard() {
+        let mut state = ChromeState::default();
+        let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
+        assert_eq!(state.keyboard_move(), Some(KeyboardHome::Ui));
+        state.page_has_keyboard();
+        let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
+        assert_eq!(state.keyboard_move(), Some(KeyboardHome::Ui));
+    }
+
+    #[test]
+    fn a_click_in_the_page_hands_the_owner_back_so_ctrl_l_takes_the_keyboard() {
+        let mut state = ChromeState::default();
+        let _ = state.on_winit_key(&ch("l"), PhysicalKey::Code(KeyCode::KeyL), Some("l"), ctrl());
+        assert_eq!(state.keyboard_move(), Some(KeyboardHome::Ui));
+        state.page_has_keyboard();
+        let _ = state.on_winit_key(&ch("l"), PhysicalKey::Code(KeyCode::KeyL), Some("l"), ctrl());
+        assert_eq!(state.keyboard_move(), Some(KeyboardHome::Ui));
     }
 }
