@@ -102,7 +102,8 @@ pub fn native_acts_on(press: &KeyPress) -> bool {
         return !ctrl && !shift && matches!(key, "ArrowLeft" | "ArrowRight");
     }
     if !ctrl {
-        return !shift && matches!(key, "F2" | "F4" | "F5" | "F6");
+        // F3 and Shift+F3 step the find bar when it is open; with it closed they do nothing.
+        return key == "F3" || (!shift && matches!(key, "F2" | "F4" | "F5" | "F6"));
     }
     match key {
         "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "0" | "=" | "+" | "-" | "r" | "Tab" => true,
@@ -427,6 +428,8 @@ mod tests {
         assert!(!native_acts_on(&press(0x42, true, false, false)), "Ctrl+B goes to the page");
         assert!(!native_acts_on(&press(0x53, true, true, false)), "Ctrl+Shift+S goes to the page");
         assert!(native_acts_on(&press(0x71, false, false, false)), "F2 opens the palette");
+        assert!(native_acts_on(&press(0x72, false, false, false)), "F3 steps the find bar");
+        assert!(native_acts_on(&press(0x72, false, true, false)), "Shift+F3 steps the find bar back");
         assert!(!native_acts_on(&press(0x78, false, false, false)), "F9 has no native action");
         assert!(swallow(&press(0x53, true, true, false)));
         assert!(swallow(&press(0x41, true, true, false)));
