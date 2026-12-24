@@ -23,7 +23,8 @@ const FOLD_JS: &str = r#"var fold=function(t){return t.normalize('NFD').replace(
 const CHROME_FIND: &str = r#"(function(q,back,clear){try{var s=window.getSelection();
 if(clear||!q){s.removeAllRanges();return {n:0,ok:false};}
 FOLD
-var body=fold(document.body?document.body.innerText:''),lq=fold(q),n=0,i=0;
+var raw=document.body?document.body.innerText:'',c=window.__godriFold;if(!c||c.raw!==raw){c=window.__godriFold={raw:raw,f:fold(raw)};}
+var body=c.f,lq=fold(q),n=0,i=0;
 if(lq){while((i=body.indexOf(lq,i))>=0){n++;i+=lq.length;}}
 var ok=!!lq&&window.find(q,false,back,true,false,false,false);
 return {n:n,ok:ok};}catch(e){return null;}})"#;
@@ -158,6 +159,13 @@ mod tests {
     #[test]
     fn servo_maps_folded_offsets_back_to_the_original_text() {
         assert!(servo_script("x", false, false).contains("map.push(p,p+ch.length)"));
+    }
+
+    #[test]
+    fn chromium_script_reuses_the_folded_text_between_steps() {
+        let s = script("abc", false, false);
+        assert!(s.contains("window.__godriFold"), "{s}");
+        assert!(s.contains("c.raw!==raw"), "{s}");
     }
 
     #[test]
