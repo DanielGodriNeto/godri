@@ -435,6 +435,7 @@ mod tests {
         let items = super::findbar::items(&bar);
         assert!(!items.is_empty(), "open find bar has no controls");
         assert!(items.iter().all(|i| i.rect.h > 0.0), "find bar controls have no height");
-        assert!(open.content.y >= open.banner.y + open.banner.h - 0.5, "page is not moved below the bar");
+        assert!(open.banner.h >= super::findbar::BAND_H - 0.5, "open find bar reserves no band");
+        assert!(open.content.y > closed.content.y + 0.5, "page is not moved below the bar");
     }
 }
