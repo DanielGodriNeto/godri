@@ -544,4 +544,38 @@ mod tests {
         assert_eq!(own.due, Some(base));
         assert!(scope_changed(&mut own, Some(1), "https://b.test/").changed);
     }
+
+    #[test]
+    fn leaving_a_private_tab_closes_the_bar_and_clears_the_query() {
+        let mut own = Own::default();
+        let base = Instant::now();
+        let _ = scope_changed(&mut own, Some(9), "https://private.example");
+        open(&mut own);
+        let _ = text_at(&mut own, "segredo", base);
+        let change = scope_changed(&mut own, Some(1), "https://a.example");
+        assert!(change.changed);
+        assert_eq!(change.left, Some(9));
+        assert!(!own.open);
+        assert_eq!(own.query, "");
+    }
+
+    #[test]
+    fn tab_change_while_closed_reports_no_left_tab() {
+        let mut own = Own::default();
+        let _ = scope_changed(&mut own, Some(1), "https://a.example");
+        let change = scope_changed(&mut own, Some(2), "https://b.example");
+        assert!(change.changed);
+        assert_eq!(change.left, None);
+        assert!(!own.open);
+    }
+
+    #[test]
+    fn same_tab_and_address_changes_nothing() {
+        let mut own = Own::default();
+        let _ = scope_changed(&mut own, Some(1), "https://a.example");
+        open(&mut own);
+        let change = scope_changed(&mut own, Some(1), "https://a.example");
+        assert!(!change.changed);
+        assert!(own.open);
+    }
 }
