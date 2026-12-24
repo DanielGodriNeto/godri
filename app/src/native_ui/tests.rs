@@ -480,3 +480,83 @@ fn ctrl_f_keeps_the_typed_address_and_ctrl_l_brings_it_back() {
     state.apply_snapshot(tabs_snap(2, &tabs));
     assert_eq!(state.omnibox.text, b.1);
 }
+
+type Step = fn(&mut ChromeState);
+
+fn press(key: &'static str, ctrl: bool) -> KeyPress {
+    KeyPress { key, ctrl, shift: false, alt: false }
+}
+
+fn f2(s: &mut ChromeState) {
+    let _ = s.on_shortcut(&press("F2", false));
+}
+
+fn ctrl_f(s: &mut ChromeState) {
+    let _ = s.on_shortcut(&press("f", true));
+}
+
+fn ctrl_l(s: &mut ChromeState) {
+    let _ = s.on_shortcut(&press("l", true));
+}
+
+fn esc(s: &mut ChromeState) {
+    let _ = s.on_shortcut(&press("Escape", false));
+}
+
+fn click_address(s: &mut ChromeState) {
+    s.focus_address();
+}
+
+fn switch_tab(s: &mut ChromeState) {
+    // What the window does on a tab change: the bar's scope moves to the other tab.
+    let _ = findbar::scope_changed(&mut s.parts.findbar.own, Some(2), "https://b.example/");
+}
+
+fn floating_menu(s: &mut ChromeState) {
+    s.open_menu = Some(menus::OpenMenu::new(Rect::new(0.0, 0.0, 100.0, 100.0), Vec::new()));
+}
+
+#[test]
+fn the_keyboard_follows_the_open_layers_in_every_transition() {
+    use super::state::{keyboard_home, KeyboardHome as H};
+    let cases: [(&str, Vec<Step>, H); 10] = [
+        ("F2 -> Ctrl+F", vec![f2, ctrl_f], H::Ui),
+        ("Ctrl+F -> F2", vec![ctrl_f, f2], H::Ui),
+        ("Ctrl+F -> Esc", vec![ctrl_f, esc], H::Page),
+        ("F2 -> Esc", vec![f2, esc], H::Page),
+        ("Ctrl+L -> Ctrl+F -> Esc", vec![ctrl_l, ctrl_f, esc], H::Page),
+        ("Ctrl+F -> click on the address", vec![ctrl_f, click_address], H::Ui),
+        ("Ctrl+F -> tab switch", vec![ctrl_f, switch_tab], H::Page),
+        ("Ctrl+F with a floating layer", vec![floating_menu, ctrl_f], H::Ui),
+        ("Ctrl+L alone", vec![ctrl_l], H::Ui),
+        ("nothing open", vec![], H::Page),
+    ];
+    for (name, steps, expected) in cases {
+        let mut s = ChromeState::default();
+        s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+        let _ = findbar::scope_changed(&mut s.parts.findbar.own, Some(1), "https://a.example/");
+        for step in steps {
+            step(&mut s);
+        }
+        assert_eq!(keyboard_home(s.layers()), expected, "transition: {name}");
+    }
+}
+
+#[test]
+fn enter_on_the_address_drops_the_old_draft() {
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    s.omnibox.focus_with("https://a.example/");
+    s.omnibox.set_text("old draft");
+    s.stash_draft();
+    s.omnibox.focus_with("https://a.example/");
+    let act = s.on_winit_key(
+        &Key::Named(NamedKey::Enter),
+        PhysicalKey::Code(KeyCode::Enter),
+        None,
+        ModifiersState::empty(),
+    );
+    assert!(matches!(act, NativeAction::Navigate(_)));
+    s.focus_address();
+    assert_eq!(s.omnibox.text, "https://a.example/");
+}
