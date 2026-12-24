@@ -133,6 +133,11 @@ fn close(own: &mut Own) {
     own.selected = 0;
 }
 
+/// Closes the palette so the find bar can take its place.
+pub(super) fn shut(state: &mut ChromeState) {
+    close(&mut state.parts.palette.own);
+}
+
 /// Closes the palette when the page takes the focus, for example after a click in the page.
 /// Focus events within `PAGE_FOCUS_GRACE` of opening are late and ignored. True if it closed.
 pub fn dismiss(state: &mut ChromeState, now: Instant) -> bool {
@@ -242,17 +247,20 @@ pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAct
 
 /// F2 toggles the palette. While it is open, Esc, Enter, the arrows and Backspace work on it.
 pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction> {
-    let own = &mut state.parts.palette.own;
     let plain = !press.ctrl && !press.alt && !press.shift;
     if press.key == "F2" && plain {
-        if own.open {
-            close(own);
-        } else {
-            own.open = true;
-            own.opened_at = Some(Instant::now());
+        if state.parts.palette.own.open {
+            close(&mut state.parts.palette.own);
+            return Some(NativeAction::Redraw);
         }
-        return Some(NativeAction::Redraw);
+        // The find bar and the palette never show together: opening the palette closes the bar.
+        let closed_bar = findbar::shut(state);
+        let own = &mut state.parts.palette.own;
+        own.open = true;
+        own.opened_at = Some(Instant::now());
+        return Some(closed_bar.unwrap_or(NativeAction::Redraw));
     }
+    let own = &mut state.parts.palette.own;
     if !own.open {
         return None;
     }

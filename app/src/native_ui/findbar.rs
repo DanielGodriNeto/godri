@@ -265,11 +265,21 @@ pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction>
     if state.omnibox.focused && !opens {
         return None;
     }
+    if opens {
+        palette::shut(state);
+    }
     if opens && state.omnibox.focused {
+        state.stash_draft();
         let active = ChromeState::display_url(&state.snap.active_url).to_owned();
         state.omnibox.blur_with(&active);
     }
     key(&mut state.parts.findbar.own, press)
+}
+
+/// Closes the bar so the palette can take its place. Some(FindEnd) if the bar was open.
+pub(super) fn shut(state: &mut ChromeState) -> Option<NativeAction> {
+    let own = &mut state.parts.findbar.own;
+    own.open.then(|| close(own))
 }
 
 /// Typed text goes to the address bar while it has the focus, even if the find bar is open.
