@@ -2014,6 +2014,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => b.on_resize(),
             WindowEvent::RedrawRequested => {
+                b.sync_find_bar_scope();
                 if let Some(native) = &mut b.native {
                     native.paint();
                 }
