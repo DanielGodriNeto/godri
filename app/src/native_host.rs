@@ -11,7 +11,11 @@ impl Browser {
     pub(crate) fn sync_native(&mut self) {
         self.ensure_feeds_loaded();
         if let Some(native) = &mut self.native {
-            native.sync_find_scope(self.model.tabs.active_id(), self.model.tabs.active_url().unwrap_or(""));
+            let left = native.sync_find_scope(self.model.tabs.active_id(), self.model.tabs.active_url().unwrap_or(""));
+            if let Some(id) = left {
+                self.model.tabs.clear_find_on(id);
+                self.model.tabs.set_layout(native.content_bounds());
+            }
             let views = self.model.tabs.view();
             let mut snap = native_ui::snapshot_from_tabs(
                 &views,
@@ -187,20 +191,8 @@ impl Browser {
 
     /// Runs a native action. When the palette closes and the action did not move the focus,
     /// the keyboard goes back to the page.
-    /// A tab switch ends the find on the tab being left: the bar closes, its text goes and the
-    /// highlight on that page is cleared.
-    fn leave_find_for_tab_switch(&mut self) {
-        let was_open = self.native.as_mut().is_some_and(|n| n.close_find());
-        if was_open {
-            let _ = self.model.tabs.find("", false, true);
-        }
-    }
-
     pub(crate) fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
         let was_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
-        if native_ui::findbar::closes_on_tab_switch(&act) {
-            self.leave_find_for_tab_switch();
-        }
         let moves = moves_focus(&act);
         let new_tab = opens_tab(&act);
         let quit = self.dispatch_native_action(act);
