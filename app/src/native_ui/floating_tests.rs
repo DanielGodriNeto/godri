@@ -876,3 +876,29 @@ fn live_permission_minimize_and_restore_on_hidden_desktop() {
         let _ = DestroyWindow(owner);
     }
 }
+
+#[test]
+fn opening_the_palette_asks_for_a_layer() {
+    assert_eq!(palette_step(true, false, false, false), Step::Open);
+}
+
+#[test]
+fn closing_the_palette_destroys_its_layer() {
+    assert_eq!(palette_step(false, false, false, true), Step::Close);
+}
+
+#[test]
+fn a_closed_palette_with_no_layer_creates_no_window() {
+    assert_eq!(palette_step(false, false, false, false), Step::Keep);
+}
+
+#[test]
+fn leaving_the_tab_or_minimizing_closes_the_palette_layer() {
+    assert_eq!(palette_step(true, false, true, true), Step::Close);
+    assert_eq!(palette_step(true, true, false, true), Step::Close);
+}
+
+#[test]
+fn an_open_palette_with_its_layer_keeps_it() {
+    assert_eq!(palette_step(true, false, false, true), Step::Keep);
+}
