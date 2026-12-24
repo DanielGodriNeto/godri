@@ -102,7 +102,7 @@ pub fn native_acts_on(press: &KeyPress) -> bool {
         return !ctrl && !shift && matches!(key, "ArrowLeft" | "ArrowRight");
     }
     if !ctrl {
-        // F3 and Shift+F3 step the find bar when it is open; with it closed they do nothing.
+        // F3 and Shift+F3 always act: closed, they open the find bar; open, they step the matches.
         return key == "F3" || (!shift && matches!(key, "F2" | "F4" | "F5" | "F6"));
     }
     match key {
