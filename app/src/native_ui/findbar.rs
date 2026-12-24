@@ -27,6 +27,8 @@ const GAP: f64 = 6.0;
 pub struct Own {
     pub open: bool,
     pub query: String,
+    /// Ctrl+A selected the whole query: the next typed text or Backspace replaces it.
+    pub all: bool,
     /// Matches the page reported for `query`; `None` until it answers.
     pub count: Option<u32>,
     /// Reason the search could not start on the active tab.
@@ -111,10 +113,15 @@ pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
 pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAction> {
     if press.key == "f" && press.ctrl && !press.shift && !press.alt {
         open(own);
+        own.all = false;
         return Some(NativeAction::LayoutChanged);
     }
     if !own.open {
         return None;
+    }
+    if press.key == "a" && press.ctrl && !press.shift && !press.alt {
+        own.all = true;
+        return Some(NativeAction::Redraw);
     }
     let plain = !press.ctrl && !press.alt;
     match press.key {
@@ -128,7 +135,12 @@ pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAct
             Some(search(own, press.shift))
         }
         "Backspace" if plain => {
-            own.query.pop();
+            if own.all {
+                own.query.clear();
+                own.all = false;
+            } else {
+                own.query.pop();
+            }
             own.count = None;
             own.notice = Notice::None;
             own.due = Some(now + SEARCH_DELAY);
@@ -146,6 +158,10 @@ pub fn text(own: &mut Own, typed: &str) -> Option<NativeAction> {
 pub fn text_at(own: &mut Own, typed: &str, now: Instant) -> Option<NativeAction> {
     if !own.open {
         return None;
+    }
+    if own.all {
+        own.query.clear();
+        own.all = false;
     }
     own.query.extend(typed.chars().filter(|c| !c.is_control()));
     own.count = None;
