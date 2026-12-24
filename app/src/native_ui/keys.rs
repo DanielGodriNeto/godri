@@ -655,27 +655,60 @@ mod route_tests {
         assert!(state.parts.findbar.own.all, "Ctrl+F selects the kept query so typing replaces it");
     }
 
+    /// A bar that is open or closed, with the keyboard on the page or on the interface.
+    fn find_state(open: bool, home: KeyboardHome) -> ChromeState {
+        let mut state = ChromeState::default();
+        state.snap.active_id = Some(1);
+        state.parts.findbar.own.open = open;
+        state.keyboard = home;
+        state
+    }
+
     #[test]
-    fn native_acts_on_matches_on_shortcut_for_every_key_and_modifier() {
+    fn native_acts_on_matches_on_shortcut_in_every_find_and_focus_state() {
         let letters_digits = "abcdefghijklmnopqrstuvwxyz0123456789";
         let mut keys: Vec<&'static str> = (0..letters_digits.len()).map(|i| &letters_digits[i..i + 1]).collect();
         keys.extend([
-            "=", "+", "-", ",", ".", "Tab", "PageUp", "PageDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "F2", "F3", "F4", "F5", "F6",
-            "F7", "F8", "F9", "F10", "F11", "F12",
+            "=", "+", "-", ",", ".", "Tab", "PageUp", "PageDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "Backspace", "F2", "F3",
+            "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
         ]);
-        for key in keys {
-            for bits in 0..8u8 {
-                let press = KeyPress { key, ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0 };
-                let mut state = ChromeState::default();
-                state.snap.active_id = Some(1);
-                let acts = state.on_shortcut(&press) != NativeAction::None;
-                let kept = crate::shortcut_keys::native_acts_on(&press);
-                assert_eq!(
-                    kept, acts,
-                    "{key} ctrl={} shift={} alt={}: native keeps={kept}, interface acts={acts}",
-                    press.ctrl, press.shift, press.alt
-                );
+        for open in [false, true] {
+            for home in [KeyboardHome::Page, KeyboardHome::Ui] {
+                for key in keys.iter().copied() {
+                    for bits in 0..8u8 {
+                        let press = KeyPress { key, ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0 };
+                        let acts = find_state(open, home).on_shortcut(&press) != NativeAction::None;
+                        let kept = crate::shortcut_keys::native_acts_on(&press);
+                        let plain = !press.ctrl && !press.alt;
+                        let at = format!("{key} open={open} home={home:?} ctrl={} shift={} alt={}", press.ctrl, press.shift, press.alt);
+                        if key == "F3" && plain {
+                            // With the bar closed the key is kept and does nothing. Open, it steps the matches.
+                            assert!(kept, "{at}: F3 is kept");
+                            assert_eq!(acts, open, "{at}: F3 steps only while the bar is open");
+                        } else if open && plain && matches!(key, "Enter" | "Escape") {
+                            // Enter and Esc stay with the page: the bar takes them on the winit path, not from the page.
+                            assert!(!kept && acts, "{at}: left to the page");
+                        } else if open && (key == "Backspace" || (key == "a" && press.ctrl && !press.alt && !press.shift)) {
+                            // Typed in the bar through the winit path, never from the page.
+                            assert!(!kept && acts, "{at}: typed in the bar");
+                        } else {
+                            assert_eq!(kept, acts, "{at}: native keeps={kept}, interface acts={acts}");
+                        }
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn f3_steps_the_bar_even_while_the_address_bar_has_the_focus_but_enter_does_not() {
+        let mut state = find_state(true, KeyboardHome::Ui);
+        state.omnibox.focused = true;
+        let f3 = KeyPress { key: "F3", ctrl: false, shift: false, alt: false };
+        assert!(matches!(state.on_shortcut(&f3), NativeAction::Find { backwards: false, .. }), "F3 steps forward");
+        let shift_f3 = KeyPress { key: "F3", ctrl: false, shift: true, alt: false };
+        assert!(matches!(state.on_shortcut(&shift_f3), NativeAction::Find { backwards: true, .. }), "Shift+F3 steps back");
+        let enter = KeyPress { key: "Enter", ctrl: false, shift: false, alt: false };
+        assert_eq!(state.on_shortcut(&enter), NativeAction::None, "Enter goes to the address bar");
     }
 }
