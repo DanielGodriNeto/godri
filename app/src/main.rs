@@ -1166,6 +1166,7 @@ impl Browser {
             self.window.focus_window();
             let act = native.state.on_shortcut(press);
             let _ = self.handle_native_action(act);
+            self.sync_page_bounds();
             if let Some(n) = self.native.as_ref().filter(|n| {
                 n.state.parts.palette.own.open || n.state.parts.findbar.own.open
             }) {
@@ -2021,6 +2022,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => b.on_resize(),
             WindowEvent::RedrawRequested => {
+                b.sync_page_bounds();
                 if let Some(native) = &mut b.native {
                     native.paint();
                 }
