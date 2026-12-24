@@ -513,6 +513,54 @@ mod route_tests {
     }
 
     #[test]
+    fn ctrl_a_then_typing_replaces_the_address() {
+        let mut state = ChromeState::default();
+        state.snap.zoom_pct = 100;
+        let _ = state.on_shortcut(&press("l", true, false, false));
+        state.omnibox.set_text("https://old.example/");
+        let act = state.on_winit_key(&ch("a"), PhysicalKey::Code(KeyCode::KeyA), Some("\u{1}"), ctrl());
+        assert_eq!(act, NativeAction::Redraw);
+        assert_eq!(state.omnibox.selected_text(), "https://old.example/");
+        let _ = state.on_winit_key(&ch("x"), PhysicalKey::Code(KeyCode::KeyX), Some("x"), ModifiersState::empty());
+        assert_eq!(state.omnibox.text, "x");
+    }
+
+    #[test]
+    fn ctrl_a_then_ime_text_replaces_the_address() {
+        let mut state = ChromeState::default();
+        let _ = state.on_shortcut(&press("l", true, false, false));
+        state.omnibox.set_text("https://old.example/");
+        let _ = state.on_winit_key(&ch("a"), PhysicalKey::Code(KeyCode::KeyA), Some("\u{1}"), ctrl());
+        let _ = state.on_ime_commit("x");
+        assert_eq!(state.omnibox.text, "x");
+    }
+
+    #[test]
+    fn ctrl_a_in_the_find_bar_selects_the_query_for_typing() {
+        let mut state = ChromeState::default();
+        let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
+        let _ = state.on_winit_key(&ch("a"), PhysicalKey::Code(KeyCode::KeyA), Some("a"), ModifiersState::empty());
+        let _ = state.on_winit_key(&ch("b"), PhysicalKey::Code(KeyCode::KeyB), Some("b"), ModifiersState::empty());
+        let _ = state.on_winit_key(&ch("a"), PhysicalKey::Code(KeyCode::KeyA), Some("\u{1}"), ctrl());
+        assert!(state.parts.findbar.own.all);
+        let _ = state.on_winit_key(&ch("x"), PhysicalKey::Code(KeyCode::KeyX), Some("x"), ModifiersState::empty());
+        assert_eq!(state.parts.findbar.own.query, "x");
+    }
+
+    #[test]
+    fn ctrl_l_with_a_draft_selects_it_so_typing_replaces_it() {
+        let mut state = ChromeState::default();
+        state.snap.active_id = Some(1);
+        state.omnibox.focus_with("draft text");
+        state.omnibox.anchor = state.omnibox.cursor;
+        state.stash_draft();
+        let _ = state.on_shortcut(&press("l", true, false, false));
+        assert!(state.omnibox.has_selection());
+        let _ = state.on_winit_key(&ch("x"), PhysicalKey::Code(KeyCode::KeyX), Some("x"), ModifiersState::empty());
+        assert_eq!(state.omnibox.text, "x");
+    }
+
+    #[test]
     fn alt_alone_types_nothing() {
         let mut state = ChromeState::default();
         let _ = state.on_shortcut(&press("l", true, false, false));
