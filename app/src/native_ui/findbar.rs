@@ -111,7 +111,10 @@ pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
 }
 
 pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAction> {
-    if press.key == "f" && press.ctrl && !press.shift && !press.alt {
+    let plain = !press.ctrl && !press.alt;
+    let opens = (press.key == "f" && press.ctrl && !press.shift && !press.alt)
+        || (press.key == "F3" && plain && !own.open);
+    if opens {
         open(own);
         own.all = !own.query.is_empty();
         return Some(NativeAction::LayoutChanged);
@@ -123,7 +126,6 @@ pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAct
         own.all = true;
         return Some(NativeAction::Redraw);
     }
-    let plain = !press.ctrl && !press.alt;
     match press.key {
         "Escape" => Some(close(own)),
         "F3" if plain => {
@@ -277,8 +279,10 @@ pub fn on_click(state: &mut ChromeState, target: &HitTarget) -> Option<NativeAct
 
 /// Ctrl+F opens the bar; F3, Enter and Esc work while it is open.
 pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction> {
-    let opens = press.key == "f" && press.ctrl && !press.shift && !press.alt;
-    // F3 steps the matches even while the address bar has the focus. Enter and Esc stay with the bar.
+    // F3 with the bar closed opens it, as Ctrl+F does. F3 with the bar open steps the matches
+    // even while the address bar has the focus. Enter and Esc stay with the bar.
+    let f3_opens = press.key == "F3" && !press.ctrl && !press.alt && !state.parts.findbar.own.open;
+    let opens = (press.key == "f" && press.ctrl && !press.shift && !press.alt) || f3_opens;
     if state.omnibox.focused && !opens && press.key != "F3" {
         return None;
     }
