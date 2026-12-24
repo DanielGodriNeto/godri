@@ -14,6 +14,7 @@ use super::canvas::Canvas;
 use super::layer::{Button, Event, Handle, Kind, LayerHost, Paint, Place, Rect, Surface};
 use super::layout::Shell;
 use super::menus::{self, OpenMenu};
+use super::palette;
 use super::theme::Theme;
 use super::{ChromeState, HitTarget, NativeAction, NativeChrome};
 
@@ -32,9 +33,24 @@ impl Paint for MenuContent {
     }
 }
 
+/// The palette box as its layer paints it, at the layer's own origin.
+struct PaletteContent {
+    l: palette::L,
+    theme: Theme,
+}
+
+impl Paint for PaletteContent {
+    fn paint<S: Surface>(&self, s: &S, size: (f64, f64), _dirty: Rect) {
+        // The window is rectangular: opaque under the box's rounded corners.
+        s.fill_rect(Rect::new(0.0, 0.0, size.0, size.1), self.theme.bg2);
+        palette::paint(s, &self.l, &self.theme);
+    }
+}
+
 enum Content {
     Menu(MenuContent),
     Ask(super::ask::Card),
+    Palette(PaletteContent),
 }
 
 impl Paint for Content {
@@ -42,6 +58,7 @@ impl Paint for Content {
         match self {
             Self::Menu(menu) => menu.paint(s, size, dirty),
             Self::Ask(card) => card.paint(s, size, dirty),
+            Self::Palette(palette) => palette.paint(s, size, dirty),
         }
     }
 }
@@ -60,6 +77,16 @@ enum Step {
     Open,
     Keep,
     Close,
+}
+
+/// What the palette layer does this turn. Closed with no window: nothing is created.
+fn palette_step(open: bool, minimized: bool, left: bool, has_window: bool) -> Step {
+    let wanted = open && !minimized && !left;
+    match (wanted, has_window) {
+        (true, false) => Step::Open,
+        (true, true) | (false, false) => Step::Keep,
+        (false, true) => Step::Close,
+    }
 }
 
 /// The decisions, without a window.
@@ -196,6 +223,12 @@ pub(super) struct Floating {
     menus: bool,
     asking: Asking,
     ask: Option<Handle>,
+    /// The palette layer, open only while the palette is.
+    palette: Option<Handle>,
+    /// The tab the palette opened on.
+    palette_tab: Option<u32>,
+    /// What the layer shows now, and the window width it was laid out for.
+    palette_shown: Option<(palette::L, f64)>,
 }
 
 impl Floating {
@@ -208,6 +241,9 @@ impl Floating {
             menus,
             asking: Asking::default(),
             ask: None,
+            palette: None,
+            palette_tab: None,
+            palette_shown: None,
         }
     }
 
@@ -235,6 +271,64 @@ impl Floating {
                 }
             }
         }
+    }
+
+    /// Opens, moves, repaints or closes the palette layer to match the state. The box is a
+    /// layer, so the page cannot cover it. `width`: client width of the main window.
+    pub(super) fn sync_palette(&mut self, state: &mut ChromeState, theme: &Theme, minimized: bool, width: f64) {
+        let tab = state.snap.active_id;
+        let left = self.palette.is_some() && self.palette_tab != tab;
+        let open = state.parts.palette.own.open;
+        match palette_step(open, minimized, left, self.palette.is_some()) {
+            Step::Keep if self.palette.is_none() => {}
+            Step::Keep => self.repaint_palette(state, theme, width),
+            Step::Close => {
+                if let Some(h) = self.palette.take() {
+                    self.host.close(h);
+                }
+                self.palette_tab = None;
+                self.palette_shown = None;
+                // Leaving the tab ends the palette. Minimizing keeps it for the restore.
+                if left {
+                    palette::shut(state);
+                }
+            }
+            Step::Open => {
+                let l = palette::layer_layout(width, state);
+                let size = l.size();
+                let content = PaletteContent { l: l.clone(), theme: *theme };
+                self.palette = self.host.open(Kind::Palette, Place::TopCenter(palette::TOP), size, Content::Palette(content));
+                match self.palette {
+                    Some(_) => {
+                        self.palette_tab = tab;
+                        self.palette_shown = Some((l, width));
+                    }
+                    // No window: closed again, so nothing waits for a layer that never came.
+                    None => palette::shut(state),
+                }
+            }
+        }
+    }
+
+    /// Moves the palette layer when its box or the window width changed, and repaints it
+    /// when the text or the selection changed. A turn with no change does nothing.
+    fn repaint_palette(&mut self, state: &ChromeState, theme: &Theme, width: f64) {
+        let Some(h) = self.palette else { return };
+        let next = palette::layer_layout(width, state);
+        let (changed, moved) = match &self.palette_shown {
+            Some((shown, shown_width)) => (*shown != next || *shown_width != width, *shown_width != width || shown.size() != next.size()),
+            None => (true, true),
+        };
+        if !changed {
+            return;
+        }
+        let size = next.size();
+        if moved {
+            self.host.move_to(h, Place::TopCenter(palette::TOP), size);
+        }
+        let content = PaletteContent { l: next.clone(), theme: *theme };
+        self.host.update(h, Some(Rect::new(0.0, 0.0, size.0, size.1)), |c| *c = Content::Palette(content));
+        self.palette_shown = Some((next, width));
     }
 
     /// Whether a permission request on screen needs text measures this turn.
@@ -315,6 +409,24 @@ impl Floating {
     pub(super) fn drain(&mut self, state: &mut ChromeState, pressed_on: Option<&HitTarget>) -> Vec<NativeAction> {
         let mut actions = Vec::new();
         for (h, event) in self.host.take_events() {
+            if Some(h) == self.palette {
+                match event {
+                    Event::Dismissed(_) => {
+                        self.palette = None;
+                        self.palette_shown = None;
+                        self.palette_tab = None;
+                        palette::shut(state);
+                    }
+                    Event::Down(Button::Left, x, y) => {
+                        if let Some((shown, _)) = &self.palette_shown {
+                            let target = palette::hit_test(shown, x, y);
+                            actions.extend(palette::on_click(state, &target));
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if Some(h) == self.ask {
                 // Gone on the layer's side: a later sync opens it again if still asked.
                 if let Event::Dismissed(_) = event {
@@ -378,6 +490,7 @@ impl NativeChrome {
             let minimized = unsafe { IsIconic(self.hwnd).as_bool() };
             floating.sync(&mut self.state, &self.theme, minimized);
             let (w, h) = (f64::from(self.px_size.0) / self.scale, f64::from(self.px_size.1) / self.scale);
+            floating.sync_palette(&mut self.state, &self.theme, minimized, w);
             let room = Room { client: (w, h), scale: self.scale };
             let top = if self.state.permission_prompt.is_some() {
                 f64::from(self.state.content_bounds(w, h, &self.theme).y) + 8.0
