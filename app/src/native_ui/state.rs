@@ -137,6 +137,34 @@ pub enum NativeAction {
     None,
 }
 
+/// Where the keyboard belongs: in the interface, or in the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyboardHome {
+    #[default]
+    Page,
+    Ui,
+}
+
+/// The layers that can take the keyboard, read once an action has run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Layers {
+    /// The address bar has the focus.
+    pub address: bool,
+    pub find: bool,
+    pub palette: bool,
+    /// A menu or a permission prompt.
+    pub other: bool,
+}
+
+/// The one rule for the keyboard: any open layer keeps it in the interface.
+pub fn keyboard_home(layers: Layers) -> KeyboardHome {
+    if layers.address || layers.find || layers.palette || layers.other {
+        KeyboardHome::Ui
+    } else {
+        KeyboardHome::Page
+    }
+}
+
 pub struct ChromeState {
     pub chrome: godri_chrome::ChromeState,
     pub active_panel: Option<PanelKind>,
@@ -169,6 +197,8 @@ pub struct ChromeState {
     /// Window scale factor, so region edges land on physical pixels.
     pub(super) scale: f64,
     pub(super) drafts: drafts::Drafts,
+    /// Where the keyboard went after the last action.
+    pub(super) keyboard: KeyboardHome,
     /// The active tab changed under a focused address bar: the window must
     /// cancel the system composition.
     pub ime_reset: bool,
@@ -180,6 +210,7 @@ impl Default for ChromeState {
     fn default() -> Self {
         Self {
             chrome: godri_chrome::ChromeState::default(),
+            keyboard: KeyboardHome::Page,
             active_panel: None,
             panel_scroll: ScrollState::default(),
             open_menu: None,
@@ -227,6 +258,25 @@ impl DerefMut for ChromeState {
 }
 
 impl ChromeState {
+    /// Which layers are open right now.
+    pub fn layers(&self) -> Layers {
+        Layers {
+            address: self.omnibox.focused,
+            find: self.parts.findbar.own.open,
+            palette: self.parts.palette.own.open,
+            other: self.open_menu.is_some() || self.permission_prompt.is_some(),
+        }
+    }
+
+    /// Applies the keyboard rule after an action. Returns the home when the window must move
+    /// the keyboard: to the interface while a layer is open, and back to the page once the
+    /// interface stops holding it.
+    pub(crate) fn keyboard_move(&mut self) -> Option<KeyboardHome> {
+        let home = keyboard_home(self.layers());
+        let before = std::mem::replace(&mut self.keyboard, home);
+        (home == KeyboardHome::Ui || before != home).then_some(home)
+    }
+
     pub fn display_url(url: &str) -> &str {
         godri_chrome::ChromeState::display_url(url)
     }
