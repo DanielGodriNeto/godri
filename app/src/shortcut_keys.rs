@@ -78,7 +78,7 @@ pub fn is_phantom_press(state: winit::event::ElementState, synthetic: bool) -> b
 pub fn swallow(press: &KeyPress) -> bool {
     let function = press.key.starts_with('F') && press.key.len() > 1;
     if function {
-        return matches!(press.key, "F2" | "F3" | "F4" | "F5" | "F6" | "F9");
+        return !press.ctrl && !press.alt && matches!(press.key, "F2" | "F3" | "F4" | "F5" | "F6" | "F9");
     }
     if press.alt {
         return matches!(press.key, "ArrowLeft" | "ArrowRight" | "Enter");
@@ -93,13 +93,23 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
-/// The keys the native interface acts on. WebView2 keeps the rest, so Ctrl+P still prints.
+/// The keys the native interface acts on, mirroring `keys::on_shortcut` with no tab open and every bar closed.
+/// Tests check this list against `on_shortcut` for every key and modifier set. WebView2 keeps the rest, so Ctrl+P still prints.
 pub fn native_acts_on(press: &KeyPress) -> bool {
-    swallow(press)
-        && press.key != "F9"
-        && !(press.alt && press.key == "Enter")
-        && !(press.ctrl && matches!(press.key, "p" | "b" | "h" | "j" | ","))
-        && !(press.shift && matches!(press.key, "s" | "a"))
+    let key = press.key;
+    let (ctrl, shift, alt) = (press.ctrl, press.shift, press.alt);
+    if alt {
+        return !ctrl && !shift && matches!(key, "ArrowLeft" | "ArrowRight");
+    }
+    if !ctrl {
+        return !shift && matches!(key, "F2" | "F4" | "F5" | "F6");
+    }
+    match key {
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "0" | "=" | "+" | "-" | "r" | "Tab" => true,
+        "t" | "w" | "l" | "k" | "d" | "f" | "PageDown" | "PageUp" => !shift,
+        "n" => shift,
+        _ => false,
+    }
 }
 
 /// Shortcuts that act once per press: a held key must not repeat them.
