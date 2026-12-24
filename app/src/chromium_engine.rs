@@ -794,7 +794,9 @@ impl ChromiumEngine {
             if !key_active.get() {
                 return false;
             }
-            let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(crate::shortcut_keys::swallow) else {
+            let Some(press) = crate::shortcut_keys::translate(vk, ctrl, shift, alt).filter(|p| {
+                if native { crate::shortcut_keys::native_acts_on(p) } else { crate::shortcut_keys::swallow(p) }
+            }) else {
                 return false;
             };
             if native && crate::shortcut_keys::repeat_ignored(&press, was_down) {
