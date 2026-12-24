@@ -1394,6 +1394,13 @@ impl Tabs {
         matches!(self.find_step(text, backwards, clear), FindStart::Started)
     }
 
+    /// Clears the highlight of a find on the tab with this id, when the tab still exists.
+    pub fn clear_find_on(&self, id: u32) {
+        if let Some(engine) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.engine.as_ref()) {
+            engine.find("", false, true, Box::new(|_| {}));
+        }
+    }
+
     /// Gives the keyboard focus back to the active tab's page.
     pub fn focus_page(&self) {
         self.with_active(|engine| engine.focus_page());
