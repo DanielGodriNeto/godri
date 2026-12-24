@@ -267,6 +267,12 @@ impl Browser {
             A::FindEnd => {
                 let _ = self.model.tabs.find("", false, true);
                 self.model.tabs.focus_page();
+                if let Some(n) = &mut self.native {
+                    let bounds = n.content_bounds();
+                    self.model.tabs.set_layout(bounds);
+                    n.invalidate_full();
+                }
+                self.window.request_redraw();
                 return false;
             }
             A::ToggleSetting(idx) => {

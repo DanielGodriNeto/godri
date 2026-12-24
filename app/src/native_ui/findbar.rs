@@ -15,6 +15,8 @@ pub const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
 /// Width of the search field.
 const FIELD_W: f64 = 260.0;
+/// Height of the band the bar takes over the page while it is open.
+pub const BAND_H: f64 = 40.0;
 /// Width of each step button and of the close button.
 const BTN_W: f64 = 72.0;
 const PAD: f64 = 8.0;
@@ -109,7 +111,7 @@ pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
 pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAction> {
     if press.key == "f" && press.ctrl && !press.shift && !press.alt {
         open(own);
-        return Some(NativeAction::Redraw);
+        return Some(NativeAction::LayoutChanged);
     }
     if !own.open {
         return None;
@@ -185,7 +187,7 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     if !own.open {
         return L::default();
     }
-    let h = rect.h.min(40.0).max(0.0);
+    let h = rect.h.min(BAND_H).max(0.0);
     let y = rect.y + (rect.h - h) * 0.5;
     let mut x = rect.x + PAD;
     let field = Rect::new(x, y + 4.0, FIELD_W, h - 8.0);
@@ -308,7 +310,7 @@ mod tests {
     #[test]
     fn ctrl_f_opens_and_keeps_the_query() {
         let mut own = Own { query: "abc".into(), ..Own::default() };
-        assert_eq!(key(&mut own, &press("f", true, false)), Some(NativeAction::Redraw));
+        assert_eq!(key(&mut own, &press("f", true, false)), Some(NativeAction::LayoutChanged));
         assert!(own.open);
         assert_eq!(own.query, "abc");
     }
