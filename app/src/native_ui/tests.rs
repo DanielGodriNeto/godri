@@ -461,3 +461,22 @@ fn ctrl_k_ctrl_shift_n_and_ctrl_d_map_to_native_actions() {
     let d = KeyPress { key: "d", ctrl: true, shift: false, alt: false };
     assert_eq!(state.on_shortcut(&d), NativeAction::Bookmark);
 }
+
+#[test]
+fn ctrl_f_keeps_the_typed_address_and_ctrl_l_brings_it_back() {
+    let (a, b) = ((1, "https://a.example/"), (2, "https://b.example/"));
+    let tabs = [a, b];
+    let mut state = ChromeState::default();
+    state.apply_snapshot(tabs_snap(1, &tabs));
+    state.omnibox.focus_with("segredo");
+    let _ = state.on_shortcut(&KeyPress { key: "f", ctrl: true, shift: false, alt: false });
+    assert!(!state.omnibox.focused);
+    assert!(state.parts.findbar.own.open);
+    let _ = state.on_shortcut(&KeyPress { key: "l", ctrl: true, shift: false, alt: false });
+    assert!(state.omnibox.focused);
+    assert_eq!(state.omnibox.text, "segredo");
+    // A draft never shows in another tab.
+    let _ = state.on_shortcut(&KeyPress { key: "f", ctrl: true, shift: false, alt: false });
+    state.apply_snapshot(tabs_snap(2, &tabs));
+    assert_eq!(state.omnibox.text, b.1);
+}
