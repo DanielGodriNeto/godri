@@ -277,6 +277,12 @@ impl ChromeState {
         (before != home).then_some(home)
     }
 
+    /// The page took the keyboard by itself (a click in it, or the window came back to the page).
+    /// The stored owner is the page now, so the next layer action moves the keyboard again.
+    pub fn page_has_keyboard(&mut self) {
+        self.keyboard = KeyboardHome::Page;
+    }
+
     pub fn display_url(url: &str) -> &str {
         godri_chrome::ChromeState::display_url(url)
     }
