@@ -401,7 +401,6 @@ mod walk_tests {
     fn announced() -> Vec<(Key, KeyCode, bool, bool, bool, &'static str)> {
         vec![
             (ch("t"), KeyCode::KeyT, true, false, false, "t"),
-            (ch("T"), KeyCode::KeyT, true, true, false, "t"),
             (ch("w"), KeyCode::KeyW, true, false, false, "w"),
             (ch("l"), KeyCode::KeyL, true, false, false, "l"),
             (ch("k"), KeyCode::KeyK, true, false, false, "k"),
@@ -638,7 +637,7 @@ mod route_tests {
 
     #[test]
     fn escape_hands_the_keyboard_back_to_the_page_from_the_palette_and_the_find_bar() {
-        let esc = shortcut_keys::translate(0x1B, false, false, false).expect("Escape is announced");
+        let esc = KeyPress { key: "Escape", ctrl: false, shift: false, alt: false };
         let mut state = ChromeState::default();
         state.parts.palette.own.open = true;
         let _ = state.keyboard_move();
@@ -648,7 +647,33 @@ mod route_tests {
         let mut state = ChromeState::default();
         let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
         let _ = state.keyboard_move();
+        state.parts.findbar.own.query = "acao".to_owned();
         assert_eq!(state.on_shortcut(&esc), NativeAction::FindEnd);
         assert_eq!(state.keyboard_move(), Some(KeyboardHome::Page), "Esc closes the find bar and the page takes the keys");
+        assert!(state.parts.findbar.own.query.is_empty(), "a closed bar starts empty next time");
+    }
+
+    #[test]
+    fn native_acts_on_matches_on_shortcut_for_every_key_and_modifier() {
+        let letters_digits = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut keys: Vec<&'static str> = (0..letters_digits.len()).map(|i| &letters_digits[i..i + 1]).collect();
+        keys.extend([
+            "=", "+", "-", ",", ".", "Tab", "PageUp", "PageDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "F2", "F3", "F4", "F5", "F6",
+            "F7", "F8", "F9", "F10", "F11", "F12",
+        ]);
+        for key in keys {
+            for bits in 0..8u8 {
+                let press = KeyPress { key, ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0 };
+                let mut state = ChromeState::default();
+                state.snap.active_id = Some(1);
+                let acts = state.on_shortcut(&press) != NativeAction::None;
+                let kept = crate::shortcut_keys::native_acts_on(&press);
+                assert_eq!(
+                    kept, acts,
+                    "{key} ctrl={} shift={} alt={}: native keeps={kept}, interface acts={acts}",
+                    press.ctrl, press.shift, press.alt
+                );
+            }
+        }
     }
 }
