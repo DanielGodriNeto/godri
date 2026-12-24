@@ -64,15 +64,6 @@ impl NativeChrome {
     }
 
     /// Shows a notice in the find bar when the search could not start.
-    /// Closes the find bar and forgets its text. True if it was open.
-    pub fn close_find(&mut self) -> bool {
-        let was_open = super::findbar::reset(&mut self.state);
-        if was_open {
-            self.invalidate_full();
-        }
-        was_open
-    }
-
     pub fn set_find_notice(&mut self, notice: super::findbar::Notice) {
         super::findbar::set_notice(&mut self.state, notice);
         self.invalidate_full();
@@ -89,10 +80,14 @@ impl NativeChrome {
     }
 
     /// Drops the find bar's pending search and count when the tab or its address changed.
-    pub fn sync_find_scope(&mut self, tab: Option<u32>, url: &str) {
-        if super::findbar::scope_changed(&mut self.state.parts.findbar.own, tab, url) {
+    /// Syncs the find bar with the active tab and address. Returns the tab that was left while
+    /// the bar was open, when a tab change closed it.
+    pub fn sync_find_scope(&mut self, tab: Option<u32>, url: &str) -> Option<u32> {
+        let change = super::findbar::scope_changed(&mut self.state.parts.findbar.own, tab, url);
+        if change.changed {
             self.invalidate_full();
         }
+        change.left
     }
 
     /// Closes the command palette when the page takes the focus. True if it was open.
