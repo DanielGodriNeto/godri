@@ -107,6 +107,8 @@ pub enum NativeAction {
     SetGroup(u32, Option<String>),
     SwitchWorkspace(String),
     Zoom(f64),
+    /// Back to the default zoom from settings; the host resolves the level.
+    ZoomReset,
     WinMin,
     WinMax,
     WinClose,

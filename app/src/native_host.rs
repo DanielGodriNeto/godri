@@ -410,6 +410,7 @@ impl Browser {
             A::Reload => UiCommand::Reload,
             A::SwapEngine => UiCommand::Swap,
             A::Zoom(level) => UiCommand::Zoom { level },
+            A::ZoomReset => UiCommand::Zoom { level: self.model.settings.default_zoom() },
             A::SelectIndex(idx) => {
                 let Some(id) = self.model.tabs.view().get(idx).map(|t| t.id) else { return false };
                 UiCommand::Select { id }

@@ -41,7 +41,7 @@ impl ChromeState {
             (true, false, false, "d") => NativeAction::Bookmark,
             (true, false, _, "=") | (true, false, _, "+") => zoom_step(self.snap.zoom_pct, true),
             (true, false, _, "-") => zoom_step(self.snap.zoom_pct, false),
-            (true, false, _, "0") => NativeAction::Zoom(1.0),
+            (true, false, _, "0") => NativeAction::ZoomReset,
             (true, false, _, "r") | (false, false, false, "F5") => NativeAction::Reload,
             (false, false, false, "F4") => {
                 self.active_panel = if self.active_panel.is_some() { None } else { Some(PanelKind::Bookmarks) };
@@ -596,10 +596,10 @@ mod route_tests {
         let zoom = |s: &mut ChromeState, key: Key, code: KeyCode, m: ModifiersState| s.on_winit_key(&key, PhysicalKey::Code(code), None, m);
         assert_eq!(zoom(&mut state, ch("="), KeyCode::Equal, ctrl()), NativeAction::Zoom(1.1));
         assert_eq!(zoom(&mut state, ch("-"), KeyCode::Minus, ctrl()), NativeAction::Zoom(0.9));
-        assert_eq!(zoom(&mut state, ch("0"), KeyCode::Digit0, ctrl()), NativeAction::Zoom(1.0));
+        assert_eq!(zoom(&mut state, ch("0"), KeyCode::Digit0, ctrl()), NativeAction::ZoomReset);
         assert_eq!(zoom(&mut state, ch("+"), KeyCode::NumpadAdd, ctrl()), NativeAction::Zoom(1.1));
         assert_eq!(zoom(&mut state, ch("-"), KeyCode::NumpadSubtract, ctrl()), NativeAction::Zoom(0.9));
-        assert_eq!(zoom(&mut state, ch("0"), KeyCode::Numpad0, ctrl()), NativeAction::Zoom(1.0));
+        assert_eq!(zoom(&mut state, ch("0"), KeyCode::Numpad0, ctrl()), NativeAction::ZoomReset);
         state.snap.zoom_pct = 500;
         assert_eq!(zoom(&mut state, ch("="), KeyCode::Equal, ctrl()), NativeAction::Zoom(5.0));
         state.snap.zoom_pct = 25;
