@@ -196,22 +196,19 @@ impl Browser {
         }
     }
 
-    /// Runs a native action. When the palette closes and the action did not move the focus,
-    /// the keyboard goes back to the page.
+    /// Runs a native action, then gives the keyboard to the interface or the page, as the
+    /// open layers need. The rule itself is `native_ui::keyboard_home`.
     pub(crate) fn handle_native_action(&mut self, act: native_ui::NativeAction) -> bool {
-        let was_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
-        let moves = moves_focus(&act);
-        let new_tab = opens_tab(&act);
         let quit = self.dispatch_native_action(act);
-        let now_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
-        if new_tab {
-            if let Some(n) = &self.native {
-                n.take_keyboard();
+        self.sync_find_bar_scope();
+        let home = self.native.as_mut().and_then(|n| n.state.keyboard_move());
+        match (home, &self.native) {
+            (Some(native_ui::KeyboardHome::Ui), Some(n)) => {
+                n.focus_keyboard();
+                self.window.set_ime_allowed(true);
             }
-            self.window.set_ime_allowed(true);
-        }
-        if returns_focus(was_open, now_open, moves) {
-            self.model.tabs.focus_page();
+            (Some(native_ui::KeyboardHome::Page), _) => self.model.tabs.focus_page(),
+            _ => {}
         }
         quit
     }
@@ -277,11 +274,6 @@ impl Browser {
             }
             A::FindEnd => {
                 let _ = self.model.tabs.find("", false, true);
-                // The palette may have taken the bar's place and keeps the keyboard.
-                let palette_open = self.native.as_ref().is_some_and(|n| n.state.parts.palette.own.open);
-                if !palette_open {
-                    self.model.tabs.focus_page();
-                }
                 if let Some(n) = &mut self.native {
                     let bounds = n.content_bounds();
                     self.model.tabs.set_layout(bounds);
@@ -451,24 +443,6 @@ impl Browser {
     }
 }
 
-/// True for actions that put the focus somewhere on purpose: the address bar, the find bar,
-/// and a new tab, which opens with the address bar focused.
-fn moves_focus(act: &native_ui::NativeAction) -> bool {
-    use native_ui::NativeAction as A;
-    matches!(act, A::FocusOmnibox | A::Find { .. } | A::FindEnd | A::NewTab(_) | A::NewPrivateTab)
-}
-
-/// True for the actions that open a tab.
-fn opens_tab(act: &native_ui::NativeAction) -> bool {
-    use native_ui::NativeAction as A;
-    matches!(act, A::NewTab(_) | A::NewPrivateTab)
-}
-
-/// True when the palette was open and is now closed by an action that leaves the focus alone.
-fn returns_focus(was_open: bool, now_open: bool, moves: bool) -> bool {
-    was_open && !now_open && !moves
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,36 +452,5 @@ mod tests {
         assert!(favorite_command("godri://start", "Início").is_none());
         let cmd = favorite_command("https://a.example/", "A").expect("web page");
         assert!(matches!(cmd, UiCommand::BookmarkAdd { ref url, .. } if url == "https://a.example/"));
-    }
-}
-
-#[cfg(test)]
-mod focus_tests {
-    use super::*;
-    use native_ui::NativeAction as A;
-
-    #[test]
-    fn escape_or_enter_closing_the_palette_returns_the_focus() {
-        assert!(returns_focus(true, false, moves_focus(&A::Redraw)));
-    }
-
-    #[test]
-    fn a_command_that_moves_the_focus_keeps_it() {
-        assert!(!returns_focus(true, false, moves_focus(&A::FocusOmnibox)));
-    }
-
-    #[test]
-    fn a_new_tab_takes_the_focus_to_the_bar_not_the_page() {
-        for act in [A::NewTab(None), A::NewPrivateTab] {
-            assert!(opens_tab(&act));
-            assert!(!returns_focus(true, false, moves_focus(&act)));
-        }
-        assert!(!opens_tab(&A::Redraw));
-    }
-
-    #[test]
-    fn an_open_or_newly_opened_palette_keeps_the_page_focus_untouched() {
-        assert!(!returns_focus(true, true, moves_focus(&A::Redraw)));
-        assert!(!returns_focus(false, true, moves_focus(&A::Redraw)));
     }
 }
