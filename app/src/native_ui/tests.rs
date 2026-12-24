@@ -543,6 +543,22 @@ fn the_keyboard_follows_the_open_layers_in_every_transition() {
 }
 
 #[test]
+fn the_keyboard_moves_only_when_its_owner_changes() {
+    use super::state::KeyboardHome as H;
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    let _ = findbar::scope_changed(&mut s.parts.findbar.own, Some(1), "https://a.example/");
+    assert_eq!(s.keyboard_move(), None, "nothing open keeps the page");
+    ctrl_f(&mut s);
+    assert_eq!(s.keyboard_move(), Some(H::Ui), "opening a layer moves the keyboard once");
+    assert_eq!(s.keyboard_move(), None, "a repeated Ui action does not refocus");
+    assert_eq!(s.keyboard_move(), None, "a repeated Ui action does not refocus");
+    esc(&mut s);
+    assert_eq!(s.keyboard_move(), Some(H::Page), "closing the last layer returns the keyboard");
+    assert_eq!(s.keyboard_move(), None, "a repeated Page action does not refocus");
+}
+
+#[test]
 fn enter_on_the_address_drops_the_old_draft() {
     let mut s = ChromeState::default();
     s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
