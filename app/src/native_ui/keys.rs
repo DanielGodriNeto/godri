@@ -121,6 +121,10 @@ impl ChromeState {
         match logical {
             Key::Named(NamedKey::Enter) => {
                 let q = self.omnibox.text.trim().to_string();
+                // The page takes this address now: an older draft must not come back.
+                if let Some(id) = self.snap.active_id {
+                    let _ = self.drafts.take(id);
+                }
                 self.omnibox.focused = false;
                 self.omnibox.anchor = self.omnibox.cursor;
                 self.omnibox.clear_preedit();
