@@ -1161,12 +1161,6 @@ impl Browser {
             self.window.focus_window();
             let act = native.state.on_shortcut(press);
             let _ = self.handle_native_action(act);
-            if let Some(n) = self.native.as_ref().filter(|n| {
-                n.state.parts.palette.own.open || n.state.parts.findbar.own.open
-            }) {
-                n.focus_keyboard();
-                self.window.set_ime_allowed(true);
-            }
             return;
         }
         if let Some(ui) = &self.ui {
