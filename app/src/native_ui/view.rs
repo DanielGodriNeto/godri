@@ -248,7 +248,8 @@ impl NativeChrome {
         }
         let (w, h) = self.logical_size();
         let hit = self.state.hit_test(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1);
-        self.state.pointer_pressed(hit, button, state == ElementState::Pressed);
+        let in_page = self.state.in_page(w, h, &self.theme, self.cursor_xy.0, self.cursor_xy.1);
+        self.state.pointer_pressed(in_page, button, state == ElementState::Pressed);
         let omni_click = button == MouseButton::Left
             && state == ElementState::Pressed
             && self.state.omnibox.focused
