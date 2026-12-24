@@ -93,6 +93,15 @@ pub fn swallow(press: &KeyPress) -> bool {
         || (press.shift && matches!(press.key, "s" | "a"))
 }
 
+/// The keys the native interface acts on. WebView2 keeps the rest, so Ctrl+P still prints.
+pub fn native_acts_on(press: &KeyPress) -> bool {
+    swallow(press)
+        && press.key != "F9"
+        && !(press.alt && press.key == "Enter")
+        && !(press.ctrl && matches!(press.key, "p" | "b" | "h" | "j" | ","))
+        && !(press.shift && matches!(press.key, "s" | "a"))
+}
+
 /// Shortcuts that act once per press: a held key must not repeat them.
 pub fn fires_once(press: &KeyPress) -> bool {
     press.ctrl && !press.alt && matches!((press.key, press.shift), ("t", false) | ("n", true) | ("d", false))
@@ -403,6 +412,12 @@ mod tests {
         assert!(swallow(&press(0x74, false, false, false)), "F5 reloads");
         assert!(swallow(&press(0x75, false, false, false)), "F6 reaches the address bar or a request");
         assert!(swallow(&press(0x25, false, false, true)));
+        assert!(native_acts_on(&press(0x46, true, false, false)), "Ctrl+F is kept");
+        assert!(!native_acts_on(&press(0x50, true, false, false)), "Ctrl+P goes to the page and prints");
+        assert!(!native_acts_on(&press(0x42, true, false, false)), "Ctrl+B goes to the page");
+        assert!(!native_acts_on(&press(0x53, true, true, false)), "Ctrl+Shift+S goes to the page");
+        assert!(native_acts_on(&press(0x71, false, false, false)), "F2 opens the palette");
+        assert!(!native_acts_on(&press(0x78, false, false, false)), "F9 has no native action");
         assert!(swallow(&press(0x53, true, true, false)));
         assert!(swallow(&press(0x41, true, true, false)));
         assert!(swallow(&press(0x4E, true, true, false)), "Ctrl+Shift+N opens a private tab");
