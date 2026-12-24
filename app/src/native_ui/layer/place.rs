@@ -45,7 +45,7 @@ impl Kind {
 
     /// The others never take focus (`WS_EX_NOACTIVATE`); they still receive clicks.
     pub fn takes_keyboard(self) -> bool {
-        !matches!(self, Kind::TabStrip | Kind::TabCard | Kind::Toast | Kind::Agent)
+        !matches!(self, Kind::TabStrip | Kind::TabCard | Kind::Toast | Kind::Agent | Kind::Palette)
     }
 
     /// A permission request can arrive while the user types: it takes the keyboard
