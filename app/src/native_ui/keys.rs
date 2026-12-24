@@ -24,7 +24,7 @@ impl ChromeState {
         if let Some(act) = palette::on_key(self, press) {
             return act;
         }
-        if let Some(act) = findbar::key(&mut self.parts.findbar.own, press) {
+        if let Some(act) = findbar::on_key(self, press) {
             return act;
         }
         match (press.ctrl, press.alt, press.shift, press.key) {
@@ -293,5 +293,18 @@ mod tests {
         let press = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
         let _ = state.on_shortcut(&press);
         assert!(state.parts.findbar.own.open);
+    }
+
+    #[test]
+    fn ctrl_f_from_the_address_bar_moves_the_focus_to_the_find_bar() {
+        let mut state = ChromeState::default();
+        state.omnibox.focus_with("https://example.com");
+        let press = KeyPress { key: "f", ctrl: true, shift: false, alt: false };
+        let _ = state.on_shortcut(&press);
+        assert!(state.parts.findbar.own.open);
+        assert!(!state.omnibox.focused);
+        let typed = findbar::on_text(&mut state, "x");
+        assert!(typed.is_some());
+        assert_eq!(state.parts.findbar.own.query, "x");
     }
 }
