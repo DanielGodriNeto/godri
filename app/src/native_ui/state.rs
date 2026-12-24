@@ -285,9 +285,15 @@ impl ChromeState {
         self.keyboard = KeyboardHome::Page;
     }
 
-    /// A left press that hits no chrome element is a click in the page. Servo sends no focus event, so this takes its place.
-    pub fn pointer_pressed(&mut self, hit: HitTarget, button: MouseButton, pressed: bool) {
-        if pressed && button == MouseButton::Left && hit == HitTarget::None {
+    /// True when the point is inside the page rectangle (where the web content draws).
+    pub fn in_page(&self, width: f64, height: f64, theme: &Theme, x: f64, y: f64) -> bool {
+        let page = self.content_bounds(width, height, theme);
+        x >= page.x && x < page.x + page.width && y >= page.y && y < page.y + page.height
+    }
+
+    /// A left press inside the page gives the page the keyboard. Servo sends no focus event, so this takes its place.
+    pub fn pointer_pressed(&mut self, in_page: bool, button: MouseButton, pressed: bool) {
+        if pressed && button == MouseButton::Left && in_page {
             self.page_has_keyboard();
         }
     }
@@ -521,13 +527,29 @@ mod tests {
     fn a_left_press_in_the_page_gives_the_page_the_keyboard() {
         let mut state = ChromeState::default();
         state.keyboard = KeyboardHome::Ui;
-        state.pointer_pressed(HitTarget::Omnibox, MouseButton::Left, true);
-        assert_eq!(state.keyboard, KeyboardHome::Ui, "a chrome click keeps the owner");
-        state.pointer_pressed(HitTarget::None, MouseButton::Right, true);
+        state.pointer_pressed(false, MouseButton::Left, true);
+        assert_eq!(state.keyboard, KeyboardHome::Ui, "a click outside the page keeps the owner");
+        state.pointer_pressed(true, MouseButton::Right, true);
         assert_eq!(state.keyboard, KeyboardHome::Ui, "only a left press counts");
-        state.pointer_pressed(HitTarget::None, MouseButton::Left, false);
+        state.pointer_pressed(true, MouseButton::Left, false);
         assert_eq!(state.keyboard, KeyboardHome::Ui, "only the press counts, not the release");
-        state.pointer_pressed(HitTarget::None, MouseButton::Left, true);
+        state.pointer_pressed(true, MouseButton::Left, true);
         assert_eq!(state.keyboard, KeyboardHome::Page);
+    }
+
+    #[test]
+    fn only_a_point_inside_the_page_rectangle_is_the_page() {
+        let theme = Theme::vivaldi_dark();
+        let mut state = ChromeState::default();
+        let page = state.content_bounds(1000.0, 800.0, &theme);
+        let inside = (page.x + page.width / 2.0, page.y + page.height / 2.0);
+        assert!(state.in_page(1000.0, 800.0, &theme, inside.0, inside.1), "centre of the page");
+        assert!(!state.in_page(1000.0, 800.0, &theme, 5.0, page.y + 5.0), "sidebar strip or left chrome");
+        assert!(!state.in_page(1000.0, 800.0, &theme, inside.0, 2.0), "top chrome, tab and find strip");
+        assert!(!state.in_page(1000.0, 800.0, &theme, 999.0, 799.0 + page.y), "below the page");
+        state.keyboard = KeyboardHome::Ui;
+        let outside = state.in_page(1000.0, 800.0, &theme, 2.0, 2.0);
+        state.pointer_pressed(outside, MouseButton::Left, true);
+        assert_eq!(state.keyboard, KeyboardHome::Ui, "a click on the find count keeps the owner");
     }
 }
