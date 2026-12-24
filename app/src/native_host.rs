@@ -8,14 +8,21 @@ fn favorite_command(url: &str, title: &str) -> Option<UiCommand> {
 }
 
 impl Browser {
+    /// Single point where a tab change reaches the find bar: closes it, clears the old
+    /// tab's highlight and gives the page its area back. Runs on every sync and redraw.
+    pub(crate) fn sync_find_bar_scope(&mut self) {
+        let Some(native) = &mut self.native else { return };
+        let left = native.sync_find_scope(self.model.tabs.active_id(), self.model.tabs.active_url().unwrap_or(""));
+        if let Some(id) = left {
+            self.model.tabs.clear_find_on(id);
+            self.model.tabs.set_layout(native.content_bounds());
+        }
+    }
+
     pub(crate) fn sync_native(&mut self) {
         self.ensure_feeds_loaded();
+        self.sync_find_bar_scope();
         if let Some(native) = &mut self.native {
-            let left = native.sync_find_scope(self.model.tabs.active_id(), self.model.tabs.active_url().unwrap_or(""));
-            if let Some(id) = left {
-                self.model.tabs.clear_find_on(id);
-                self.model.tabs.set_layout(native.content_bounds());
-            }
             let views = self.model.tabs.view();
             let mut snap = native_ui::snapshot_from_tabs(
                 &views,
