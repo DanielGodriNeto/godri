@@ -431,6 +431,8 @@ struct Browser {
     ui: Option<wry::WebView>,
     native: Option<native_ui::NativeChrome>,
     native_toast: Option<String>,
+    /// Keys the Servo child window holds back for the app, and the ones it passes on.
+    servo_keys: shortcut_keys::ServoKeys,
     ui_hwnd: Option<isize>,
     /// Extension popup: its own WebView2 view with the extension origin and no UI IPC handler.
     ext_popup: Option<extensions::ExtensionPopup>,
@@ -629,7 +631,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
+        let mut browser = Self { window, ui, native, native_toast: None, servo_keys: shortcut_keys::ServoKeys::new(use_native_ui()), ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
             koi_deadline: Instant::now(), measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         if let Some(hwnd) = zorder::window_hwnd(&browser.window) {
             closing::watch_end_session(hwnd, browser.model.history_flusher());
@@ -1174,6 +1176,36 @@ impl Browser {
     }
 
     /// Hands the keyboard to the UI and replays the shortcut there.
+    /// A key of the Servo child window: the app takes it when it acts on it. True when the app took the event.
+    fn servo_app_key(&mut self, event: &WindowEvent, held: shortcut_keys::Held) -> bool {
+        let WindowEvent::KeyboardInput { event, is_synthetic, .. } = event else { return false };
+        if shortcut_keys::is_phantom_press(event.state, *is_synthetic) {
+            return false;
+        }
+        let key = shortcut_keys::key_name(&event.logical_key, event.physical_key, held.ctrl);
+        let pressed = event.state == winit::event::ElementState::Pressed;
+        self.servo_key(event.physical_key, key, held, pressed, event.repeat)
+    }
+
+    /// One key event of the Servo child window, decided by `ServoKeys`. True when the app took it; the page gets the rest.
+    pub(crate) fn servo_key(
+        &mut self,
+        physical: winit::keyboard::PhysicalKey,
+        key: Option<&'static str>,
+        held: shortcut_keys::Held,
+        pressed: bool,
+        repeat: bool,
+    ) -> bool {
+        match self.servo_keys.route(physical, key, held, pressed, repeat) {
+            shortcut_keys::Route::App(press) => {
+                self.page_key(&press);
+                true
+            }
+            shortcut_keys::Route::Swallow => true,
+            shortcut_keys::Route::Page => false,
+        }
+    }
+
     fn page_key(&mut self, press: &shortcut_keys::KeyPress) {
         if let Some(native) = &mut self.native {
             self.window.focus_window();
@@ -2026,7 +2058,21 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     }
                 }
-                host.handle_event(&event);
+                let held = host.held_modifiers();
+                if matches!(event, WindowEvent::CloseRequested) {
+                    // Alt+F4 and the close button of the child window close the app, as in the main window.
+                    b.request_close(event_loop);
+                    return;
+                }
+                if matches!(event, WindowEvent::Focused(false)) {
+                    b.servo_keys.reset();
+                }
+                if b.servo_app_key(&event, held) {
+                    return;
+                }
+                if let Some(host) = b.model.tabs.servo_host() {
+                    host.handle_event(&event);
+                }
                 return;
             }
         }
