@@ -99,6 +99,7 @@ fn open(own: &mut Own) {
 
 fn close(own: &mut Own) -> NativeAction {
     own.open = false;
+    own.query.clear();
     own.count = None;
     own.notice = Notice::None;
     own.due = None;
