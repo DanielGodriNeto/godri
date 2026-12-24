@@ -324,6 +324,8 @@ impl ChromeState {
         if let Some(draft) = self.snap.active_id.and_then(|id| self.drafts.take(id)) {
             self.omnibox = draft;
             self.omnibox.focused = true;
+            // The restored draft is selected, so typing replaces it.
+            self.omnibox.select_all();
             return;
         }
         let url = Self::display_url(&self.snap.active_url).to_owned();
