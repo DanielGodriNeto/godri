@@ -113,7 +113,7 @@ pub fn key(own: &mut Own, press: &KeyPress) -> Option<NativeAction> {
 pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAction> {
     if press.key == "f" && press.ctrl && !press.shift && !press.alt {
         open(own);
-        own.all = false;
+        own.all = !own.query.is_empty();
         return Some(NativeAction::LayoutChanged);
     }
     if !own.open {
