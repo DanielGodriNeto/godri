@@ -1021,6 +1021,16 @@ impl ServoHost {
         self.window.id()
     }
 
+    /// Ctrl, Shift and Alt as this window last reported them.
+    pub fn held_modifiers(&self) -> crate::shortcut_keys::Held {
+        let m = self.modifiers.get();
+        crate::shortcut_keys::Held {
+            ctrl: m.contains(Modifiers::CONTROL),
+            shift: m.contains(Modifiers::SHIFT),
+            alt: m.contains(Modifiers::ALT),
+        }
+    }
+
     /// Feeds an event of the Servo child window into the active tab.
     pub fn handle_event(&self, event: &WindowEvent) {
         if let WindowEvent::Resized(_) = event {
@@ -1128,6 +1138,11 @@ impl ServoHost {
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers.set(modifiers(m.state()));
+                None
+            }
+            WindowEvent::Focused(false) => {
+                // Leaving the window with a key held: the release never arrives here, so no modifier stays stuck.
+                self.modifiers.set(Modifiers::empty());
                 None
             }
             WindowEvent::KeyboardInput { event, is_synthetic, .. }
