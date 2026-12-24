@@ -635,4 +635,20 @@ mod route_tests {
         let _ = state.on_winit_key(&ch("l"), PhysicalKey::Code(KeyCode::KeyL), Some("l"), ctrl());
         assert_eq!(state.keyboard_move(), Some(KeyboardHome::Ui));
     }
+
+    #[test]
+    fn escape_hands_the_keyboard_back_to_the_page_from_the_palette_and_the_find_bar() {
+        let esc = shortcut_keys::translate(0x1B, false, false, false).expect("Escape is announced");
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        let _ = state.keyboard_move();
+        assert_eq!(state.on_shortcut(&esc), NativeAction::Redraw);
+        assert_eq!(state.keyboard_move(), Some(KeyboardHome::Page), "Esc closes the palette and the page types");
+
+        let mut state = ChromeState::default();
+        let _ = state.on_winit_key(&ch("f"), PhysicalKey::Code(KeyCode::KeyF), Some("f"), ctrl());
+        let _ = state.keyboard_move();
+        assert_eq!(state.on_shortcut(&esc), NativeAction::FindEnd);
+        assert_eq!(state.keyboard_move(), Some(KeyboardHome::Page), "Esc closes the find bar and the page takes the keys");
+    }
 }
