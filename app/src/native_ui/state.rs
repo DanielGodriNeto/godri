@@ -263,6 +263,17 @@ impl ChromeState {
         self.ime_stale = was_focused;
     }
 
+    /// Focuses the address bar, bringing back the draft kept for this tab, if there is one.
+    pub(super) fn focus_address(&mut self) {
+        if let Some(draft) = self.snap.active_id.and_then(|id| self.drafts.take(id)) {
+            self.omnibox = draft;
+            self.omnibox.focused = true;
+            return;
+        }
+        let url = Self::display_url(&self.snap.active_url).to_owned();
+        self.omnibox.focus_with(&url);
+    }
+
     /// Keeps what was typed in the active tab before another one takes its place.
     pub(super) fn stash_draft(&mut self) {
         let Some(tab) = self.snap.active_id else { return };

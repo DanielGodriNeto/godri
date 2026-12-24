@@ -127,8 +127,7 @@ impl ChromeState {
                     return NativeAction::Redraw;
                 }
                 self.last_click = Some((now, HitTarget::Omnibox));
-                let url = Self::display_url(&self.snap.active_url).to_owned();
-                self.omnibox.focus_with(&url);
+                self.focus_address();
                 NativeAction::FocusOmnibox
             }
             HitTarget::SuggestItem(i) => {
