@@ -72,42 +72,41 @@ impl ChromeState {
         if let Some(act) = profiles::on_key(self, logical, text, shift) {
             return act;
         }
-        if ctrl || alt || matches!(logical, Key::Named(NamedKey::F4 | NamedKey::F5 | NamedKey::F6)) {
-            if self.omnibox.focused && ctrl {
-                match physical {
-                    PhysicalKey::Code(KeyCode::KeyA) => {
-                        self.omnibox.select_all();
+        // Ctrl+Alt (AltGr on Windows) types text, so it never reaches the shortcut table.
+        if self.omnibox.focused && ctrl && !alt {
+            match physical {
+                PhysicalKey::Code(KeyCode::KeyA) => {
+                    self.omnibox.select_all();
+                    return NativeAction::Redraw;
+                }
+                PhysicalKey::Code(KeyCode::KeyC) => {
+                    if self.omnibox.has_selection() {
+                        let _ = crate::clipboard::set_text(self.omnibox.selected_text());
+                    }
+                    return NativeAction::None;
+                }
+                PhysicalKey::Code(KeyCode::KeyX) => {
+                    if self.omnibox.has_selection() {
+                        let _ = crate::clipboard::set_text(self.omnibox.selected_text());
+                        self.omnibox.delete_selection();
                         return NativeAction::Redraw;
                     }
-                    PhysicalKey::Code(KeyCode::KeyC) => {
-                        if self.omnibox.has_selection() {
-                            let _ = crate::clipboard::set_text(self.omnibox.selected_text());
-                        }
-                        return NativeAction::None;
-                    }
-                    PhysicalKey::Code(KeyCode::KeyX) => {
-                        if self.omnibox.has_selection() {
-                            let _ = crate::clipboard::set_text(self.omnibox.selected_text());
-                            self.omnibox.delete_selection();
-                            return NativeAction::Redraw;
-                        }
-                        return NativeAction::None;
-                    }
-                    PhysicalKey::Code(KeyCode::KeyV) => {
-                        if let Some(clip) = crate::clipboard::get_text() {
-                            self.omnibox.insert(&clip);
-                            return NativeAction::Redraw;
-                        }
-                        return NativeAction::None;
-                    }
-                    _ => {}
+                    return NativeAction::None;
                 }
+                PhysicalKey::Code(KeyCode::KeyV) => {
+                    if let Some(clip) = crate::clipboard::get_text() {
+                        self.omnibox.insert(&clip);
+                        return NativeAction::Redraw;
+                    }
+                    return NativeAction::None;
+                }
+                _ => {}
             }
-            if let Some(press) = winit_to_press(logical, physical, ctrl, shift, alt) {
-                let act = self.on_shortcut(&press);
-                if act != NativeAction::None {
-                    return act;
-                }
+        }
+        if let Some(press) = winit_to_press(logical, physical, ctrl, shift, alt) {
+            let act = self.on_shortcut(&press);
+            if act != NativeAction::None {
+                return act;
             }
         }
         if !self.omnibox.focused {
@@ -248,34 +247,63 @@ fn slice_press(logical: &Key, physical: PhysicalKey, ctrl: bool, shift: bool, al
     Some(KeyPress { key, ctrl, shift, alt })
 }
 
+const LETTER_CODES: [KeyCode; 26] = [
+    KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyC, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyF, KeyCode::KeyG,
+    KeyCode::KeyH, KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL, KeyCode::KeyM, KeyCode::KeyN,
+    KeyCode::KeyO, KeyCode::KeyP, KeyCode::KeyQ, KeyCode::KeyR, KeyCode::KeyS, KeyCode::KeyT, KeyCode::KeyU,
+    KeyCode::KeyV, KeyCode::KeyW, KeyCode::KeyX, KeyCode::KeyY, KeyCode::KeyZ,
+];
+const DIGIT_CODES: [KeyCode; 10] = [
+    KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
+    KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9,
+];
+const FUNCTION_KEYS: [NamedKey; 12] = [
+    NamedKey::F1, NamedKey::F2, NamedKey::F3, NamedKey::F4, NamedKey::F5, NamedKey::F6,
+    NamedKey::F7, NamedKey::F8, NamedKey::F9, NamedKey::F10, NamedKey::F11, NamedKey::F12,
+];
+
+/// Windows virtual-key code of a physical key, for the keys the shortcut table can name.
+fn physical_vk(code: KeyCode) -> Option<u32> {
+    if let Some(i) = LETTER_CODES.iter().position(|c| *c == code) {
+        return Some(0x41 + i as u32);
+    }
+    if let Some(i) = DIGIT_CODES.iter().position(|c| *c == code) {
+        return Some(0x30 + i as u32);
+    }
+    Some(match code {
+        KeyCode::Equal => 0xBB,
+        KeyCode::Comma => 0xBC,
+        KeyCode::Minus => 0xBD,
+        KeyCode::Period => 0xBE,
+        _ => return None,
+    })
+}
+
+/// Windows virtual-key code of a named key that has no fixed physical code here.
+fn named_vk(logical: &Key) -> Option<u32> {
+    let Key::Named(named) = logical else { return None };
+    if let Some(i) = FUNCTION_KEYS.iter().position(|k| k == named) {
+        return Some(0x70 + i as u32);
+    }
+    Some(match named {
+        NamedKey::Tab => 0x09,
+        NamedKey::PageUp => 0x21,
+        NamedKey::PageDown => 0x22,
+        NamedKey::ArrowLeft => 0x25,
+        NamedKey::ArrowRight => 0x27,
+        _ => return None,
+    })
+}
+
+/// Turns a winit key into the shortcut table's key. Plain text gives None: `translate` needs a modifier or a function key.
 pub(super) fn winit_to_press(logical: &Key, physical: PhysicalKey, ctrl: bool, shift: bool, alt: bool) -> Option<KeyPress> {
+    // Ctrl+Alt is AltGr on Windows: it types text (ç, @), so it is never a shortcut.
+    if ctrl && alt {
+        return None;
+    }
     let vk = match physical {
-        PhysicalKey::Code(KeyCode::KeyT) => 0x54,
-        PhysicalKey::Code(KeyCode::KeyW) => 0x57,
-        PhysicalKey::Code(KeyCode::KeyL) => 0x4C,
-        PhysicalKey::Code(KeyCode::KeyF) => 0x46,
-        PhysicalKey::Code(KeyCode::KeyR) => 0x52,
-        PhysicalKey::Code(KeyCode::Digit1) => 0x31,
-        PhysicalKey::Code(KeyCode::Digit2) => 0x32,
-        PhysicalKey::Code(KeyCode::Digit3) => 0x33,
-        PhysicalKey::Code(KeyCode::Digit4) => 0x34,
-        PhysicalKey::Code(KeyCode::Digit5) => 0x35,
-        PhysicalKey::Code(KeyCode::Digit6) => 0x36,
-        PhysicalKey::Code(KeyCode::Digit7) => 0x37,
-        PhysicalKey::Code(KeyCode::Digit8) => 0x38,
-        PhysicalKey::Code(KeyCode::Digit9) => 0x39,
-        _ => match logical {
-            Key::Named(NamedKey::Tab) => 0x09,
-            Key::Named(NamedKey::PageUp) => 0x21,
-            Key::Named(NamedKey::PageDown) => 0x22,
-            Key::Named(NamedKey::ArrowLeft) => 0x25,
-            Key::Named(NamedKey::ArrowRight) => 0x27,
-            Key::Named(NamedKey::F2) => 0x71,
-            Key::Named(NamedKey::F4) => 0x73,
-            Key::Named(NamedKey::F5) => 0x74,
-            Key::Named(NamedKey::F6) => 0x75,
-            _ => return None,
-        },
+        PhysicalKey::Code(code) => physical_vk(code).or_else(|| named_vk(logical))?,
+        PhysicalKey::Unidentified(_) => named_vk(logical)?,
     };
     crate::shortcut_keys::translate(vk, ctrl, shift, alt)
 }
@@ -331,5 +359,105 @@ mod tests {
         assert_eq!(act, NativeAction::FindEnd);
         assert!(!state.parts.findbar.own.open);
         assert!(state.parts.palette.own.open);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    fn ch(text: &str) -> Key {
+        Key::Character(text.into())
+    }
+
+    fn mods(ctrl: bool, shift: bool, alt: bool) -> ModifiersState {
+        let mut m = ModifiersState::empty();
+        if ctrl {
+            m |= ModifiersState::CONTROL;
+        }
+        if shift {
+            m |= ModifiersState::SHIFT;
+        }
+        if alt {
+            m |= ModifiersState::ALT;
+        }
+        m
+    }
+
+    /// Every shortcut the README, the menus and the native handlers announce: (logical, physical, ctrl, shift, alt, table key).
+    fn announced() -> Vec<(Key, KeyCode, bool, bool, bool, &'static str)> {
+        vec![
+            (ch("t"), KeyCode::KeyT, true, false, false, "t"),
+            (ch("T"), KeyCode::KeyT, true, true, false, "t"),
+            (ch("w"), KeyCode::KeyW, true, false, false, "w"),
+            (ch("l"), KeyCode::KeyL, true, false, false, "l"),
+            (ch("k"), KeyCode::KeyK, true, false, false, "k"),
+            (ch("d"), KeyCode::KeyD, true, false, false, "d"),
+            (ch("n"), KeyCode::KeyN, true, true, false, "n"),
+            (ch("r"), KeyCode::KeyR, true, false, false, "r"),
+            (ch("f"), KeyCode::KeyF, true, false, false, "f"),
+            (ch("p"), KeyCode::KeyP, true, false, false, "p"),
+            (ch("b"), KeyCode::KeyB, true, false, false, "b"),
+            (ch("h"), KeyCode::KeyH, true, false, false, "h"),
+            (ch("j"), KeyCode::KeyJ, true, false, false, "j"),
+            (ch("s"), KeyCode::KeyS, true, true, false, "s"),
+            (ch("a"), KeyCode::KeyA, true, true, false, "a"),
+            (ch("o"), KeyCode::KeyO, true, true, false, "o"),
+            (ch("="), KeyCode::Equal, true, false, false, "="),
+            (ch("-"), KeyCode::Minus, true, false, false, "-"),
+            (ch("0"), KeyCode::Digit0, true, false, false, "0"),
+            (ch(","), KeyCode::Comma, true, false, false, ","),
+            (ch("."), KeyCode::Period, true, true, false, "."),
+            (ch("1"), KeyCode::Digit1, true, false, false, "1"),
+            (ch("9"), KeyCode::Digit9, true, false, false, "9"),
+            (Key::Named(NamedKey::Tab), KeyCode::Tab, true, false, false, "Tab"),
+            (Key::Named(NamedKey::Tab), KeyCode::Tab, true, true, false, "Tab"),
+            (Key::Named(NamedKey::PageDown), KeyCode::PageDown, true, false, false, "PageDown"),
+            (Key::Named(NamedKey::PageUp), KeyCode::PageUp, true, false, false, "PageUp"),
+            (Key::Named(NamedKey::ArrowLeft), KeyCode::ArrowLeft, false, false, true, "ArrowLeft"),
+            (Key::Named(NamedKey::ArrowRight), KeyCode::ArrowRight, false, false, true, "ArrowRight"),
+            (Key::Named(NamedKey::F2), KeyCode::F2, false, false, false, "F2"),
+            (Key::Named(NamedKey::F3), KeyCode::F3, false, false, false, "F3"),
+            (Key::Named(NamedKey::F3), KeyCode::F3, false, true, false, "F3"),
+            (Key::Named(NamedKey::F4), KeyCode::F4, false, false, false, "F4"),
+            (Key::Named(NamedKey::F5), KeyCode::F5, false, false, false, "F5"),
+            (Key::Named(NamedKey::F6), KeyCode::F6, false, false, false, "F6"),
+            (Key::Named(NamedKey::F9), KeyCode::F9, false, false, false, "F9"),
+            (Key::Named(NamedKey::F10), KeyCode::F10, false, false, false, "F10"),
+        ]
+    }
+
+    #[test]
+    fn every_announced_shortcut_arrives_and_acts_like_the_direct_path() {
+        for (logical, code, ctrl, shift, alt, key) in announced() {
+            let physical = PhysicalKey::Code(code);
+            let got = winit_to_press(&logical, physical, ctrl, shift, alt).map(|p| (p.key, p.ctrl, p.shift, p.alt));
+            assert_eq!(got, Some((key, ctrl, shift, alt)), "{key} does not arrive from {code:?}");
+            let direct = ChromeState::default().on_shortcut(&KeyPress { key, ctrl, shift, alt });
+            let routed = ChromeState::default().on_winit_key(&logical, physical, None, mods(ctrl, shift, alt));
+            assert_eq!(routed, direct, "{key} acts differently from the interface");
+        }
+    }
+
+    #[test]
+    fn plain_text_and_altgr_never_become_shortcuts() {
+        let typed = [
+            (ch("a"), KeyCode::KeyA, false, false, false),
+            (ch("T"), KeyCode::KeyT, false, true, false),
+            (ch("1"), KeyCode::Digit1, false, false, false),
+            (ch("="), KeyCode::Equal, false, false, false),
+            (ch("ç"), KeyCode::Semicolon, false, false, false),
+            (ch("ç"), KeyCode::KeyC, true, false, true),
+            (ch("@"), KeyCode::Digit2, true, false, true),
+            (ch("k"), KeyCode::KeyK, true, false, true),
+        ];
+        for (logical, code, ctrl, shift, alt) in typed {
+            let physical = PhysicalKey::Code(code);
+            assert!(winit_to_press(&logical, physical, ctrl, shift, alt).is_none(), "{logical:?} became a shortcut");
+            let mut state = ChromeState::default();
+            let act = state.on_winit_key(&logical, physical, None, mods(ctrl, shift, alt));
+            assert_eq!(act, NativeAction::None, "{logical:?} acted as a shortcut");
+            assert!(!state.parts.palette.own.open && !state.parts.findbar.own.open);
+        }
     }
 }
