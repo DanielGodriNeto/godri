@@ -71,9 +71,12 @@ pub fn suggest_below(omni: Rect, bottom: f64, state: &ChromeState) -> Option<Rec
 }
 
 pub fn suggest_hit(dd: Rect, state: &ChromeState, x: f64, y: f64) -> HitTarget {
-    (0..state.suggestions.len())
-        .find(|&i| suggest_item_rect(dd, i).contains(x, y))
-        .map_or(HitTarget::None, HitTarget::SuggestItem)
+    suggest_index(dd, state.suggestions.len(), x, y).map_or(HitTarget::None, HitTarget::SuggestItem)
+}
+
+/// The row under a point of the dropdown, `dd` in the same frame as the point.
+pub fn suggest_index(dd: Rect, count: usize, x: f64, y: f64) -> Option<usize> {
+    (0..count).find(|&i| suggest_item_rect(dd, i).contains(x, y))
 }
 
 pub fn omnibox_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
@@ -306,10 +309,19 @@ pub fn draw_suggestions<S: Surface + ?Sized>(c: &S, rect: Rect, state: &ChromeSt
 }
 
 pub fn draw_suggestions_at<S: Surface + ?Sized>(c: &S, dd: Rect, state: &ChromeState, theme: &Theme) {
+    let hot = match state.hovered {
+        HitTarget::SuggestItem(i) => Some(i),
+        _ => None,
+    };
+    paint_suggestion_list(c, dd, &state.suggestions, hot, theme);
+}
+
+/// The dropdown alone: a layer paints it from its own copy of the rows.
+pub fn paint_suggestion_list<S: Surface + ?Sized>(c: &S, dd: Rect, rows: &[String], hot: Option<usize>, theme: &Theme) {
     c.round_rect(dd, 6.0, theme.bg2, Some(theme.line_strong));
-    for (i, s) in state.suggestions.iter().enumerate() {
+    for (i, s) in rows.iter().enumerate() {
         let item = suggest_item_rect(dd, i);
-        if state.hovered == HitTarget::SuggestItem(i) {
+        if hot == Some(i) {
             c.round_rect(item, 4.0, theme.bg3, None);
         }
         let tr = Rect::new(item.x + 8.0, item.y, (item.w - 16.0).max(0.0), item.h);
