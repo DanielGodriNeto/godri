@@ -204,6 +204,16 @@ impl NativeChrome {
         }
     }
 
+    /// A left press in the Servo child window. Its point is child-local physical px. The child sits on the page
+    /// rectangle, so the main-window point is that point plus the page origin. True when no menu or suggestion covers it.
+    pub fn servo_press_on_page(&mut self, local_px: (f64, f64)) -> bool {
+        let (w, h) = self.logical_size();
+        let page = self.state.content_bounds(w, h, &self.theme);
+        let x = local_px.0 / self.scale + page.x;
+        let y = local_px.1 / self.scale + page.y;
+        self.state.pointer_on_page(w, h, &self.theme, x, y)
+    }
+
     pub fn set_cursor(&mut self, px_x: f64, px_y: f64) -> bool {
         let (x, y) = (px_x / self.scale, px_y / self.scale);
         self.cursor_xy = (x, y);
