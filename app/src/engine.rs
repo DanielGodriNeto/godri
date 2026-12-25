@@ -45,6 +45,11 @@ pub trait Engine {
     /// True while the page is still loading.
     fn loading(&self) -> bool;
     fn set_visible(&self, visible: bool);
+    /// True while the view is shown. Read once when the tab's engine is created, so
+    /// the tab tracker starts from the real state (a prewarmed view starts hidden).
+    fn is_visible(&self) -> bool {
+        false
+    }
     /// Pauses a page that is not on screen to save CPU and memory; showing it
     /// resumes it. A no-op where the engine cannot.
     fn suspend(&self) {}
