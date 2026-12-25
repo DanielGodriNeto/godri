@@ -185,8 +185,8 @@ struct ViewApplied {
 }
 
 impl ViewApplied {
-    /// A newly created engine starts visible only in Chromium (`with_bounds` creates it
-    /// shown); Servo's host window starts hidden until the tab is shown.
+    /// State of a tab the tracker has not seen spawn: Chromium views are assumed shown,
+    /// Servo's host window hidden. Spawned tabs use `tab_spawned` with the real state.
     fn new(kind: EngineKind, bounds: Option<Bounds>) -> Self {
         match kind {
             EngineKind::Chromium => Self { visible: true, bounds },
@@ -229,8 +229,8 @@ struct ViewStates {
 }
 
 impl ViewStates {
-    fn tab_spawned(&mut self, id: u32, kind: EngineKind, bounds: Bounds) {
-        self.tabs.insert(id, ViewApplied::new(kind, Some(bounds)));
+    fn tab_spawned(&mut self, id: u32, visible: bool, bounds: Bounds) {
+        self.tabs.insert(id, ViewApplied { visible, bounds: Some(bounds) });
     }
 
     fn panel_spawned(&mut self, id: u32, bounds: Bounds) {
@@ -799,6 +799,8 @@ impl Tabs {
         let kind = engine_for(tab, kind);
         let cookies = carried_cookies(tab, cookies);
         let Ok(engine) = self.factory.create(kind, &tab.url, cookies, role_of(tab)) else { return false };
+        // A prewarmed view is claimed hidden; the tracker must start from that, not assume shown.
+        let shown = engine.is_visible();
         if !tab.zoom_known && tab.agent.is_none() {
             tab.zoom = self.factory.sites.borrow().zoom_for_url(&tab.url);
             tab.zoom_known = true;
@@ -816,7 +818,7 @@ impl Tabs {
         tab.kind = kind;
         tab.hibernated = false;
         tab.suspended = false;
-        self.views.tab_spawned(id, kind, spawn_bounds);
+        self.views.tab_spawned(id, shown, spawn_bounds);
         true
     }
 
@@ -2294,11 +2296,39 @@ mod tests {
     }
 
     #[test]
+    fn a_prewarmed_view_claimed_for_a_new_tab_is_shown_when_that_tab_opens() {
+        // A prewarmed Chromium view is built hidden and claimed hidden for a link or
+        // window.open tab. The tracker must send show for it; before the fix it assumed shown.
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        views.tab_spawned(1, true, area);
+        let _ = views.tab_change(1, EngineKind::Chromium, Some(area));
+        views.tab_spawned(2, false, area);
+        let left = views.tab_change(1, EngineKind::Chromium, None);
+        assert!(left.visible && !left.show);
+        let opened = views.tab_change(2, EngineKind::Chromium, Some(area));
+        assert!(opened.visible && opened.show, "the new tab must be shown, not left hidden");
+        assert!(!opened.bounds);
+    }
+
+    #[test]
+    fn a_visible_engine_spawned_in_the_background_is_hidden_on_the_next_sync() {
+        // A cold Chromium view is created shown; a background tab must still be hidden.
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        views.tab_spawned(1, true, area);
+        let _ = views.tab_change(1, EngineKind::Chromium, Some(area));
+        views.tab_spawned(2, true, area);
+        let background = views.tab_change(2, EngineKind::Chromium, None);
+        assert!(background.visible && !background.show);
+    }
+
+    #[test]
     fn switching_tabs_only_touches_the_two_views_that_change() {
         let area = bounds(0.0, 800.0);
         let mut views = ViewStates::default();
         for id in 1..=8 {
-            views.tab_spawned(id, EngineKind::Chromium, area);
+            views.tab_spawned(id, true, area);
         }
 
         // First sync shows tab 1: the 7 background Chromium views are hidden once; tab 1
@@ -2371,7 +2401,7 @@ mod tests {
         let area = bounds(0.0, 800.0);
         let mut views = ViewStates::default();
         for id in 1..=50 {
-            views.tab_spawned(id, EngineKind::Chromium, area);
+            views.tab_spawned(id, true, area);
         }
         // First sync: only the 49 background Chromium views need their first hide.
         let mut calls = 0usize;
@@ -2416,7 +2446,7 @@ mod tests {
     fn servo_view_starts_hidden_and_is_shown_with_its_bounds() {
         let area = bounds(0.0, 800.0);
         let mut views = ViewStates::default();
-        views.tab_spawned(1, EngineKind::Servo, area);
+        views.tab_spawned(1, false, area);
 
         let show = views.tab_change(1, EngineKind::Servo, Some(area));
         assert!(show.bounds && show.visible && show.show);
@@ -2451,9 +2481,9 @@ mod tests {
     fn switching_between_live_chromium_and_servo_tabs_only_touches_changing_views() {
         let area = bounds(0.0, 900.0);
         let mut views = ViewStates::default();
-        views.tab_spawned(1, EngineKind::Chromium, area);
-        views.tab_spawned(2, EngineKind::Servo, area);
-        views.tab_spawned(3, EngineKind::Chromium, area);
+        views.tab_spawned(1, true, area);
+        views.tab_spawned(2, false, area);
+        views.tab_spawned(3, true, area);
 
         // Show tab 1 (Chromium) first; background Chromium tab 3 hides once.
         let _ = views.tab_change(1, EngineKind::Chromium, Some(area));
