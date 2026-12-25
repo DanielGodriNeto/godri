@@ -240,6 +240,14 @@ impl ViewStates {
         }
     }
 
+    /// Records a new tab engine. Its real shown state comes from the engine, not from the kind.
+    fn engine_spawned(&mut self, id: u32, kind: EngineKind, bounds: Bounds, engine: &dyn Engine) {
+        self.tab_spawned(id, kind, bounds);
+        if !engine.is_visible() {
+            self.tab_started_hidden(id);
+        }
+    }
+
     fn panel_spawned(&mut self, id: u32, bounds: Bounds) {
         self.panels.insert(id, ViewApplied { visible: false, bounds: Some(bounds) });
     }
@@ -806,8 +814,6 @@ impl Tabs {
         let kind = engine_for(tab, kind);
         let cookies = carried_cookies(tab, cookies);
         let Ok(engine) = self.factory.create(kind, &tab.url, cookies, role_of(tab)) else { return false };
-        // A prewarmed view is claimed hidden; the tracker must start from that, not assume shown.
-        let shown = engine.is_visible();
         if !tab.zoom_known && tab.agent.is_none() {
             tab.zoom = self.factory.sites.borrow().zoom_for_url(&tab.url);
             tab.zoom_known = true;
@@ -821,14 +827,11 @@ impl Tabs {
         }));
         let restore_scroll = tab.scroll;
         engine.scroll_to(restore_scroll.0, restore_scroll.1);
+        self.views.engine_spawned(id, kind, spawn_bounds, engine.as_ref());
         tab.engine = Some(engine);
         tab.kind = kind;
         tab.hibernated = false;
         tab.suspended = false;
-        self.views.tab_spawned(id, kind, spawn_bounds);
-        if !shown {
-            self.views.tab_started_hidden(id);
-        }
         true
     }
 
@@ -2289,6 +2292,68 @@ mod tests {
 
     fn held(index: usize, url: &str, edits: u64) -> SwapConfirm {
         SwapConfirm { index, url: url.to_string(), edits }
+    }
+
+    /// An engine that only reports its kind and shown state; the tracker reads nothing else.
+    struct StubEngine {
+        kind: EngineKind,
+        visible: bool,
+    }
+
+    impl Engine for StubEngine {
+        fn kind(&self) -> EngineKind {
+            self.kind
+        }
+        fn load(&self, _url: &str) {}
+        fn back(&self) {}
+        fn forward(&self) {}
+        fn reload(&self) {}
+        fn stop(&self) {}
+        fn set_zoom(&self, _level: f64) {}
+        fn loading(&self) -> bool {
+            false
+        }
+        fn set_visible(&self, _visible: bool) {}
+        fn is_visible(&self) -> bool {
+            self.visible
+        }
+        fn set_bounds(&self, _bounds: Bounds) {}
+        fn snapshot(&self) -> (Option<String>, Option<String>) {
+            (None, None)
+        }
+        fn cookies(&self, _url: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_claimed_hidden_prewarmed_view_is_shown_when_its_tab_opens() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        let warm = StubEngine { kind: EngineKind::Chromium, visible: false };
+        views.engine_spawned(1, EngineKind::Chromium, area, &warm);
+        let opened = views.tab_change(1, EngineKind::Chromium, Some(area));
+        assert!(opened.visible && opened.show, "a hidden prewarmed view must be shown when its tab opens");
+    }
+
+    #[test]
+    fn a_cold_view_created_shown_is_hidden_in_the_background() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        let cold = StubEngine { kind: EngineKind::Chromium, visible: true };
+        views.engine_spawned(1, EngineKind::Chromium, area, &cold);
+        let background = views.tab_change(1, EngineKind::Chromium, None);
+        assert!(background.visible && !background.show, "a visible cold view must be hidden in the background");
+    }
+
+    #[test]
+    fn a_servo_view_gets_its_bounds_on_first_show() {
+        let area = bounds(0.0, 800.0);
+        let mut views = ViewStates::default();
+        let servo = StubEngine { kind: EngineKind::Servo, visible: false };
+        views.engine_spawned(1, EngineKind::Servo, area, &servo);
+        let shown = views.tab_change(1, EngineKind::Servo, Some(area));
+        assert!(shown.bounds && shown.visible && shown.show, "Servo must receive its size on its first show");
     }
 
     #[test]
