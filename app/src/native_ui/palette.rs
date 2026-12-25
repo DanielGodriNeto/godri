@@ -129,7 +129,7 @@ pub fn action(cmd: Cmd) -> NativeAction {
         Cmd::Forward => NativeAction::Forward,
         Cmd::Bookmark => NativeAction::Bookmark,
         Cmd::FocusOmnibox => NativeAction::FocusOmnibox,
-        Cmd::ZoomReset => NativeAction::Zoom(1.0),
+        Cmd::ZoomReset => NativeAction::ZoomReset,
     }
 }
 
@@ -534,6 +534,11 @@ mod tests {
         state.parts.palette.own.open = true;
         state.parts.palette.own.selected = 1;
         assert_eq!(on_key(&mut state, &key("Enter")), Some(NativeAction::NewPrivateTab));
+    }
+
+    #[test]
+    fn zoom_reset_command_goes_to_the_default_zoom_like_ctrl_0() {
+        assert_eq!(action(Cmd::ZoomReset), NativeAction::ZoomReset);
     }
 }
 
