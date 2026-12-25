@@ -705,7 +705,7 @@ mod tests {
         let t = PhysicalKey::Code(KeyCode::KeyT);
         let ctrl = Held { ctrl: true, ..Held::default() };
         let mut keys = ServoKeys::new(false);
-        assert_eq!(keys.route(p, Some("p"), ctrl, true, false), Route::Page, "Ctrl+P prints");
+        assert!(matches!(keys.route(p, Some("p"), ctrl, true, false), Route::App(_)), "Ctrl+P prints: the web UI binds it to print");
         assert!(matches!(keys.route(t, Some("t"), ctrl, true, false), Route::App(_)), "Ctrl+T is the app's in both interfaces");
     }
 }
