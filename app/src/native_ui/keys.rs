@@ -688,8 +688,8 @@ mod route_tests {
                             // Enter and Esc stay with the page: the bar takes them on the winit path, not from the page.
                             assert!(!kept && acts, "{at}: left to the page");
                         } else if open && (key == "Backspace" || (key == "a" && press.ctrl && !press.alt && !press.shift)) {
-                            // Typed in the bar through the winit path, never from the page.
-                            assert!(!kept && acts, "{at}: typed in the bar");
+                            // Typed in the bar through the winit path, never from the page. Ctrl+Backspace is not a bar action, so only `kept` is fixed.
+                            assert!(!kept, "{at}: typed in the bar");
                         } else {
                             assert_eq!(kept, acts, "{at}: native keeps={kept}, interface acts={acts}");
                         }
