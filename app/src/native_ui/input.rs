@@ -5,10 +5,19 @@ use godri_chrome::state::Slot;
 
 impl ChromeState {
     /// A pick from the address suggestions: the text goes to the page. Shared by the bar and its layer.
+    /// A new list replaces the old one; the highlight of the old list goes with it.
+    pub fn set_suggestions(&mut self, list: &[String]) {
+        self.suggestions = list.to_vec();
+        if matches!(self.hovered, HitTarget::SuggestItem(_)) {
+            self.hovered = HitTarget::None;
+        }
+    }
+
     pub fn pick_suggestion(&mut self, i: usize) -> NativeAction {
         let Some(text) = self.suggestions.get(i).cloned() else { return NativeAction::Redraw };
         self.omnibox.blur_with(&text);
         self.suggestions.clear();
+        self.hovered = HitTarget::None;
         NativeAction::Navigate(text)
     }
 
