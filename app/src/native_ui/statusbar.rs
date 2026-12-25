@@ -214,7 +214,7 @@ pub(super) fn on_click(state: &mut super::ChromeState, target: &super::HitTarget
     Some(match target.clone() {
         HitTarget::ZoomMinus => NativeAction::Zoom((state.snap.zoom_pct.saturating_sub(10).max(25)) as f64 / 100.0),
         HitTarget::ZoomPlus => NativeAction::Zoom((state.snap.zoom_pct.saturating_add(10).min(500)) as f64 / 100.0),
-        HitTarget::ZoomReset => NativeAction::Zoom(1.0),
+        HitTarget::ZoomReset => NativeAction::ZoomReset,
         _ => return None,
     })
 }
@@ -310,5 +310,11 @@ mod tests {
         assert_eq!(pill_parts(true, "Trabalho"), ("Privada", true));
         assert_eq!(pill_parts(false, "Trabalho"), ("Trabalho", false));
         assert_eq!(pill_parts(false, "Padrão"), ("Padrão", false));
+    }
+
+    #[test]
+    fn zoom_reset_chip_goes_to_the_default_zoom_like_ctrl_0() {
+        let mut state = crate::native_ui::ChromeState::default();
+        assert_eq!(on_click(&mut state, &crate::native_ui::HitTarget::ZoomReset), Some(crate::native_ui::NativeAction::ZoomReset));
     }
 }
