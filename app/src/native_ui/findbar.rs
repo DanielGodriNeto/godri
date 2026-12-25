@@ -127,7 +127,7 @@ pub fn key_at(own: &mut Own, press: &KeyPress, now: Instant) -> Option<NativeAct
         return Some(NativeAction::Redraw);
     }
     match press.key {
-        "Escape" => Some(close(own)),
+        "Escape" if plain => Some(close(own)),
         "F3" if plain => {
             own.due = None;
             Some(search(own, press.shift))
@@ -446,10 +446,12 @@ mod tests {
     }
 
     #[test]
-    fn keys_do_nothing_while_closed() {
+    fn closed_bar_ignores_enter_and_typing_but_f3_opens_it() {
         let mut own = Own::default();
-        assert_eq!(key(&mut own, &press("F3", false, false)), None);
-        assert_eq!(key(&mut own, &press("Enter", false, false)), None);
+        assert_eq!(key(&mut own, &press("F3", false, false)), Some(NativeAction::LayoutChanged));
+        assert!(own.open);
+        let mut closed = Own::default();
+        assert_eq!(key(&mut closed, &press("Enter", false, false)), None);
         assert_eq!(text(&mut own, "a"), None);
     }
 
