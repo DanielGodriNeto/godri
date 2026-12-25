@@ -49,9 +49,11 @@ fn order_and_behaviour_per_kind() {
     for k in [TabStrip, TabCard, Toast, Agent] {
         assert!(!k.takes_keyboard() && !k.closes_on_esc() && !k.closes_on_outside(), "{k:?}");
     }
-    for k in [Palette, Menu, Popover] {
+    for k in [Menu, Popover] {
         assert!(k.takes_keyboard() && k.closes_on_esc() && k.closes_on_outside(), "{k:?}");
     }
+    // The palette never takes the keyboard: its keys stay on the main window.
+    assert!(!Palette.takes_keyboard() && !Palette.takes_focus_on_open() && Palette.closes_on_outside());
     for k in [Find, Mesa, Permission] {
         assert!(k.takes_keyboard() && k.closes_on_esc() && !k.closes_on_outside(), "{k:?}");
     }
@@ -174,7 +176,7 @@ fn new_scale_repaints_even_at_the_same_size() {
 fn permission_cannot_be_answered_by_accident() {
     let (soon, later) = (Duration::from_millis(499), Duration::from_millis(500));
     assert!(!Kind::Permission.takes_focus_on_open());
-    assert!(Kind::Palette.takes_focus_on_open() && !Kind::Toast.takes_focus_on_open());
+    assert!(Kind::Menu.takes_focus_on_open() && !Kind::Palette.takes_focus_on_open() && !Kind::Toast.takes_focus_on_open());
     assert!(too_soon(Kind::Permission, soon) && !too_soon(Kind::Permission, later));
     assert!(!too_soon(Kind::Menu, soon));
     for vk in [0x0D, 0x20] {

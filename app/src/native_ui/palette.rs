@@ -16,7 +16,9 @@ const ROW_H: f64 = 30.0;
 /// Most rows shown at once; the rest stay reachable by typing.
 const MAX_ROWS: usize = 8;
 /// Distance from the top of the window to the palette.
-const TOP: f64 = 64.0;
+pub(super) const TOP: f64 = 64.0;
+/// Least space kept between the palette box and the window edges.
+const MARGIN: f64 = 8.0;
 /// Hit target for the palette box itself, so clicks inside do not close it.
 const FRAME: u32 = u32::MAX;
 
@@ -64,13 +66,23 @@ pub struct Own {
 pub struct Anim;
 
 /// Computed once per change and kept, so paint, clicks and names share it.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct L {
     items: Vec<Item>,
     /// Command rows shown, as indexes into `COMMANDS`, in display order.
     shown: Vec<usize>,
-    /// The palette box; empty when closed.
+    /// The palette box, at the layer's origin; empty when closed.
     frame: Option<Rect>,
+    /// What the box shows, so the layer paints without `ChromeState`.
+    query: String,
+    selected: usize,
+}
+
+impl L {
+    /// Size of the box; zero when closed.
+    pub fn size(&self) -> (f64, f64) {
+        self.frame.map_or((0.0, 0.0), |f| (f.w, f.h))
+    }
 }
 
 /// Lowercase and without the accents of Portuguese, so "pagina" finds "Página".
@@ -149,16 +161,22 @@ pub fn dismiss(state: &mut ChromeState, now: Instant) -> bool {
     true
 }
 
-pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
+/// The page window lays out nothing for the palette: it is a layer (`floating.rs`).
+pub fn layout(_rect: Rect, _state: &ChromeState, _theme: &Theme) -> L {
+    L::default()
+}
+
+/// The box for the layer window, `width` wide, with its top-left corner at (0, 0).
+/// A window narrower than the box makes the box narrower, so it stays inside the window.
+pub fn layer_layout(width: f64, state: &ChromeState) -> L {
     let own = &state.parts.palette.own;
     if !own.open {
         return L::default();
     }
     let shown: Vec<usize> = filter(&own.query).into_iter().take(MAX_ROWS).collect();
-    let x = rect.x + (rect.w - BOX_W).max(0.0) * 0.5;
-    let y = rect.y + TOP;
+    let box_w = BOX_W.min((width - 2.0 * MARGIN).max(0.0));
     let height = ROW_H * (1.0 + shown.len() as f64) + 8.0;
-    let frame = Rect::new(x, y, BOX_W, height);
+    let frame = Rect::new(0.0, 0.0, box_w, height);
     let mut items = Vec::with_capacity(shown.len() + 1);
     items.push(Item {
         target: HitTarget::Part(Slot::Palette, FRAME),
@@ -168,11 +186,11 @@ pub fn layout(rect: Rect, state: &ChromeState, _theme: &Theme) -> L {
     });
     items.extend(shown.iter().enumerate().map(|(row, &cmd)| Item {
         target: HitTarget::Part(Slot::Palette, cmd as u32),
-        rect: Rect::new(x + 4.0, y + 4.0 + ROW_H * (row as f64 + 1.0), BOX_W - 8.0, ROW_H),
+        rect: Rect::new(4.0, 4.0 + ROW_H * (row as f64 + 1.0), box_w - 8.0, ROW_H),
         role: Role::ListItem,
         flags: ItemFlags { enabled: true, selected: row == own.selected, checked: false, focusable: false },
     }));
-    L { items, shown, frame: Some(frame) }
+    L { items, shown, frame: Some(frame), query: own.query.clone(), selected: own.selected }
 }
 
 pub fn items(l: &L) -> &[Item] {
@@ -191,16 +209,20 @@ pub fn hit_test(l: &L, x: f64, y: f64) -> HitTarget {
     hit(items(l), x, y)
 }
 
-pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, state: &ChromeState, theme: &Theme) {
+pub fn draw<S: Surface + ?Sized>(c: &S, l: &L, _state: &ChromeState, theme: &Theme) {
+    paint(c, l, theme);
+}
+
+/// Paints the box from its layout alone: the layer window has no `ChromeState`.
+pub(super) fn paint<S: Surface + ?Sized>(c: &S, l: &L, theme: &Theme) {
     let Some(frame) = l.frame else { return };
-    let own = &state.parts.palette.own;
     c.round_rect(frame, 8.0, theme.bg2, Some(theme.line));
     let query_row = Rect::new(frame.x + 12.0, frame.y + 4.0, frame.w - 24.0, ROW_H);
-    let shown_query = if own.query.is_empty() { "Digite um comando" } else { own.query.as_str() };
-    let query_color = if own.query.is_empty() { theme.text3 } else { theme.text };
+    let shown_query = if l.query.is_empty() { "Digite um comando" } else { l.query.as_str() };
+    let query_color = if l.query.is_empty() { theme.text3 } else { theme.text };
     c.text(Font::Ui, shown_query, query_row, query_color, Align::Left);
     for (row, item) in l.items.iter().filter(|i| i.target != HitTarget::Part(Slot::Palette, FRAME)).enumerate() {
-        if row == own.selected || state.hovered == item.target {
+        if row == l.selected {
             c.round_rect(item.rect, 6.0, theme.bg3, None);
         }
         let label_rect = Rect::new(item.rect.x + 10.0, item.rect.y, item.rect.w - 20.0, item.rect.h);
@@ -451,5 +473,37 @@ mod tests {
         state.parts.palette.own.open = true;
         state.parts.palette.own.selected = 1;
         assert_eq!(on_key(&mut state, &key("Enter")), Some(NativeAction::NewPrivateTab));
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    fn open_state() -> ChromeState {
+        let mut state = ChromeState::default();
+        state.parts.palette.own.open = true;
+        state
+    }
+
+    #[test]
+    fn the_box_stays_inside_the_window_at_any_width() {
+        let state = open_state();
+        for width in [120.0, 300.0, 440.0, 1200.0] {
+            let frame = layer_layout(width, &state).frame.expect("an open palette has a box");
+            assert!(frame.x >= 0.0 && frame.right() <= width, "width {width}: {frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_closed_palette_has_no_box() {
+        assert_eq!(layer_layout(1200.0, &ChromeState::default()).size(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_page_window_lays_out_no_palette() {
+        let theme = Theme::koi_dark();
+        let l = layout(Rect::new(0.0, 0.0, 1200.0, 800.0), &open_state(), &theme);
+        assert!(items(&l).is_empty());
     }
 }
