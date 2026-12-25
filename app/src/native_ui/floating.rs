@@ -1,4 +1,4 @@
-//! The K14 layer host on the app: the menus (V4 only, M01d) and the permission request
+//! The K14 layer host on the app: the menus and the permission request
 //! (both UIs). `ChromeState` stays the source of truth; the layers mirror it and their
 //! input comes back as app actions.
 
@@ -17,6 +17,7 @@ use super::menus::{self, OpenMenu};
 use super::palette;
 use super::theme::Theme;
 use super::{ChromeState, HitTarget, NativeAction, NativeChrome};
+use godri_chrome::state::Slot;
 
 /// The menu as the layer paints it, at the layer's own origin.
 struct MenuContent {
@@ -219,8 +220,6 @@ pub(super) struct Floating {
     host: LayerHost<Content>,
     handle: Option<Handle>,
     link: Link,
-    /// Classic paints its own menus on the main window.
-    menus: bool,
     asking: Asking,
     ask: Option<Handle>,
     /// The palette layer, open only while the palette is.
@@ -232,13 +231,12 @@ pub(super) struct Floating {
 }
 
 impl Floating {
-    pub(super) fn new(owner: HWND, scale: f64, menus: bool, wake: impl Fn() + 'static) -> Self {
+    pub(super) fn new(owner: HWND, scale: f64, wake: impl Fn() + 'static) -> Self {
         Self {
             owner,
             host: LayerHost::new(owner, scale, wake),
             handle: None,
             link: Link::default(),
-            menus,
             asking: Asking::default(),
             ask: None,
             palette: None,
@@ -249,9 +247,6 @@ impl Floating {
 
     /// Opens, repaints or closes the menu layer to match the state.
     pub(super) fn sync(&mut self, state: &mut ChromeState, theme: &Theme, minimized: bool) {
-        if !self.menus {
-            return;
-        }
         match self.link.step(state, minimized) {
             Step::Keep => {}
             Step::Close => {
@@ -423,6 +418,17 @@ impl Floating {
                             actions.extend(palette::on_click(state, &target));
                         }
                     }
+                    // The pointer lights its row; sync repaints the layer only when that changes.
+                    Event::Move(x, y) => {
+                        if let Some((shown, _)) = &self.palette_shown {
+                            state.hovered = palette::hit_test(shown, x, y);
+                        }
+                    }
+                    Event::Leave => {
+                        if matches!(state.hovered, HitTarget::Part(Slot::Palette, _)) {
+                            state.hovered = HitTarget::None;
+                        }
+                    }
                     _ => {}
                 }
                 continue;
@@ -477,10 +483,9 @@ fn button(button: MouseButton) -> Button {
 }
 
 impl NativeChrome {
-    /// Both UIs ask for permissions on a layer; only V4 puts its menus there.
+    /// Both UIs show their menus and ask for permissions on a layer.
     pub fn attach_layers(&mut self, wake: impl Fn() + 'static) {
-        let menus = self.state.shell == Shell::V4;
-        self.floating = Some(Floating::new(self.hwnd, self.scale, menus, wake));
+        self.floating = Some(Floating::new(self.hwnd, self.scale, wake));
     }
 
     /// Cheap when nothing changed; called once per turn of the event loop.
@@ -551,7 +556,7 @@ impl NativeChrome {
 
     /// True when the press is used up closing the menu its button opened.
     pub(super) fn layer_press(&mut self, pressed: MouseButton) -> bool {
-        if !self.floating.as_ref().is_some_and(|f| f.menus) {
+        if self.floating.is_none() {
             return false;
         }
         let (w, h) = self.logical_size();
