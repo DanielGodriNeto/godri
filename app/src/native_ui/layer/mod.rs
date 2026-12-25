@@ -121,6 +121,18 @@ impl<P: Paint> LayerHost<P> {
         Some(handle)
     }
 
+    /// Follows the owner's scale factor. Called before a layer is positioned, so its
+    /// place and fonts use the scale the owner has now.
+    pub fn set_scale(&self, scale: f64) {
+        let mut inner = self.shared.inner.borrow_mut();
+        if (inner.scale - scale).abs() < 0.001 {
+            return;
+        }
+        inner.scale = scale;
+        inner.fonts = None;
+        inner.cache.borrow_mut().clear();
+    }
+
     /// Changes the content and repaints `dirty` (logical, `None` = nothing to repaint).
     pub fn update(&self, h: Handle, dirty: Option<Rect>, change: impl FnOnce(&mut P)) -> bool {
         let (hwnd, scale) = {
