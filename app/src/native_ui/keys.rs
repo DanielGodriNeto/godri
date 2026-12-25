@@ -122,6 +122,23 @@ impl ChromeState {
             return NativeAction::None;
         }
         match logical {
+            // The list has a highlight (the hover): the arrows move it, Enter takes it.
+            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) if !self.suggestions.is_empty() => {
+                let n = self.suggestions.len();
+                let down = matches!(logical, Key::Named(NamedKey::ArrowDown));
+                let next = match (self.hovered.clone(), down) {
+                    (HitTarget::SuggestItem(i), true) => (i + 1) % n,
+                    (HitTarget::SuggestItem(i), false) => (i + n - 1) % n,
+                    (_, true) => 0,
+                    (_, false) => n - 1,
+                };
+                self.hovered = HitTarget::SuggestItem(next);
+                NativeAction::Redraw
+            }
+            Key::Named(NamedKey::Enter) if matches!(self.hovered, HitTarget::SuggestItem(_)) && !self.suggestions.is_empty() => {
+                let HitTarget::SuggestItem(i) = self.hovered else { return NativeAction::None };
+                self.pick_suggestion(i)
+            }
             Key::Named(NamedKey::Enter) => {
                 let q = self.omnibox.text.trim().to_string();
                 // The page takes this address now: an older draft must not come back.
