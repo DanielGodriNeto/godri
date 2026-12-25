@@ -590,6 +590,35 @@ fn a_pick_from_the_suggestions_navigates_and_leaves_the_bar() {
     assert_eq!(s.pick_suggestion(5), NativeAction::Redraw, "a row that is gone does nothing");
 }
 
+#[test]
+fn arrows_move_the_highlight_and_enter_takes_the_highlighted_row() {
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    s.omnibox.focus_with("ru");
+    s.suggestions = vec!["rust".into(), "ruby".into()];
+    assert_eq!(winit_press(&mut s, Key::Named(NamedKey::ArrowDown), KeyCode::ArrowDown, None, false), NativeAction::Redraw);
+    assert_eq!(s.hovered, HitTarget::SuggestItem(0));
+    winit_press(&mut s, Key::Named(NamedKey::ArrowDown), KeyCode::ArrowDown, None, false);
+    assert_eq!(s.hovered, HitTarget::SuggestItem(1));
+    winit_press(&mut s, Key::Named(NamedKey::ArrowDown), KeyCode::ArrowDown, None, false);
+    assert_eq!(s.hovered, HitTarget::SuggestItem(0), "the list wraps");
+    winit_press(&mut s, Key::Named(NamedKey::ArrowUp), KeyCode::ArrowUp, None, false);
+    assert_eq!(s.hovered, HitTarget::SuggestItem(1), "up wraps to the last row");
+    assert_eq!(winit_press(&mut s, Key::Named(NamedKey::Enter), KeyCode::Enter, None, false), NativeAction::Navigate("ruby".into()));
+    assert!(s.suggestions.is_empty());
+    assert_eq!(s.hovered, HitTarget::None);
+}
+
+#[test]
+fn a_new_list_drops_the_highlight_of_the_old_one() {
+    let mut s = ChromeState::default();
+    s.suggestions = vec!["a".into(), "b".into()];
+    s.hovered = HitTarget::SuggestItem(1);
+    s.set_suggestions(&["c".into()]);
+    assert_eq!(s.hovered, HitTarget::None);
+    assert_eq!(s.suggestions, vec!["c".to_string()]);
+}
+
 /// The real key path of the interface window: winit keys, not the shortcut table.
 fn winit_press(s: &mut ChromeState, logical: Key, code: KeyCode, text: Option<&str>, ctrl: bool) -> NativeAction {
     let mods = if ctrl { ModifiersState::CONTROL } else { ModifiersState::empty() };
