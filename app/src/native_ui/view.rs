@@ -428,7 +428,7 @@ impl NativeChrome {
         }
         let theme = &self.theme;
         let state = &self.state;
-        let layered = state.shell == layout::Shell::V4 && self.floating.is_some();
+        let layered = self.floating.is_some();
         // Animation frames only damage the page area: skip repainting the chrome around it.
         let cb0 = state.content_bounds(lw, lh, theme);
         let content_only = !dmg.full
@@ -476,7 +476,7 @@ impl NativeChrome {
                 } else {
                     toolbar::draw_suggestions(c, nav_r, state, theme);
                 }
-                // With layers (V4) the menu is painted on its own window.
+                // With layers the menu is painted on its own window.
                 if let Some(menu) = state.open_menu.as_ref().filter(|_| !layered) {
                     let hot = |i| state.hovered == HitTarget::MenuItem(i) || state.menu_selected == Some(i);
                     menus::draw(c, menu, hot, theme);
