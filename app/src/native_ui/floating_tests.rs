@@ -221,7 +221,7 @@ fn live_menu_layer_on_hidden_desktop() {
         owner
     };
     let theme = Theme::koi_dark();
-    let mut floating = Floating::new(owner, 1.0, true, || {});
+    let mut floating = Floating::new(owner, 1.0, || {});
     let mut state = state_with_menu();
     floating.sync(&mut state, &theme, false);
     pump();
@@ -276,7 +276,7 @@ fn live_menu_layer_on_hidden_desktop() {
         let _ = SetFocus(Some(page));
         page
     };
-    let mut chrome = chrome_on(owner, Some(Floating::new(owner, 1.0, true, || {})));
+    let mut chrome = chrome_on(owner, Some(Floating::new(owner, 1.0, || {})));
     chrome.sync_layers();
     pump();
     chrome.layer_events();
@@ -347,7 +347,7 @@ fn closing_key_emits_only_one_answer_and_does_not_leak_to_page_bar_or_next_promp
     let closers = ["enter", "space", "esc", "click_block"];
 
     for closer in closers {
-        let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+        let mut floating = Floating::new(HWND::default(), 1.0, || {});
         let mut state = ChromeState {
             shell: Shell::V4,
             permission_prompt: Some(p1.clone()),
@@ -456,7 +456,7 @@ fn minimized_window_hides_ask_and_restore_keeps_pending_until_answer_or_expire()
     };
 
     // Minimized Floating::sync_ask filters the prompt out and never opens a layer.
-    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    let mut floating = Floating::new(HWND::default(), 1.0, || {});
     floating.sync_ask(&state, &theme, true, ask_room(), 80.0, &ask_measure);
     assert!(floating.ask.is_none());
     assert!(floating.asking.card.is_none());
@@ -485,7 +485,7 @@ fn minimized_window_hides_ask_and_restore_keeps_pending_until_answer_or_expire()
 #[test]
 fn no_text_is_measured_and_no_dc_is_needed_without_a_request() {
     let theme = Theme::koi_dark();
-    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    let mut floating = Floating::new(HWND::default(), 1.0, || {});
     let idle = ChromeState { shell: Shell::V4, ..ChromeState::default() };
     let shown = ChromeState { shell: Shell::V4, permission_prompt: Some(ask_prompt(7, "https://a.example")), ..ChromeState::default() };
 
@@ -654,7 +654,7 @@ fn live_capture_permission_card_100_and_200() {
         };
         pump();
 
-        let mut floating = Floating::new(owner, scale, false, || {});
+        let mut floating = Floating::new(owner, scale, || {});
         let state = ChromeState {
             shell: Shell::V4,
             permission_prompt: Some(ask_prompt(1, origin)),
@@ -705,7 +705,7 @@ fn f6_routes_to_permission_card_only_when_prompt_is_open() {
         shell: Shell::V4,
         ..ChromeState::default()
     };
-    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    let mut floating = Floating::new(HWND::default(), 1.0, || {});
     floating.sync_ask(&without_prompt, &theme, false, ask_room(), 80.0, &ask_measure);
     assert!(floating.ask.is_none());
     assert!(floating.asking.card.is_none());
@@ -723,7 +723,7 @@ fn alt_f4_on_the_permission_card_neither_closes_nor_answers() {
         permission_prompt: Some(ask_prompt(1, "https://a.example")),
         ..ChromeState::default()
     };
-    let mut floating = Floating::new(HWND::default(), 1.0, false, || {});
+    let mut floating = Floating::new(HWND::default(), 1.0, || {});
     floating.sync_ask(&state, &theme, false, ask_room(), 80.0, &ask_measure);
     assert!(floating.asking.card.is_some(), "the card is open before Alt+F4");
 
@@ -785,12 +785,7 @@ fn live_attach_and_sync_layers_classic_and_v4() {
         let floating = chrome.floating.as_ref().expect("floating attached");
         assert!(floating.ask.is_some(), "{shell:?}: permission card opens");
         assert!(floating.host.handle(Kind::Permission).is_some(), "{shell:?}: permission layer open");
-        assert_eq!(floating.menus, shell == Shell::V4, "{shell:?}: menus only on V4");
-        if shell == Shell::Classic {
-            assert!(floating.host.handle(Kind::Menu).is_none(), "Classic does not open v4 menu layer");
-        } else {
-            assert!(floating.host.handle(Kind::Menu).is_some(), "V4 opens menu layer");
-        }
+        assert!(floating.host.handle(Kind::Menu).is_some(), "{shell:?}: menu layer open");
 
         chrome.fonts.destroy();
         drop(chrome);
@@ -840,7 +835,7 @@ fn live_permission_minimize_and_restore_on_hidden_desktop() {
     pump();
 
     let theme = Theme::koi_dark();
-    let mut floating = Floating::new(owner, 1.0, false, || {});
+    let mut floating = Floating::new(owner, 1.0, || {});
     let state = ChromeState {
         shell: Shell::V4,
         permission_prompt: Some(ask_prompt(1, "https://a.example")),
