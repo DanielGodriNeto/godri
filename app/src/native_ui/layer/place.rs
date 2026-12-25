@@ -17,6 +17,8 @@ pub enum Kind {
     TabStrip,
     TabCard,
     Popover,
+    /// Address suggestions: a list under the bar. Clicks reach it, the keyboard stays in the bar.
+    Suggest,
     Palette,
     Menu,
     Toast,
@@ -29,13 +31,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Find,
         Kind::Drawer,
         Kind::Mesa,
         Kind::TabStrip,
         Kind::TabCard,
         Kind::Popover,
+        Kind::Suggest,
         Kind::Palette,
         Kind::Menu,
         Kind::Toast,
@@ -45,7 +48,7 @@ impl Kind {
 
     /// The others never take focus (`WS_EX_NOACTIVATE`); they still receive clicks.
     pub fn takes_keyboard(self) -> bool {
-        !matches!(self, Kind::TabStrip | Kind::TabCard | Kind::Toast | Kind::Agent | Kind::Palette)
+        !matches!(self, Kind::TabStrip | Kind::TabCard | Kind::Toast | Kind::Agent | Kind::Palette | Kind::Suggest)
     }
 
     /// A permission request can arrive while the user types: it takes the keyboard
