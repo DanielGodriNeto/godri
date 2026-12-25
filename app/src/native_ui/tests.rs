@@ -577,6 +577,19 @@ fn enter_on_the_address_drops_the_old_draft() {
     assert_eq!(s.omnibox.text, "https://a.example/");
 }
 
+#[test]
+fn a_pick_from_the_suggestions_navigates_and_leaves_the_bar() {
+    let mut s = ChromeState::default();
+    s.apply_snapshot(tabs_snap(1, &[(1, "https://a.example/")]));
+    s.omnibox.focus_with("ru");
+    s.suggestions = vec!["rust".into(), "ruby".into()];
+    assert_eq!(s.pick_suggestion(1), NativeAction::Navigate("ruby".into()));
+    assert!(s.suggestions.is_empty());
+    assert!(!s.omnibox.focused);
+    assert_eq!(s.omnibox.text, "ruby");
+    assert_eq!(s.pick_suggestion(5), NativeAction::Redraw, "a row that is gone does nothing");
+}
+
 /// The real key path of the interface window: winit keys, not the shortcut table.
 fn winit_press(s: &mut ChromeState, logical: Key, code: KeyCode, text: Option<&str>, ctrl: bool) -> NativeAction {
     let mods = if ctrl { ModifiersState::CONTROL } else { ModifiersState::empty() };
