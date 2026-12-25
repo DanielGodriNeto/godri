@@ -452,7 +452,7 @@ mod tests {
         assert!(own.open);
         let mut closed = Own::default();
         assert_eq!(key(&mut closed, &press("Enter", false, false)), None);
-        assert_eq!(text(&mut own, "a"), None);
+        assert_eq!(text(&mut closed, "a"), None);
     }
 
     #[test]
