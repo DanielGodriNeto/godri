@@ -4,6 +4,14 @@ use super::*;
 use godri_chrome::state::Slot;
 
 impl ChromeState {
+    /// A pick from the address suggestions: the text goes to the page. Shared by the bar and its layer.
+    pub fn pick_suggestion(&mut self, i: usize) -> NativeAction {
+        let Some(text) = self.suggestions.get(i).cloned() else { return NativeAction::Redraw };
+        self.omnibox.blur_with(&text);
+        self.suggestions.clear();
+        NativeAction::Navigate(text)
+    }
+
     pub fn on_cursor_move(&mut self, w: f64, h: f64, theme: &Theme, x: f64, y: f64) -> bool {
         let next = self.hit_test(w, h, theme, x, y);
         if next != self.hovered {
@@ -130,15 +138,7 @@ impl ChromeState {
                 self.focus_address();
                 NativeAction::FocusOmnibox
             }
-            HitTarget::SuggestItem(i) => {
-                if let Some(text) = self.suggestions.get(i).cloned() {
-                    self.omnibox.blur_with(&text);
-                    self.suggestions.clear();
-                    NativeAction::Navigate(text)
-                } else {
-                    NativeAction::Redraw
-                }
-            }
+            HitTarget::SuggestItem(i) => self.pick_suggestion(i),
             HitTarget::BlockerShield => NativeAction::CycleBlocker,
             HitTarget::SiteActions => {
                 self.active_panel = Some(PanelKind::Settings);
