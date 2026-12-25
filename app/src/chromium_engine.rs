@@ -1000,6 +1000,10 @@ impl Engine for ChromiumEngine {
         }
     }
 
+    fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
     fn suspend(&self) {
         // WebView2 only suspends hidden views, and a page playing sound must go on.
         if !self.visible.get() && self.active.get() && !self.audible() {
