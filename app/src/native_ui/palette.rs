@@ -59,6 +59,8 @@ pub struct Own {
     pub selected: usize,
     /// When F2 opened the palette.
     pub opened_at: Option<Instant>,
+    /// Ctrl+A selected the whole query: the next typed text or Backspace replaces it.
+    pub all: bool,
 }
 
 /// Running animations; empty while idle.
@@ -75,6 +77,8 @@ pub struct L {
     frame: Option<Rect>,
     /// What the box shows, so the layer paints without `ChromeState`.
     query: String,
+    /// The query is selected: painted lit, and replaced by the next text.
+    all: bool,
     selected: usize,
 }
 
@@ -143,6 +147,7 @@ fn close(own: &mut Own) {
     own.opened_at = None;
     own.query.clear();
     own.selected = 0;
+    own.all = false;
 }
 
 /// Closes the palette so the find bar can take its place.
@@ -184,13 +189,18 @@ pub fn layer_layout(width: f64, state: &ChromeState) -> L {
         role: Role::TextInput,
         flags: ItemFlags { enabled: true, selected: false, checked: false, focusable: false },
     });
-    items.extend(shown.iter().enumerate().map(|(row, &cmd)| Item {
-        target: HitTarget::Part(Slot::Palette, cmd as u32),
-        rect: Rect::new(4.0, 4.0 + ROW_H * (row as f64 + 1.0), box_w - 8.0, ROW_H),
-        role: Role::ListItem,
-        flags: ItemFlags { enabled: true, selected: row == own.selected, checked: false, focusable: false },
+    items.extend(shown.iter().enumerate().map(|(row, &cmd)| {
+        let target = HitTarget::Part(Slot::Palette, cmd as u32);
+        // Lit by the keyboard selection or by the pointer, as the main window's own rows are.
+        let lit = row == own.selected || state.hovered == target;
+        Item {
+            target,
+            rect: Rect::new(4.0, 4.0 + ROW_H * (row as f64 + 1.0), box_w - 8.0, ROW_H),
+            role: Role::ListItem,
+            flags: ItemFlags { enabled: true, selected: lit, checked: false, focusable: false },
+        }
     }));
-    L { items, shown, frame: Some(frame), query: own.query.clone(), selected: own.selected }
+    L { items, shown, frame: Some(frame), query: own.query.clone(), all: own.all, selected: own.selected }
 }
 
 pub fn items(l: &L) -> &[Item] {
@@ -220,9 +230,12 @@ pub(super) fn paint<S: Surface + ?Sized>(c: &S, l: &L, theme: &Theme) {
     let query_row = Rect::new(frame.x + 12.0, frame.y + 4.0, frame.w - 24.0, ROW_H);
     let shown_query = if l.query.is_empty() { "Digite um comando" } else { l.query.as_str() };
     let query_color = if l.query.is_empty() { theme.text3 } else { theme.text };
+    if l.all && !l.query.is_empty() {
+        c.round_rect(query_row, 4.0, theme.bg3, None);
+    }
     c.text(Font::Ui, shown_query, query_row, query_color, Align::Left);
     for (row, item) in l.items.iter().filter(|i| i.target != HitTarget::Part(Slot::Palette, FRAME)).enumerate() {
-        if row == l.selected {
+        if item.flags.selected {
             c.round_rect(item.rect, 6.0, theme.bg3, None);
         }
         let label_rect = Rect::new(item.rect.x + 10.0, item.rect.y, item.rect.w - 20.0, item.rect.h);
@@ -286,6 +299,10 @@ pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction>
     if !own.open {
         return None;
     }
+    if press.key == "a" && press.ctrl && !press.shift && !press.alt {
+        own.all = true;
+        return Some(NativeAction::Redraw);
+    }
     match press.key {
         "Escape" => {
             close(own);
@@ -300,7 +317,12 @@ pub fn on_key(state: &mut ChromeState, press: &KeyPress) -> Option<NativeAction>
             Some(NativeAction::Redraw)
         }
         "Backspace" => {
-            own.query.pop();
+            if own.all {
+                own.query.clear();
+                own.all = false;
+            } else {
+                own.query.pop();
+            }
             own.selected = 0;
             Some(NativeAction::Redraw)
         }
@@ -323,6 +345,10 @@ pub fn on_text(state: &mut ChromeState, text: &str) -> Option<NativeAction> {
     let own = &mut state.parts.palette.own;
     if !own.open {
         return None;
+    }
+    if own.all {
+        own.query.clear();
+        own.all = false;
     }
     own.query.extend(text.chars().filter(|c| !c.is_control()));
     own.selected = 0;
@@ -382,6 +408,41 @@ mod tests {
 
     fn key(k: &'static str) -> KeyPress {
         KeyPress { key: k, ctrl: false, shift: false, alt: false }
+    }
+
+    fn ctrl_a() -> KeyPress {
+        KeyPress { key: "a", ctrl: true, shift: false, alt: false }
+    }
+
+    #[test]
+    fn ctrl_a_then_typing_replaces_the_query() {
+        let mut state = ChromeState::default();
+        on_key(&mut state, &key("F2"));
+        on_text(&mut state, "abc");
+        assert_eq!(on_key(&mut state, &ctrl_a()), Some(NativeAction::Redraw));
+        assert!(state.parts.palette.own.all, "the query is selected");
+        on_text(&mut state, "x");
+        assert_eq!(state.parts.palette.own.query, "x");
+        assert!(!state.parts.palette.own.all);
+    }
+
+    #[test]
+    fn ctrl_a_then_backspace_clears_the_query() {
+        let mut state = ChromeState::default();
+        on_key(&mut state, &key("F2"));
+        on_text(&mut state, "abc");
+        on_key(&mut state, &ctrl_a());
+        on_key(&mut state, &key("Backspace"));
+        assert_eq!(state.parts.palette.own.query, "");
+    }
+
+    #[test]
+    fn backspace_without_select_all_removes_one_letter() {
+        let mut state = ChromeState::default();
+        on_key(&mut state, &key("F2"));
+        on_text(&mut state, "abc");
+        on_key(&mut state, &key("Backspace"));
+        assert_eq!(state.parts.palette.own.query, "ab");
     }
 
     #[test]
@@ -498,6 +559,30 @@ mod layer_tests {
     #[test]
     fn a_closed_palette_has_no_box() {
         assert_eq!(layer_layout(1200.0, &ChromeState::default()).size(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_row_under_the_pointer_is_lit_and_only_a_change_repaints() {
+        let mut state = open_state();
+        let third = HitTarget::Part(Slot::Palette, 2);
+        let third_again = third.clone();
+        let before = layer_layout(1200.0, &state);
+        state.hovered = third.clone();
+        let on = layer_layout(1200.0, &state);
+        let lit = |l: &L| items(l).iter().any(|i| i.target == third_again && i.flags.selected);
+        assert!(lit(&on), "the hovered row is lit");
+        assert!(!lit(&before), "not lit before the pointer comes");
+        assert!(on == layer_layout(1200.0, &state), "same target, same layout: no repaint");
+        assert!(on != before, "a new target changes the layout");
+    }
+
+    #[test]
+    fn a_selected_query_is_lit_in_the_layer() {
+        let mut state = open_state();
+        assert!(!layer_layout(1200.0, &state).all);
+        state.parts.palette.own.all = true;
+        state.parts.palette.own.query = "abc".into();
+        assert!(layer_layout(1200.0, &state).all);
     }
 
     #[test]
