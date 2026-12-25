@@ -122,7 +122,8 @@ pub fn dirty_rect(rect: Rect, state: &ChromeState, theme: &Theme) -> Rect {
     }
 }
 
-fn suggest_item_rect(dd: Rect, i: usize) -> Rect {
+/// The row `i` of the dropdown `dd`.
+pub fn suggest_item_rect(dd: Rect, i: usize) -> Rect {
     Rect::new(
         dd.x + SUGG_PAD,
         dd.y + SUGG_PAD + i as f64 * SUGG_ITEM_H,
