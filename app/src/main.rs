@@ -433,6 +433,8 @@ struct Browser {
     native_toast: Option<String>,
     /// Keys the Servo child window holds back for the app, and the ones it passes on.
     servo_keys: shortcut_keys::ServoKeys,
+    /// Last cursor point in the Servo child window, child-local physical px.
+    servo_cursor: (f64, f64),
     ui_hwnd: Option<isize>,
     /// Extension popup: its own WebView2 view with the extension origin and no UI IPC handler.
     ext_popup: Option<extensions::ExtensionPopup>,
@@ -631,7 +633,7 @@ impl Browser {
             });
         }
         let measure_actions = if metrics::cli_driver() { metrics::driver_actions().to_vec() } else { Vec::new() };
-        let mut browser = Self { window, ui, native, native_toast: None, servo_keys: shortcut_keys::ServoKeys::new(use_native_ui()), ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
+        let mut browser = Self { window, ui, native, native_toast: None, servo_keys: shortcut_keys::ServoKeys::new(use_native_ui()), servo_cursor: (0.0, 0.0), ui_hwnd, ext_popup: None, popup_px: Vec::new(), ui_bottom: false, ui_cutouts: Vec::new(), ui_cover_size: (0, 0), last_maximized: None, model, state_cache: state::StateCache::default(), saved_session: String::new(), saved_session_hash: None, exiting: false, gestures: gesture::Gate::default(), assistant: assistant::Collector::default(), obscura_busy: false, feeds: feeds::Hub::default(), feeds_loaded: false, translating: None, startup: StartupReveal::default(), ai_hints_requested: false, last_app_mb: memory::app_megabytes(), clock_deadline: next_minute_deadline(),
             koi_deadline: Instant::now(), measure_actions, measure_next: 0, measure_await_paint: false, measure_wait_until: None, measure_paint_deadline: None, proxy };
         if let Some(hwnd) = zorder::window_hwnd(&browser.window) {
             closing::watch_end_session(hwnd, browser.model.history_flusher());
@@ -2051,10 +2053,15 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(host) = b.model.tabs.servo_host() {
             host.spin();
             if id == host.window_id() {
-                if let Some(native) = b.native.as_mut() {
-                    if let WindowEvent::MouseInput { state, button, .. } = event {
-                        if is_left_press(state, button) {
-                            native.state.page_has_keyboard();
+                if let WindowEvent::CursorMoved { position, .. } = event {
+                    b.servo_cursor = (position.x, position.y);
+                }
+                if let WindowEvent::MouseInput { state, button, .. } = event {
+                    if is_left_press(state, button) {
+                        if let Some(native) = b.native.as_mut() {
+                            if native.servo_press_on_page(b.servo_cursor) {
+                                native.state.page_has_keyboard();
+                            }
                         }
                     }
                 }
