@@ -43,10 +43,11 @@ fn physical_rect_is_offset_rounded_and_capped() {
 #[test]
 fn order_and_behaviour_per_kind() {
     use Kind::*;
-    let z = [Find, Drawer, Mesa, TabStrip, TabCard, Popover, Palette, Menu, Toast, Permission, Agent];
+    let z = [Find, Drawer, Mesa, TabStrip, TabCard, Popover, Suggest, Palette, Menu, Toast, Permission, Agent];
     assert_eq!(Kind::ALL, z);
     assert!(z.windows(2).all(|w| w[0] < w[1]));
-    for k in [TabStrip, TabCard, Toast, Agent] {
+    // The address suggestions list never takes the keyboard: the typing stays in the bar.
+    for k in [TabStrip, TabCard, Toast, Agent, Suggest] {
         assert!(!k.takes_keyboard() && !k.closes_on_esc() && !k.closes_on_outside(), "{k:?}");
     }
     for k in [Menu, Popover] {
