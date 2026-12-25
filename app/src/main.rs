@@ -1306,7 +1306,7 @@ impl Browser {
         if let Some(native) = &mut self.native {
             if native.state.suggest_seq == seq {
                 native.invalidate_suggestions();
-                native.state.suggestions = list.to_vec();
+                native.state.set_suggestions(list);
                 native.invalidate_suggestions();
                 native.invalidate_omnibox();
                 redraw = true;
